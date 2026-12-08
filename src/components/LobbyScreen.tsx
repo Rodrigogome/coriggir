@@ -1,0 +1,138 @@
+import React, { useEffect } from 'react';
+import { LogOut, Play, Settings, Trophy } from 'lucide-react';
+import { LOBBY_BACKGROUND_IMAGE } from '../game/gameSettings';
+import { ReiDaPipaLogo } from './ReiDaPipaLogo';
+
+interface LobbyScreenProps {
+  onPlay: () => void;
+  onOpenSettings: () => void;
+  onOpenCredits: () => void;
+  onExit: () => void;
+  onUserGesture: () => void;
+}
+
+export const LobbyScreen: React.FC<LobbyScreenProps> = ({
+  onPlay,
+  onOpenSettings,
+  onOpenCredits,
+  onExit,
+  onUserGesture,
+}) => {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      onUserGesture();
+      if (e.code === 'Enter') {
+        const active = document.activeElement;
+        if (!active || active === document.body) {
+          e.preventDefault();
+          onPlay();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onPlay, onUserGesture]);
+
+  return (
+    <div
+      data-testid="lobby-screen"
+      onPointerDown={onUserGesture}
+      className="fixed inset-0 z-20 flex flex-col justify-between p-4 sm:p-10 bg-[#0F1E33] overflow-hidden"
+    >
+      {/* Exact User-Provided Lobby Background Image (undistorted cover framing across resolutions) */}
+      <img
+        src={LOBBY_BACKGROUND_IMAGE}
+        alt=""
+        aria-hidden="true"
+        data-testid="lobby-background-image"
+        decoding="async"
+        className="absolute inset-0 w-full h-full object-cover object-[76%_50%] sm:object-[66%_50%] lg:object-center select-none pointer-events-none"
+      />
+
+      {/* Targeted left-side & footer contrast scrims (keeps character, kite, spool & wall bright) */}
+      <div
+        aria-hidden="true"
+        className="absolute inset-y-0 left-0 w-[85%] sm:w-[58%] lg:w-[48%] bg-gradient-to-r from-[#070B12]/72 via-[#070B12]/35 to-transparent pointer-events-none"
+      />
+      <div
+        aria-hidden="true"
+        className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#070B12]/75 via-[#070B12]/30 to-transparent pointer-events-none"
+      />
+
+      {/* Top-Left Featured Logo + Main Vertical Menu without covering character or wall art */}
+      <div className="relative z-10 flex flex-col items-start max-w-md pt-1 sm:pt-2">
+        <ReiDaPipaLogo className="w-52 sm:w-[350px] h-auto drop-shadow-[0_12px_26px_rgba(0,0,0,0.55)]" />
+
+        <nav
+          aria-label="Menu Principal"
+          className="mt-3 sm:mt-6 w-full max-w-[235px] sm:max-w-[300px] flex flex-col gap-2 sm:gap-2.5"
+        >
+          {/* JOGAR (Primary Yellow Button) */}
+          <button
+            type="button"
+            data-testid="lobby-play-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onUserGesture();
+              onPlay();
+            }}
+            className="group w-full flex items-center gap-3 sm:gap-3.5 px-4 sm:px-5 py-2.5 sm:py-3.5 rounded-lg bg-[#FACC15] hover:bg-[#FDE047] active:translate-y-0.5 text-[#0E1218] font-black text-lg sm:text-xl tracking-wide border-2 border-[#0B0E14] shadow-[0_5px_0_#A16207,0_14px_24px_rgba(0,0,0,0.45)] transition-all duration-150 hover:translate-x-1 cursor-pointer"
+          >
+            <Play className="w-5 h-5 sm:w-6 sm:h-6 fill-[#0E1218] text-[#0E1218] transition-transform duration-150 group-hover:scale-110" />
+            <span>Jogar</span>
+          </button>
+
+          {/* CONFIGURAÇÕES */}
+          <button
+            type="button"
+            data-testid="lobby-settings-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onUserGesture();
+              onOpenSettings();
+            }}
+            className="group w-full flex items-center gap-3 sm:gap-3.5 px-4 sm:px-5 py-2.5 sm:py-3 rounded-lg bg-[#161B24]/95 hover:bg-[#1F2633] active:translate-y-0.5 text-white font-extrabold text-sm sm:text-lg border border-white/20 hover:border-[#FACC15]/80 shadow-[0_8px_18px_rgba(0,0,0,0.45)] transition-all duration-150 hover:translate-x-1 cursor-pointer"
+          >
+            <Settings className="w-4 h-4 sm:w-5 sm:h-5 text-[#F1F5F9] group-hover:text-[#FACC15] transition-colors" />
+            <span>Configurações</span>
+          </button>
+
+          {/* CRÉDITOS */}
+          <button
+            type="button"
+            data-testid="lobby-credits-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onUserGesture();
+              onOpenCredits();
+            }}
+            className="group w-full flex items-center gap-3 sm:gap-3.5 px-4 sm:px-5 py-2.5 sm:py-3 rounded-lg bg-[#161B24]/95 hover:bg-[#1F2633] active:translate-y-0.5 text-white font-extrabold text-sm sm:text-lg border border-white/20 hover:border-[#FACC15]/80 shadow-[0_8px_18px_rgba(0,0,0,0.45)] transition-all duration-150 hover:translate-x-1 cursor-pointer"
+          >
+            <Trophy className="w-4 h-4 sm:w-5 sm:h-5 text-[#F1F5F9] group-hover:text-[#FACC15] transition-colors" />
+            <span>Créditos</span>
+          </button>
+
+          {/* SAIR */}
+          <button
+            type="button"
+            data-testid="lobby-exit-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onUserGesture();
+              onExit();
+            }}
+            className="group w-full flex items-center gap-3 sm:gap-3.5 px-4 sm:px-5 py-2.5 sm:py-3 rounded-lg bg-[#161B24]/95 hover:bg-[#271B20] active:translate-y-0.5 text-[#F1F5F9] hover:text-white font-extrabold text-sm sm:text-lg border border-white/20 hover:border-[#EF4444]/70 shadow-[0_8px_18px_rgba(0,0,0,0.45)] transition-all duration-150 hover:translate-x-1 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4 sm:w-5 sm:h-5 text-[#E2E8F0] group-hover:text-[#F87171] transition-colors" />
+            <span>Sair</span>
+          </button>
+        </nav>
+      </div>
+
+      {/* Subtle footer caption */}
+      <div className="relative z-10 flex items-center justify-between text-xs font-bold text-white [text-shadow:0_2px_6px_rgba(0,0,0,0.9)]">
+        <span>Bairro Aberto &amp; Pipão Rabioludo · Simulador Brasileiro 3D</span>
+      </div>
+    </div>
+  );
+};

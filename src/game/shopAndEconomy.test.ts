@@ -1,0 +1,254 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  applyOwnedSedaToKite,
+  buyCarretilhaFromShop,
+  buyKiteFromShop,
+  buyLinhaFromShop,
+  buyRodFinishFromShop,
+  buySedaFromShop,
+  createInitialInventoryState,
+  equipGearItem,
+  equipKite,
+  getOwnedKiteSellPrice,
+  loadSavedInventory,
+  saveInventoryToStorage,
+  sellKiteFromInventory,
+} from './kiteInventory';
+import { LINE_SHOP_ORDER, LINE_TYPE_CATALOG } from './kiteLineTypes';
+import { buildKiteThumbnailSvg } from './kiteThumbnail';
+import {
+  calculateKiteSellPrice,
+  CARRETILHA_SHOP_CATALOG,
+  createCutRewardLedger,
+  generateCutKiteReward,
+  processValidCutReward,
+  SEDA_CATALOG,
+  VARETA_SHOP_CATALOG,
+} from './shopCatalog';
+
+test('Cut reward generator always yields integer R$ 1..100 and never double-pays the same cutId', () => {
+  assert.equal(generateCutKiteReward(() => 0), 1);
+  assert.equal(generateCutKiteReward(() => 0.5), 51);
+  assert.equal(generateCutKiteReward(() => 0.999999), 100);
+
+  for (let i = 0; i < 200; i++) {
+    const val = generateCutKiteReward();
+    assert.ok(Number.isInteger(val) && val >= 1 && val <= 100, `Expected 1..100, got ${val}`);
+  }
+
+  const ledger = createCutRewardLedger();
+  const invalid = processValidCutReward(ledger, 150, null, 'Beto', 'Raia Verde', () => 0.4);
+  assert.equal(invalid.rewarded, false);
+  assert.equal(invalid.amount, 0);
+  assert.equal(invalid.nextCoins, 150);
+
+  const first = processValidCutReward(ledger, 150, 'cut-bot-1', 'Beto', 'Raia Verde', () => 0.4);
+  assert.equal(first.rewarded, true);
+  assert.equal(first.amount, 41);
+  assert.equal(first.nextCoins, 191);
+  assert.match(first.message ?? '', /\+ R\$ 41/);
+
+  // Duplicate cutId payout must be rejected cleanly
+  const dup = processValidCutReward(ledger, first.nextCoins, 'cut-bot-1', 'Beto', 'Raia Verde', () => 0.9);
+  assert.equal(dup.rewarded, false);
+  assert.equal(dup.amount, 0);
+  assert.equal(dup.nextCoins, 191);
+});
+
+test('Seda catalog covers 19 pure tissue-paper prints, deducts coins, applies onto kite & renders thumbnail', () => {
+  assert.equal(SEDA_CATALOG.length, 19);
+  assert.equal(new Set(SEDA_CATALOG.map((s) => s.imageUrl)).size, 19);
+  const categories = new Set(SEDA_CATALOG.map((s) => s.category));
+  for (const expected of [
+    'Geométricas',
+    'Neon',
+    'Tribais',
+    'Palhaços',
+    'Demônios',
+    'Monstros',
+    'Caveiras',
+    'Raposa',
+    'Dragão',
+    'Lobo',
+    'Faraó',
+  ] as const) {
+    assert.ok(categories.has(expected), `Missing seda category ${expected}`);
+  }
+
+  let inv = createInitialInventoryState();
+  const startCoins = inv.coins;
+  const targetSeda = SEDA_CATALOG.find((s) => s.id === 'seda-dragao-esmeralda')!;
+  assert.ok(targetSeda);
+
+  const buyRes = buySedaFromShop(inv, targetSeda.id);
+  assert.equal(buyRes.error, null);
+  assert.equal(buyRes.newQty, 1);
+  assert.equal(buyRes.state.coins, startCoins - targetSeda.price);
+  inv = buyRes.state;
+
+  const targetKite = inv.kites[0];
+  const applyRes = applyOwnedSedaToKite(inv, targetKite.instanceId, targetSeda.id);
+  assert.equal(applyRes.error, null);
+  assert.equal(applyRes.applied, true);
+  inv = applyRes.state;
+
+  // Applying consumes 1 sheet and sets silkPatternId
+  assert.equal(inv.ownedSedas[targetSeda.id] ?? 0, 0);
+  const updatedKite = inv.kites.find((k) => k.instanceId === targetKite.instanceId)!;
+  assert.equal(updatedKite.customization.silkPatternId, targetSeda.id);
+  assert.equal(updatedKite.customization.useClassicSilk, false);
+
+  const svg = buildKiteThumbnailSvg(updatedKite.modelId, updatedKite.customization);
+  assert.match(svg, /kclip_peixinho/);
+  assert.ok(svg.includes(targetSeda.baseColor));
+  assert.ok(svg.includes(targetSeda.accentColor));
+  assert.ok(svg.includes(targetSeda.imageUrl));
+});
+
+test('Carretilhas (21) and Linhas (15) purchase, equip, reject insufficient coins, and exclude legacy generic lines', () => {
+  assert.equal(CARRETILHA_SHOP_CATALOG.length, 21);
+  assert.equal(new Set(CARRETILHA_SHOP_CATALOG.map((c) => c.imageUrl)).size, 21);
+  assert.equal(LINE_SHOP_ORDER.length, 15);
+  for (const legacyId of [
+    'linha-comum',
+    'linha-pura-55',
+    'linha-encerada',
+    'linha-chilena',
+    'linha-indiana',
+  ]) {
+    assert.equal(LINE_SHOP_ORDER.includes(legacyId), false, `Legacy line ${legacyId} must not be in shop`);
+    assert.equal(legacyId in LINE_TYPE_CATALOG, false, `Legacy line ${legacyId} must not be in LINE_TYPE_CATALOG`);
+  }
+
+  let inv = createInitialInventoryState();
+
+  // Buy Carretilha Dourada X-Cut
+  const gold = CARRETILHA_SHOP_CATALOG.find((c) => c.id === 'carretilha-ouro-x')!;
+  const carRes = buyCarretilhaFromShop(inv, gold.id);
+  assert.equal(carRes.error, null);
+  assert.equal(carRes.alreadyOwned, false);
+  assert.equal(carRes.state.equippedCarretilhaId, gold.id);
+  assert.equal(carRes.state.coins, inv.coins - gold.price);
+  inv = carRes.state;
+
+  // Re-buying owned carretilha equips without charging twice
+  const carAgain = buyCarretilhaFromShop(inv, gold.id);
+  assert.equal(carAgain.alreadyOwned, true);
+  assert.equal(carAgain.state.coins, inv.coins);
+
+  // Switch back to starter carretilha via equipGearItem
+  inv = equipGearItem(inv, 'carretilha-sorriso-ouro');
+  assert.equal(inv.equippedCarretilhaId, 'carretilha-sorriso-ouro');
+
+  // Verify real line shop specs & buy linha-drako-z
+  const drako = LINE_TYPE_CATALOG['linha-drako-z'];
+  assert.ok(drako.maxLineMeters > LINE_TYPE_CATALOG['linha-krypton-x'].maxLineMeters);
+  const lineRes = buyLinhaFromShop(inv, 'linha-drako-z');
+  assert.equal(lineRes.error, null);
+  assert.equal(lineRes.state.equippedLinhaId, 'linha-drako-z');
+  inv = lineRes.state;
+
+  // Insufficient balance check
+  const broke = { ...inv, coins: 2 };
+  const failLine = buyLinhaFromShop(broke, 'linha-aetheron');
+  assert.ok(failLine.error);
+  assert.equal(failLine.boughtGearId, null);
+});
+
+test('Varetas shop catalog purchase unlocks rod finishes', () => {
+  let inv = createInitialInventoryState();
+  const rodSpec = VARETA_SHOP_CATALOG.find((v) => v.id === 'fibra_preta')!;
+  const res = buyRodFinishFromShop(inv, rodSpec.id);
+  assert.equal(res.error, null);
+  assert.ok(res.state.ownedRodFinishes.includes('fibra_preta'));
+  assert.equal(res.state.coins, inv.coins - rodSpec.price);
+  inv = res.state;
+
+  const already = buyRodFinishFromShop(inv, rodSpec.id);
+  assert.equal(already.alreadyOwned, true);
+  assert.equal(already.state.coins, inv.coins);
+});
+
+test('Selling kites at Loja do Seu Zé values customization coherently and blocks selling equipped or unowned kites', () => {
+  let inv = createInitialInventoryState();
+
+  // Buy a Raia Verde
+  const bought = buyKiteFromShop(inv, 'raia');
+  assert.equal(bought.error, null);
+  assert.ok(bought.boughtItem);
+  inv = bought.state;
+  const raia = bought.boughtItem!;
+
+  // Base valuation vs enhanced valuation with seda
+  const baseVal = calculateKiteSellPrice({ modelId: 'raia', extraRabiolaMeters: 0 });
+  const sedaVal = calculateKiteSellPrice({
+    modelId: 'raia',
+    extraRabiolaMeters: 4,
+    silkPatternId: 'seda-farao-ouro',
+    shapesCount: 2,
+    rodFinish: 'fibra_preta',
+  });
+  assert.ok(sedaVal > baseVal);
+
+  // Equip the raia -> selling must be blocked!
+  inv = equipKite(inv, raia.instanceId);
+  const blockedSell = sellKiteFromInventory(inv, raia.instanceId);
+  assert.equal(blockedSell.sold, false);
+  assert.ok(blockedSell.error);
+  assert.equal(blockedSell.state.kites.length, inv.kites.length);
+
+  // Sell an unequipped kite (starter-peixinho-1 is unequipped now)
+  const peixinho = inv.kites.find((k) => k.instanceId !== inv.equippedKiteInstanceId)!;
+  const expectedPrice = getOwnedKiteSellPrice(peixinho);
+  const coinsBefore = inv.coins;
+  const sellOk = sellKiteFromInventory(inv, peixinho.instanceId);
+  assert.equal(sellOk.sold, true);
+  assert.equal(sellOk.earnedCoins, expectedPrice);
+  assert.equal(sellOk.state.coins, coinsBefore + expectedPrice);
+  assert.equal(sellOk.state.kites.some((k) => k.instanceId === peixinho.instanceId), false);
+
+  // Unknown kite ID is rejected
+  const missingSell = sellKiteFromInventory(sellOk.state, 'non-existent-kite-999');
+  assert.equal(missingSell.sold, false);
+  assert.ok(missingSell.error);
+});
+
+test('Inventory persistence saves and restores coins, sedas, gear, rod finishes, and kite seda patterns', () => {
+  const storageMap = new Map<string, string>();
+  const prevWindow = (globalThis as unknown as { window?: unknown }).window;
+  (globalThis as unknown as { window: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storageMap.set(k, v);
+      },
+    },
+  };
+
+  try {
+    let inv = createInitialInventoryState();
+    inv = buySedaFromShop(inv, 'seda-lobo-sombrio').state;
+    inv = buySedaFromShop(inv, 'seda-lobo-sombrio').state;
+    inv = applyOwnedSedaToKite(inv, inv.kites[0].instanceId, 'seda-lobo-sombrio').state;
+    inv = buyCarretilhaFromShop(inv, 'carretilha-tinta-splash').state;
+    inv = buyLinhaFromShop(inv, 'linha-omega-z').state;
+    inv = buyRodFinishFromShop(inv, 'envernizada').state;
+
+    saveInventoryToStorage(inv);
+    const loaded = loadSavedInventory();
+
+    assert.equal(loaded.coins, inv.coins);
+    assert.equal(loaded.ownedSedas['seda-lobo-sombrio'], 1);
+    assert.equal(loaded.equippedCarretilhaId, 'carretilha-tinta-splash');
+    assert.equal(loaded.equippedLinhaId, 'linha-omega-z');
+    assert.ok(loaded.ownedRodFinishes.includes('envernizada'));
+    assert.equal(loaded.kites[0].customization.silkPatternId, 'seda-lobo-sombrio');
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as unknown as { window?: unknown }).window;
+    } else {
+      (globalThis as unknown as { window: unknown }).window = prevWindow;
+    }
+  }
+});

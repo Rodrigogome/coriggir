@@ -1,0 +1,2282 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  cloneCustomization,
+  createDefaultCustomizationForModel,
+  createSilkShape,
+  FRAME_PRESETS,
+  isFrameEditableModel,
+  pushHistoryState,
+  redoHistoryState,
+  SHAPE_LABELS,
+  undoHistoryState,
+  type KiteCustomizationConfig,
+  type KiteModelId,
+  type RodFinishId,
+  type SilkShape,
+  type SilkShapeKind,
+  type StickId,
+  type UndoRedoHistory,
+} from '../game/kiteCustomization';
+import {
+  getEffectiveRabiolaMeters,
+  getOwnedKiteSellPrice,
+  KITE_CATALOG,
+  kiteHasRabiola,
+  SHOP_CATALOG_ORDER,
+  type ApplySedaResult,
+  type BuyBambooResult,
+  type BuyGearResult,
+  type BuyKiteResult,
+  type BuyRodFinishResult,
+  type BuySedaResult,
+  type InventoryState,
+  type OwnedKiteItem,
+  type SellKiteResult,
+} from '../game/kiteInventory';
+import { LINE_SHOP_ORDER, LINE_TYPE_CATALOG } from '../game/kiteLineTypes';
+import {
+  BAMBOO_CATALOG,
+  CARRETILHA_SHOP_CATALOG,
+  getBambooSpecById,
+  getSedaSpecById,
+  SEDA_CATALOG,
+  VARETA_SHOP_CATALOG,
+  type BambooId,
+} from '../game/shopCatalog';
+import { ColorPickerField } from './ColorPickerField';
+import { KitePreview3D } from './KitePreview3D';
+import { KiteThumbnail } from './KiteThumbnail';
+
+export interface ShopModalProps {
+  inventory: InventoryState;
+  onBuyKite: (modelId: KiteModelId) => BuyKiteResult;
+  onBuySeda: (sedaId: string) => BuySedaResult;
+  onApplySedaToKite: (instanceId: string, sedaId: string) => ApplySedaResult;
+  onBuyCarretilha: (carretilhaId: string) => BuyGearResult;
+  onBuyLinha: (lineId: string) => BuyGearResult;
+  onBuyRodFinish: (finishId: RodFinishId) => BuyRodFinishResult;
+  onBuyBamboo: (bambooId: BambooId) => BuyBambooResult;
+  onEquipBamboo: (bambooId: BambooId | null) => void;
+  onEquipGear: (gearId: string) => void;
+  onEquipKite: (instanceId: string) => void;
+  onUnequipKite: () => void;
+  onSellKite: (instanceId: string) => SellKiteResult;
+  onSaveAndApply: (config: KiteCustomizationConfig, instanceId: string) => void;
+  onClose: () => void;
+}
+
+type ShopTab =
+  | 'sedas'
+  | 'carretilhas'
+  | 'linhas'
+  | 'varetas'
+  | 'bambus'
+  | 'personalizar'
+  | 'inventario';
+
+type PreviewSubject =
+  | { mode: 'kite'; modelId?: KiteModelId | null; sedaId?: string | null }
+  | { mode: 'carretilha'; variantId: string; lineColorHex?: number }
+  | { mode: 'linha'; lineTypeId: string }
+  | { mode: 'bamboo'; bambooId: BambooId };
+
+const STICK_META: Array<{ id: StickId; label: string; short: string }> = [
+  { id: 'spine', label: '1. Vareta Central (Espinha)', short: 'Central' },
+  { id: 'upper', label: '2. Vareta Superior', short: 'Superior' },
+  { id: 'lower', label: '3. Vareta Inferior', short: 'Inferior' },
+];
+
+const QUICK_COLORS = [
+  '#f8fafc',
+  '#ef4444',
+  '#facc15',
+  '#22c55e',
+  '#3b82f6',
+  '#8b5cf6',
+  '#ec4899',
+  '#f97316',
+  '#0f172a',
+];
+
+const CATEGORY_TABS: Array<{ id: ShopTab; label: string }> = [
+  { id: 'sedas', label: 'Sedas' },
+  { id: 'carretilhas', label: 'Carretilhas' },
+  { id: 'linhas', label: 'Linhas' },
+  { id: 'varetas', label: 'Varetas' },
+  { id: 'bambus', label: 'Bambus' },
+  { id: 'personalizar', label: 'Personalizar' },
+  { id: 'inventario', label: 'Inventário' },
+];
+
+export const ShopModal: React.FC<ShopModalProps> = ({
+  inventory,
+  onBuyKite,
+  onBuySeda,
+  onApplySedaToKite,
+  onBuyCarretilha,
+  onBuyLinha,
+  onBuyRodFinish,
+  onBuyBamboo,
+  onEquipBamboo,
+  onEquipGear,
+  onEquipKite,
+  onUnequipKite,
+  onSellKite,
+  onSaveAndApply,
+  onClose,
+}) => {
+  const [activeTab, setActiveTab] = useState<ShopTab>('sedas');
+  const [previewSubject, setPreviewSubject] = useState<PreviewSubject>({
+    mode: 'kite',
+    modelId: null,
+    sedaId: null,
+  });
+  const [shopNotice, setShopNotice] = useState<{
+    text: string;
+    tone: 'ok' | 'error';
+  } | null>(null);
+  const [sellConfirmTarget, setSellConfirmTarget] = useState<OwnedKiteItem | null>(null);
+
+  const [editingInstanceId, setEditingInstanceId] = useState<string>(() => {
+    return (
+      inventory.equippedKiteInstanceId ??
+      inventory.kites[0]?.instanceId ??
+      'starter-peixinho-1'
+    );
+  });
+
+  const editingItem = useMemo(
+    () =>
+      inventory.kites.find((k) => k.instanceId === editingInstanceId) ??
+      inventory.kites[0] ??
+      null,
+    [inventory.kites, editingInstanceId],
+  );
+
+  const [selectedStick, setSelectedStick] = useState<StickId>('spine');
+  const [showWhiteSilkInModify, setShowWhiteSilkInModify] = useState(false);
+
+  const [history, setHistory] = useState<UndoRedoHistory<KiteCustomizationConfig>>(() => {
+    const startCfg =
+      editingItem?.customization ?? createDefaultCustomizationForModel('peixinho');
+    return {
+      past: [],
+      present: cloneCustomization(startCfg),
+      future: [],
+    };
+  });
+  const [selectedShapeId, setSelectedShapeId] = useState<string | null>(
+    () => history.present.shapes[history.present.shapes.length - 1]?.id ?? null,
+  );
+  const [savedFeedback, setSavedFeedback] = useState(false);
+
+  const showNotice = useCallback((text: string, tone: 'ok' | 'error' = 'ok') => {
+    setShopNotice({ text, tone });
+  }, []);
+
+  const selectOwnedKiteToEdit = useCallback(
+    (instanceId: string, jumpTab?: ShopTab) => {
+      const found = inventory.kites.find((k) => k.instanceId === instanceId);
+      if (!found) return;
+      setEditingInstanceId(found.instanceId);
+      setHistory({
+        past: [],
+        present: cloneCustomization(found.customization),
+        future: [],
+      });
+      setSelectedShapeId(
+        found.customization.shapes[found.customization.shapes.length - 1]?.id ?? null,
+      );
+      setSavedFeedback(false);
+      setPreviewSubject({ mode: 'kite', modelId: null, sedaId: null });
+      if (jumpTab) {
+        setActiveTab(jumpTab);
+      }
+    },
+    [inventory.kites],
+  );
+
+  const config = history.present;
+  const editingModelId: KiteModelId = editingItem?.modelId ?? 'peixinho';
+  const canEditFrame = isFrameEditableModel(editingModelId);
+
+  const commitChange = useCallback(
+    (updater: (prev: KiteCustomizationConfig) => KiteCustomizationConfig) => {
+      setSavedFeedback(false);
+      setHistory((prev) => pushHistoryState(prev, updater(cloneCustomization(prev.present))));
+    },
+    [],
+  );
+
+  const handleUndo = useCallback(() => {
+    setSavedFeedback(false);
+    setHistory((prev) => undoHistoryState(prev));
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setSavedFeedback(false);
+    setHistory((prev) => redoHistoryState(prev));
+  }, []);
+
+  const handleSelectTab = (tab: ShopTab) => {
+    setActiveTab(tab);
+    setSellConfirmTarget(null);
+    if (tab === 'carretilhas') {
+      const eqSpec =
+        CARRETILHA_SHOP_CATALOG.find((c) => c.id === inventory.equippedCarretilhaId) ??
+        CARRETILHA_SHOP_CATALOG[0];
+      setPreviewSubject({
+        mode: 'carretilha',
+        variantId: eqSpec.variantId,
+        lineColorHex:
+          LINE_TYPE_CATALOG[inventory.equippedLinhaId || 'linha-krypton-x']?.colorHex,
+      });
+    } else if (tab === 'linhas') {
+      setPreviewSubject({
+        mode: 'linha',
+        lineTypeId: inventory.equippedLinhaId || 'linha-krypton-x',
+      });
+    } else if (tab === 'bambus') {
+      setPreviewSubject({
+        mode: 'bamboo',
+        bambooId: inventory.equippedBambooId ?? 'bambu-pequeno',
+      });
+    } else {
+      setPreviewSubject((prev) =>
+        prev.mode === 'kite' ? prev : { mode: 'kite', modelId: null, sedaId: null },
+      );
+    }
+  };
+
+  // Keyboard shortcuts inside shop modal: ESC to close, Ctrl+Z / Ctrl+Y for undo/redo
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [handleRedo, handleUndo, onClose]);
+
+  const selectedShape = useMemo(
+    () => config.shapes.find((s) => s.id === selectedShapeId) ?? null,
+    [config.shapes, selectedShapeId],
+  );
+
+  const activeStickData = config.frame[selectedStick];
+
+  const updateStickField = (
+    field: 'lengthCm' | 'thicknessMm' | 'curvature',
+    value: number,
+  ) => {
+    commitChange((next) => {
+      next.frame[selectedStick] = {
+        ...next.frame[selectedStick],
+        [field]: value,
+      };
+      return next;
+    });
+  };
+
+  const applyPreset = (presetId: string) => {
+    const found = FRAME_PRESETS.find((p) => p.id === presetId);
+    if (!found) return;
+    commitChange((next) => {
+      next.frame = {
+        presetId: found.frame.presetId,
+        bicoSizeCm: found.frame.bicoSizeCm,
+        spine: { ...found.frame.spine },
+        upper: { ...found.frame.upper },
+        lower: { ...found.frame.lower },
+        rodStyle: next.frame.rodStyle,
+      };
+      return next;
+    });
+  };
+
+  const handleBuyCatalogKite = (modelId: KiteModelId) => {
+    setPreviewSubject({ mode: 'kite', modelId, sedaId: null });
+    const res = onBuyKite(modelId);
+    if (res.error) {
+      showNotice(res.error, 'error');
+      return;
+    }
+    if (res.boughtItem) {
+      showNotice(
+        `${res.boughtItem.name} comprada e adicionada ao seu inventário!`,
+        'ok',
+      );
+      setEditingInstanceId(res.boughtItem.instanceId);
+      setHistory({
+        past: [],
+        present: cloneCustomization(res.boughtItem.customization),
+        future: [],
+      });
+    }
+  };
+
+  const handleBuySeda = (sedaId: string) => {
+    const spec = getSedaSpecById(sedaId);
+    setPreviewSubject({ mode: 'kite', modelId: null, sedaId });
+    const res = onBuySeda(sedaId);
+    if (res.error) {
+      showNotice(res.error, 'error');
+      return;
+    }
+    showNotice(
+      `Seda "${spec?.name ?? sedaId}" comprada! Você tem ${res.newQty} folha(s) no inventário.`,
+      'ok',
+    );
+  };
+
+  const handleApplySeda = (sedaId: string) => {
+    if (!editingItem) {
+      showNotice('Selecione ou compre uma pipa no inventário para aplicar esta seda.', 'error');
+      return;
+    }
+    const res = onApplySedaToKite(editingItem.instanceId, sedaId);
+    if (res.error) {
+      showNotice(res.error, 'error');
+      return;
+    }
+    const spec = getSedaSpecById(sedaId);
+    setHistory((prev) => {
+      const next = cloneCustomization(prev.present);
+      next.useClassicSilk = false;
+      next.silkPatternId = sedaId;
+      if (spec) next.silkBaseColor = spec.baseColor;
+      return pushHistoryState(prev, next);
+    });
+    setPreviewSubject({ mode: 'kite', modelId: null, sedaId: null });
+    showNotice(`Estampa "${spec?.name ?? sedaId}" aplicada em ${editingItem.name}!`, 'ok');
+  };
+
+  const handleBuyCarretilha = (carretilhaId: string) => {
+    const spec = CARRETILHA_SHOP_CATALOG.find((c) => c.id === carretilhaId);
+    if (spec) {
+      setPreviewSubject({
+        mode: 'carretilha',
+        variantId: spec.variantId,
+        lineColorHex:
+          LINE_TYPE_CATALOG[inventory.equippedLinhaId || 'linha-krypton-x']?.colorHex,
+      });
+    }
+    const res = onBuyCarretilha(carretilhaId);
+    if (res.error) {
+      showNotice(res.error, 'error');
+      return;
+    }
+    showNotice(
+      res.alreadyOwned
+        ? `${spec?.name ?? 'Carretilha'} equipada na mão!`
+        : `${spec?.name ?? 'Carretilha'} comprada e equipada!`,
+      'ok',
+    );
+  };
+
+  const handleBuyLinha = (lineId: string) => {
+    setPreviewSubject({ mode: 'linha', lineTypeId: lineId });
+    const spec = LINE_TYPE_CATALOG[lineId];
+    const res = onBuyLinha(lineId);
+    if (res.error) {
+      showNotice(res.error, 'error');
+      return;
+    }
+    showNotice(
+      res.alreadyOwned
+        ? `${spec?.name ?? 'Linha'} equipada no jogo!`
+        : `${spec?.name ?? 'Linha'} comprada e equipada (${spec?.maxLineMeters ?? 200}m máx)!`,
+      'ok',
+    );
+  };
+
+  const handleBuyRodFinish = (finishId: RodFinishId) => {
+    const spec = VARETA_SHOP_CATALOG.find((v) => v.id === finishId);
+    const res = onBuyRodFinish(finishId);
+    if (res.error) {
+      showNotice(res.error, 'error');
+      return;
+    }
+    showNotice(
+      res.alreadyOwned
+        ? `Vareta "${spec?.name ?? finishId}" já está no seu inventário!`
+        : `Vareta "${spec?.name ?? finishId}" comprada!`,
+      'ok',
+    );
+  };
+
+  const handleBuyOrEquipBamboo = (bambooId: BambooId) => {
+    setPreviewSubject({ mode: 'bamboo', bambooId });
+    const spec = getBambooSpecById(bambooId);
+    const owned = (inventory.ownedBamboos ?? []).includes(bambooId);
+    if (owned) {
+      if (inventory.equippedBambooId === bambooId) {
+        onEquipBamboo(null);
+        showNotice(`${spec?.name ?? bambooId} guardado no inventário.`, 'ok');
+      } else {
+        onEquipBamboo(bambooId);
+        showNotice(
+          `${spec?.name ?? bambooId} equipado na mão! Use [F] ou Clique na mata para desenroscar pipas presas.`,
+          'ok',
+        );
+      }
+      return;
+    }
+    const res = onBuyBamboo(bambooId);
+    if (res.error) {
+      showNotice(res.error, 'error');
+      return;
+    }
+    showNotice(
+      `${spec?.name ?? bambooId} comprado por R$ ${spec?.price ?? 0} e equipado!`,
+      'ok',
+    );
+  };
+
+  const handleApplyRodFinish = (finishId: RodFinishId) => {
+    if (!editingItem) return;
+    const spec = VARETA_SHOP_CATALOG.find((v) => v.id === finishId);
+    commitChange((next) => {
+      next.frame.rodStyle = { finish: finishId };
+      return next;
+    });
+    const nextCfg = cloneCustomization(config);
+    nextCfg.frame.rodStyle = { finish: finishId };
+    onSaveAndApply(nextCfg, editingItem.instanceId);
+    setSavedFeedback(true);
+    showNotice(
+      `Vareta "${spec?.name ?? finishId}" aplicada em ${editingItem.name}!`,
+      'ok',
+    );
+  };
+
+  const handleConfirmSellKite = () => {
+    if (!sellConfirmTarget) return;
+    const res = onSellKite(sellConfirmTarget.instanceId);
+    if (res.error) {
+      showNotice(res.error, 'error');
+      setSellConfirmTarget(null);
+      return;
+    }
+    showNotice(
+      `Você vendeu "${sellConfirmTarget.name}" na Loja do Seu Zé por R$ ${res.earnedCoins}!`,
+      'ok',
+    );
+    setSellConfirmTarget(null);
+  };
+
+  const handleAddShape = (kind: SilkShapeKind) => {
+    const defaultColors: Record<SilkShapeKind, string> = {
+      band: '#ef4444',
+      stripe_v: '#3b82f6',
+      circle: '#facc15',
+      triangle: '#22c55e',
+      diamond: '#8b5cf6',
+      star: '#f97316',
+      half: '#1d4ed8',
+      chevron: '#eab308',
+      cross: '#ec4899',
+      checker: '#111827',
+      sunburst: '#fb923c',
+      frame_border: '#f8fafc',
+    };
+    const shape = createSilkShape(kind, defaultColors[kind]);
+    commitChange((next) => {
+      next.useClassicSilk = false;
+      next.shapes.push(shape);
+      return next;
+    });
+    setSelectedShapeId(shape.id);
+  };
+
+  const updateSelectedShape = (patch: Partial<SilkShape>) => {
+    if (!selectedShapeId) return;
+    commitChange((next) => {
+      next.useClassicSilk = false;
+      next.shapes = next.shapes.map((s) => (s.id === selectedShapeId ? { ...s, ...patch } : s));
+      return next;
+    });
+  };
+
+  const handleDuplicateShape = () => {
+    if (!selectedShape) return;
+    const copy: SilkShape = {
+      ...selectedShape,
+      id: `shape-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+      x: Math.max(-0.9, Math.min(0.9, selectedShape.x + 0.14)),
+      y: Math.max(-0.9, Math.min(0.9, selectedShape.y - 0.14)),
+    };
+    commitChange((next) => {
+      next.useClassicSilk = false;
+      next.shapes.push(copy);
+      return next;
+    });
+    setSelectedShapeId(copy.id);
+  };
+
+  const handleDeleteShape = () => {
+    if (!selectedShapeId) return;
+    commitChange((next) => {
+      next.useClassicSilk = false;
+      next.shapes = next.shapes.filter((s) => s.id !== selectedShapeId);
+      return next;
+    });
+    setSelectedShapeId(null);
+  };
+
+  const handleMoveLayer = (dir: -1 | 1) => {
+    if (!selectedShapeId) return;
+    commitChange((next) => {
+      const idx = next.shapes.findIndex((s) => s.id === selectedShapeId);
+      const target = idx + dir;
+      if (idx < 0 || target < 0 || target >= next.shapes.length) return next;
+      const arr = [...next.shapes];
+      const [item] = arr.splice(idx, 1);
+      arr.splice(target, 0, item);
+      next.shapes = arr;
+      return next;
+    });
+  };
+
+  const handleSave = () => {
+    if (editingItem) {
+      onSaveAndApply(config, editingItem.instanceId);
+      setSavedFeedback(true);
+    }
+  };
+
+  // Determine left 3D viewport configuration
+  const previewKiteConfig = useMemo(() => {
+    let base: KiteCustomizationConfig;
+    if (previewSubject.mode === 'kite' && previewSubject.modelId) {
+      base = createDefaultCustomizationForModel(previewSubject.modelId);
+    } else {
+      base = cloneCustomization(config);
+    }
+    if (previewSubject.mode === 'kite' && previewSubject.sedaId) {
+      const sedaSpec = getSedaSpecById(previewSubject.sedaId);
+      base.useClassicSilk = false;
+      base.silkPatternId = previewSubject.sedaId;
+      if (sedaSpec) base.silkBaseColor = sedaSpec.baseColor;
+    }
+    return base;
+  }, [config, previewSubject]);
+
+  const previewFrameOnly =
+    activeTab === 'varetas' &&
+    previewSubject.mode === 'kite' &&
+    !previewSubject.sedaId &&
+    !previewSubject.modelId &&
+    canEditFrame &&
+    !showWhiteSilkInModify;
+  const previewWhiteSilk =
+    activeTab === 'varetas' &&
+    previewSubject.mode === 'kite' &&
+    !previewSubject.sedaId &&
+    !previewSubject.modelId &&
+    canEditFrame &&
+    showWhiteSilkInModify;
+
+  const ownedSedasList = useMemo(
+    () =>
+      SEDA_CATALOG.filter((s) => (inventory.ownedSedas?.[s.id] ?? 0) > 0),
+    [inventory.ownedSedas],
+  );
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Loja do Seu Zé · Rei da Pipa 3D"
+      data-testid="shop-modal"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-[#060B12]/90 p-2 sm:p-4"
+    >
+      <div className="w-full max-w-7xl h-[93vh] max-h-[860px] rounded-2xl bg-[#0C1420] border-2 border-[#38BDF8]/70 shadow-[0_0_40px_rgba(56,189,248,0.22)] text-[#F8FAFC] flex flex-col overflow-hidden">
+        {/* Top Bar (Neon Header inspired by Reference Layout) */}
+        <header className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 px-3 sm:px-5 py-2.5 bg-[#08101A] border-b border-[#1E3A5F]">
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-[#162233] border border-[#EAB308]/80 shadow-[0_0_14px_rgba(234,179,8,0.25)]">
+              <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-[#EAB308] text-[#0B131E] font-black text-sm">
+                ♛
+              </span>
+              <div className="leading-none">
+                <div className="text-xs sm:text-sm font-black tracking-wide text-[#FACC15] uppercase">
+                  Rei da Pipa 3D
+                </div>
+                <div className="text-[10px] font-bold text-[#94A3B8] uppercase">
+                  Loja do Seu Zé
+                </div>
+              </div>
+            </div>
+
+            {/* Always-Visible Balance */}
+            <div
+              data-testid="shop-balance"
+              className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#0D1E22] border border-[#22C55E]/70 shadow-[0_0_12px_rgba(34,197,94,0.2)]"
+            >
+              <span className="text-[11px] font-bold text-[#CBD5E1]">Seu Saldo:</span>
+              <strong className="text-sm sm:text-base font-black text-[#4ADE80] tabular-nums">
+                R$ {inventory.coins}
+              </strong>
+            </div>
+          </div>
+
+          {/* 6 Separate Category Tabs */}
+          <nav
+            role="tablist"
+            aria-label="Categorias da loja"
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            {CATEGORY_TABS.map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  data-testid={`tab-${tab.id}`}
+                  onClick={() => handleSelectTab(tab.id)}
+                  className={`px-3 py-2 rounded-lg text-xs font-black uppercase tracking-wider border transition cursor-pointer ${
+                    isActive
+                      ? 'bg-[#EAB308] text-[#0B131E] border-[#FDE047] shadow-[0_0_14px_rgba(250,204,21,0.45)]'
+                      : 'bg-[#131F30] text-[#E2E8F0] border-[#2A3F5F] hover:border-[#38BDF8] hover:bg-[#1A2B42]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Actions: Save & Close */}
+          <div className="flex items-center gap-2">
+            {(activeTab === 'personalizar' || activeTab === 'varetas') && (
+              <button
+                type="button"
+                data-testid="shop-save-btn"
+                onClick={handleSave}
+                className="px-3.5 py-2 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] text-[#052E16] font-black text-xs uppercase tracking-wider shadow-[0_0_14px_rgba(34,197,94,0.4)] cursor-pointer"
+              >
+                Salvar
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="shop-close-btn"
+              onClick={onClose}
+              className="px-3.5 py-2 rounded-lg bg-[#991B1B] hover:bg-[#DC2626] border border-[#F87171]/60 text-xs font-black uppercase tracking-wider text-white cursor-pointer"
+            >
+              Fechar
+            </button>
+          </div>
+        </header>
+
+        {/* Feedback Banners */}
+        {savedFeedback && (
+          <div
+            data-testid="shop-saved-banner"
+            className="shrink-0 px-4 py-1.5 bg-[#14532D] border-b border-[#22C55E]/70 text-xs font-bold text-[#DCFCE7] flex items-center justify-between"
+          >
+            <span>Modificações salvas no inventário e aplicadas na pipa!</span>
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-2.5 py-0.5 rounded bg-[#22C55E] text-[#052E16] font-black text-[11px] cursor-pointer"
+            >
+              Voltar ao Bairro
+            </button>
+          </div>
+        )}
+
+        {shopNotice && (
+          <div
+            data-testid="shop-buy-notice"
+            className={`shrink-0 px-4 py-1.5 border-b text-xs font-bold flex items-center justify-between ${
+              shopNotice.tone === 'error'
+                ? 'bg-[#450A0A] border-[#EF4444]/60 text-[#FECACA]'
+                : 'bg-[#0F2F24] border-[#22C55E]/60 text-[#BBF7D0]'
+            }`}
+          >
+            <span>{shopNotice.text}</span>
+            <button
+              type="button"
+              onClick={() => setShopNotice(null)}
+              className="text-[11px] underline opacity-85 hover:opacity-100 cursor-pointer"
+            >
+              OK
+            </button>
+          </div>
+        )}
+
+        {/* Split Body: Left 3D Preview Panel (ALWAYS PRESENT) + Right Category Panel */}
+        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3 p-3 sm:p-4 overflow-y-auto lg:overflow-hidden">
+          {/* LEFT PANEL: 3D VIEWPORT */}
+          <div className="lg:col-span-5 flex flex-col lg:min-h-[250px] lg:h-full shrink-0 gap-2">
+            <div className="h-[268px] sm:h-[310px] lg:h-auto lg:flex-1 lg:min-h-0 rounded-xl border border-[#38BDF8]/50 shadow-[0_0_20px_rgba(56,189,248,0.12)] overflow-hidden bg-[#0A111B]">
+              <KitePreview3D
+                config={previewKiteConfig}
+                frameOnly={previewFrameOnly}
+                whiteSilkPreview={previewWhiteSilk}
+                highlightStick={
+                  activeTab === 'varetas' && canEditFrame ? selectedStick : null
+                }
+                previewMode={previewSubject.mode}
+                carretilhaVariantId={
+                  previewSubject.mode === 'carretilha' ? previewSubject.variantId : undefined
+                }
+                lineTypeId={
+                  previewSubject.mode === 'linha' ? previewSubject.lineTypeId : undefined
+                }
+                bambooId={
+                  previewSubject.mode === 'bamboo' ? previewSubject.bambooId : undefined
+                }
+              />
+            </div>
+            <div className="px-3 py-1.5 rounded-lg bg-[#0F1826] border border-[#1E3A5F] text-[11px] text-[#94A3B8] text-center">
+              {previewSubject.mode === 'carretilha'
+                ? 'Visualizando Carretilha 3D · Arraste para girar 360°, aproxime e veja frente, verso e lado'
+                : previewSubject.mode === 'linha'
+                ? 'Visualizando Carretel de Linha 3D · Arraste para girar 360°'
+                : previewSubject.mode === 'bamboo'
+                ? 'Visualizando Vara de Bambu 3D · Arraste para girar 360° e comparar tamanho e ponteira'
+                : previewSubject.sedaId
+                ? `Estampa aplicada na pipa 3D (${KITE_CATALOG[previewKiteConfig.modelId || 'peixinho'].name}) · Gire frente e verso`
+                : 'Arraste para girar 360° · Use +, - ou scroll para aproximar · Frente, Verso e Lado'}
+            </div>
+          </div>
+
+          {/* RIGHT PANEL: CATEGORY CONTENT */}
+          <div className="lg:col-span-7 lg:min-h-0 lg:overflow-y-auto pr-1 space-y-3">
+            {/* Shared Owned Kite Selector when editing/applying sedas, varetas or personalizar */}
+            {(activeTab === 'sedas' ||
+              activeTab === 'varetas' ||
+              activeTab === 'personalizar') && (
+              <div className="p-2.5 rounded-xl bg-[#101B2B] border border-[#2A3F5F] flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#CBD5E1]">
+                  Pipa ativa para visualizar/aplicar:
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {inventory.kites.map((k) => (
+                    <button
+                      key={k.instanceId}
+                      type="button"
+                      data-testid={`shop-select-owned-${k.modelId}`}
+                      onClick={() => selectOwnedKiteToEdit(k.instanceId)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer transition ${
+                        editingItem?.instanceId === k.instanceId
+                          ? 'bg-[#EAB308] text-[#0B131E] border-[#FDE047]'
+                          : 'bg-[#162336] text-[#E2E8F0] border-[#334155] hover:border-[#38BDF8]'
+                      }`}
+                    >
+                      {k.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* =======================================================
+                TAB 1: SEDAS (Tissue paper prints ONLY)
+               ======================================================= */}
+            {activeTab === 'sedas' && (
+              <section data-testid="panel-sedas" className="space-y-3">
+                <div className="rounded-xl p-3 bg-[#101C2E] border border-[#38BDF8]/60 shadow-[0_0_16px_rgba(56,189,248,0.12)] flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-black uppercase tracking-wider text-[#38BDF8]">
+                      Papéis de Seda Estampados
+                    </h3>
+                    <p className="text-xs text-[#CBD5E1]">
+                      Compre estampas individuais de papel de seda e aplique na superfície da sua pipa 3D.
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-[#0B131E] border border-[#38BDF8]/40 text-xs font-bold text-[#BAE6FD]">
+                    {SEDA_CATALOG.length} estampas exclusivas
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {SEDA_CATALOG.map((seda) => {
+                    const ownedQty = inventory.ownedSedas?.[seda.id] ?? 0;
+                    const canAfford = inventory.coins >= seda.price;
+                    const isAppliedOnCurrent =
+                      !config.useClassicSilk && config.silkPatternId === seda.id;
+                    const isPreviewing =
+                      previewSubject.mode === 'kite' && previewSubject.sedaId === seda.id;
+
+                    return (
+                      <div
+                        key={seda.id}
+                        data-testid={`seda-card-${seda.id}`}
+                        className={`rounded-xl p-3 bg-[#121D2E] border transition flex flex-col justify-between gap-2.5 ${
+                          isPreviewing
+                            ? 'border-[#FACC15] shadow-[0_0_16px_rgba(250,204,21,0.22)]'
+                            : 'border-[#2B405E] hover:border-[#38BDF8]/70'
+                        }`}
+                      >
+                        <div className="flex items-start gap-3">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewSubject({
+                                mode: 'kite',
+                                modelId: null,
+                                sedaId: seda.id,
+                              })
+                            }
+                            aria-label={`Visualizar estampa ${seda.name} na pipa 3D`}
+                            className="shrink-0 w-20 h-20 rounded-lg bg-[#0A111B] border border-[#334155] p-1 overflow-hidden cursor-pointer hover:border-[#FACC15]"
+                          >
+                            <img
+                              src={seda.imageUrl}
+                              alt={`Estampa ${seda.name}`}
+                              className="w-full h-full object-cover rounded"
+                            />
+                          </button>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-start justify-between gap-1.5">
+                              <h4 className="text-[13px] font-black text-white leading-tight">
+                                {seda.name}
+                              </h4>
+                              <span className="shrink-0 px-2 py-0.5 rounded bg-[#0A131E] border border-[#22C55E]/40 text-[#4ADE80] text-xs font-black tabular-nums">
+                                R$ {seda.price}
+                              </span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
+                              <span className="px-1.5 py-0.5 rounded bg-[#1E293B] text-[#FDE68A] text-[10px] font-bold">
+                                {seda.category}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-[#0F172A] text-[#94A3B8] text-[10px] font-bold">
+                                Folha de Seda
+                              </span>
+                            </div>
+                            <p className="mt-1.5 text-[11px] text-[#94A3B8] leading-snug">
+                              {seda.description}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#1E3048]">
+                          <span className="text-[11px] font-bold text-[#CBD5E1] tabular-nums">
+                            No inventário:{' '}
+                            <strong className="text-[#38BDF8]">{ownedQty}</strong>
+                          </span>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              data-testid={`preview-seda-${seda.id}`}
+                              onClick={() =>
+                                setPreviewSubject({
+                                  mode: 'kite',
+                                  modelId: null,
+                                  sedaId: seda.id,
+                                })
+                              }
+                              className="px-2.5 py-1.5 rounded-lg bg-[#0F1926] hover:bg-[#1E293B] border border-[#EAB308]/70 text-[11px] font-bold text-[#FDE047] cursor-pointer"
+                            >
+                              Ver 3D
+                            </button>
+
+                            {ownedQty > 0 && editingItem && (
+                              <button
+                                type="button"
+                                data-testid={`apply-seda-${seda.id}`}
+                                disabled={isAppliedOnCurrent}
+                                onClick={() => handleApplySeda(seda.id)}
+                                className="px-2.5 py-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0EA5E9] disabled:bg-[#1E293B] disabled:text-[#4ADE80] text-white text-[11px] font-black cursor-pointer disabled:cursor-default"
+                              >
+                                {isAppliedOnCurrent ? 'Aplicada' : 'Aplicar'}
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              data-testid={`buy-seda-${seda.id}`}
+                              disabled={!canAfford}
+                              onClick={() => handleBuySeda(seda.id)}
+                              className="px-3 py-1.5 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] disabled:bg-[#334155] disabled:text-[#94A3B8] text-[#052E16] text-xs font-black uppercase tracking-wider cursor-pointer disabled:cursor-not-allowed"
+                            >
+                              Comprar
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* =======================================================
+                TAB 2: CARRETILHAS
+               ======================================================= */}
+            {activeTab === 'carretilhas' && (
+              <section data-testid="panel-carretilhas" className="space-y-3">
+                <div className="rounded-xl p-3 bg-[#171226] border border-[#A855F7]/70 shadow-[0_0_16px_rgba(168,85,247,0.16)] flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-black uppercase tracking-wider text-[#D8B4FE]">
+                      Carretilhas Esportivas 3D
+                    </h3>
+                    <p className="text-xs text-[#CBD5E1]">
+                      Compre e equipe carretilhas exclusivas. A carretilha equipada aparece na sua mão em 1ª pessoa!
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-[#0B131E] border border-[#A855F7]/50 text-xs font-bold text-[#E9D5FF]">
+                    {inventory.gear.filter((g) => g.category === 'carretilhas').length} /{' '}
+                    {CARRETILHA_SHOP_CATALOG.length} suas
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {CARRETILHA_SHOP_CATALOG.map((carretilha) => {
+                    const isOwned = inventory.gear.some((g) => g.id === carretilha.id);
+                    const isEquipped = inventory.equippedCarretilhaId === carretilha.id;
+                    const canAfford = inventory.coins >= carretilha.price;
+                    const isPreviewing =
+                      previewSubject.mode === 'carretilha' &&
+                      previewSubject.variantId === carretilha.variantId;
+
+                    return (
+                      <div
+                        key={carretilha.id}
+                        data-testid={`carretilha-card-${carretilha.id}`}
+                        className={`rounded-xl p-3 bg-[#121D2E] border transition flex flex-col justify-between gap-2.5 ${
+                          isPreviewing
+                            ? 'border-[#FACC15] shadow-[0_0_16px_rgba(250,204,21,0.22)]'
+                            : isEquipped
+                            ? 'border-[#22C55E]'
+                            : 'border-[#3E2B66] hover:border-[#A855F7]'
+                        }`}
+                      >
+                        <div className="flex items-start gap-3">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewSubject({
+                                mode: 'carretilha',
+                                variantId: carretilha.variantId,
+                                lineColorHex:
+                                  LINE_TYPE_CATALOG[
+                                    inventory.equippedLinhaId || 'linha-krypton-x'
+                                  ]?.colorHex,
+                              })
+                            }
+                            aria-label={`Visualizar ${carretilha.name} em 3D`}
+                            className="shrink-0 w-20 h-20 rounded-lg bg-[#0A111B] border border-[#334155] p-1.5 flex items-center justify-center cursor-pointer hover:border-[#FACC15]"
+                          >
+                            <img
+                              src={carretilha.imageUrl}
+                              alt={carretilha.name}
+                              className="w-full h-full object-contain"
+                            />
+                          </button>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-start justify-between gap-1.5">
+                              <h4 className="text-[13px] font-black text-white leading-tight">
+                                {carretilha.name}
+                              </h4>
+                              <span className="shrink-0 px-2 py-0.5 rounded bg-[#0A131E] border border-[#22C55E]/40 text-[#4ADE80] text-xs font-black tabular-nums">
+                                R$ {carretilha.price}
+                              </span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              <span className="px-1.5 py-0.5 rounded bg-[#271842] text-[#E9D5FF] text-[10px] font-bold">
+                                {carretilha.stampStyle}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-[#0F172A] text-[#CBD5E1] text-[10px] font-bold">
+                                {carretilha.colorLabel}
+                              </span>
+                            </div>
+                            <p className="mt-1.5 text-[11px] text-[#94A3B8] leading-snug">
+                              {carretilha.description}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1E3048]">
+                          <span className="text-[11px] font-bold text-[#CBD5E1]">
+                            {isEquipped ? (
+                              <strong className="text-[#4ADE80]">Equipada (1ª pessoa)</strong>
+                            ) : isOwned ? (
+                              <span className="text-[#38BDF8]">No inventário: 1</span>
+                            ) : (
+                              <span className="text-[#94A3B8]">No inventário: 0</span>
+                            )}
+                          </span>
+
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              data-testid={`preview-carretilha-${carretilha.id}`}
+                              onClick={() =>
+                                setPreviewSubject({
+                                  mode: 'carretilha',
+                                  variantId: carretilha.variantId,
+                                  lineColorHex:
+                                    LINE_TYPE_CATALOG[
+                                      inventory.equippedLinhaId || 'linha-krypton-x'
+                                    ]?.colorHex,
+                                })
+                              }
+                              className="px-2.5 py-1.5 rounded-lg bg-[#0F1926] hover:bg-[#1E293B] border border-[#EAB308]/70 text-[11px] font-bold text-[#FDE047] cursor-pointer"
+                            >
+                              Ver 3D
+                            </button>
+
+                            {isOwned ? (
+                              <button
+                                type="button"
+                                data-testid={`equip-carretilha-${carretilha.id}`}
+                                disabled={isEquipped}
+                                onClick={() => onEquipGear(carretilha.id)}
+                                className="px-3 py-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0EA5E9] disabled:bg-[#14532D] disabled:text-[#86EFAC] text-white text-xs font-black uppercase tracking-wider cursor-pointer disabled:cursor-default"
+                              >
+                                {isEquipped ? 'Em Uso' : 'Equipar'}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                data-testid={`buy-carretilha-${carretilha.id}`}
+                                disabled={!canAfford}
+                                onClick={() => handleBuyCarretilha(carretilha.id)}
+                                className="px-3 py-1.5 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] disabled:bg-[#334155] disabled:text-[#94A3B8] text-[#052E16] text-xs font-black uppercase tracking-wider cursor-pointer disabled:cursor-not-allowed"
+                              >
+                                Comprar
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* =======================================================
+                TAB 3: LINHAS
+               ======================================================= */}
+            {activeTab === 'linhas' && (
+              <section data-testid="panel-linhas" className="space-y-3">
+                <div className="rounded-xl p-3 bg-[#0D211B] border border-[#22C55E]/70 shadow-[0_0_16px_rgba(34,197,94,0.14)] flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-black uppercase tracking-wider text-[#4ADE80]">
+                      Linhas de Combate & Passeio
+                    </h3>
+                    <p className="text-xs text-[#CBD5E1]">
+                      Cada linha altera a cor no carretel/céu, o alcance máximo e o poder de corte no cruzo!
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-[#0B131E] border border-[#22C55E]/50 text-xs font-bold text-[#BBF7D0]">
+                    {inventory.gear.filter((g) => g.category === 'linhas').length} /{' '}
+                    {LINE_SHOP_ORDER.length} suas
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {LINE_SHOP_ORDER.map((lineId) => {
+                    const line = LINE_TYPE_CATALOG[lineId];
+                    if (!line) return null;
+                    const isOwned = inventory.gear.some((g) => g.id === line.id);
+                    const isEquipped = inventory.equippedLinhaId === line.id;
+                    const canAfford = inventory.coins >= line.price;
+                    const isPreviewing =
+                      previewSubject.mode === 'linha' &&
+                      previewSubject.lineTypeId === line.id;
+                    const colorCss = `#${line.colorHex.toString(16).padStart(6, '0')}`;
+
+                    return (
+                      <div
+                        key={line.id}
+                        data-testid={`linha-card-${line.id}`}
+                        className={`rounded-xl p-3 bg-[#121D2E] border transition flex flex-col justify-between gap-2.5 ${
+                          isPreviewing
+                            ? 'border-[#FACC15] shadow-[0_0_16px_rgba(250,204,21,0.22)]'
+                            : isEquipped
+                            ? 'border-[#22C55E]'
+                            : 'border-[#1E4E3D] hover:border-[#4ADE80]'
+                        }`}
+                      >
+                        <div className="flex items-start gap-3">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewSubject({ mode: 'linha', lineTypeId: line.id })
+                            }
+                            aria-label={`Visualizar ${line.name} em 3D`}
+                            className="shrink-0 w-20 h-20 rounded-lg bg-[#0A111B] border border-[#334155] p-1.5 flex items-center justify-center cursor-pointer hover:border-[#FACC15]"
+                          >
+                            <img
+                              src={line.imageUrl}
+                              alt={line.name}
+                              className="w-full h-full object-contain"
+                            />
+                          </button>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-start justify-between gap-1.5">
+                              <h4 className="text-[13px] font-black text-white leading-tight">
+                                {line.name}
+                              </h4>
+                              <span className="shrink-0 px-2 py-0.5 rounded bg-[#0A131E] border border-[#22C55E]/40 text-[#4ADE80] text-xs font-black tabular-nums">
+                                R$ {line.price}
+                              </span>
+                            </div>
+
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#0F172A] text-[#E2E8F0] text-[10px] font-bold">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full border border-white/60"
+                                  style={{ backgroundColor: colorCss }}
+                                />
+                                {line.colorName}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-[#143328] text-[#86EFAC] text-[10px] font-bold">
+                                {line.typeName}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-[#0F172A] text-[#FACC15] text-[10px] font-bold">
+                                {'★'.repeat(line.resistanceStars)} · {line.maxLineMeters}m
+                              </span>
+                            </div>
+
+                            <p className="mt-1.5 text-[11px] text-[#94A3B8] leading-snug">
+                              {line.description}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1E3048]">
+                          <span className="text-[11px] font-bold text-[#CBD5E1]">
+                            {isEquipped ? (
+                              <strong className="text-[#4ADE80]">Equipada ({line.maxLineMeters}m)</strong>
+                            ) : isOwned ? (
+                              <span className="text-[#38BDF8]">No inventário: 1</span>
+                            ) : (
+                              <span className="text-[#94A3B8]">No inventário: 0</span>
+                            )}
+                          </span>
+
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              data-testid={`preview-linha-${line.id}`}
+                              onClick={() =>
+                                setPreviewSubject({ mode: 'linha', lineTypeId: line.id })
+                              }
+                              className="px-2.5 py-1.5 rounded-lg bg-[#0F1926] hover:bg-[#1E293B] border border-[#EAB308]/70 text-[11px] font-bold text-[#FDE047] cursor-pointer"
+                            >
+                              Ver 3D
+                            </button>
+
+                            {isOwned ? (
+                              <button
+                                type="button"
+                                data-testid={`equip-linha-${line.id}`}
+                                disabled={isEquipped}
+                                onClick={() => onEquipGear(line.id)}
+                                className="px-3 py-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0EA5E9] disabled:bg-[#14532D] disabled:text-[#86EFAC] text-white text-xs font-black uppercase tracking-wider cursor-pointer disabled:cursor-default"
+                              >
+                                {isEquipped ? 'Em Uso' : 'Equipar'}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                data-testid={`buy-linha-${line.id}`}
+                                disabled={!canAfford}
+                                onClick={() => handleBuyLinha(line.id)}
+                                className="px-3 py-1.5 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] disabled:bg-[#334155] disabled:text-[#94A3B8] text-[#052E16] text-xs font-black uppercase tracking-wider cursor-pointer disabled:cursor-not-allowed"
+                              >
+                                Comprar
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* =======================================================
+                TAB 4: VARETAS (Rod Catalog + Preserved 3-Stick Editor)
+               ======================================================= */}
+            {activeTab === 'varetas' && (
+              <section data-testid="panel-varetas" className="space-y-3">
+                {/* Rod Finish Shop Cards */}
+                <div className="p-3 rounded-xl bg-[#101C2E] border border-[#F59E0B]/60 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-black uppercase tracking-wider text-[#FACC15]">
+                        Tipos de Varetas
+                      </h3>
+                      <p className="text-xs text-[#CBD5E1]">
+                        Compre acabamentos de bambu ou fibra e aplique respeitando o formato da pipa selecionada.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {VARETA_SHOP_CATALOG.map((rod) => {
+                      const isOwned =
+                        rod.price === 0 ||
+                        (inventory.ownedRodFinishes ?? ['bambu_natural']).includes(rod.id);
+                      const isApplied =
+                        (config.frame.rodStyle?.finish ?? 'bambu_natural') === rod.id;
+                      const canAfford = inventory.coins >= rod.price;
+
+                      return (
+                        <div
+                          key={rod.id}
+                          data-testid={`vareta-card-${rod.id}`}
+                          className={`rounded-xl p-2.5 bg-[#0F1926] border flex flex-col justify-between gap-2 ${
+                            isApplied ? 'border-[#FACC15]' : 'border-[#334155]'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className="w-6 h-6 rounded-md border border-white/40 shrink-0"
+                                style={{ backgroundColor: rod.swatchHex }}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-black text-white truncate">
+                                  {rod.name}
+                                </div>
+                                <div className="text-[10px] text-[#94A3B8] truncate">
+                                  {rod.materialLabel}
+                                </div>
+                              </div>
+                            </div>
+                            <span className="shrink-0 px-2 py-0.5 rounded bg-[#0A111B] text-[#4ADE80] text-[11px] font-black tabular-nums">
+                              {rod.price === 0 ? 'Grátis' : `R$ ${rod.price}`}
+                            </span>
+                          </div>
+
+                          <p className="text-[11px] text-[#94A3B8] leading-snug">
+                            {rod.description}
+                          </p>
+
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#1E293B]">
+                            <span className="text-[10px] text-[#BAE6FD] truncate">
+                              {rod.compatibilityNote}
+                            </span>
+                            {isOwned ? (
+                              <button
+                                type="button"
+                                data-testid={`apply-vareta-${rod.id}`}
+                                disabled={isApplied}
+                                onClick={() => handleApplyRodFinish(rod.id)}
+                                className="shrink-0 px-2.5 py-1 rounded-lg bg-[#0284C7] hover:bg-[#0EA5E9] disabled:bg-[#14532D] disabled:text-[#86EFAC] text-white text-[11px] font-black cursor-pointer disabled:cursor-default"
+                              >
+                                {isApplied ? 'Aplicada' : 'Aplicar'}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                data-testid={`buy-vareta-${rod.id}`}
+                                disabled={!canAfford}
+                                onClick={() => handleBuyRodFinish(rod.id)}
+                                className="shrink-0 px-3 py-1 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] disabled:bg-[#334155] disabled:text-[#94A3B8] text-[#052E16] text-[11px] font-black uppercase cursor-pointer disabled:cursor-not-allowed"
+                              >
+                                Comprar
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Preserved 3-Stick Structural Geometry Editor */}
+                {!canEditFrame ? (
+                  <div
+                    data-testid="panel-modificar-locked"
+                    className="p-5 rounded-xl bg-[#131F30] border border-[#334155] text-center space-y-2.5"
+                  >
+                    <div className="text-sm font-black text-[#FACC15]">
+                      Estrutura Geométrica Fixa ({editingItem?.name})
+                    </div>
+                    <p className="text-xs text-[#CBD5E1] max-w-md mx-auto leading-relaxed">
+                      Os modelos Raia, Peixinho e Flechinha mantêm o formato estrutural fixo. Você pode trocar o material da vareta acima ou personalizar a seda livremente!
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab('personalizar')}
+                      className="px-4 py-2 rounded-lg bg-[#EAB308] text-[#0B131E] text-xs font-black uppercase tracking-wider cursor-pointer"
+                    >
+                      Ir para Personalizar Seda
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-3" data-testid="panel-modificar">
+                    <div className="p-3 rounded-xl bg-[#131F30] border border-[#334155] space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-black uppercase tracking-wider text-[#FDE68A]">
+                          Modelo Base da Armação
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="toggle-white-silk-preview"
+                          onClick={() => setShowWhiteSilkInModify((v) => !v)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                            showWhiteSilkInModify
+                              ? 'bg-[#F8FAFC] text-[#0F172A] border-white'
+                              : 'bg-[#0F172A] text-[#E2E8F0] border-[#475569] hover:border-[#FACC15]'
+                          }`}
+                        >
+                          {showWhiteSilkInModify
+                            ? 'Mostrando Seda Branca · Ver Só Armação'
+                            : 'Visualizar com Seda Branca'}
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {FRAME_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => applyPreset(preset.id)}
+                            className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                              config.frame.presetId === preset.id
+                                ? 'bg-[#EAB308] text-[#131E29] border-[#FDE047]'
+                                : 'bg-[#0F172A] text-[#E2E8F0] border-[#334155] hover:border-[#64748B]'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-[#131F30] border border-[#334155] space-y-3">
+                      <div className="text-xs font-black uppercase tracking-wider text-[#FDE68A]">
+                        Ajustar Medidas das 3 Varetas
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        {STICK_META.map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            data-testid={`select-stick-${st.id}`}
+                            onClick={() => setSelectedStick(st.id)}
+                            className={`px-3 py-2 rounded-lg text-xs font-extrabold border text-left transition cursor-pointer ${
+                              selectedStick === st.id
+                                ? 'bg-[#EAB308]/20 text-[#FDE047] border-[#EAB308]'
+                                : 'bg-[#0F172A] text-[#CBD5E1] border-[#334155] hover:border-[#64748B]'
+                            }`}
+                          >
+                            {st.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                        <label className="block p-2.5 rounded-lg bg-[#0F1926] border border-[#334155]">
+                          <div className="flex justify-between text-xs font-bold mb-1">
+                            <span>Comprimento</span>
+                            <span className="text-[#FACC15] tabular-nums">
+                              {activeStickData.lengthCm.toFixed(1)} cm
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            data-testid="slider-stick-length"
+                            min={selectedStick === 'spine' ? 42 : 22}
+                            max={selectedStick === 'spine' ? 84 : 60}
+                            step={0.5}
+                            value={activeStickData.lengthCm}
+                            onChange={(e) => updateStickField('lengthCm', Number(e.target.value))}
+                            className="w-full accent-[#EAB308]"
+                          />
+                        </label>
+
+                        <label className="block p-2.5 rounded-lg bg-[#0F1926] border border-[#334155]">
+                          <div className="flex justify-between text-xs font-bold mb-1">
+                            <span>Espessura da Vareta</span>
+                            <span className="text-[#FACC15] tabular-nums">
+                              {activeStickData.thicknessMm.toFixed(1)} mm
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            data-testid="slider-stick-thickness"
+                            min={1.0}
+                            max={4.5}
+                            step={0.1}
+                            value={activeStickData.thicknessMm}
+                            onChange={(e) => updateStickField('thicknessMm', Number(e.target.value))}
+                            className="w-full accent-[#EAB308]"
+                          />
+                        </label>
+
+                        <label className="block p-2.5 rounded-lg bg-[#0F1926] border border-[#334155]">
+                          <div className="flex justify-between text-xs font-bold mb-1">
+                            <span>Curvatura / Envergadura</span>
+                            <span className="text-[#FACC15] tabular-nums">
+                              {(activeStickData.curvature * 100).toFixed(1)} cm
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            data-testid="slider-stick-curvature"
+                            min={-0.04}
+                            max={0.09}
+                            step={0.002}
+                            value={activeStickData.curvature}
+                            onChange={(e) => updateStickField('curvature', Number(e.target.value))}
+                            className="w-full accent-[#EAB308]"
+                          />
+                        </label>
+
+                        {selectedStick === 'spine' && (
+                          <label className="block p-2.5 rounded-lg bg-[#0F1926] border border-[#EAB308]/40">
+                            <div className="flex justify-between text-xs font-bold mb-1">
+                              <span>Tamanho do Bico (Descoberto)</span>
+                              <span className="text-[#FACC15] tabular-nums">
+                                {config.frame.bicoSizeCm.toFixed(1)} cm
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              data-testid="slider-bico-size"
+                              min={8.0}
+                              max={28.0}
+                              step={0.4}
+                              value={config.frame.bicoSizeCm}
+                              onChange={(e) =>
+                                commitChange((next) => {
+                                  next.frame.bicoSizeCm = Number(e.target.value);
+                                  return next;
+                                })
+                              }
+                              className="w-full accent-[#EAB308]"
+                            />
+                          </label>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* =======================================================
+                TAB 5: BAMBUS (Varas de Resgate de Pipas nas Árvores)
+               ======================================================= */}
+            {activeTab === 'bambus' && (
+              <section data-testid="panel-bambus" className="space-y-3">
+                <div className="p-3 rounded-xl bg-[#101C16] border border-[#84CC16]/50">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-black uppercase tracking-wider text-[#A3E635]">
+                        BAMBUS · Resgate de Pipas em Árvores
+                      </h3>
+                      <p className="text-xs text-[#CBD5E1] mt-0.5">
+                        Três tamanhos reais com modelo 3D, alcance e peso próprios para alcançar e desenroscar pipas presas nos galhos.
+                      </p>
+                    </div>
+                    <span className="px-2.5 py-1 rounded bg-[#0A111B] border border-[#84CC16]/50 text-[11px] font-bold text-[#BEF264]">
+                      {(inventory.ownedBamboos ?? []).length} / {BAMBOO_CATALOG.length} comprados
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {BAMBOO_CATALOG.map((spec) => {
+                    const owned = (inventory.ownedBamboos ?? []).includes(spec.id);
+                    const equipped = inventory.equippedBambooId === spec.id;
+                    const canAfford = inventory.coins >= spec.price;
+                    const isPreviewed =
+                      previewSubject.mode === 'bamboo' && previewSubject.bambooId === spec.id;
+                    const barWidthPct = Math.round((spec.lengthMeters / 12) * 100);
+
+                    return (
+                      <div
+                        key={spec.id}
+                        data-testid={`shop-bamboo-card-${spec.id}`}
+                        onClick={() => setPreviewSubject({ mode: 'bamboo', bambooId: spec.id })}
+                        className={`rounded-xl p-3 border flex flex-col justify-between gap-2.5 cursor-pointer transition ${
+                          equipped
+                            ? 'bg-[#122618] border-[#22C55E]'
+                            : isPreviewed
+                              ? 'bg-[#14201A] border-[#A3E635]'
+                              : 'bg-[#0F1926] border-[#2B405E] hover:border-[#84CC16]/70'
+                        }`}
+                      >
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-[10px] font-black uppercase tracking-wider text-[#A3E635]">
+                              {spec.tierLabel}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-[#0A111B] text-[#FACC15] text-[11px] font-black tabular-nums">
+                              R$ {spec.price}
+                            </span>
+                          </div>
+
+                          <div className="text-xs font-black text-white">{spec.name}</div>
+
+                          <div className="rounded bg-[#08101A] border border-[#1E293B] p-2 space-y-1.5">
+                            <div className="flex justify-between text-[10px] text-[#94A3B8]">
+                              <span>Alcance: <strong className="text-[#A3E635]">{spec.reachMeters.toFixed(1)}m</strong></span>
+                              <span>Peso: <strong className="text-white">{spec.weightKg.toFixed(1)}kg</strong></span>
+                            </div>
+                            <div className="h-2 w-full rounded bg-[#1E293B] overflow-hidden">
+                              <div
+                                className="h-full rounded"
+                                style={{ width: `${barWidthPct}%`, backgroundColor: spec.colorHex }}
+                              />
+                            </div>
+                          </div>
+
+                          <p className="text-[11px] text-[#94A3B8] leading-snug">
+                            {spec.description}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 pt-1 border-t border-[#1E293B]">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPreviewSubject({ mode: 'bamboo', bambooId: spec.id });
+                            }}
+                            className="px-2 py-1.5 rounded-lg bg-[#162336] border border-[#38BDF8]/50 text-[10px] font-bold text-[#BAE6FD] cursor-pointer"
+                          >
+                            Ver 3D
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`shop-bamboo-action-${spec.id}`}
+                            disabled={!owned && !canAfford}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleBuyOrEquipBamboo(spec.id);
+                            }}
+                            className={`flex-1 py-1.5 px-2.5 rounded-lg text-[11px] font-black uppercase cursor-pointer ${
+                              equipped
+                                ? 'bg-[#334155] hover:bg-[#475569] text-white'
+                                : owned
+                                  ? 'bg-[#22C55E] hover:bg-[#16A34A] text-[#052E16]'
+                                  : canAfford
+                                    ? 'bg-[#EAB308] hover:bg-[#CA8A04] text-[#0B131E]'
+                                    : 'bg-[#1E293B] text-[#64748B] cursor-not-allowed'
+                            }`}
+                          >
+                            {equipped
+                              ? 'Guardar'
+                              : owned
+                                ? 'Equipar'
+                                : canAfford
+                                  ? `Comprar`
+                                  : 'Sem Saldo'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* =======================================================
+                TAB 6: PERSONALIZAR (Purchased Sedas + Color & Shapes)
+               ======================================================= */}
+            {activeTab === 'personalizar' && (
+              <section className="space-y-3" data-testid="panel-personalizar">
+                {/* Owned Sedas Quick Apply */}
+                <div className="p-3 rounded-xl bg-[#101C2E] border border-[#38BDF8]/50 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-black uppercase tracking-wider text-[#38BDF8]">
+                      Suas Sedas Compradas ({ownedSedasList.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab('sedas')}
+                      className="text-[11px] font-bold text-[#FDE047] hover:underline cursor-pointer"
+                    >
+                      Comprar mais na aba Sedas →
+                    </button>
+                  </div>
+                  {ownedSedasList.length === 0 ? (
+                    <p className="text-xs text-[#94A3B8]">
+                      Você ainda não tem folhas estampadas compradas. Visite a aba Sedas ou personalize abaixo com cores e recortes!
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {ownedSedasList.map((seda) => {
+                        const qty = inventory.ownedSedas?.[seda.id] ?? 0;
+                        const active = !config.useClassicSilk && config.silkPatternId === seda.id;
+                        return (
+                          <button
+                            key={seda.id}
+                            type="button"
+                            onClick={() => handleApplySeda(seda.id)}
+                            className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                              active
+                                ? 'bg-[#0284C7]/30 border-[#38BDF8] text-white'
+                                : 'bg-[#0F1926] border-[#334155] text-[#E2E8F0] hover:border-[#38BDF8]'
+                            }`}
+                          >
+                            <img
+                              src={seda.imageUrl}
+                              alt={seda.name}
+                              className="w-6 h-6 rounded object-cover"
+                            />
+                            <span>{seda.name}</span>
+                            <span className="text-[10px] text-[#38BDF8]">({qty}x)</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Global Tools: Undo / Redo + Silk Color */}
+                <div className="p-3 rounded-xl bg-[#131F30] border border-[#334155] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-black uppercase tracking-wider text-[#FDE68A]">
+                      Seda & Ferramentas Gerais
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="btn-undo"
+                        disabled={history.past.length === 0}
+                        onClick={handleUndo}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#0F172A] border border-[#475569] text-xs font-bold text-white disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        ↶ Desfazer
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="btn-redo"
+                        disabled={history.future.length === 0}
+                        onClick={handleRedo}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#0F172A] border border-[#475569] text-xs font-bold text-white disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        ↷ Refazer
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <ColorPickerField
+                      label="Cor Base da Seda"
+                      testId="silk-base-color-picker"
+                      value={config.silkBaseColor}
+                      quickColors={QUICK_COLORS}
+                      onChange={(col) =>
+                        commitChange((next) => {
+                          next.useClassicSilk = false;
+                          next.silkBaseColor = col;
+                          return next;
+                        })
+                      }
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          commitChange((next) => {
+                            next.useClassicSilk = false;
+                            next.silkPatternId = null;
+                            next.silkBaseColor = '#f8fafc';
+                            next.shapes = [];
+                            return next;
+                          })
+                        }
+                        className="px-2.5 py-1 rounded bg-[#0F172A] border border-[#475569] text-[11px] font-bold text-[#E2E8F0] hover:border-white cursor-pointer"
+                      >
+                        Seda Branca Limpa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          commitChange((next) => {
+                            next.useClassicSilk = true;
+                            next.silkPatternId = null;
+                            return next;
+                          })
+                        }
+                        className="px-2.5 py-1 rounded bg-[#0F172A] border border-[#475569] text-[11px] font-bold text-[#FDE68A] hover:border-[#EAB308] cursor-pointer"
+                      >
+                        Padrão Clássico
+                      </button>
+                      {config.silkPatternId && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            commitChange((next) => {
+                              next.silkPatternId = null;
+                              return next;
+                            })
+                          }
+                          className="px-2.5 py-1 rounded bg-[#3B1726] border border-[#F43F5E]/60 text-[11px] font-bold text-[#FDA4AF] cursor-pointer"
+                        >
+                          Remover Estampa
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Add Geometric Shapes */}
+                <div className="p-3 rounded-xl bg-[#131F30] border border-[#334155] space-y-2">
+                  <div className="text-xs font-black uppercase tracking-wider text-[#FDE68A]">
+                    Adicionar Formas & Recortes
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(Object.keys(SHAPE_LABELS) as SilkShapeKind[]).map((kind) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        data-testid={`add-shape-${kind}`}
+                        onClick={() => handleAddShape(kind)}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] border border-[#475569] hover:border-[#EAB308] text-xs font-bold text-white cursor-pointer"
+                      >
+                        + {SHAPE_LABELS[kind]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Layers + Selected Shape Inspector */}
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                  <div className="md:col-span-5 p-3 rounded-xl bg-[#131F30] border border-[#334155] space-y-2">
+                    <div className="text-xs font-black uppercase tracking-wider text-[#FDE68A]">
+                      Camadas na Pipa ({config.shapes.length})
+                    </div>
+                    {config.shapes.length === 0 ? (
+                      <p className="text-xs text-[#94A3B8]">
+                        Nenhuma forma adicionada ainda. Clique em um botão acima para adicionar faixas, círculos ou estrelas.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                        {config.shapes.map((sh, idx) => (
+                          <button
+                            key={sh.id}
+                            type="button"
+                            onClick={() => setSelectedShapeId(sh.id)}
+                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                              sh.id === selectedShapeId
+                                ? 'bg-[#EAB308]/20 border-[#EAB308] text-[#FDE047]'
+                                : 'bg-[#0F172A] border-[#334155] text-[#E2E8F0]'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2 truncate">
+                              <span
+                                className="w-3.5 h-3.5 rounded-sm border border-white/40 shrink-0"
+                                style={{ backgroundColor: sh.color }}
+                              />
+                              <span className="truncate">
+                                #{idx + 1} {SHAPE_LABELS[sh.kind]}
+                              </span>
+                            </span>
+                            <span className="text-[10px] text-[#94A3B8]">
+                              {Math.round(sh.rotationDeg)}°
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="md:col-span-7 p-3 rounded-xl bg-[#131F30] border border-[#334155] space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-black uppercase tracking-wider text-[#FDE68A]">
+                        Editar Forma Selecionada
+                      </span>
+                      {selectedShape && (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleMoveLayer(-1)}
+                            className="px-2 py-1 rounded bg-[#0F172A] border border-[#475569] text-[11px] font-bold cursor-pointer"
+                          >
+                            ↓ Trás
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleMoveLayer(1)}
+                            className="px-2 py-1 rounded bg-[#0F172A] border border-[#475569] text-[11px] font-bold cursor-pointer"
+                          >
+                            ↑ Frente
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="btn-duplicate-shape"
+                            onClick={handleDuplicateShape}
+                            className="px-2 py-1 rounded bg-[#1E3A5F] border border-[#38BDF8]/50 text-[11px] font-bold text-[#BAE6FD] cursor-pointer"
+                          >
+                            Duplicar
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="btn-delete-shape"
+                            onClick={handleDeleteShape}
+                            className="px-2 py-1 rounded bg-[#7F1D1D] border border-[#EF4444]/60 text-[11px] font-bold text-[#FECACA] cursor-pointer"
+                          >
+                            Excluir
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {!selectedShape ? (
+                      <p className="text-xs text-[#94A3B8]">
+                        Adicione ou selecione uma forma na lista para mover, girar, redimensionar, duplicar ou mudar a cor.
+                      </p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        <ColorPickerField
+                          key={selectedShape.id}
+                          label="Cor da Forma"
+                          testId="shape-color-picker"
+                          value={selectedShape.color}
+                          quickColors={QUICK_COLORS}
+                          onChange={(col) => updateSelectedShape({ color: col })}
+                        />
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <label className="block p-2 rounded-lg bg-[#0F1926] border border-[#334155]">
+                            <div className="flex justify-between text-[11px] font-bold mb-1">
+                              <span>Mover Horizontal (X)</span>
+                              <span className="text-[#FACC15] tabular-nums">
+                                {selectedShape.x.toFixed(2)}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              data-testid="slider-shape-x"
+                              min={-1.0}
+                              max={1.0}
+                              step={0.02}
+                              value={selectedShape.x}
+                              onChange={(e) => updateSelectedShape({ x: Number(e.target.value) })}
+                              className="w-full accent-[#EAB308]"
+                            />
+                          </label>
+
+                          <label className="block p-2 rounded-lg bg-[#0F1926] border border-[#334155]">
+                            <div className="flex justify-between text-[11px] font-bold mb-1">
+                              <span>Mover Vertical (Y)</span>
+                              <span className="text-[#FACC15] tabular-nums">
+                                {selectedShape.y.toFixed(2)}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              data-testid="slider-shape-y"
+                              min={-1.0}
+                              max={1.0}
+                              step={0.02}
+                              value={selectedShape.y}
+                              onChange={(e) => updateSelectedShape({ y: Number(e.target.value) })}
+                              className="w-full accent-[#EAB308]"
+                            />
+                          </label>
+
+                          <label className="block p-2 rounded-lg bg-[#0F1926] border border-[#334155]">
+                            <div className="flex justify-between text-[11px] font-bold mb-1">
+                              <span>Girar</span>
+                              <span className="text-[#FACC15] tabular-nums">
+                                {Math.round(selectedShape.rotationDeg)}°
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              data-testid="slider-shape-rotation"
+                              min={-180}
+                              max={180}
+                              step={1}
+                              value={selectedShape.rotationDeg}
+                              onChange={(e) =>
+                                updateSelectedShape({ rotationDeg: Number(e.target.value) })
+                              }
+                              className="w-full accent-[#EAB308]"
+                            />
+                          </label>
+
+                          <label className="block p-2 rounded-lg bg-[#0F1926] border border-[#334155]">
+                            <div className="flex justify-between text-[11px] font-bold mb-1">
+                              <span>Tamanho (Escala)</span>
+                              <span className="text-[#FACC15] tabular-nums">
+                                {selectedShape.scale.toFixed(2)}x
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              data-testid="slider-shape-scale"
+                              min={0.2}
+                              max={2.4}
+                              step={0.05}
+                              value={selectedShape.scale}
+                              onChange={(e) =>
+                                updateSelectedShape({ scale: Number(e.target.value) })
+                              }
+                              className="w-full accent-[#EAB308]"
+                            />
+                          </label>
+
+                          <label className="block p-2 rounded-lg bg-[#0F1926] border border-[#334155]">
+                            <div className="flex justify-between text-[11px] font-bold mb-1">
+                              <span>Largura</span>
+                              <span className="text-[#FACC15] tabular-nums">
+                                {selectedShape.width.toFixed(2)}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              data-testid="slider-shape-width"
+                              min={0.08}
+                              max={2.2}
+                              step={0.02}
+                              value={selectedShape.width}
+                              onChange={(e) =>
+                                updateSelectedShape({ width: Number(e.target.value) })
+                              }
+                              className="w-full accent-[#EAB308]"
+                            />
+                          </label>
+
+                          <label className="block p-2 rounded-lg bg-[#0F1926] border border-[#334155]">
+                            <div className="flex justify-between text-[11px] font-bold mb-1">
+                              <span>Altura</span>
+                              <span className="text-[#FACC15] tabular-nums">
+                                {selectedShape.height.toFixed(2)}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              data-testid="slider-shape-height"
+                              min={0.08}
+                              max={2.2}
+                              step={0.02}
+                              value={selectedShape.height}
+                              onChange={(e) =>
+                                updateSelectedShape({ height: Number(e.target.value) })
+                              }
+                              className="w-full accent-[#EAB308]"
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {/* =======================================================
+                TAB 6: INVENTÁRIO + VENDER PIPAS + PIPAS PRONTAS
+               ======================================================= */}
+            {activeTab === 'inventario' && (
+              <section data-testid="panel-inventario" className="space-y-4">
+                {/* Explicit Confirmation Modal/Card for Selling a Kite */}
+                {sellConfirmTarget && (
+                  <div
+                    data-testid="sell-kite-confirm-box"
+                    className="p-3.5 rounded-xl bg-[#2A1419] border-2 border-[#FACC15] shadow-[0_0_20px_rgba(250,204,21,0.28)] flex flex-wrap items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <KiteThumbnail
+                        modelId={sellConfirmTarget.modelId}
+                        customization={sellConfirmTarget.customization}
+                        alt={sellConfirmTarget.name}
+                        className="w-14 h-14 rounded-lg bg-[#0B131E] p-1 object-contain border border-[#475569] shrink-0"
+                      />
+                      <div>
+                        <div className="text-xs font-black uppercase tracking-wider text-[#FACC15]">
+                          Confirmar Venda na Loja do Seu Zé
+                        </div>
+                        <p className="text-xs text-[#F8FAFC] mt-0.5">
+                          Deseja vender <strong>{sellConfirmTarget.name}</strong> por{' '}
+                          <strong className="text-[#4ADE80]">
+                            R$ {getOwnedKiteSellPrice(sellConfirmTarget)}
+                          </strong>
+                          ?
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="sell-kite-cancel-btn"
+                        onClick={() => setSellConfirmTarget(null)}
+                        className="px-3 py-1.5 rounded-lg bg-[#1E293B] hover:bg-[#334155] text-xs font-bold text-[#E2E8F0] cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="sell-kite-confirm-btn"
+                        onClick={handleConfirmSellKite}
+                        className="px-3.5 py-1.5 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] text-[#052E16] text-xs font-black uppercase tracking-wider cursor-pointer"
+                      >
+                        Confirmar Venda
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* SECTION A: Vender Pipas do Seu Inventário na Loja do Seu Zé */}
+                <div
+                  data-testid="sell-kites-section"
+                  className="rounded-xl p-3 bg-[#101C2E] border border-[#EAB308]/60 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-black uppercase tracking-wider text-[#FACC15]">
+                        Suas Pipas · Vender na Loja do Seu Zé
+                      </h3>
+                      <p className="text-xs text-[#CBD5E1]">
+                        Venda pipas paradas ou capturadas para ganhar dinheiro. Pipas equipadas precisam ser desequipadas antes da venda.
+                      </p>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-lg bg-[#0B131E] border border-[#EAB308]/50 text-xs font-bold text-[#FDE68A]">
+                      {inventory.kites.length} pipas no inventário
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {inventory.kites.map((kite) => {
+                      const isEquipped = inventory.equippedKiteInstanceId === kite.instanceId;
+                      const sellPrice = getOwnedKiteSellPrice(kite);
+                      const sedaUsed = kite.customization.silkPatternId
+                        ? getSedaSpecById(kite.customization.silkPatternId)
+                        : null;
+
+                      return (
+                        <div
+                          key={kite.instanceId}
+                          data-testid={`inv-sell-card-${kite.instanceId}`}
+                          className={`rounded-xl p-2.5 bg-[#0F1926] border flex flex-col justify-between gap-2 ${
+                            isEquipped ? 'border-[#22C55E]' : 'border-[#2B405E]'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2.5">
+                            <KiteThumbnail
+                              modelId={kite.modelId}
+                              customization={kite.customization}
+                              alt={kite.name}
+                              className="w-16 h-16 rounded-lg bg-[#08101A] p-1 object-contain border border-[#334155] shrink-0"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-start justify-between gap-1">
+                                <h4 className="text-xs font-black text-white truncate">
+                                  {kite.name}
+                                </h4>
+                                <span className="shrink-0 px-2 py-0.5 rounded bg-[#143328] text-[#4ADE80] text-[11px] font-black tabular-nums">
+                                  Vale R$ {sellPrice}
+                                </span>
+                              </div>
+                              <div className="mt-1 flex flex-wrap gap-1">
+                                {isEquipped && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#22C55E] text-[#052E16] text-[10px] font-black uppercase">
+                                    Equipada
+                                  </span>
+                                )}
+                                {sedaUsed && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#1E3A5F] text-[#BAE6FD] text-[10px] font-bold">
+                                    Seda: {sedaUsed.name}
+                                  </span>
+                                )}
+                                {kiteHasRabiola(kite.modelId) && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#1E293B] text-[#CBD5E1] text-[10px] font-bold">
+                                    {getEffectiveRabiolaMeters(kite)}m rabiola
+                                  </span>
+                                )}
+                                {kite.capturedCutId && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#3B1726] text-[#FBCFE8] text-[10px] font-bold">
+                                    Aparo / Xerife
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1.5 border-t border-[#1E293B]">
+                            <button
+                              type="button"
+                              onClick={() => selectOwnedKiteToEdit(kite.instanceId, 'personalizar')}
+                              className="px-2 py-1 rounded-lg bg-[#162336] border border-[#38BDF8]/50 text-[11px] font-bold text-[#BAE6FD] cursor-pointer"
+                            >
+                              Personalizar
+                            </button>
+                            {isEquipped ? (
+                              <button
+                                type="button"
+                                onClick={onUnequipKite}
+                                className="px-2.5 py-1 rounded-lg bg-[#334155] hover:bg-[#475569] text-[11px] font-bold text-white cursor-pointer"
+                              >
+                                Desequipar
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => onEquipKite(kite.instanceId)}
+                                className="px-2.5 py-1 rounded-lg bg-[#0284C7] hover:bg-[#0EA5E9] text-[11px] font-bold text-white cursor-pointer"
+                              >
+                                Equipar
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              data-testid={`sell-kite-btn-${kite.instanceId}`}
+                              disabled={isEquipped}
+                              title={
+                                isEquipped
+                                  ? 'Desequipe esta pipa antes de vender'
+                                  : `Vender por R$ ${sellPrice}`
+                              }
+                              onClick={() => setSellConfirmTarget(kite)}
+                              className="px-2.5 py-1 rounded-lg bg-[#DC2626] hover:bg-[#EF4444] disabled:bg-[#1E293B] disabled:text-[#64748B] text-white text-[11px] font-black uppercase cursor-pointer disabled:cursor-not-allowed"
+                            >
+                              Vender
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* SECTION B: Comprar Novas Pipas & Raias */}
+                <div className="rounded-xl p-3 bg-[#101C2E] border border-[#38BDF8]/50 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-black uppercase tracking-wider text-[#38BDF8]">
+                      Comprar Pipas & Raias Prontas
+                    </h3>
+                    <span className="text-[11px] text-[#94A3B8]">
+                      {inventory.kites.length} / {inventory.maxSlots} espaços
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {SHOP_CATALOG_ORDER.map((modelId) => {
+                      const spec = KITE_CATALOG[modelId];
+                      const ownedCount = inventory.kites.filter(
+                        (k) => k.modelId === modelId,
+                      ).length;
+                      const canAfford = inventory.coins >= spec.price;
+
+                      return (
+                        <div
+                          key={modelId}
+                          data-testid={`shop-card-${modelId}`}
+                          className="rounded-xl p-2.5 bg-[#0F1926] border border-[#2B405E] flex items-center justify-between gap-2.5"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <img
+                              src={spec.imageUrl}
+                              alt={spec.name}
+                              className="w-12 h-12 rounded-lg bg-[#08101A] p-1 object-contain border border-[#334155] shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-black text-white truncate">
+                                {spec.name}
+                              </div>
+                              <div className="text-[11px] font-bold text-[#4ADE80] tabular-nums">
+                                R$ {spec.price}{' '}
+                                <span className="text-[#94A3B8]">· Possui {ownedCount}</span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewSubject({
+                                  mode: 'kite',
+                                  modelId,
+                                  sedaId: null,
+                                })
+                              }
+                              className="px-2 py-1 rounded-lg bg-[#162336] border border-[#EAB308]/60 text-[10px] font-bold text-[#FDE047] cursor-pointer"
+                            >
+                              Ver 3D
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`shop-buy-${modelId}`}
+                              disabled={!canAfford}
+                              onClick={() => handleBuyCatalogKite(modelId)}
+                              className="px-2.5 py-1 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] disabled:bg-[#334155] disabled:text-[#94A3B8] text-[#052E16] text-[11px] font-black uppercase cursor-pointer disabled:cursor-not-allowed"
+                            >
+                              Comprar
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* SECTION C: Varas de Bambu no Inventário */}
+                <div className="rounded-xl p-3 bg-[#101C16] border border-[#84CC16]/50 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-black uppercase tracking-wider text-[#A3E635]">
+                      Suas Varas de Bambu ({(inventory.ownedBamboos ?? []).length})
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab('bambus')}
+                      className="text-[11px] font-bold text-[#FDE047] hover:underline cursor-pointer"
+                    >
+                      Ver loja de Bambus →
+                    </button>
+                  </div>
+                  {(inventory.ownedBamboos ?? []).length === 0 ? (
+                    <p className="text-xs text-[#94A3B8]">
+                      Nenhum bambu comprado ainda. Adquira na categoria Bambus ou na Barraca de Bambu do Festival.
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {(inventory.ownedBamboos ?? []).map((bId) => {
+                        const bSpec = getBambooSpecById(bId);
+                        if (!bSpec) return null;
+                        const eq = inventory.equippedBambooId === bId;
+                        return (
+                          <button
+                            key={bId}
+                            type="button"
+                            onClick={() => handleBuyOrEquipBamboo(bId)}
+                            className={`px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                              eq
+                                ? 'bg-[#22C55E] text-[#052E16] border-[#4ADE80]'
+                                : 'bg-[#0F1926] text-white border-[#334155] hover:border-[#A3E635]'
+                            }`}
+                          >
+                            {bSpec.name} · {eq ? 'Em Mãos (Guardar)' : 'Equipar'}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

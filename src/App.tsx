@@ -1,0 +1,1500 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AdminAuthModal } from './components/AdminAuthModal';
+import { BambooShopModal } from './components/BambooShopModal';
+import { BikeShopModal } from './components/BikeShopModal';
+import { CreditsModal } from './components/CreditsModal';
+import { HudOverlay } from './components/HudOverlay';
+import { InitialLoadingScreen } from './components/InitialLoadingScreen';
+import { InventoryModal } from './components/InventoryModal';
+import { LobbyScreen } from './components/LobbyScreen';
+import { MapEditorModal, type EditorToolState } from './components/MapEditorModal';
+import { MapLoadingScreen } from './components/MapLoadingScreen';
+import { MapSelectModal } from './components/MapSelectModal';
+import { MobileControls } from './components/MobileControls';
+import { PauseModal } from './components/PauseModal';
+import { ReiDaPipaLogo } from './components/ReiDaPipaLogo';
+import { SettingsModal } from './components/SettingsModal';
+import { ShopModal } from './components/ShopModal';
+import {
+  loadSavedGameSettings,
+  saveGameSettings,
+} from './game/gameSettings';
+import {
+  createInitialInventoryState,
+  type InventoryState,
+} from './game/kiteInventory';
+import {
+  connectPolesWithWire,
+  createBotFromPreset,
+  createHouseFromPreset,
+  createPoleFromPreset,
+  createPropFromPreset,
+  createRoadFromPreset,
+  createTerrainModFromPreset,
+  createTreeFromPreset,
+  createWallFromPreset,
+  createXepeiroFromPreset,
+  deleteEntityFromMap,
+  disconnectPolesWires,
+  duplicateEntityInMap,
+  EDITOR_CATALOG,
+  pickEntityAtWorldPoint,
+  UndoStack,
+  type EditorSelection,
+} from './game/mapEditor';
+import { ThreeEngine } from './game/ThreeEngine';
+import type {
+  GamePhase,
+  GameSettings,
+  HudSnapshot,
+  PlayableMapId,
+  WorldMapDocument,
+} from './game/types';
+import {
+  buildDefaultWorldMap,
+  surfaceHeightAt,
+  terrainHeightAt,
+} from './game/worldLayout';
+import {
+  clearWorldMapLocalCache,
+  cloneWorldMapDocument,
+  saveWorldMapLocalCache,
+  validateWorldMapDocument,
+} from './game/worldMapData';
+
+const INITIAL_HUD: HudSnapshot = {
+  zone: 'Largo da Entrada · Comunidade',
+  compassDeg: 355,
+  compassLabel: 'N',
+  altitude: 0,
+  isGrounded: true,
+  isSprinting: false,
+  pointerLocked: false,
+  kiteMode: 'stowed',
+  lineLength: 15.5,
+  tensionPct: 38,
+  windSpeedKmh: 26,
+  kiteAltitude: 0,
+  canCollect: false,
+  kiteHint: null,
+  isPulling: false,
+  isSpinning: false,
+  desbiqueActive: false,
+  bicoAngleDeg: 5,
+  lineSlackM: 0,
+  nearShopCounter: false,
+  isZooming: false,
+  zoomMultiplier: 1,
+  rigPalmRollDeg: -6,
+  rigCupped: 0,
+  rigZoomDropY: 0,
+  rigReelBlend: 0,
+  equippedKiteName: null,
+  equippedKiteModelId: null,
+  equippedHasRabiola: false,
+  equippedRabiolaMeters: 0,
+  coins: 150,
+  cruzoActive: false,
+  cruzoProgressPct: 0,
+  cruzoBotName: null,
+  rabiolaSnagActive: false,
+  rabiolaSnagMode: null,
+  rabiolaSnagTargetName: null,
+  rabiolaSnagProgressPct: 0,
+  rabiolaSnagRemainingSec: 0,
+  nearbyCutKiteName: null,
+  nearbyGrabbableLineKiteName: null,
+  isHoldingRecoveredLine: false,
+  maxLineLength: 55,
+  botsFlyingCount: 0,
+  cutKitesCount: 0,
+  nearBikeShopCounter: false,
+  ownedBikesCount: 0,
+  equippedBikeName: null,
+  isRidingBike: false,
+  bikeSpeedKmh: 0,
+  activeBairroHunters: 0,
+  activeFavelaHunters: 0,
+  botMaxLineMin: 300,
+  botMaxLineMax: 500,
+  cutRewardCoins: null,
+  cutRewardMessage: null,
+  equippedCarretilhaName: 'Carretilha Simples Vermelha',
+  equippedLinhaName: 'Linha Pura Branca 55m',
+  nearBambooShopCounter: false,
+  nearPlayerCar: false,
+  isDrivingCar: false,
+  carSpeedKmh: 0,
+  equippedBambooId: null,
+  equippedBambooName: null,
+  equippedBambooReachM: 0,
+  bambooSwingActive: false,
+  forestKiteHint: null,
+  recoveredForestKitesCount: 0,
+};
+
+function checkAutostart(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.get('autostart') === '1';
+}
+
+function getInitialMapIdFromUrl(): PlayableMapId {
+  if (typeof window === 'undefined') return 'bairro_livre';
+  const atParam = new URLSearchParams(window.location.search).get('at') ?? '';
+  return atParam.startsWith('pipao_') ? 'pipao_rabioludo' : 'bairro_livre';
+}
+
+function detectTouchLayout(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  return coarse || window.innerWidth < 900;
+}
+
+const INITIAL_EDITOR_TOOL: EditorToolState = {
+  mode: 'build',
+  category: 'casas',
+  catalogId: EDITOR_CATALOG[0].id,
+  entityKind: EDITOR_CATALOG[0].entityKind,
+  presetKey: EDITOR_CATALOG[0].presetKey,
+  rotationY: 0,
+  brushRadius: 42,
+  brushHeight: 22,
+  brushFalloff: 'smooth',
+  wireFromPoleId: null,
+};
+
+type LobbyModalKind = 'none' | 'settings' | 'credits' | 'map_select';
+
+export default function App() {
+  const canvasMountRef = useRef<HTMLDivElement>(null);
+  const engineRef = useRef<ThreeEngine | null>(null);
+
+  const [phase, setPhase] = useState<GamePhase>(() =>
+    checkAutostart() ? 'playing' : 'initial_loading',
+  );
+  const [lobbyModal, setLobbyModal] = useState<LobbyModalKind>('none');
+  const [pauseSettingsOpen, setPauseSettingsOpen] = useState(false);
+  const [selectedMapId, setSelectedMapId] = useState<PlayableMapId>(
+    getInitialMapIdFromUrl,
+  );
+  const [initProgress, setInitProgress] = useState<{
+    enginePct: number;
+    visualPct: number;
+    stageLabel: string;
+  }>({
+    enginePct: 8,
+    visualPct: 8,
+    stageLabel: 'Inicializando motor 3D e áudio...',
+  });
+  const [mapLoadProgress, setMapLoadProgress] = useState<{
+    pct: number;
+    detail: string;
+  }>({
+    pct: 0,
+    detail: 'Preparando mapa...',
+  });
+
+  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [inventory, setInventory] = useState<InventoryState>(() =>
+    createInitialInventoryState(),
+  );
+  const [settings, setSettings] = useState<GameSettings>(() =>
+    loadSavedGameSettings(),
+  );
+  const [isTouchLayout, setIsTouchLayout] = useState<boolean>(detectTouchLayout);
+
+  // Admin & F10 Map Editor State (auth token held strictly in memory, never localStorage)
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminAuthOpen, setAdminAuthOpen] = useState(false);
+  const [editorDoc, setEditorDoc] = useState<WorldMapDocument | null>(null);
+  const [editorTool, setEditorTool] = useState<EditorToolState>(INITIAL_EDITOR_TOOL);
+  const [editorSelection, setEditorSelection] = useState<EditorSelection | null>(null);
+  const [editorStatusMsg, setEditorStatusMsg] = useState<string | null>(null);
+  const [editorSaving, setEditorSaving] = useState(false);
+  const [undoCount, setUndoCount] = useState(0);
+
+  const phaseRef = useRef<GamePhase>(phase);
+  phaseRef.current = phase;
+  const adminTokenRef = useRef<string | null>(adminToken);
+  adminTokenRef.current = adminToken;
+  const editorToolRef = useRef<EditorToolState>(editorTool);
+  editorToolRef.current = editorTool;
+  const editorSelectionRef = useRef<EditorSelection | null>(editorSelection);
+  editorSelectionRef.current = editorSelection;
+  const undoStackRef = useRef<UndoStack>(new UndoStack(45));
+  const preEditorPhaseRef = useRef<GamePhase>('playing');
+  const pendingSaveAfterAuthRef = useRef(false);
+
+  // Keep body data-state synchronized with GamePhase
+  useEffect(() => {
+    document.body.dataset.state = phase;
+    engineRef.current?.setPhase(phase);
+  }, [phase]);
+
+  // Keep engine settings & persistent storage synchronized
+  useEffect(() => {
+    saveGameSettings(settings);
+    engineRef.current?.updateSettings(settings);
+  }, [settings]);
+
+  // Smooth real-milestone progress ramp during Initial Loading -> auto-enter Lobby at 100%
+  useEffect(() => {
+    if (phase !== 'initial_loading') return;
+    const timer = window.setInterval(() => {
+      setInitProgress((prev) => {
+        if (prev.visualPct >= 100 && prev.enginePct >= 100) {
+          return prev;
+        }
+        const ceiling = Math.max(prev.visualPct, prev.enginePct);
+        const step = prev.enginePct >= 100 ? 14 : 6;
+        const nextVisual = Math.min(ceiling, prev.visualPct + step);
+        if (nextVisual === prev.visualPct) return prev;
+        return { ...prev, visualPct: nextVisual };
+      });
+    }, 65);
+    return () => window.clearInterval(timer);
+  }, [phase]);
+
+  useEffect(() => {
+    if (
+      phase === 'initial_loading' &&
+      initProgress.enginePct >= 100 &&
+      initProgress.visualPct >= 100
+    ) {
+      const doneTimer = window.setTimeout(() => {
+        setPhase((cur) => (cur === 'initial_loading' ? 'lobby' : cur));
+      }, 220);
+      return () => window.clearTimeout(doneTimer);
+    }
+  }, [phase, initProgress.enginePct, initProgress.visualPct]);
+
+  // Unlock WebAudio on first user gesture during menu/loading screens
+  const handleUnlockMenuAudio = useCallback(() => {
+    engineRef.current?.unlockAudio();
+  }, []);
+
+  useEffect(() => {
+    if (
+      phase !== 'initial_loading' &&
+      phase !== 'lobby' &&
+      phase !== 'map_loading'
+    ) {
+      return;
+    }
+    const onGesture = () => engineRef.current?.unlockAudio();
+    window.addEventListener('pointerdown', onGesture, { passive: true });
+    window.addEventListener('keydown', onGesture, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', onGesture);
+      window.removeEventListener('keydown', onGesture);
+    };
+  }, [phase]);
+
+  // Keep ThreeEngine 3D editor preview/gizmos synchronized
+  useEffect(() => {
+    engineRef.current?.setEditorCursorConfig({
+      active: phase === 'editor',
+      kind: editorTool.mode === 'select' ? 'select' : editorTool.entityKind,
+      presetKey: editorTool.presetKey,
+      rotationY: editorTool.rotationY,
+      brushRadius: editorTool.brushRadius,
+      brushHeight: editorTool.brushHeight,
+      selected: editorSelection,
+      wireFromPoleId: editorTool.wireFromPoleId,
+    });
+  }, [phase, editorTool, editorSelection]);
+
+  // Track responsive touch layout on resize
+  useEffect(() => {
+    const onResize = () => setIsTouchLayout(detectTouchLayout());
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const flashEditorStatus = useCallback((msg: string) => {
+    setEditorStatusMsg(msg);
+  }, []);
+
+  const commitEditorDoc = useCallback(
+    (
+      nextDoc: WorldMapDocument,
+      options?: { pushUndoFrom?: WorldMapDocument; rebuildTerrain?: boolean },
+    ) => {
+      if (options?.pushUndoFrom) {
+        undoStackRef.current.push(options.pushUndoFrom);
+        setUndoCount(undoStackRef.current.length);
+      }
+      const cloned = cloneWorldMapDocument(nextDoc);
+      setEditorDoc(cloned);
+      engineRef.current?.applyWorldMapDocument(
+        cloned,
+        options?.rebuildTerrain ?? true,
+      );
+    },
+    [],
+  );
+
+  const handleUpdateDocument = useCallback(
+    (
+      updater: (draft: WorldMapDocument) => void,
+      recordUndo = true,
+      rebuildTerrain = false,
+    ) => {
+      const current = engineRef.current?.getWorldMapDocument();
+      if (!current) return;
+      const before = recordUndo ? cloneWorldMapDocument(current) : undefined;
+      updater(current);
+      commitEditorDoc(current, {
+        pushUndoFrom: before,
+        rebuildTerrain,
+      });
+    },
+    [commitEditorDoc],
+  );
+
+  const handleUndo = useCallback(() => {
+    const prevDoc = undoStackRef.current.pop();
+    if (!prevDoc) return;
+    setUndoCount(undoStackRef.current.length);
+    setEditorSelection(null);
+    setEditorDoc(prevDoc);
+    engineRef.current?.applyWorldMapDocument(prevDoc, true);
+    flashEditorStatus('Alteração desfeita.');
+  }, [flashEditorStatus]);
+
+  const handleDeleteSelected = useCallback(() => {
+    const sel = editorSelectionRef.current;
+    if (!sel) return;
+    const current = engineRef.current?.getWorldMapDocument();
+    if (!current) return;
+    const before = cloneWorldMapDocument(current);
+    const removed = deleteEntityFromMap(current, sel);
+    if (!removed) return;
+    setEditorSelection(null);
+    commitEditorDoc(current, {
+      pushUndoFrom: before,
+      rebuildTerrain: sel.kind === 'terrain',
+    });
+    flashEditorStatus('Objeto removido do mapa.');
+  }, [commitEditorDoc, flashEditorStatus]);
+
+  const handleDuplicateSelected = useCallback(() => {
+    const sel = editorSelectionRef.current;
+    if (!sel) return;
+    const current = engineRef.current?.getWorldMapDocument();
+    if (!current) return;
+    const before = cloneWorldMapDocument(current);
+    const nextSel = duplicateEntityInMap(current, sel);
+    if (!nextSel) return;
+    setEditorSelection(nextSel);
+    commitEditorDoc(current, {
+      pushUndoFrom: before,
+      rebuildTerrain: sel.kind === 'terrain',
+    });
+    flashEditorStatus('Objeto duplicado.');
+  }, [commitEditorDoc, flashEditorStatus]);
+
+  const handleDisconnectPoleWires = useCallback(
+    (poleId: string) => {
+      const current = engineRef.current?.getWorldMapDocument();
+      if (!current) return;
+      const before = cloneWorldMapDocument(current);
+      const count = disconnectPolesWires(current, poleId, null);
+      if (count === 0) {
+        flashEditorStatus('Nenhum fio conectado a este poste.');
+        return;
+      }
+      commitEditorDoc(current, { pushUndoFrom: before, rebuildTerrain: false });
+      flashEditorStatus(`${count} fio(s) removido(s) do poste.`);
+    },
+    [commitEditorDoc, flashEditorStatus],
+  );
+
+  const executeSaveMapWithToken = useCallback(
+    async (token: string, mapSnapshot: WorldMapDocument) => {
+      setEditorSaving(true);
+      try {
+        const resp = await fetch('/api/map', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ map: mapSnapshot }),
+        });
+        if (resp.status === 401) {
+          setAdminToken(null);
+          engineRef.current?.setAdminAuthorized(false);
+          pendingSaveAfterAuthRef.current = true;
+          setAdminAuthOpen(true);
+          flashEditorStatus('Sessão expirada. Autentique-se novamente para concluir o salvamento.');
+          return;
+        }
+        const data = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          savedAt?: string;
+          error?: string;
+        };
+        if (!resp.ok || !data.ok) {
+          flashEditorStatus(data.error ?? 'Erro ao salvar o mapa no servidor.');
+          return;
+        }
+        const savedAt = data.savedAt ?? new Date().toISOString();
+        const persistedDoc = cloneWorldMapDocument({
+          ...mapSnapshot,
+          savedAt,
+        });
+        saveWorldMapLocalCache(persistedDoc);
+        engineRef.current?.updateWorldMapSavedAt(savedAt);
+        setEditorDoc(persistedDoc);
+        flashEditorStatus('Mapa salvo permanentemente no servidor!');
+      } catch {
+        saveWorldMapLocalCache(mapSnapshot);
+        flashEditorStatus('Servidor offline; salvo no cache local.');
+      } finally {
+        setEditorSaving(false);
+      }
+    },
+    [flashEditorStatus],
+  );
+
+  const openEditorWithToken = useCallback(
+    (token: string) => {
+      setAdminToken(token);
+      setAdminAuthOpen(false);
+      engineRef.current?.setAdminAuthorized(true);
+      const doc = engineRef.current?.getWorldMapDocument() ?? buildDefaultWorldMap();
+      setEditorDoc(doc);
+      setEditorSelection(null);
+      setEditorStatusMsg('Editor F10 desbloqueado (Admin).');
+      if (phaseRef.current !== 'editor') {
+        preEditorPhaseRef.current =
+          phaseRef.current === 'lobby' || phaseRef.current === 'title'
+            ? 'lobby'
+            : 'playing';
+      }
+      setLobbyModal('none');
+      setPauseSettingsOpen(false);
+      setPhase('editor');
+      if (pendingSaveAfterAuthRef.current) {
+        pendingSaveAfterAuthRef.current = false;
+        void executeSaveMapWithToken(token, cloneWorldMapDocument(doc));
+      }
+    },
+    [executeSaveMapWithToken],
+  );
+
+  const handleToggleEditorRequested = useCallback(async () => {
+    if (phaseRef.current === 'editor') {
+      const resumePhase =
+        preEditorPhaseRef.current === 'lobby' || preEditorPhaseRef.current === 'title'
+          ? 'lobby'
+          : 'playing';
+      setPhase(resumePhase);
+      return;
+    }
+
+    engineRef.current?.exitPointerLock();
+    const existingToken = adminTokenRef.current;
+    if (existingToken) {
+      try {
+        const resp = await fetch('/api/admin/status', {
+          headers: { Authorization: `Bearer ${existingToken}` },
+        });
+        if (resp.ok) {
+          const data = (await resp.json()) as { authenticated?: boolean };
+          if (data.authenticated) {
+            openEditorWithToken(existingToken);
+            return;
+          }
+        }
+      } catch {
+        // Fall through to modal prompt
+      }
+      setAdminToken(null);
+      engineRef.current?.setAdminAuthorized(false);
+    }
+
+    preEditorPhaseRef.current =
+      phaseRef.current === 'lobby' || phaseRef.current === 'title'
+        ? 'lobby'
+        : 'playing';
+    if (phaseRef.current === 'playing') {
+      setPhase('paused');
+    }
+    setAdminAuthOpen(true);
+  }, [openEditorWithToken]);
+
+  const handleEditorWorldClick = useCallback(
+    (hit: { x: number; y: number; z: number; shiftKey: boolean }) => {
+      if (phaseRef.current !== 'editor' || !adminTokenRef.current) return;
+      const engine = engineRef.current;
+      if (!engine) return;
+      const current = engine.getWorldMapDocument();
+      const tool = editorToolRef.current;
+      const curSel = editorSelectionRef.current;
+      const x = Math.round(hit.x * 100) / 100;
+      const z = Math.round(hit.z * 100) / 100;
+      const groundY = terrainHeightAt(x, z);
+      const walkableY = Math.max(groundY, surfaceHeightAt(x, z));
+
+      // Select / Move mode
+      if (tool.mode === 'select') {
+        if (hit.shiftKey && curSel) {
+          const before = cloneWorldMapDocument(current);
+          let moved = false;
+          if (curSel.kind === 'house') {
+            const h = current.houses.find((item) => item.id === curSel.id);
+            if (h) {
+              h.x = x;
+              h.z = z;
+              h.baseY = groundY;
+              moved = true;
+            }
+          } else if (curSel.kind === 'tree') {
+            const t = current.trees.find((item) => item.id === curSel.id);
+            if (t) {
+              t.x = x;
+              t.z = z;
+              t.baseY = groundY;
+              moved = true;
+            }
+          } else if (curSel.kind === 'pole') {
+            const p = current.poles.find((item) => item.id === curSel.id);
+            if (p) {
+              p.x = x;
+              p.z = z;
+              p.baseY = groundY;
+              moved = true;
+            }
+          } else if (
+            curSel.kind === 'asphalt' ||
+            curSel.kind === 'dirt' ||
+            curSel.kind === 'sidewalk'
+          ) {
+            const list =
+              curSel.kind === 'asphalt'
+                ? current.asphaltRoads
+                : curSel.kind === 'dirt'
+                  ? current.dirtRoads
+                  : current.sidewalks;
+            const r = list.find((item) => item.id === curSel.id);
+            if (r) {
+              r.x = x;
+              r.z = z;
+              r.baseY = groundY;
+              moved = true;
+            }
+          } else if (curSel.kind === 'wall') {
+            const w = current.walls.find((item) => item.id === curSel.id);
+            if (w) {
+              w.x = x;
+              w.z = z;
+              w.baseY = groundY;
+              moved = true;
+            }
+          } else if (curSel.kind === 'prop') {
+            const pr = current.props.find((item) => item.id === curSel.id);
+            if (pr) {
+              pr.x = x;
+              pr.z = z;
+              pr.baseY = walkableY;
+              moved = true;
+            }
+          } else if (curSel.kind === 'bot') {
+            const b = (current.bots ?? []).find((item) => item.id === curSel.id);
+            if (b) {
+              b.x = x;
+              b.z = z;
+              b.baseY = walkableY;
+              moved = true;
+            }
+          } else if (curSel.kind === 'xepeiro') {
+            const xp = (current.xepeiros ?? []).find((item) => item.id === curSel.id);
+            if (xp) {
+              xp.x = x;
+              xp.z = z;
+              xp.baseY = walkableY;
+              moved = true;
+            }
+          } else if (curSel.kind === 'terrain') {
+            const tm = current.terrainMods.find((item) => item.id === curSel.id);
+            if (tm) {
+              tm.x = x;
+              tm.z = z;
+              moved = true;
+            }
+          }
+          if (moved) {
+            commitEditorDoc(current, {
+              pushUndoFrom: before,
+              rebuildTerrain: curSel.kind === 'terrain',
+            });
+            flashEditorStatus(`Movido para (${x.toFixed(1)}, ${z.toFixed(1)}).`);
+          }
+          return;
+        }
+
+        const picked = pickEntityAtWorldPoint(current, x, z);
+        setEditorSelection(picked);
+        flashEditorStatus(
+          picked
+            ? `Selecionado: ${picked.kind} (${picked.id})`
+            : 'Nenhum objeto encontrado neste ponto.',
+        );
+        return;
+      }
+
+      // Wire connect/disconnect mode
+      if (tool.entityKind === 'wire') {
+        let nearestPole: { id: string; dist: number } | null = null;
+        for (const p of current.poles) {
+          const d = Math.hypot(x - p.x, z - p.z);
+          if (d <= 6.5 && (!nearestPole || d < nearestPole.dist)) {
+            nearestPole = { id: p.id, dist: d };
+          }
+        }
+        if (!nearestPole) {
+          flashEditorStatus('Clique mais perto de um poste para ligar/remover fios.');
+          return;
+        }
+        if (!tool.wireFromPoleId) {
+          setEditorTool((prev) => ({ ...prev, wireFromPoleId: nearestPole!.id }));
+          flashEditorStatus(
+            `1º poste marcado (${nearestPole.id}). Agora clique no 2º poste.`,
+          );
+          return;
+        }
+        if (tool.wireFromPoleId === nearestPole.id) {
+          setEditorTool((prev) => ({ ...prev, wireFromPoleId: null }));
+          flashEditorStatus('Seleção de poste cancelada.');
+          return;
+        }
+
+        const before = cloneWorldMapDocument(current);
+        if (tool.presetKey === 'wire_disconnect') {
+          const removed = disconnectPolesWires(
+            current,
+            tool.wireFromPoleId,
+            nearestPole.id,
+          );
+          setEditorTool((prev) => ({ ...prev, wireFromPoleId: null }));
+          if (removed > 0) {
+            commitEditorDoc(current, { pushUndoFrom: before, rebuildTerrain: false });
+            flashEditorStatus(`Removido(s) ${removed} fio(s) entre os postes.`);
+          } else {
+            flashEditorStatus('Não havia fio ligando esses dois postes.');
+          }
+        } else {
+          const res = connectPolesWithWire(
+            current,
+            tool.wireFromPoleId,
+            nearestPole.id,
+          );
+          setEditorTool((prev) => ({ ...prev, wireFromPoleId: null }));
+          if (res.added) {
+            commitEditorDoc(current, { pushUndoFrom: before, rebuildTerrain: false });
+            flashEditorStatus('Fio elétrico conectado entre os postes!');
+          } else {
+            flashEditorStatus('Esses postes já estão conectados.');
+          }
+        }
+        return;
+      }
+
+      // Place object / sculpt terrain
+      const before = cloneWorldMapDocument(current);
+      let newSel: EditorSelection | null = null;
+      let rebuildTerrain = false;
+
+      if (tool.entityKind === 'house') {
+        const spec = createHouseFromPreset(
+          tool.presetKey,
+          x,
+          z,
+          groundY,
+          tool.rotationY,
+        );
+        current.houses.push(spec);
+        newSel = { kind: 'house', id: spec.id };
+      } else if (tool.entityKind === 'tree') {
+        const spec = createTreeFromPreset(
+          tool.presetKey,
+          x,
+          z,
+          groundY,
+          tool.rotationY,
+        );
+        current.trees.push(spec);
+        newSel = { kind: 'tree', id: spec.id };
+      } else if (tool.entityKind === 'pole') {
+        const spec = createPoleFromPreset(
+          tool.presetKey,
+          x,
+          z,
+          groundY,
+          tool.rotationY,
+        );
+        current.poles.push(spec);
+        newSel = { kind: 'pole', id: spec.id };
+      } else if (
+        tool.entityKind === 'asphalt' ||
+        tool.entityKind === 'dirt' ||
+        tool.entityKind === 'sidewalk'
+      ) {
+        const { bucket, spec } = createRoadFromPreset(
+          tool.presetKey,
+          x,
+          z,
+          groundY,
+          tool.rotationY,
+        );
+        current[bucket].push(spec);
+        newSel = { kind: tool.entityKind, id: spec.id };
+      } else if (tool.entityKind === 'wall') {
+        const spec = createWallFromPreset(
+          tool.presetKey,
+          x,
+          z,
+          groundY,
+          tool.rotationY,
+        );
+        current.walls.push(spec);
+        newSel = { kind: 'wall', id: spec.id };
+      } else if (tool.entityKind === 'prop') {
+        const spec = createPropFromPreset(
+          tool.presetKey,
+          x,
+          z,
+          walkableY,
+          tool.rotationY,
+        );
+        current.props.push(spec);
+        newSel = { kind: 'prop', id: spec.id };
+      } else if (tool.entityKind === 'bot') {
+        const spec = createBotFromPreset(
+          tool.presetKey,
+          x,
+          z,
+          walkableY,
+          tool.rotationY,
+        );
+        current.bots = [...(current.bots ?? []), spec];
+        newSel = { kind: 'bot', id: spec.id };
+      } else if (tool.entityKind === 'xepeiro') {
+        const spec = createXepeiroFromPreset(
+          tool.presetKey,
+          x,
+          z,
+          walkableY,
+          tool.rotationY,
+        );
+        current.xepeiros = [...(current.xepeiros ?? []), spec];
+        newSel = { kind: 'xepeiro', id: spec.id };
+      } else if (tool.entityKind === 'terrain') {
+        const mod = createTerrainModFromPreset(
+          tool.presetKey,
+          x,
+          z,
+          groundY,
+          tool.brushRadius,
+          tool.brushHeight,
+        );
+        current.terrainMods.push(mod);
+        newSel = { kind: 'terrain', id: mod.id };
+        rebuildTerrain = true;
+      }
+
+      if (newSel) {
+        setEditorSelection(newSel);
+        commitEditorDoc(current, { pushUndoFrom: before, rebuildTerrain });
+        flashEditorStatus('Adicionado ao mapa! Lembre de salvar.');
+      }
+    },
+    [commitEditorDoc, flashEditorStatus],
+  );
+
+  const handleEditorRotateDelta = useCallback(
+    (deltaRad: number) => {
+      if (phaseRef.current !== 'editor') return;
+      const tool = editorToolRef.current;
+      const sel = editorSelectionRef.current;
+      if (tool.mode === 'select' && sel) {
+        handleUpdateDocument((d) => {
+          if (sel.kind === 'house') {
+            const h = d.houses.find((item) => item.id === sel.id);
+            if (h) h.rotationY += deltaRad;
+          } else if (sel.kind === 'tree') {
+            const t = d.trees.find((item) => item.id === sel.id);
+            if (t) t.rotationY += deltaRad;
+          } else if (sel.kind === 'pole') {
+            const p = d.poles.find((item) => item.id === sel.id);
+            if (p) p.rotationY += deltaRad;
+          } else if (
+            sel.kind === 'asphalt' ||
+            sel.kind === 'dirt' ||
+            sel.kind === 'sidewalk'
+          ) {
+            const list =
+              sel.kind === 'asphalt'
+                ? d.asphaltRoads
+                : sel.kind === 'dirt'
+                  ? d.dirtRoads
+                  : d.sidewalks;
+            const r = list.find((item) => item.id === sel.id);
+            if (r) r.rotationY += deltaRad;
+          } else if (sel.kind === 'wall') {
+            const w = d.walls.find((item) => item.id === sel.id);
+            if (w) w.rotationY += deltaRad;
+          } else if (sel.kind === 'prop') {
+            const pr = d.props.find((item) => item.id === sel.id);
+            if (pr) pr.rotationY += deltaRad;
+          } else if (sel.kind === 'bot') {
+            const b = (d.bots ?? []).find((item) => item.id === sel.id);
+            if (b) b.rotationY += deltaRad;
+          } else if (sel.kind === 'xepeiro') {
+            const xp = (d.xepeiros ?? []).find((item) => item.id === sel.id);
+            if (xp) xp.rotationY += deltaRad;
+          }
+        }, false);
+      } else {
+        setEditorTool((prev) => ({
+          ...prev,
+          rotationY: prev.rotationY + deltaRad,
+        }));
+      }
+    },
+    [handleUpdateDocument],
+  );
+
+  // Global keyboard shortcuts while inside Editor F10 (Ctrl+Z Undo, Delete)
+  useEffect(() => {
+    if (phase !== 'editor') return;
+    const onEditorKeys = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if (e.code === 'Delete' || e.code === 'Backspace') {
+        if (editorSelectionRef.current) {
+          e.preventDefault();
+          handleDeleteSelected();
+        }
+      }
+    };
+    window.addEventListener('keydown', onEditorKeys);
+    return () => window.removeEventListener('keydown', onEditorKeys);
+  }, [phase, handleUndo, handleDeleteSelected]);
+
+  const handleSaveMap = useCallback(async () => {
+    const current = engineRef.current?.getWorldMapDocument();
+    if (!current) {
+      flashEditorStatus('Mapa ainda está carregando.');
+      return;
+    }
+    const token = adminTokenRef.current;
+    if (!token) {
+      pendingSaveAfterAuthRef.current = true;
+      setAdminAuthOpen(true);
+      flashEditorStatus('Autentique-se como administrador para salvar o mapa.');
+      return;
+    }
+    await executeSaveMapWithToken(token, cloneWorldMapDocument(current));
+  }, [executeSaveMapWithToken, flashEditorStatus]);
+
+  const handleResetMap = useCallback(async () => {
+    const token = adminTokenRef.current;
+    if (!token) return;
+    setEditorSaving(true);
+    try {
+      const resp = await fetch('/api/map/reset', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (resp.status === 401) {
+        setAdminToken(null);
+        engineRef.current?.setAdminAuthorized(false);
+        setAdminAuthOpen(true);
+        setEditorSaving(false);
+        return;
+      }
+      clearWorldMapLocalCache();
+      undoStackRef.current.clear();
+      setUndoCount(0);
+      setEditorSelection(null);
+      const fresh = buildDefaultWorldMap();
+      commitEditorDoc(fresh, { rebuildTerrain: true });
+      flashEditorStatus('Mapa restaurado para o padrão completo!');
+    } catch {
+      flashEditorStatus('Falha ao restaurar o mapa no servidor.');
+    } finally {
+      setEditorSaving(false);
+    }
+  }, [commitEditorDoc, flashEditorStatus]);
+
+  const handleImportJson = useCallback(
+    (jsonText: string) => {
+      try {
+        const parsed = JSON.parse(jsonText);
+        const validated = validateWorldMapDocument(parsed);
+        if (!validated) {
+          flashEditorStatus('Arquivo JSON de mapa inválido.');
+          return;
+        }
+        const current = engineRef.current?.getWorldMapDocument();
+        setEditorSelection(null);
+        commitEditorDoc(validated, {
+          pushUndoFrom: current,
+          rebuildTerrain: true,
+        });
+        flashEditorStatus('Mapa importado! Clique em Salvar Mapa para gravar.');
+      } catch {
+        flashEditorStatus('Erro ao ler o arquivo JSON.');
+      }
+    },
+    [commitEditorDoc, flashEditorStatus],
+  );
+
+  const handleLogoutAdmin = useCallback(async () => {
+    const token = adminTokenRef.current;
+    if (token) {
+      fetch('/api/admin/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {
+        // Ignore network errors on logout
+      });
+    }
+    setAdminToken(null);
+    engineRef.current?.setAdminAuthorized(false);
+    const resumePhase =
+      preEditorPhaseRef.current === 'lobby' || preEditorPhaseRef.current === 'title'
+        ? 'lobby'
+        : 'playing';
+    setPhase(resumePhase);
+  }, []);
+
+  const handleToggleMute = useCallback(() => {
+    setSettings((prev) => ({ ...prev, muted: !prev.muted }));
+  }, []);
+
+  const handlePauseRequested = useCallback(() => {
+    setPhase((prev) => (prev === 'playing' ? 'paused' : prev));
+  }, []);
+
+  const handleOpenShop = useCallback(() => {
+    if (engineRef.current) {
+      setInventory(engineRef.current.getInventoryState());
+    }
+    setPhase((prev) => (prev === 'playing' ? 'shop' : prev));
+  }, []);
+
+  const handleOpenBikeShop = useCallback(() => {
+    if (engineRef.current) {
+      setInventory(engineRef.current.getInventoryState());
+    }
+    setPhase((prev) => (prev === 'playing' ? 'bike_shop' : prev));
+  }, []);
+
+  const handleOpenBambooShop = useCallback(() => {
+    if (engineRef.current) {
+      setInventory(engineRef.current.getInventoryState());
+    }
+    setPhase((prev) => (prev === 'playing' ? 'bamboo_shop' : prev));
+  }, []);
+
+  const handleOpenInventory = useCallback(() => {
+    if (engineRef.current) {
+      setInventory(engineRef.current.getInventoryState());
+    }
+    setPhase((prev) => (prev === 'playing' ? 'inventory' : prev));
+  }, []);
+
+  // Mount Three.js engine once in isolated sibling ref container
+  useEffect(() => {
+    const mountEl = canvasMountRef.current;
+    if (!mountEl) return;
+
+    const engine = new ThreeEngine(mountEl, {
+      onHudUpdate: (snapshot) => setHud(snapshot),
+      onPauseRequested: () => handlePauseRequested(),
+      onToggleMute: () => handleToggleMute(),
+      onOpenShop: () => handleOpenShop(),
+      onOpenBikeShop: () => handleOpenBikeShop(),
+      onOpenBambooShop: () => handleOpenBambooShop(),
+      onOpenInventory: () => handleOpenInventory(),
+      onInventoryChanged: (nextInv) => setInventory(nextInv),
+      onToggleEditorRequested: () => {
+        void handleToggleEditorRequested();
+      },
+      onEditorWorldClick: (hit) => handleEditorWorldClick(hit),
+      onEditorRotateDelta: (delta) => handleEditorRotateDelta(delta),
+      onInitProgress: (pct, stageLabel) => {
+        setInitProgress((prev) => ({
+          enginePct: Math.max(prev.enginePct, pct),
+          visualPct: Math.max(prev.visualPct, Math.min(pct, prev.visualPct + 18)),
+          stageLabel,
+        }));
+      },
+    });
+    engineRef.current = engine;
+    setInventory(engine.getInventoryState());
+    engine.setPhase(phaseRef.current);
+
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, [
+    handleEditorRotateDelta,
+    handleEditorWorldClick,
+    handleOpenBambooShop,
+    handleOpenBikeShop,
+    handleOpenInventory,
+    handleOpenShop,
+    handlePauseRequested,
+    handleToggleEditorRequested,
+    handleToggleMute,
+  ]);
+
+  const handleConfirmMap = useCallback(async (mapId: PlayableMapId) => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    engineRef.current?.unlockAudio();
+    setSelectedMapId(mapId);
+    setLobbyModal('none');
+    setMapLoadProgress({ pct: 6, detail: 'Preparando entrada no mapa...' });
+    document.body.dataset.state = 'map_loading';
+    setPhase('map_loading');
+
+    if (engineRef.current) {
+      await engineRef.current.prepareMapLoad(mapId, (pct, detail) => {
+        setMapLoadProgress({ pct, detail });
+      });
+    } else {
+      setMapLoadProgress({ pct: 100, detail: 'Tudo pronto!' });
+    }
+
+    if (phaseRef.current !== 'map_loading') return;
+    document.body.dataset.state = 'playing';
+    setPhase('playing');
+  }, []);
+
+  const handleResume = useCallback(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    setPauseSettingsOpen(false);
+    document.body.dataset.state = 'playing';
+    setPhase('playing');
+  }, []);
+
+  const handleResetPosition = useCallback(() => {
+    engineRef.current?.resetPlayerPosition(selectedMapId);
+    setPauseSettingsOpen(false);
+    document.body.dataset.state = 'playing';
+    setPhase('playing');
+  }, [selectedMapId]);
+
+  const handleReturnLobby = useCallback(() => {
+    engineRef.current?.resetPlayerPosition(selectedMapId);
+    setPauseSettingsOpen(false);
+    setLobbyModal('none');
+    document.body.dataset.state = 'lobby';
+    setPhase('lobby');
+  }, [selectedMapId]);
+
+  const handleExitGame = useCallback(() => {
+    engineRef.current?.setMenuMusicEnabled(false);
+    setLobbyModal('none');
+    document.body.dataset.state = 'exited';
+    setPhase('exited');
+  }, []);
+
+  return (
+    <main className="relative w-screen h-screen overflow-hidden bg-[#162436]">
+      {/* Isolated WebGL Canvas Mount */}
+      <div ref={canvasMountRef} className="fixed inset-0 z-0" />
+
+      {/* 1. Initial Loading Screen */}
+      {phase === 'initial_loading' && (
+        <InitialLoadingScreen
+          progressPct={initProgress.visualPct}
+          stageLabel={initProgress.stageLabel}
+          showTips={settings.showTips}
+          onUserGesture={handleUnlockMenuAudio}
+        />
+      )}
+
+      {/* 2. Main Lobby Screen + Sub-modals */}
+      {phase === 'lobby' && (
+        <>
+          <LobbyScreen
+            onPlay={() => setLobbyModal('map_select')}
+            onOpenSettings={() => setLobbyModal('settings')}
+            onOpenCredits={() => setLobbyModal('credits')}
+            onExit={handleExitGame}
+            onUserGesture={handleUnlockMenuAudio}
+          />
+
+          {lobbyModal === 'settings' && (
+            <SettingsModal
+              settings={settings}
+              onApply={(next) => setSettings(next)}
+              onClose={() => setLobbyModal('none')}
+            />
+          )}
+
+          {lobbyModal === 'credits' && (
+            <CreditsModal onClose={() => setLobbyModal('none')} />
+          )}
+
+          {lobbyModal === 'map_select' && (
+            <MapSelectModal
+              initialMapId={selectedMapId}
+              onConfirm={(mapId) => {
+                void handleConfirmMap(mapId);
+              }}
+              onBack={() => setLobbyModal('none')}
+            />
+          )}
+        </>
+      )}
+
+      {/* 3. Map Loading Screen */}
+      {phase === 'map_loading' && (
+        <MapLoadingScreen
+          mapId={selectedMapId}
+          progressPct={mapLoadProgress.pct}
+          detailLabel={mapLoadProgress.detail}
+          showTips={settings.showTips}
+          onUserGesture={handleUnlockMenuAudio}
+        />
+      )}
+
+      {/* 4. Exited Session Screen */}
+      {phase === 'exited' && (
+        <div
+          data-testid="exited-screen"
+          className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-[#070B11]/88"
+        >
+          <div className="w-full max-w-md rounded-xl bg-[#14171D] border-2 border-[#FACC15]/70 p-6 sm:p-8 text-center text-white shadow-[0_24px_64px_rgba(0,0,0,0.8)]">
+            <div className="flex justify-center mb-3">
+              <ReiDaPipaLogo className="w-52 h-auto" />
+            </div>
+            <h2 className="text-2xl font-black tracking-tight text-white">
+              Sessão Encerrada
+            </h2>
+            <p className="mt-2 text-sm text-[#CBD5E1]">
+              Obrigado por empinar no Rei da Pipa 3D. Suas configurações foram
+              salvas automaticamente.
+            </p>
+            <div className="mt-6 flex flex-col sm:flex-row gap-3 justify-center">
+              <button
+                type="button"
+                data-testid="reopen-lobby-btn"
+                onClick={() => {
+                  handleUnlockMenuAudio();
+                  setPhase('lobby');
+                }}
+                className="px-6 py-2.5 rounded-lg bg-[#FACC15] hover:bg-[#FDE047] text-[#0E1218] font-black text-sm border-2 border-[#0A0D12] cursor-pointer"
+              >
+                Voltar ao Lobby
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {phase === 'playing' && (
+        <>
+          <HudOverlay
+            hud={hud}
+            settings={settings}
+            isTouchLayout={isTouchLayout}
+            onToggleMute={handleToggleMute}
+            onToggleHelp={() =>
+              setSettings((prev) => ({ ...prev, showHelp: !prev.showHelp }))
+            }
+            onPause={handlePauseRequested}
+            onOpenInventory={() => engineRef.current?.triggerTouchInventory()}
+          />
+          {isTouchLayout && (
+            <MobileControls
+              kiteMode={hud.kiteMode}
+              canCollect={hud.canCollect}
+              nearShopCounter={hud.nearShopCounter}
+              nearBikeShopCounter={hud.nearBikeShopCounter}
+              hasOwnedBike={hud.ownedBikesCount > 0}
+              isRidingBike={hud.isRidingBike}
+              isSpinning={hud.isSpinning}
+              equippedBambooName={hud.equippedBambooName}
+              nearbyCutKiteName={hud.nearbyCutKiteName}
+              nearbyGrabbableLineKiteName={hud.nearbyGrabbableLineKiteName}
+              canTieRecoveredLine={Boolean(hud.isHoldingRecoveredLine && !hud.recoveredLineTied)}
+              onMove={(x, y) => engineRef.current?.setTouchMove(x, y)}
+              onLook={(dx, dy) => engineRef.current?.applyTouchLook(dx, dy)}
+              onJumpChange={(held) => engineRef.current?.triggerTouchJump(held)}
+              onPullChange={(held) => engineRef.current?.setTouchPull(held)}
+              onReelIn={() => engineRef.current?.triggerTouchReelIn()}
+              onCollectOrLaunch={() => engineRef.current?.triggerTouchCollectOrLaunch()}
+              onGrabTrailingLine={() => engineRef.current?.triggerTouchGrabLine()}
+              onTieRecoveredLine={() => engineRef.current?.triggerTouchTieLine()}
+              onBambooPoke={() => engineRef.current?.triggerTouchBambooPoke()}
+              onOpenShop={() => engineRef.current?.triggerTouchShopInteract()}
+              onToggleBikeMount={() => engineRef.current?.toggleBikeMount()}
+              onOpenInventory={() => engineRef.current?.triggerTouchInventory()}
+              onToggleSpin={() => engineRef.current?.triggerTouchSpinToggle()}
+            />
+          )}
+        </>
+      )}
+
+      {phase === 'paused' && !pauseSettingsOpen && (
+        <PauseModal
+          settings={settings}
+          onResume={handleResume}
+          onResetPosition={handleResetPosition}
+          onOpenSettings={() => setPauseSettingsOpen(true)}
+          onReturnLobby={handleReturnLobby}
+          onChangeSensitivity={(sensitivity) =>
+            setSettings((prev) => ({ ...prev, sensitivity }))
+          }
+          onToggleMute={handleToggleMute}
+        />
+      )}
+
+      {phase === 'paused' && pauseSettingsOpen && (
+        <SettingsModal
+          settings={settings}
+          onApply={(next) => setSettings(next)}
+          onClose={() => setPauseSettingsOpen(false)}
+        />
+      )}
+
+      {phase === 'inventory' && (
+        <InventoryModal
+          inventory={inventory}
+          onEquipKite={(instanceId) => engineRef.current?.equipKiteById(instanceId)}
+          onUnequipKite={() => engineRef.current?.unequipCurrentKite()}
+          onEquipGear={(gearId) => engineRef.current?.equipGearById(gearId)}
+          onAddRabiolaMeter={(instanceId) =>
+            engineRef.current?.addRabiolaMeterToItem(instanceId)
+          }
+          onApplySedaToKite={(instanceId, sedaId) => {
+            if (!engineRef.current) {
+              return {
+                state: inventory,
+                applied: false,
+                error: 'Jogo ainda inicializando.',
+              };
+            }
+            return engineRef.current.applySedaToKite(instanceId, sedaId);
+          }}
+          onEquipBamboo={(bambooId) => engineRef.current?.equipBambooById(bambooId)}
+          onClose={handleResume}
+        />
+      )}
+
+      {phase === 'shop' && (
+        <ShopModal
+          inventory={inventory}
+          onBuyKite={(modelId) => {
+            if (!engineRef.current) {
+              return {
+                state: inventory,
+                boughtItem: null,
+                error: 'Jogo ainda inicializando.',
+              };
+            }
+            return engineRef.current.buyKite(modelId);
+          }}
+          onBuySeda={(sedaId) => {
+            if (!engineRef.current) {
+              return {
+                state: inventory,
+                boughtSedaId: null,
+                newQty: 0,
+                error: 'Jogo ainda inicializando.',
+              };
+            }
+            return engineRef.current.buySeda(sedaId);
+          }}
+          onApplySedaToKite={(instanceId, sedaId) => {
+            if (!engineRef.current) {
+              return {
+                state: inventory,
+                applied: false,
+                error: 'Jogo ainda inicializando.',
+              };
+            }
+            return engineRef.current.applySedaToKite(instanceId, sedaId);
+          }}
+          onBuyCarretilha={(carretilhaId) => {
+            if (!engineRef.current) {
+              return {
+                state: inventory,
+                boughtGearId: null,
+                alreadyOwned: false,
+                error: 'Jogo ainda inicializando.',
+              };
+            }
+            return engineRef.current.buyCarretilha(carretilhaId);
+          }}
+          onBuyLinha={(lineId) => {
+            if (!engineRef.current) {
+              return {
+                state: inventory,
+                boughtGearId: null,
+                alreadyOwned: false,
+                error: 'Jogo ainda inicializando.',
+              };
+            }
+            return engineRef.current.buyLinha(lineId);
+          }}
+          onBuyRodFinish={(finishId) => {
+            if (!engineRef.current) {
+              return {
+                state: inventory,
+                boughtFinishId: null,
+                alreadyOwned: false,
+                error: 'Jogo ainda inicializando.',
+              };
+            }
+            return engineRef.current.buyRodFinish(finishId);
+          }}
+          onBuyBamboo={(bambooId) => {
+            if (!engineRef.current) {
+              return {
+                state: inventory,
+                boughtBambooId: null,
+                alreadyOwned: false,
+                error: 'Jogo ainda inicializando.',
+              };
+            }
+            return engineRef.current.buyBamboo(bambooId);
+          }}
+          onEquipBamboo={(bambooId) => engineRef.current?.equipBambooById(bambooId)}
+          onEquipGear={(gearId) => engineRef.current?.equipGearById(gearId)}
+          onEquipKite={(instanceId) => engineRef.current?.equipKiteById(instanceId)}
+          onUnequipKite={() => engineRef.current?.unequipCurrentKite()}
+          onSellKite={(instanceId) => {
+            if (!engineRef.current) {
+              return {
+                state: inventory,
+                sold: false,
+                soldItem: null,
+                earnedCoins: 0,
+                error: 'Jogo ainda inicializando.',
+              };
+            }
+            return engineRef.current.sellKite(instanceId);
+          }}
+          onSaveAndApply={(nextCfg, instanceId) =>
+            engineRef.current?.applyKiteCustomization(nextCfg, instanceId)
+          }
+          onClose={handleResume}
+        />
+      )}
+
+      {phase === 'bike_shop' && (
+        <BikeShopModal
+          inventory={inventory}
+          onBuyBike={(bikeId) => {
+            if (!engineRef.current) {
+              return {
+                state: inventory,
+                boughtBikeId: null,
+                error: 'Jogo ainda inicializando.',
+              };
+            }
+            return engineRef.current.buyBike(bikeId);
+          }}
+          onEquipBike={(bikeId) => engineRef.current?.equipBikeById(bikeId)}
+          onClose={handleResume}
+        />
+      )}
+
+      {phase === 'bamboo_shop' && (
+        <BambooShopModal
+          inventory={inventory}
+          onBuyBamboo={(bambooId) => {
+            if (!engineRef.current) {
+              return {
+                state: inventory,
+                boughtBambooId: null,
+                alreadyOwned: false,
+                error: 'Jogo ainda inicializando.',
+              };
+            }
+            return engineRef.current.buyBamboo(bambooId);
+          }}
+          onEquipBamboo={(bambooId) => engineRef.current?.equipBambooById(bambooId)}
+          onClose={handleResume}
+        />
+      )}
+
+      {phase === 'editor' && adminToken && editorDoc && (
+        <MapEditorModal
+          doc={editorDoc}
+          tool={editorTool}
+          selected={editorSelection}
+          undoCount={undoCount}
+          statusMessage={editorStatusMsg}
+          saving={editorSaving}
+          onToolChange={(updater) => setEditorTool(updater)}
+          onUpdateDocument={handleUpdateDocument}
+          onSelectEntity={(sel) => setEditorSelection(sel)}
+          onDuplicateSelected={handleDuplicateSelected}
+          onDeleteSelected={handleDeleteSelected}
+          onDisconnectPoleWires={handleDisconnectPoleWires}
+          onUndo={handleUndo}
+          onSaveMap={() => {
+            void handleSaveMap();
+          }}
+          onResetMap={() => {
+            void handleResetMap();
+          }}
+          onImportJson={handleImportJson}
+          onTeleport={(target) => engineRef.current?.teleportEditorTo(target)}
+          onLogoutAdmin={() => {
+            void handleLogoutAdmin();
+          }}
+          onCloseEditor={() => {
+            const resumePhase =
+              preEditorPhaseRef.current === 'lobby' || preEditorPhaseRef.current === 'title'
+                ? 'lobby'
+                : 'playing';
+            setPhase(resumePhase);
+          }}
+        />
+      )}
+
+      {adminAuthOpen && (
+        <AdminAuthModal
+          onAuthenticated={(token) => openEditorWithToken(token)}
+          onCancel={() => {
+            pendingSaveAfterAuthRef.current = false;
+            setAdminAuthOpen(false);
+            if (phaseRef.current === 'paused') {
+              setPhase(
+                preEditorPhaseRef.current === 'lobby' || preEditorPhaseRef.current === 'title'
+                  ? 'lobby'
+                  : 'playing',
+              );
+            }
+          }}
+        />
+      )}
+    </main>
+  );
+}

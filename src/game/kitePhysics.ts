@@ -1,0 +1,998 @@
+import type { PlayerState } from './types';
+import type { LineObstacleContact } from './kiteLine';
+
+export type KiteFlightMode = 'flying' | 'stowed' | 'lost';
+
+export interface KitePhysicsState {
+  mode: KiteFlightMode;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  lineLength: number;
+  targetLineLength: number;
+  letOutSlack: number;
+  reelVelocity: number; // + = reeling in (m/s), - = letting out (m/s)
+  tension: number; // 0..1 normalized line tension
+  wingFlex: number; // 0..1 bamboo & silk flex during puxão
+  windX: number;
+  windY: number;
+  windZ: number;
+  windSpeedKmh: number;
+
+  // Bico orientation & angular physics (0 = upright, +/- = diagonal, +/-PI = nose down)
+  bicoAngle: number;
+  bicoAngVel: number;
+  bicoDirX: number;
+  bicoDirY: number;
+  bicoDirZ: number;
+
+  // Desbique state (LMB released: slack line) & Spin state (RMB click toggle)
+  desbiqueActive: boolean;
+  isSpinning: boolean;
+  desbiqueSlack: number; // meters of line folga when released
+  desbiqueSide: number; // -1 or +1 spin direction
+  desbiquePulse: number; // 0..1 decaying wave feedback for rabiola
+
+  // Puxão state (LMB pressed: bico locked + taut line + acceleration along bico)
+  isPulling: boolean;
+  lockedBicoAngle: number;
+  lockedTrimYaw: number;
+  diagonalTrimYaw: number;
+
+  // Lost-kite drift timer
+  lostTimer: number;
+
+  // Optional per-kite line bounds (used when flying a cut kite by its remaining trailing piece)
+  maxLineLength?: number | null;
+  minLineLength?: number | null;
+
+  // Recovered voada flight dynamics (natural recovery without auto-pull)
+  isRecoveredVoada?: boolean;
+  voadaInstability?: number; // 0 = steady, 1 = spinning/out-of-control voada needing manual recovery
+}
+
+export interface KiteControlInput {
+  isPulling: boolean; // LMB held / mobile PUXAR held (false = Desbique when in playing)
+  isSpinning?: boolean; // RMB 1-click toggle: true = spin bico, false = stop & smoothly return upright
+  reelInSteps: number; // mouse wheel down / mobile -LINHA
+  letOutSteps: number; // mouse wheel up
+  titleTour?: boolean; // calm upright hover during title screen tour
+  lineObstacleContact?: LineObstacleContact | null;
+}
+
+export const KITE_PHYSICS_CONSTANTS = {
+  minLineLength: 3.5,
+  maxLineLength: 1000.0,
+  initialLineLength: 15.5,
+  collectMaxDistance: 10.5,
+  gravity: 5.8,
+  mass: 0.35,
+  airDrag: 1.24,
+  reelStepMeters: 2.05,
+  reelRateMetersPerSec: 18.0,
+  letOutRateMetersPerSec: 15.0,
+  reelDistanceBoostSlope: 1.55,
+  reelDistanceBoostThreshold: 3.2,
+  reelMaxDistanceBoost: 72.0,
+  reelPullGain: 2.35,
+  reelPullMaxAccel: 30.0,
+  desbiqueSlackMeters: 0.68,
+  desbiqueSpinSpeedRad: 5.75, // ~330 deg/s crisp agile bico rotation for duel maneuvers
+};
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  if (edge0 === edge1) return x < edge0 ? 0 : 1;
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Evaluates wind velocity at world (x, z) and elapsedTime:
+ * - Favela, Bairro, Estrada, Festival & Mata keep the classic prevailing N->S (+Z) wind.
+ * - Inside Pipão Rabioludo (Arena Livre & Canavial), wind blows from the open Arena (+X East)
+ *   straight toward and across the giant Canavial.
+ */
+export function evaluateWindFieldAt(
+  x: number,
+  z: number,
+  elapsedTime: number,
+): { windX: number; windY: number; windZ: number; windSpeedKmh: number } {
+  const gustA =
+    Math.sin(elapsedTime * 0.45) * 1.45 +
+    Math.cos(elapsedTime * 1.15) * 0.65 +
+    Math.sin(elapsedTime * 2.15 + 0.8) * 0.34;
+  const gustCross =
+    Math.sin(elapsedTime * 0.32 + 1.2) * 1.35 +
+    Math.cos(elapsedTime * 0.88 - 0.5) * 0.48;
+  const thermalUp =
+    0.72 + Math.sin(elapsedTime * 0.6) * 0.38 + Math.cos(elapsedTime * 1.42) * 0.18;
+
+  const baseWindX = 1.15 + gustCross;
+  const baseWindZ = 7.45 + gustA;
+
+  // Smooth regional blend into Pipão Rabioludo (Arena x:740..1060, Canavial x:1120..2560, z:1510..2720)
+  let pipaoWeight = 0;
+  if (x > 340 && z > 1220 && z < 3080) {
+    const wx = smoothstep(340, 500, x);
+    const wzNorth = smoothstep(1220, 1380, z);
+    const wzSouth = 1 - smoothstep(2900, 3080, z);
+    pipaoWeight = wx * wzNorth * wzSouth;
+  }
+
+  let windX = baseWindX;
+  let windZ = baseWindZ;
+  if (pipaoWeight > 0) {
+    // Wind blows across the open Arena directly into/over the tall Canavial (+X East)
+    const pipaoWindX = 7.55 + gustA;
+    const pipaoWindZ = 0.65 + gustCross;
+    windX = baseWindX + (pipaoWindX - baseWindX) * pipaoWeight;
+    windZ = baseWindZ + (pipaoWindZ - baseWindZ) * pipaoWeight;
+  }
+
+  const windMag = Math.hypot(windX, thermalUp, windZ);
+  return {
+    windX,
+    windY: thermalUp,
+    windZ,
+    windSpeedKmh: Math.round(windMag * 3.6),
+  };
+}
+
+export function wrapAngle(rad: number): number {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+/**
+ * Computes the world-space unit vector of the kite's bico (local +Y axis)
+ * under Three.js Euler(pitch, yaw, roll, 'YXZ').
+ */
+export function computeBicoWorldDir(
+  yaw: number,
+  pitch: number,
+  roll: number,
+): { x: number; y: number; z: number } {
+  const sinR = Math.sin(roll);
+  const cosR = Math.cos(roll);
+  const sinP = Math.sin(pitch);
+  const cosP = Math.cos(pitch);
+  const sinY = Math.sin(yaw);
+  const cosY = Math.cos(yaw);
+
+  const lx = -sinR;
+  const ly = cosR * cosP;
+  const lz = cosR * sinP;
+
+  const x = lx * cosY + lz * sinY;
+  const y = ly;
+  const z = -lx * sinY + lz * cosY;
+  const len = Math.hypot(x, y, z) || 1;
+  return { x: x / len, y: y / len, z: z / len };
+}
+
+export function getPlayerHandPosition(player: PlayerState): { x: number; y: number; z: number } {
+  const sinY = Math.sin(player.yaw);
+  const cosY = Math.cos(player.yaw);
+  return {
+    x: player.x - sinY * 0.45 + cosY * 0.28,
+    y: player.y + 1.32,
+    z: player.z - cosY * 0.45 - sinY * 0.28,
+  };
+}
+
+export function createInitialKiteState(player: PlayerState): KitePhysicsState {
+  const hand = getPlayerHandPosition(player);
+  const sinY = Math.sin(player.yaw);
+  const cosY = Math.cos(player.yaw);
+  const dist = KITE_PHYSICS_CONSTANTS.initialLineLength;
+  const horizDist = dist * 0.82;
+  const heightOffset = dist * 0.52;
+
+  const initYaw = player.yaw + 0.14;
+  const initPitch = 0.28;
+  const initBicoAngle = 0.05;
+  const initRoll = -initBicoAngle;
+  const bicoDir = computeBicoWorldDir(initYaw, initPitch, initRoll);
+
+  const initWind = evaluateWindFieldAt(player.x, player.z, 0);
+
+  return {
+    mode: 'flying',
+    x: hand.x - sinY * horizDist,
+    y: hand.y + heightOffset,
+    z: hand.z - cosY * horizDist,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw: initYaw,
+    pitch: initPitch,
+    roll: initRoll,
+    lineLength: dist,
+    targetLineLength: dist,
+    letOutSlack: 0,
+    reelVelocity: 0,
+    tension: 0.22,
+    wingFlex: 0,
+    windX: initWind.windX,
+    windY: initWind.windY,
+    windZ: initWind.windZ,
+    windSpeedKmh: initWind.windSpeedKmh,
+    bicoAngle: initBicoAngle,
+    bicoAngVel: 0,
+    bicoDirX: bicoDir.x,
+    bicoDirY: bicoDir.y,
+    bicoDirZ: bicoDir.z,
+    desbiqueActive: false,
+    isSpinning: false,
+    desbiqueSlack: 0,
+    desbiqueSide: 1,
+    desbiquePulse: 0,
+    isPulling: false,
+    lockedBicoAngle: initBicoAngle,
+    lockedTrimYaw: 0.14,
+    diagonalTrimYaw: 0.14,
+    lostTimer: 0,
+    maxLineLength: null,
+    minLineLength: null,
+    isRecoveredVoada: false,
+    voadaInstability: 0,
+  };
+}
+
+export function canCollectKite(kite: KitePhysicsState, player: PlayerState): boolean {
+  if (kite.mode !== 'flying') return false;
+  const hand = getPlayerHandPosition(player);
+  const dist = Math.hypot(kite.x - hand.x, kite.y - hand.y, kite.z - hand.z);
+  if (kite.maxLineLength != null && kite.maxLineLength > 0) {
+    const closeThresh = Math.min(KITE_PHYSICS_CONSTANTS.collectMaxDistance, Math.max(4.5, kite.maxLineLength * 0.55));
+    return dist <= closeThresh || kite.lineLength <= Math.min(4.0, kite.maxLineLength * 0.55);
+  }
+  return dist <= KITE_PHYSICS_CONSTANTS.collectMaxDistance || kite.lineLength <= 9.0;
+}
+
+export function collectKite(kite: KitePhysicsState, player: PlayerState): boolean {
+  if (!canCollectKite(kite, player)) return false;
+  kite.mode = 'stowed';
+  kite.vx = 0;
+  kite.vy = 0;
+  kite.vz = 0;
+  kite.tension = 0;
+  kite.wingFlex = 0;
+  kite.letOutSlack = 0;
+  kite.reelVelocity = 0;
+  kite.desbiqueActive = false;
+  kite.isSpinning = false;
+  kite.desbiqueSlack = 0;
+  kite.desbiquePulse = 0;
+  kite.isPulling = false;
+  kite.bicoAngVel = 0;
+  kite.lostTimer = 0;
+  kite.maxLineLength = null;
+  kite.minLineLength = null;
+  kite.isRecoveredVoada = false;
+  kite.voadaInstability = 0;
+  return true;
+}
+
+export function loseKite(kite: KitePhysicsState): boolean {
+  if (kite.mode !== 'flying') return false;
+  kite.mode = 'lost';
+  kite.isPulling = false;
+  kite.desbiqueActive = false;
+  kite.isSpinning = false;
+  kite.tension = 0;
+  kite.wingFlex = 0;
+  kite.letOutSlack = 0;
+  kite.reelVelocity = 0;
+  kite.desbiqueSlack = 0;
+  kite.desbiquePulse = 0.85;
+  kite.lostTimer = 0;
+  kite.maxLineLength = null;
+  kite.minLineLength = null;
+  kite.isRecoveredVoada = false;
+  kite.voadaInstability = 0;
+  kite.bicoAngVel = (kite.desbiqueSide >= 0 ? 1 : -1) * 2.8;
+  // Detached kite loses tether restraint and begins drifting downwind
+  kite.vx += kite.windX * 0.25;
+  kite.vz += kite.windZ * 0.25;
+  return true;
+}
+
+export function launchKite(kite: KitePhysicsState, player: PlayerState): boolean {
+  if (kite.mode === 'flying') return false;
+  const hand = getPlayerHandPosition(player);
+  const sinY = Math.sin(player.yaw);
+  const cosY = Math.cos(player.yaw);
+
+  kite.mode = 'flying';
+  kite.maxLineLength = null;
+  kite.minLineLength = null;
+  kite.isRecoveredVoada = false;
+  kite.voadaInstability = 0;
+  const nextLen = Math.max(8.5, Math.min(13.0, kite.lineLength || 10.5));
+  kite.lineLength = nextLen;
+  kite.targetLineLength = nextLen;
+  kite.letOutSlack = 0;
+  kite.reelVelocity = 0;
+  kite.lostTimer = 0;
+  kite.x = hand.x - sinY * 3.8;
+  kite.y = hand.y + 2.4;
+  kite.z = hand.z - cosY * 3.8;
+  kite.vx = -sinY * 3.2;
+  kite.vy = 5.4;
+  kite.vz = -cosY * 3.2;
+  kite.yaw = player.yaw + 0.14;
+  kite.pitch = 0.28;
+  kite.bicoAngle = 0.05;
+  kite.bicoAngVel = 0;
+  kite.roll = -kite.bicoAngle;
+  const dir = computeBicoWorldDir(kite.yaw, kite.pitch, kite.roll);
+  kite.bicoDirX = dir.x;
+  kite.bicoDirY = dir.y;
+  kite.bicoDirZ = dir.z;
+  kite.tension = 0.22;
+  kite.wingFlex = 0;
+  kite.desbiqueActive = true;
+  kite.isSpinning = false;
+  kite.desbiqueSlack = 0.25;
+  kite.desbiquePulse = 0.5;
+  kite.isPulling = false;
+  kite.diagonalTrimYaw = 0.14;
+  kite.lockedBicoAngle = kite.bicoAngle;
+  kite.lockedTrimYaw = 0.14;
+  const wLaunch = evaluateWindFieldAt(player.x, player.z, 0);
+  kite.windX = wLaunch.windX;
+  kite.windY = wLaunch.windY;
+  kite.windZ = wLaunch.windZ;
+  kite.windSpeedKmh = wLaunch.windSpeedKmh;
+  return true;
+}
+
+/**
+ * Transfers an airborne or fallen voada kite directly into manual hand-held flight
+ * preserving its exact 3D coordinates, momentum, orientation, and trailing line bounds.
+ * Never teleports or auto-pulls the kite toward the player.
+ */
+export function initKitePhysicsFromRecoveredVoada(
+  kite: KitePhysicsState,
+  player: PlayerState,
+  cutState: {
+    x: number;
+    y: number;
+    z: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    yaw: number;
+    pitch: number;
+    roll: number;
+    voadaStability?: number;
+    voadaSpinDir?: number;
+    voadaBicoAngVel?: number;
+  },
+  trailingLengthMeters: number,
+  groundHeightFn: (x: number, z: number) => number = () => 0,
+): void {
+  const hand = getPlayerHandPosition(player);
+  const distToHand = Math.hypot(cutState.x - hand.x, cutState.y - hand.y, cutState.z - hand.z);
+  const maxLen = Math.max(1.2, trailingLengthMeters);
+  const minLen = Math.min(1.4, maxLen * 0.4);
+  const initLen = clamp(Math.max(distToHand + 0.15, Math.min(maxLen, distToHand + 0.45)), minLen, maxLen);
+
+  const stability = clamp(cutState.voadaStability ?? 0.65, 0.08, 1.0);
+  const instability = clamp(1.0 - stability, 0, 1);
+
+  kite.mode = 'flying';
+  kite.x = cutState.x;
+  kite.y = Math.max(groundHeightFn(cutState.x, cutState.z) + 0.45, cutState.y);
+  kite.z = cutState.z;
+  kite.vx = cutState.vx;
+  kite.vy = cutState.vy;
+  kite.vz = cutState.vz;
+  kite.yaw = cutState.yaw;
+  kite.pitch = cutState.pitch;
+  kite.roll = cutState.roll;
+  kite.bicoAngle = wrapAngle(-cutState.roll);
+  kite.bicoAngVel = cutState.voadaBicoAngVel ?? 0;
+  const dir = computeBicoWorldDir(kite.yaw, kite.pitch, kite.roll);
+  kite.bicoDirX = dir.x;
+  kite.bicoDirY = dir.y;
+  kite.bicoDirZ = dir.z;
+
+  kite.lineLength = initLen;
+  kite.targetLineLength = initLen;
+  kite.maxLineLength = maxLen;
+  kite.minLineLength = minLen;
+  kite.letOutSlack = 0.12;
+  kite.reelVelocity = 0;
+  kite.tension = clamp(0.14 + (distToHand / maxLen) * 0.22, 0.08, 0.55);
+  kite.wingFlex = 0.06;
+  kite.desbiqueActive = true;
+  kite.isSpinning = false;
+  kite.desbiqueSlack = Math.min(0.45, maxLen * 0.12);
+  kite.desbiqueSide = (cutState.voadaSpinDir ?? 1) >= 0 ? 1 : -1;
+  kite.desbiquePulse = 0.35;
+  kite.isPulling = false;
+  kite.lockedBicoAngle = kite.bicoAngle;
+  const lineYaw = Math.atan2(hand.x - kite.x, hand.z - kite.z);
+  kite.diagonalTrimYaw = wrapAngle(kite.yaw - lineYaw);
+  kite.lockedTrimYaw = kite.diagonalTrimYaw;
+  kite.lostTimer = 0;
+  kite.isRecoveredVoada = true;
+  kite.voadaInstability = instability;
+
+  const w = evaluateWindFieldAt(kite.x, kite.z, 0);
+  kite.windX = w.windX;
+  kite.windY = w.windY;
+  kite.windZ = w.windZ;
+  kite.windSpeedKmh = w.windSpeedKmh;
+}
+
+export interface KiteStepResult {
+  enteredDesbique: boolean;
+  enteredPuxao: boolean;
+  retractedToGround: boolean;
+}
+
+export function stepKitePhysics(
+  kite: KitePhysicsState,
+  player: PlayerState,
+  input: KiteControlInput,
+  elapsedTime: number,
+  rawDt: number,
+  groundHeightFn: (x: number, z: number) => number,
+): KiteStepResult {
+  const dt = Math.min(rawDt, 0.05);
+  let enteredDesbique = false;
+  let enteredPuxao = false;
+
+  // Dynamic wind field (N->S +Z across urban/Festival/Mata, and East +X across Pipão Rabioludo Arena -> Canavial)
+  const localWind = evaluateWindFieldAt(kite.x, kite.z, elapsedTime);
+  kite.windX = localWind.windX;
+  kite.windY = localWind.windY;
+  kite.windZ = localWind.windZ;
+  kite.windSpeedKmh = localWind.windSpeedKmh;
+
+  if (kite.mode === 'stowed') {
+    const hand = getPlayerHandPosition(player);
+    kite.x = hand.x;
+    kite.y = hand.y;
+    kite.z = hand.z;
+    kite.reelVelocity = 0;
+    kite.letOutSlack = 0;
+    return { enteredDesbique: false, enteredPuxao: false, retractedToGround: false };
+  }
+
+  if (kite.mode === 'lost') {
+    kite.lostTimer += dt;
+    kite.tension = 0;
+    kite.wingFlex = 0;
+    kite.reelVelocity = 0;
+    kite.letOutSlack = 0;
+    kite.isPulling = false;
+    kite.desbiqueActive = false;
+
+    // Detached kite sways, banks, and drifts away downwind under gravity & air drag
+    const wHoriz = Math.hypot(kite.windX, kite.windZ);
+    const wDirX = wHoriz > 0.08 ? kite.windX / wHoriz : 0;
+    const wDirZ = wHoriz > 0.08 ? kite.windZ / wHoriz : 1;
+    const swayWave = Math.sin(kite.lostTimer * 1.9 + kite.yaw);
+    const relVx = kite.windX - kite.vx;
+    const relVy = kite.windY - kite.vy;
+    const relVz = kite.windZ - kite.vz;
+    const ax = relVx * 0.92 + (-wDirZ) * swayWave * (0.95 + Math.min(1.2, wHoriz * 0.2));
+    const ay =
+      -KITE_PHYSICS_CONSTANTS.gravity * 0.42 +
+      Math.cos(kite.lostTimer * 1.35) * 0.48 +
+      relVy * 0.58 -
+      kite.vy * 0.65;
+    const az = relVz * 0.92 + wDirX * swayWave * (0.95 + Math.min(1.2, wHoriz * 0.2));
+    kite.vx += ax * dt;
+    kite.vy = Math.max(-1.85, kite.vy + ay * dt);
+    kite.vz += az * dt;
+    kite.x += kite.vx * dt;
+    kite.y += kite.vy * dt;
+    kite.z += kite.vz * dt;
+
+    kite.bicoAngle = wrapAngle(kite.bicoAngle + kite.bicoAngVel * (0.65 + 0.35 * Math.sin(kite.lostTimer * 1.4)) * dt);
+    kite.roll = -kite.bicoAngle + swayWave * 0.34;
+    kite.pitch += (0.72 + Math.cos(kite.lostTimer * 1.5) * 0.18 - kite.pitch) * (1 - Math.exp(-2.6 * dt));
+    kite.yaw = wrapAngle(kite.yaw + Math.sin(kite.lostTimer * 1.1) * 0.45 * dt);
+    const bicoDir = computeBicoWorldDir(kite.yaw, kite.pitch, kite.roll);
+    kite.bicoDirX = bicoDir.x;
+    kite.bicoDirY = bicoDir.y;
+    kite.bicoDirZ = bicoDir.z;
+
+    const minFloor = groundHeightFn(kite.x, kite.z) + 0.35;
+    if (kite.y < minFloor) {
+      kite.y = minFloor;
+      kite.vy = 0;
+      kite.vx *= 0.85;
+      kite.vz *= 0.85;
+      kite.bicoAngVel *= 0.85;
+    }
+
+    return { enteredDesbique: false, enteredPuxao: false, retractedToGround: false };
+  }
+
+  const hand = getPlayerHandPosition(player);
+
+  // 1. Progressive line length adjustments (Scroll Down = reel in, Scroll Up = let out)
+  const effectiveMaxLine =
+    kite.maxLineLength != null && kite.maxLineLength > 0
+      ? kite.maxLineLength
+      : KITE_PHYSICS_CONSTANTS.maxLineLength;
+  const effectiveMinLine =
+    kite.minLineLength != null && kite.minLineLength > 0
+      ? Math.min(kite.minLineLength, effectiveMaxLine)
+      : Math.min(KITE_PHYSICS_CONSTANTS.minLineLength, effectiveMaxLine);
+
+  // Scale wheel step smoothly as line reaches longer distances so 1000m feels responsive without losing short-range precision
+  const longLineScale =
+    kite.lineLength > 380
+      ? 6.5
+      : kite.lineLength > 140
+      ? 3.2
+      : kite.lineLength > 45
+      ? 2.0
+      : 1.0;
+  const wheelStep = KITE_PHYSICS_CONSTANTS.reelStepMeters * longLineScale;
+
+  if (input.reelInSteps > 0) {
+    const baseTarget = Math.min(kite.targetLineLength, kite.lineLength);
+    kite.targetLineLength = Math.max(
+      effectiveMinLine,
+      baseTarget - input.reelInSteps * wheelStep,
+    );
+  }
+  if (input.letOutSteps > 0) {
+    const baseTarget = Math.max(kite.targetLineLength, kite.lineLength);
+    kite.targetLineLength = Math.min(
+      effectiveMaxLine,
+      baseTarget + input.letOutSteps * wheelStep,
+    );
+  }
+  kite.targetLineLength = clamp(kite.targetLineLength, effectiveMinLine, effectiveMaxLine);
+
+  const prevLen = kite.lineLength;
+  const lenDiff = kite.targetLineLength - kite.lineLength;
+  if (Math.abs(lenDiff) > 0.002) {
+    const baseRate =
+      lenDiff < 0
+        ? KITE_PHYSICS_CONSTANTS.reelRateMetersPerSec
+        : KITE_PHYSICS_CONSTANTS.letOutRateMetersPerSec;
+    const boostThresh = KITE_PHYSICS_CONSTANTS.reelDistanceBoostThreshold;
+    const distanceBoost =
+      Math.abs(lenDiff) > boostThresh
+        ? Math.min(
+            KITE_PHYSICS_CONSTANTS.reelMaxDistanceBoost,
+            (Math.abs(lenDiff) - boostThresh) * KITE_PHYSICS_CONSTANTS.reelDistanceBoostSlope,
+          )
+        : 0;
+    const rate = baseRate + distanceBoost;
+    const stepLen = Math.min(Math.abs(lenDiff), rate * dt);
+    kite.lineLength += Math.sign(lenDiff) * stepLen;
+  } else {
+    kite.lineLength = kite.targetLineLength;
+  }
+  kite.lineLength = clamp(kite.lineLength, effectiveMinLine, effectiveMaxLine);
+
+  const reeledDelta = Math.max(0, prevLen - kite.lineLength);
+  const letOutDelta = Math.max(0, kite.lineLength - prevLen);
+  kite.reelVelocity = dt > 1e-5 ? (prevLen - kite.lineLength) / dt : 0;
+
+  if (letOutDelta > 0) {
+    kite.letOutSlack = Math.min(0.75, kite.letOutSlack + letOutDelta * 1.15);
+  } else {
+    kite.letOutSlack = Math.max(0, kite.letOutSlack - dt * 1.45);
+  }
+
+  kite.desbiquePulse = Math.max(0, kite.desbiquePulse - dt * 2.0);
+
+  // 2. Local Orthonormal Basis Around Player's Line
+  let toKiteX = kite.x - hand.x;
+  let toKiteY = kite.y - hand.y;
+  let toKiteZ = kite.z - hand.z;
+  let dist = Math.hypot(toKiteX, toKiteY, toKiteZ) || 0.001;
+  const dirX = toKiteX / dist;
+  const dirY = toKiteY / dist;
+  const dirZ = toKiteZ / dist;
+
+  let rightX = -dirZ;
+  let rightZ = dirX;
+  const rightLen = Math.hypot(rightX, rightZ) || 1;
+  rightX /= rightLen;
+  rightZ /= rightLen;
+
+  // 3. Relative Wind & Crosswind
+  const relVx = kite.windX - kite.vx;
+  const relVy = kite.windY - kite.vy;
+  const relVz = kite.windZ - kite.vz;
+  const relSpeed = Math.hypot(relVx, relVy, relVz);
+  const crossWind = relVx * rightX + relVz * rightZ;
+
+  // 4. Direct State Machine:
+  //    LMB PRESSED  => PUXÃO (lock bico immediately, stretch line, accelerate along bico)
+  //    LMB RELEASED => DESBIQUE (slack line; bico spins ONLY when RMB spin toggle is ON,
+  //                    otherwise returns smoothly to normal upright position)
+  if (input.titleTour) {
+    kite.isPulling = false;
+    kite.desbiqueActive = false;
+    kite.isSpinning = false;
+    kite.desbiqueSlack = 0;
+    const naturalWindTrim = clamp(crossWind * 0.045, -0.22, 0.22);
+    const angleErr = wrapAngle(naturalWindTrim - kite.bicoAngle);
+    kite.bicoAngVel += (angleErr * 7.2 - kite.bicoAngVel * 4.1) * dt;
+    kite.bicoAngle = wrapAngle(kite.bicoAngle + kite.bicoAngVel * dt);
+  } else if (input.isPulling) {
+    if (!kite.isPulling) {
+      // Transition into PUXÃO: freeze bico rotation immediately & snap line taut
+      kite.lockedBicoAngle = kite.bicoAngle;
+      kite.lockedTrimYaw = kite.diagonalTrimYaw;
+      kite.bicoAngVel = 0;
+      kite.desbiqueActive = false;
+      kite.desbiqueSlack = 0;
+      enteredPuxao = true;
+    }
+    kite.isPulling = true;
+    kite.isSpinning = Boolean(input.isSpinning);
+    kite.desbiqueActive = false;
+    kite.bicoAngle = kite.lockedBicoAngle;
+    kite.bicoAngVel = 0;
+  } else {
+    // Left Button is RELEASED => DESBIQUE active (preserves slack line & low tension)
+    if (kite.isPulling) {
+      // Released after Puxão: alternate spin side so player can steer both directions fast
+      kite.desbiqueSide = kite.desbiqueSide >= 0 ? -1 : 1;
+      kite.desbiquePulse = 1.0;
+      enteredDesbique = true;
+    } else if (!kite.desbiqueActive) {
+      kite.desbiquePulse = 0.65;
+      enteredDesbique = true;
+    }
+    kite.isPulling = false;
+    kite.desbiqueActive = true;
+    const wantsSpin = Boolean(input.isSpinning);
+    kite.isSpinning = wantsSpin;
+
+    if (wantsSpin) {
+      // Snappy bico rotation physics for rapid curve changes and duel feints
+      const targetSpin = kite.desbiqueSide * KITE_PHYSICS_CONSTANTS.desbiqueSpinSpeedRad;
+      const gravityAssist = Math.sin(kite.bicoAngle) * 0.85;
+      const windInfluence = crossWind * 0.16;
+      const desiredVel = targetSpin + gravityAssist + windInfluence;
+      const spinAccel = (desiredVel - kite.bicoAngVel) * 11.5;
+      kite.bicoAngVel += spinAccel * dt;
+      kite.bicoAngle = wrapAngle(kite.bicoAngle + kite.bicoAngVel * dt);
+    } else {
+      // Idle / stopped spinning: return smoothly ("bem suave") to natural wind-trimmed upright stance
+      const voadaInstability = kite.isRecoveredVoada ? clamp(kite.voadaInstability ?? 0, 0, 1) : 0;
+      const microSway = Math.sin(elapsedTime * 1.95) * (0.042 + voadaInstability * 0.32);
+      const naturalRestAngle = clamp(crossWind * 0.056 + microSway, -0.45, 0.45);
+      const angleErr = wrapAngle(naturalRestAngle - kite.bicoAngle);
+      const restoreGain = 8.2 * (1 - voadaInstability * 0.62);
+      const wobbleTorque =
+        voadaInstability > 0.05
+          ? kite.desbiqueSide * voadaInstability * (1.25 + Math.sin(elapsedTime * 4.4) * 0.95)
+          : 0;
+      kite.bicoAngVel += (angleErr * restoreGain + wobbleTorque - kite.bicoAngVel * 5.6) * dt;
+      kite.bicoAngle = wrapAngle(kite.bicoAngle + kite.bicoAngVel * dt);
+    }
+  }
+
+  // Recovered voada kites gradually recover stability when the player trims & tensions them into the wind,
+  // while wild spinning or upside-down stalls keep instability elevated.
+  let activeVoadaInstability = 0;
+  if (kite.isRecoveredVoada) {
+    let inst = clamp(kite.voadaInstability ?? 0, 0, 1);
+    const windHoriz = Math.hypot(kite.windX, kite.windZ);
+    const uprightControl =
+      kite.bicoDirY > 0.25 &&
+      (kite.isPulling || kite.tension > 0.24 || kite.reelVelocity > 0.2) &&
+      windHoriz > 1.5;
+    if (uprightControl && !kite.isSpinning) {
+      inst = Math.max(0, inst - dt * (kite.isPulling ? 0.42 : 0.24));
+    } else if (kite.bicoDirY < -0.15 && kite.tension < 0.22) {
+      inst = Math.min(1, inst + dt * 0.16);
+    }
+    kite.voadaInstability = inst;
+    activeVoadaInstability = inst;
+  }
+
+  // 5. Update Kite 3D Orientation & Compute World Bico Vector
+  const lineYaw = Math.atan2(hand.x - kite.x, hand.z - kite.z);
+  const speedHoriz = Math.hypot(kite.vx, kite.vz);
+  const prevSpeed = Math.hypot(kite.vx, kite.vy, kite.vz);
+  const lateralVel = kite.vx * rightX + kite.vz * rightZ;
+
+  if (kite.isPulling) {
+    // Strictly lock bico orientation while Puxão is held; front face angled toward player/line (+pitch)
+    kite.diagonalTrimYaw = kite.lockedTrimYaw;
+    kite.yaw = lineYaw + kite.lockedTrimYaw;
+    kite.roll = -kite.lockedBicoAngle;
+    const targetPitch = clamp(0.36 + Math.min(0.2, prevSpeed * 0.011), 0.24, 0.56);
+    kite.pitch += (targetPitch - kite.pitch) * (1 - Math.exp(-16.0 * dt));
+  } else {
+    const turnBankYaw = clamp(lateralVel * 0.038, -0.24, 0.24);
+    const desiredTrimYaw = kite.desbiqueActive
+      ? clamp(Math.sin(kite.bicoAngle) * 0.34 + crossWind * 0.055 + turnBankYaw, -0.55, 0.55)
+      : clamp(crossWind * 0.055 + turnBankYaw, -0.42, 0.42);
+    kite.diagonalTrimYaw +=
+      (desiredTrimYaw - kite.diagonalTrimYaw) * (1 - Math.exp(-11.0 * dt));
+
+    const targetYaw = lineYaw + kite.diagonalTrimYaw;
+    const yawDiff = wrapAngle(targetYaw - kite.yaw);
+    const rotBlend = 1 - Math.exp(-12.5 * dt);
+    kite.yaw += yawDiff * rotBlend;
+
+    // During Desbique, gentle pitch drop while staying clearly visible in 3D
+    const targetPitch = kite.desbiqueActive
+      ? clamp((kite.isSpinning ? 0.18 : 0.24) + Math.sin(elapsedTime * 3.1) * 0.045, 0.12, 0.34)
+      : clamp(0.26 + Math.min(0.14, speedHoriz * 0.014), 0.16, 0.48);
+    kite.pitch += (targetPitch - kite.pitch) * rotBlend;
+
+    // Immediate crisp roll tracking bicoAngle so visual rotation matches aim timing 1:1
+    kite.roll = -kite.bicoAngle;
+  }
+
+  const bicoWorld = computeBicoWorldDir(kite.yaw, kite.pitch, kite.roll);
+  kite.bicoDirX = bicoWorld.x;
+  kite.bicoDirY = bicoWorld.y;
+  kite.bicoDirZ = bicoWorld.z;
+
+  // Aerodynamic sail-face normal & angle-of-attack wind pressure
+  const faceNx = Math.sin(kite.yaw) * Math.cos(kite.pitch);
+  const faceNy = -Math.sin(kite.pitch);
+  const faceNz = Math.cos(kite.yaw) * Math.cos(kite.pitch);
+  const sailAlignment =
+    relSpeed > 0.05
+      ? Math.abs((relVx * faceNx + relVy * faceNy + relVz * faceNz) / relSpeed)
+      : 0.72;
+  const sailPressure = clamp(0.58 + sailAlignment * 0.66, 0.5, 1.24);
+
+  // 6. Linear Forces (Gravity, Lift, Air Drag, Wind, Tension Coupling, Tenteio Carve, Puxão Thrust)
+  // Tension on the bridle/line actively stabilizes & lifts the kite against the wind;
+  // slack line during Desbique lowers bridle lift slightly while enabling fast banked carving.
+  // Recovered voada kites must earn climb via tension/wind & cannot hover effortlessly at low altitude when wild.
+  const lowAltBuoyancy = kite.isRecoveredVoada
+    ? kite.y < hand.y + 4.5
+      ? clamp(kite.tension * 2.8, 0.35, 2.2) * (1 - activeVoadaInstability * 0.55)
+      : 0
+    : kite.y < hand.y + 4.5
+      ? 3.2
+      : 0;
+  const tensionInfluence = clamp(kite.tension, 0, 1);
+  const voadaLiftPenalty = kite.isRecoveredVoada
+    ? 1.0 - activeVoadaInstability * (kite.isPulling ? 0.18 : 0.34)
+    : 1.0;
+  const liftFactor =
+    ((kite.desbiqueActive ? 0.92 : kite.isPulling ? 1.24 : 1.12) +
+      (tensionInfluence - 0.25) * 0.16) *
+    (0.9 + sailPressure * 0.18) *
+    voadaLiftPenalty;
+  const liftAccel = (3.65 + relSpeed * 1.28) * liftFactor + lowAltBuoyancy;
+  const windPushScale = (kite.desbiqueActive ? 1.16 : 1.38) * (0.92 + sailPressure * 0.16);
+
+  let ax = relVx * windPushScale;
+  let ay = -KITE_PHYSICS_CONSTANTS.gravity + liftAccel + relVy * 0.96;
+  let az = relVz * windPushScale;
+
+  // Unstable recovered voadas experience erratic lateral shear until stabilized by manual line control
+  if (activeVoadaInstability > 0.05) {
+    const shear = Math.sin(elapsedTime * 3.7 + kite.bicoAngle) * activeVoadaInstability * 3.4;
+    ax += rightX * shear;
+    az += rightZ * shear;
+  }
+
+  // Lateral aerodynamic carve & crisp tenteio response when tilted or flicking during Desbique
+  if (kite.desbiqueActive && !input.titleTour) {
+    const bankSin = Math.sin(kite.bicoAngle);
+    const carveDrive =
+      Math.abs(bankSin) > 0.08
+        ? bankSin * (5.2 + Math.min(8.5, relSpeed * 0.95))
+        : 0;
+    const tenteioPulseDrive =
+      kite.desbiquePulse > 0.04
+        ? kite.desbiqueSide * kite.desbiquePulse * 7.2
+        : 0;
+    const lateralDrive = carveDrive + tenteioPulseDrive;
+    ax += rightX * lateralDrive;
+    az += rightZ * lateralDrive;
+
+    // Speed recovery boost when snapping out of a sharp maneuver
+    if (prevSpeed < 7.5 && Math.abs(bankSin) > 0.18) {
+      const recoveryPush = (7.5 - prevSpeed) * 0.85;
+      ax += kite.bicoDirX * recoveryPush;
+      ay += kite.bicoDirY * recoveryPush * 0.5;
+      az += kite.bicoDirZ * recoveryPush;
+    }
+  }
+
+  // Air resistance (reduced subtly on active carving/pulling so momentum flows cleanly)
+  const effectiveDrag = KITE_PHYSICS_CONSTANTS.airDrag * (kite.isPulling ? 0.88 : 1.0);
+  ax -= kite.vx * effectiveDrag;
+  ay -= kite.vy * effectiveDrag;
+  az -= kite.vz * effectiveDrag;
+
+  // Organic wind eddy turbulence & gentle buoyant sway
+  ax += Math.sin(elapsedTime * 1.55) * 0.82 + Math.cos(elapsedTime * 3.2 + kite.x * 0.14) * 0.32;
+  ay += Math.cos(elapsedTime * 1.95) * 0.38 + Math.sin(elapsedTime * 2.85) * 0.16;
+
+  // Progressive reeling pulls the kite smoothly along the line toward the player (no teleport)
+  if (kite.reelVelocity > 0.05) {
+    const reelPull = Math.min(
+      KITE_PHYSICS_CONSTANTS.reelPullMaxAccel,
+      kite.reelVelocity * KITE_PHYSICS_CONSTANTS.reelPullGain,
+    );
+    ax -= dirX * reelPull;
+    ay -= dirY * reelPull * 0.55;
+    az -= dirZ * reelPull;
+  }
+
+  // Line tension gently resists lateral drift when taut
+  if (tensionInfluence > 0.2 && dist > kite.lineLength * 0.92) {
+    const radialStiffness = tensionInfluence * 4.2;
+    ax -= dirX * radialStiffness;
+    ay -= dirY * (radialStiffness * 0.35);
+    az -= dirZ * radialStiffness;
+  }
+
+  let activePullScale = 0;
+  let targetSlack = 0;
+
+  if (kite.isPulling) {
+    // PUXÃO: Stretch line taut & accelerate powerfully straight along the locked bico direction
+    if (enteredPuxao) {
+      // Immediate crisp impulse when clicking/pressing LMB
+      const clickImpulse = 8.4;
+      kite.vx += kite.bicoDirX * clickImpulse;
+      kite.vy += kite.bicoDirY * clickImpulse;
+      kite.vz += kite.bicoDirZ * clickImpulse;
+    }
+
+    const puxaoThrust = 64.0;
+    const tautLinePull = kite.bicoDirY < -0.2 ? 5.2 : 9.8;
+
+    ax += kite.bicoDirX * puxaoThrust - dirX * tautLinePull;
+    ay += kite.bicoDirY * puxaoThrust - dirY * (tautLinePull * 0.45);
+    az += kite.bicoDirZ * puxaoThrust - dirZ * tautLinePull;
+
+    activePullScale = 0.88;
+    targetSlack = 0;
+  } else if (kite.desbiqueActive) {
+    // DESBIQUE: Line loses tension (folga), no forward pull impulse
+    activePullScale = 0;
+    targetSlack = Math.min(
+      KITE_PHYSICS_CONSTANTS.desbiqueSlackMeters,
+      effectiveMaxLine * 0.14,
+    );
+  }
+
+  // Smoothly blend slack (instant tightening when Puxão engages, smooth slack on release)
+  if (kite.isPulling) {
+    kite.desbiqueSlack = 0;
+  } else {
+    const slackBlend = targetSlack > kite.desbiqueSlack ? 20.0 : 14.0;
+    kite.desbiqueSlack += (targetSlack - kite.desbiqueSlack) * (1 - Math.exp(-slackBlend * dt));
+  }
+
+  // Integrate velocity & position
+  kite.vx += ax * dt;
+  kite.vy += ay * dt;
+  kite.vz += az * dt;
+
+  const speed = Math.hypot(kite.vx, kite.vy, kite.vz);
+  const maxSpeed = kite.isPulling ? 39.0 : 19.0;
+  if (speed > maxSpeed) {
+    const inv = maxSpeed / speed;
+    kite.vx *= inv;
+    kite.vy *= inv;
+    kite.vz *= inv;
+  }
+
+  kite.x += kite.vx * dt;
+  kite.y += kite.vy * dt;
+  kite.z += kite.vz * dt;
+
+  // 7. Tether Constraint & Line Tension
+  toKiteX = kite.x - hand.x;
+  toKiteY = kite.y - hand.y;
+  toKiteZ = kite.z - hand.z;
+  dist = Math.hypot(toKiteX, toKiteY, toKiteZ) || 0.001;
+
+  const effectiveLimit = kite.lineLength + kite.desbiqueSlack + kite.letOutSlack;
+  let geometricTension = 0;
+
+  if (dist > effectiveLimit) {
+    const nx = toKiteX / dist;
+    const ny = toKiteY / dist;
+    const nz = toKiteZ / dist;
+    const stretch = dist - effectiveLimit;
+
+    const corr = Math.min(stretch, stretch * (1 - Math.exp(-24 * dt)));
+    kite.x -= nx * corr;
+    kite.y -= ny * corr;
+    kite.z -= nz * corr;
+
+    const vRad = kite.vx * nx + kite.vy * ny + kite.vz * nz;
+    if (vRad > 0) {
+      kite.vx -= nx * vRad * 0.92;
+      kite.vy -= ny * vRad * 0.92;
+      kite.vz -= nz * vRad * 0.92;
+    }
+    geometricTension = Math.min(1, 0.28 + stretch * 0.65 + Math.max(0, vRad) * 0.08);
+  } else {
+    geometricTension = Math.max(0.03, (dist / effectiveLimit) * 0.16);
+  }
+
+  // Physical branch/obstacle line-snag tether drag & tension feedback
+  let obstacleTensionFloor = 0;
+  const snagContact = input.lineObstacleContact;
+  if (snagContact?.snagged && snagContact.snagPoint && !input.titleTour) {
+    const drag = clamp(snagContact.dragStrength, 0.15, 1.0);
+    const sp = snagContact.snagPoint;
+    const sdx = kite.x - sp.x;
+    const sdy = kite.y - sp.y;
+    const sdz = kite.z - sp.z;
+    const sDist = Math.hypot(sdx, sdy, sdz) || 0.001;
+    // Letting out slack (desbique) eases branch friction so climbing/maneuvering frees the line
+    const snagDamp = Math.exp(-(kite.desbiqueActive ? 1.6 : 4.2) * drag * dt);
+    kite.vx *= snagDamp;
+    kite.vz *= snagDamp;
+    if (sdy < -0.15 && kite.vy < 0) {
+      kite.vy *= snagDamp;
+    }
+    const radialVel = (kite.vx * sdx + kite.vy * sdy + kite.vz * sdz) / sDist;
+    if (radialVel > 1.5 && !kite.desbiqueActive) {
+      const resist = Math.min(radialVel, radialVel * 0.42 * drag);
+      kite.vx -= (sdx / sDist) * resist;
+      kite.vz -= (sdz / sDist) * resist;
+    }
+    obstacleTensionFloor = clamp(0.32 * drag + (kite.isPulling ? 0.24 : 0), 0, 0.88);
+  }
+
+  // During Desbique (button released), line loses tension noticeably ("zero tensão / folga")
+  const slackTensionRelief = kite.desbiqueActive ? 0.22 : 1.0;
+  const reelTensionBoost =
+    reeledDelta > 0 || kite.reelVelocity > 0.2
+      ? Math.min(0.45, Math.max(reeledDelta * 0.8, kite.reelVelocity * 0.045) + 0.16)
+      : 0;
+
+  const targetTension = clamp(
+    Math.max(
+      obstacleTensionFloor,
+      geometricTension * slackTensionRelief + activePullScale * 0.62 + reelTensionBoost,
+    ),
+    0.03,
+    1.0,
+  );
+  const tensionLerp = kite.isPulling ? 18.0 : 12.0;
+  kite.tension += (targetTension - kite.tension) * (1 - Math.exp(-tensionLerp * dt));
+
+  // 8. Wing Flex / Armação Deformation (strong during Puxão, subtle wind-gust breathing when idle)
+  const windGustFlex = clamp((relSpeed * sailPressure - 5.2) * 0.015 + kite.tension * 0.14, 0, 0.18);
+  const targetFlex = kite.isPulling ? clamp(0.65 + kite.tension * 0.35, 0, 1) : windGustFlex;
+  const flexSpeed = kite.isPulling ? 14.0 : 7.0;
+  kite.wingFlex += (targetFlex - kite.wingFlex) * (1 - Math.exp(-flexSpeed * dt));
+
+  // 9. Ground clearance safeguard
+  const groundY = groundHeightFn(kite.x, kite.z) + 0.75;
+  if (kite.y < groundY) {
+    kite.y = groundY;
+    if (kite.vy < 0) kite.vy = 0;
+  }
+
+  return { enteredDesbique, enteredPuxao, retractedToGround: false };
+}

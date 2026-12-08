@@ -1,0 +1,1086 @@
+import {
+  BIKE_CATALOG,
+  getBikeSpec,
+  isValidBikeId,
+  type BikeId,
+  type BikeModelSpec,
+} from './bikeCatalog';
+import {
+  cloneCustomization,
+  createDefaultCustomizationForModel,
+  isFrameEditableModel,
+  type KiteCustomizationConfig,
+  type KiteModelId,
+  type RodFinishId,
+} from './kiteCustomization';
+import { getLineTypeSpec, LINE_TYPE_CATALOG } from './kiteLineTypes';
+import {
+  BAMBOO_CATALOG,
+  calculateKiteSellPrice,
+  CARRETILHA_SHOP_CATALOG,
+  getBambooSpecById,
+  getCarretilhaShopSpecById,
+  getSedaSpecById,
+  isValidBambooId,
+  VARETA_SHOP_CATALOG,
+  type BambooId,
+  type BambooPoleSpec,
+} from './shopCatalog';
+
+export type InventoryTabId =
+  | 'pipas'
+  | 'raias'
+  | 'sedas'
+  | 'carretilhas'
+  | 'linhas'
+  | 'rabiolas'
+  | 'bambus';
+
+export interface KiteCatalogSpec {
+  modelId: KiteModelId;
+  name: string;
+  category: 'pipas' | 'raias';
+  price: number;
+  imageUrl: string;
+  description: string;
+  hasRabiola: boolean;
+  baseRabiolaMeters: number;
+  maxExtraRabiolaMeters: number;
+  frameEditable: boolean;
+}
+
+export const KITE_CATALOG: Record<KiteModelId, KiteCatalogSpec> = {
+  peixinho: {
+    modelId: 'peixinho',
+    name: 'Peixinho Azul',
+    category: 'pipas',
+    price: 15,
+    imageUrl: '/assets/aistudio/PEIXINHO_d691152d.webp',
+    description:
+      'Peixinho clássico azul com corte ágil e rabiola. Varetas fixas na parte de trás e frente só no papel.',
+    hasRabiola: true,
+    baseRabiolaMeters: 5,
+    maxExtraRabiolaMeters: 10,
+    frameEditable: false,
+  },
+  raia: {
+    modelId: 'raia',
+    name: 'Raia Verde',
+    category: 'raias',
+    price: 30,
+    imageUrl: '/assets/aistudio/raia_verde_c219ed18.webp',
+    description:
+      'Raia verde de porte maior, rápida e sem rabiola. Varetas traseiras fixas e visual liso na frente.',
+    hasRabiola: false,
+    baseRabiolaMeters: 0,
+    maxExtraRabiolaMeters: 0,
+    frameEditable: false,
+  },
+  flechinha: {
+    modelId: 'flechinha',
+    name: 'Flechinha',
+    category: 'pipas',
+    price: 25,
+    imageUrl: '/assets/aistudio/FLEXINHA_9da1cc45.webp',
+    description:
+      'Modelo flechinha em formato afilado com rabiola. Varetas somente atrás e frente limpa para personalizar.',
+    hasRabiola: true,
+    baseRabiolaMeters: 6,
+    maxExtraRabiolaMeters: 10,
+    frameEditable: false,
+  },
+  tradicional: {
+    modelId: 'tradicional',
+    name: 'Pipa Tradicional 60×40',
+    category: 'pipas',
+    price: 20,
+    imageUrl: '/assets/aistudio/pipa_3b13964b.webp',
+    description:
+      'Pipa brasileira clássica de 3 varetas. Permite modificar varetas, bico e seda na oficina.',
+    hasRabiola: true,
+    baseRabiolaMeters: 10,
+    maxExtraRabiolaMeters: 10,
+    frameEditable: true,
+  },
+};
+
+export const SHOP_CATALOG_ORDER: KiteModelId[] = [
+  'raia',
+  'peixinho',
+  'flechinha',
+  'tradicional',
+];
+
+export interface OwnedKiteItem {
+  instanceId: string;
+  modelId: KiteModelId;
+  name: string;
+  extraRabiolaMeters: number;
+  customization: KiteCustomizationConfig;
+  capturedCutId?: string;
+}
+
+export interface OwnedGearItem {
+  id: string;
+  category: 'carretilhas' | 'linhas';
+  name: string;
+  subtitle: string;
+  imageUrl: string;
+}
+
+export interface InventoryState {
+  coins: number;
+  kites: OwnedKiteItem[];
+  gear: OwnedGearItem[];
+  ownedSedas: Record<string, number>;
+  ownedRodFinishes: RodFinishId[];
+  ownedBikes: BikeId[];
+  equippedBikeId: BikeId | null;
+  ownedBamboos: BambooId[];
+  equippedBambooId: BambooId | null;
+  equippedKiteInstanceId: string | null;
+  equippedCarretilhaId: string;
+  equippedLinhaId: string;
+  maxSlots: number;
+}
+
+let itemSeq = 1;
+
+export function createInitialInventoryState(): InventoryState {
+  const starterCarretilha = getCarretilhaShopSpecById('carretilha-sorriso-ouro');
+  const starterLinha = getLineTypeSpec('linha-krypton-x');
+  return {
+    coins: 150,
+    kites: [
+      {
+        instanceId: 'starter-peixinho-1',
+        modelId: 'peixinho',
+        name: KITE_CATALOG.peixinho.name,
+        extraRabiolaMeters: 0,
+        customization: createDefaultCustomizationForModel('peixinho'),
+      },
+    ],
+    gear: [
+      {
+        id: starterCarretilha.id,
+        category: 'carretilhas',
+        name: starterCarretilha.name,
+        subtitle: `${starterCarretilha.stampStyle} · ${starterCarretilha.colorLabel}`,
+        imageUrl: starterCarretilha.imageUrl,
+      },
+      {
+        id: starterLinha.id,
+        category: 'linhas',
+        name: starterLinha.name,
+        subtitle: `${starterLinha.typeName} · ${starterLinha.maxLineMeters}m`,
+        imageUrl: starterLinha.imageUrl,
+      },
+    ],
+    ownedSedas: {},
+    ownedRodFinishes: ['bambu_natural'],
+    ownedBikes: [],
+    equippedBikeId: null,
+    ownedBamboos: [],
+    equippedBambooId: null,
+    // Player always starts without an equipped kite and without flying automatically
+    equippedKiteInstanceId: null,
+    equippedCarretilhaId: starterCarretilha.id,
+    equippedLinhaId: starterLinha.id,
+    maxSlots: 100,
+  };
+}
+
+export function cloneInventoryState(state: InventoryState): InventoryState {
+  return {
+    coins: state.coins,
+    kites: state.kites.map((k) => ({
+      ...k,
+      customization: cloneCustomization(k.customization),
+    })),
+    gear: state.gear.map((g) => ({ ...g })),
+    ownedSedas: { ...(state.ownedSedas || {}) },
+    ownedRodFinishes: [...(state.ownedRodFinishes || ['bambu_natural'])],
+    ownedBikes: [...state.ownedBikes],
+    equippedBikeId: state.equippedBikeId,
+    ownedBamboos: [...(state.ownedBamboos || [])],
+    equippedBambooId: state.equippedBambooId ?? null,
+    equippedKiteInstanceId: state.equippedKiteInstanceId,
+    equippedCarretilhaId: state.equippedCarretilhaId,
+    equippedLinhaId: state.equippedLinhaId,
+    maxSlots: state.maxSlots,
+  };
+}
+
+export function getInventoryTotalCount(state: InventoryState): number {
+  return state.kites.length + state.gear.length;
+}
+
+export function getEquippedBikeSpec(state: InventoryState): BikeModelSpec | null {
+  if (!state.equippedBikeId || !state.ownedBikes.includes(state.equippedBikeId)) {
+    return null;
+  }
+  return getBikeSpec(state.equippedBikeId);
+}
+
+export interface BuyBikeResult {
+  state: InventoryState;
+  boughtBikeId: BikeId | null;
+  error: string | null;
+}
+
+export function buyBikeFromShop(state: InventoryState, bikeId: BikeId): BuyBikeResult {
+  const spec = BIKE_CATALOG[bikeId];
+  if (!spec) {
+    return { state, boughtBikeId: null, error: 'Bicicleta inválida.' };
+  }
+  if (state.ownedBikes.includes(bikeId)) {
+    return {
+      state: { ...state, equippedBikeId: bikeId },
+      boughtBikeId: bikeId,
+      error: null,
+    };
+  }
+  if (state.coins < spec.priceCoins) {
+    return { state, boughtBikeId: null, error: 'Moedas insuficientes.' };
+  }
+  return {
+    state: {
+      ...state,
+      coins: state.coins - spec.priceCoins,
+      ownedBikes: [...state.ownedBikes, bikeId],
+      equippedBikeId: bikeId,
+    },
+    boughtBikeId: bikeId,
+    error: null,
+  };
+}
+
+export function equipBike(state: InventoryState, bikeId: BikeId): InventoryState {
+  if (!state.ownedBikes.includes(bikeId)) return state;
+  return {
+    ...state,
+    equippedBikeId: bikeId,
+  };
+}
+
+export interface BuyBambooResult {
+  state: InventoryState;
+  boughtBambooId: BambooId | null;
+  alreadyOwned: boolean;
+  error: string | null;
+}
+
+export function getEquippedBambooSpec(state: InventoryState): BambooPoleSpec | null {
+  if (!state.equippedBambooId || !state.ownedBamboos.includes(state.equippedBambooId)) {
+    return null;
+  }
+  return getBambooSpecById(state.equippedBambooId);
+}
+
+export function buyBambooFromShop(state: InventoryState, bambooId: BambooId): BuyBambooResult {
+  const spec = BAMBOO_CATALOG.find((b) => b.id === bambooId);
+  if (!spec) {
+    return { state, boughtBambooId: null, alreadyOwned: false, error: 'Bambu inválido.' };
+  }
+  const owned = state.ownedBamboos ?? [];
+  if (owned.includes(bambooId)) {
+    return {
+      state: { ...state, equippedBambooId: bambooId },
+      boughtBambooId: bambooId,
+      alreadyOwned: true,
+      error: null,
+    };
+  }
+  if (state.coins < spec.price) {
+    return {
+      state,
+      boughtBambooId: null,
+      alreadyOwned: false,
+      error: 'Moedas insuficientes para comprar este bambu.',
+    };
+  }
+  return {
+    state: {
+      ...state,
+      coins: state.coins - spec.price,
+      ownedBamboos: [...owned, bambooId],
+      equippedBambooId: bambooId,
+    },
+    boughtBambooId: bambooId,
+    alreadyOwned: false,
+    error: null,
+  };
+}
+
+export function equipBamboo(state: InventoryState, bambooId: BambooId | null): InventoryState {
+  if (!bambooId) {
+    return state.equippedBambooId === null ? state : { ...state, equippedBambooId: null };
+  }
+  if (!(state.ownedBamboos ?? []).includes(bambooId)) return state;
+  return {
+    ...state,
+    equippedBambooId: bambooId,
+  };
+}
+
+export function toggleEquipBamboo(state: InventoryState, bambooId: BambooId): InventoryState {
+  if (!(state.ownedBamboos ?? []).includes(bambooId)) return state;
+  return {
+    ...state,
+    equippedBambooId: state.equippedBambooId === bambooId ? null : bambooId,
+  };
+}
+
+export function getEquippedKite(state: InventoryState): OwnedKiteItem | null {
+  if (!state.equippedKiteInstanceId) return null;
+  return state.kites.find((k) => k.instanceId === state.equippedKiteInstanceId) ?? null;
+}
+
+export function kiteHasRabiola(modelId: KiteModelId): boolean {
+  return KITE_CATALOG[modelId].hasRabiola;
+}
+
+export function getBaseRabiolaMeters(modelId: KiteModelId): number {
+  return KITE_CATALOG[modelId].baseRabiolaMeters;
+}
+
+export function getEffectiveRabiolaMeters(item: OwnedKiteItem): number {
+  const spec = KITE_CATALOG[item.modelId];
+  if (!spec.hasRabiola) return 0;
+  return spec.baseRabiolaMeters + Math.max(0, item.extraRabiolaMeters);
+}
+
+export function getNextRabiolaMeters(item: OwnedKiteItem): number | null {
+  const spec = KITE_CATALOG[item.modelId];
+  if (!spec.hasRabiola) return null;
+  if (item.extraRabiolaMeters >= spec.maxExtraRabiolaMeters) return null;
+  return getEffectiveRabiolaMeters(item) + 1;
+}
+
+export function equipKite(state: InventoryState, instanceId: string): InventoryState {
+  const exists = state.kites.some((k) => k.instanceId === instanceId);
+  if (!exists) return state;
+  return {
+    ...state,
+    equippedKiteInstanceId: instanceId,
+  };
+}
+
+export function unequipKite(state: InventoryState): InventoryState {
+  if (state.equippedKiteInstanceId === null) return state;
+  return {
+    ...state,
+    equippedKiteInstanceId: null,
+  };
+}
+
+export function detachLostKiteFromInventory(
+  state: InventoryState,
+  instanceId: string,
+): InventoryState {
+  const exists = state.kites.some((k) => k.instanceId === instanceId);
+  if (!exists) return state;
+  return {
+    ...state,
+    kites: state.kites.filter((k) => k.instanceId !== instanceId),
+    equippedKiteInstanceId:
+      state.equippedKiteInstanceId === instanceId ? null : state.equippedKiteInstanceId,
+  };
+}
+
+export function equipGearItem(state: InventoryState, gearId: string): InventoryState {
+  const item = state.gear.find((g) => g.id === gearId);
+  if (!item) return state;
+  if (item.category === 'carretilhas') {
+    return { ...state, equippedCarretilhaId: item.id };
+  }
+  return { ...state, equippedLinhaId: item.id };
+}
+
+export interface BuyKiteResult {
+  state: InventoryState;
+  boughtItem: OwnedKiteItem | null;
+  error: string | null;
+}
+
+export function buyKiteFromShop(
+  state: InventoryState,
+  modelId: KiteModelId,
+  customInstanceId?: string,
+): BuyKiteResult {
+  const spec = KITE_CATALOG[modelId];
+  if (!spec) {
+    return { state, boughtItem: null, error: 'Modelo inválido.' };
+  }
+  if (getInventoryTotalCount(state) >= state.maxSlots) {
+    return { state, boughtItem: null, error: 'Inventário cheio.' };
+  }
+  if (state.coins < spec.price) {
+    return { state, boughtItem: null, error: 'Moedas insuficientes.' };
+  }
+
+  const instanceId = customInstanceId ?? `${modelId}-${Date.now()}-${itemSeq++}`;
+  const boughtItem: OwnedKiteItem = {
+    instanceId,
+    modelId,
+    name: spec.name,
+    extraRabiolaMeters: 0,
+    customization: createDefaultCustomizationForModel(modelId),
+  };
+
+  return {
+    state: {
+      ...state,
+      coins: state.coins - spec.price,
+      kites: [...state.kites, boughtItem],
+    },
+    boughtItem,
+    error: null,
+  };
+}
+
+export interface AddCapturedKiteInput {
+  cutId: string;
+  modelId: KiteModelId;
+  name?: string;
+  extraRabiolaMeters?: number;
+  customization: KiteCustomizationConfig;
+}
+
+export interface AddCapturedKiteResult {
+  state: InventoryState;
+  addedItem: OwnedKiteItem | null;
+  alreadyCollected: boolean;
+  error: string | null;
+}
+
+/**
+ * Adds a cut bot kite recovered from the map directly into the player's inventory.
+ * Guarantees the exact same cutId can never be collected more than once.
+ */
+export function addCapturedKiteToInventory(
+  state: InventoryState,
+  captured: AddCapturedKiteInput,
+): AddCapturedKiteResult {
+  if (!captured.cutId) {
+    return {
+      state,
+      addedItem: null,
+      alreadyCollected: false,
+      error: 'ID de pipa inválido.',
+    };
+  }
+  if (state.kites.some((k) => k.capturedCutId === captured.cutId)) {
+    return {
+      state,
+      addedItem: null,
+      alreadyCollected: true,
+      error: 'Esta pipa já foi coletada.',
+    };
+  }
+  if (getInventoryTotalCount(state) >= state.maxSlots) {
+    return {
+      state,
+      addedItem: null,
+      alreadyCollected: false,
+      error: 'Inventário cheio.',
+    };
+  }
+
+  const spec = KITE_CATALOG[captured.modelId];
+  const cloned = cloneCustomization(captured.customization);
+  cloned.modelId = captured.modelId;
+
+  const addedItem: OwnedKiteItem = {
+    instanceId: `captured-${captured.modelId}-${Date.now()}-${itemSeq++}`,
+    modelId: captured.modelId,
+    name: captured.name || spec.name,
+    extraRabiolaMeters: spec.hasRabiola
+      ? Math.max(0, Math.min(spec.maxExtraRabiolaMeters, Math.floor(captured.extraRabiolaMeters ?? 0)))
+      : 0,
+    customization: cloned,
+    capturedCutId: captured.cutId,
+  };
+
+  return {
+    state: {
+      ...state,
+      kites: [...state.kites, addedItem],
+    },
+    addedItem,
+    alreadyCollected: false,
+    error: null,
+  };
+}
+
+export interface AddRabiolaResult {
+  state: InventoryState;
+  added: boolean;
+  newTotalMeters: number;
+}
+
+export function addRabiolaMeter(
+  state: InventoryState,
+  instanceId: string,
+): AddRabiolaResult {
+  const idx = state.kites.findIndex((k) => k.instanceId === instanceId);
+  if (idx < 0) {
+    return { state, added: false, newTotalMeters: 0 };
+  }
+  const target = state.kites[idx];
+  const spec = KITE_CATALOG[target.modelId];
+
+  // Raia has NO rabiola and must never receive rabiola length
+  if (!spec.hasRabiola) {
+    return { state, added: false, newTotalMeters: 0 };
+  }
+
+  if (target.extraRabiolaMeters >= spec.maxExtraRabiolaMeters) {
+    return { state, added: false, newTotalMeters: getEffectiveRabiolaMeters(target) };
+  }
+
+  const updated: OwnedKiteItem = {
+    ...target,
+    extraRabiolaMeters: target.extraRabiolaMeters + 1,
+  };
+  const nextKites = [...state.kites];
+  nextKites[idx] = updated;
+
+  return {
+    state: {
+      ...state,
+      kites: nextKites,
+    },
+    added: true,
+    newTotalMeters: getEffectiveRabiolaMeters(updated),
+  };
+}
+
+export function updateOwnedKiteCustomization(
+  state: InventoryState,
+  instanceId: string,
+  nextConfig: KiteCustomizationConfig,
+): InventoryState {
+  const idx = state.kites.findIndex((k) => k.instanceId === instanceId);
+  if (idx < 0) return state;
+
+  const target = state.kites[idx];
+  const cloned = cloneCustomization(nextConfig);
+  cloned.modelId = target.modelId;
+
+  // Enforce fixed stick structure & position on Peixinho, Raia, and Flechinha
+  if (!isFrameEditableModel(target.modelId)) {
+    cloned.frame = cloneCustomization(target.customization).frame;
+  }
+
+  const nextKites = [...state.kites];
+  nextKites[idx] = {
+    ...target,
+    customization: cloned,
+  };
+
+  return {
+    ...state,
+    kites: nextKites,
+  };
+}
+
+export interface BuySedaResult {
+  state: InventoryState;
+  boughtSedaId: string | null;
+  newQty: number;
+  error: string | null;
+}
+
+export function buySedaFromShop(state: InventoryState, sedaId: string): BuySedaResult {
+  const spec = getSedaSpecById(sedaId);
+  if (!spec) {
+    return { state, boughtSedaId: null, newQty: 0, error: 'Estampa de seda inválida.' };
+  }
+  if (state.coins < spec.price) {
+    return {
+      state,
+      boughtSedaId: null,
+      newQty: state.ownedSedas?.[sedaId] ?? 0,
+      error: 'Saldo insuficiente para comprar esta seda.',
+    };
+  }
+  const prevQty = state.ownedSedas?.[sedaId] ?? 0;
+  const newQty = prevQty + 1;
+  return {
+    state: {
+      ...state,
+      coins: state.coins - spec.price,
+      ownedSedas: {
+        ...(state.ownedSedas || {}),
+        [sedaId]: newQty,
+      },
+    },
+    boughtSedaId: sedaId,
+    newQty,
+    error: null,
+  };
+}
+
+export interface ApplySedaResult {
+  state: InventoryState;
+  applied: boolean;
+  error: string | null;
+}
+
+/**
+ * Consumes 1 sheet of an owned Seda from inventory and applies its print
+ * onto the chosen kite's silk customization (while preserving kite geometry).
+ */
+export function applyOwnedSedaToKite(
+  state: InventoryState,
+  instanceId: string,
+  sedaId: string,
+): ApplySedaResult {
+  const spec = getSedaSpecById(sedaId);
+  if (!spec) {
+    return { state, applied: false, error: 'Seda inválida.' };
+  }
+  const kIdx = state.kites.findIndex((k) => k.instanceId === instanceId);
+  if (kIdx < 0) {
+    return { state, applied: false, error: 'Pipa não encontrada no inventário.' };
+  }
+  const target = state.kites[kIdx];
+  if (!target.customization.useClassicSilk && target.customization.silkPatternId === sedaId) {
+    return { state, applied: true, error: null };
+  }
+  const qty = state.ownedSedas?.[sedaId] ?? 0;
+  if (qty <= 0) {
+    return { state, applied: false, error: 'Você precisa comprar esta seda antes de aplicar.' };
+  }
+
+  const nextSedas = { ...(state.ownedSedas || {}) };
+  if (qty <= 1) {
+    delete nextSedas[sedaId];
+  } else {
+    nextSedas[sedaId] = qty - 1;
+  }
+
+  const nextCustomization = cloneCustomization(target.customization);
+  nextCustomization.useClassicSilk = false;
+  nextCustomization.silkPatternId = sedaId;
+  nextCustomization.silkBaseColor = spec.baseColor;
+
+  const nextKites = [...state.kites];
+  nextKites[kIdx] = {
+    ...target,
+    customization: nextCustomization,
+  };
+
+  return {
+    state: {
+      ...state,
+      ownedSedas: nextSedas,
+      kites: nextKites,
+    },
+    applied: true,
+    error: null,
+  };
+}
+
+export interface BuyGearResult {
+  state: InventoryState;
+  boughtGearId: string | null;
+  alreadyOwned: boolean;
+  error: string | null;
+}
+
+export function buyCarretilhaFromShop(
+  state: InventoryState,
+  carretilhaId: string,
+): BuyGearResult {
+  const spec = getCarretilhaShopSpecById(carretilhaId);
+  if (!spec || spec.id !== carretilhaId) {
+    return { state, boughtGearId: null, alreadyOwned: false, error: 'Carretilha inválida.' };
+  }
+  if (state.gear.some((g) => g.id === carretilhaId)) {
+    return {
+      state: { ...state, equippedCarretilhaId: carretilhaId },
+      boughtGearId: carretilhaId,
+      alreadyOwned: true,
+      error: null,
+    };
+  }
+  if (state.coins < spec.price) {
+    return {
+      state,
+      boughtGearId: null,
+      alreadyOwned: false,
+      error: 'Saldo insuficiente para comprar esta carretilha.',
+    };
+  }
+
+  const gearItem: OwnedGearItem = {
+    id: spec.id,
+    category: 'carretilhas',
+    name: spec.name,
+    subtitle: `${spec.stampStyle} · ${spec.colorLabel}`,
+    imageUrl: spec.imageUrl,
+  };
+
+  return {
+    state: {
+      ...state,
+      coins: state.coins - spec.price,
+      gear: [...state.gear, gearItem],
+      equippedCarretilhaId: spec.id,
+    },
+    boughtGearId: spec.id,
+    alreadyOwned: false,
+    error: null,
+  };
+}
+
+export function buyLinhaFromShop(state: InventoryState, lineId: string): BuyGearResult {
+  const spec = LINE_TYPE_CATALOG[lineId];
+  if (!spec) {
+    return { state, boughtGearId: null, alreadyOwned: false, error: 'Linha inválida.' };
+  }
+  if (state.gear.some((g) => g.id === lineId)) {
+    return {
+      state: { ...state, equippedLinhaId: lineId },
+      boughtGearId: lineId,
+      alreadyOwned: true,
+      error: null,
+    };
+  }
+  if (state.coins < spec.price) {
+    return {
+      state,
+      boughtGearId: null,
+      alreadyOwned: false,
+      error: 'Saldo insuficiente para comprar esta linha.',
+    };
+  }
+
+  const gearItem: OwnedGearItem = {
+    id: spec.id,
+    category: 'linhas',
+    name: spec.name,
+    subtitle: `${spec.typeName} · ${spec.maxLineMeters}m`,
+    imageUrl: spec.imageUrl,
+  };
+
+  return {
+    state: {
+      ...state,
+      coins: state.coins - spec.price,
+      gear: [...state.gear, gearItem],
+      equippedLinhaId: spec.id,
+    },
+    boughtGearId: spec.id,
+    alreadyOwned: false,
+    error: null,
+  };
+}
+
+export interface BuyRodFinishResult {
+  state: InventoryState;
+  boughtFinishId: RodFinishId | null;
+  alreadyOwned: boolean;
+  error: string | null;
+}
+
+export function buyRodFinishFromShop(
+  state: InventoryState,
+  finishId: RodFinishId,
+): BuyRodFinishResult {
+  const spec = VARETA_SHOP_CATALOG.find((v) => v.id === finishId);
+  if (!spec) {
+    return { state, boughtFinishId: null, alreadyOwned: false, error: 'Tipo de vareta inválido.' };
+  }
+  const owned = state.ownedRodFinishes || ['bambu_natural'];
+  if (owned.includes(finishId)) {
+    return {
+      state,
+      boughtFinishId: finishId,
+      alreadyOwned: true,
+      error: null,
+    };
+  }
+  if (state.coins < spec.price) {
+    return {
+      state,
+      boughtFinishId: null,
+      alreadyOwned: false,
+      error: 'Saldo insuficiente para comprar este tipo de vareta.',
+    };
+  }
+  return {
+    state: {
+      ...state,
+      coins: state.coins - spec.price,
+      ownedRodFinishes: [...owned, finishId],
+    },
+    boughtFinishId: finishId,
+    alreadyOwned: false,
+    error: null,
+  };
+}
+
+export function getOwnedKiteSellPrice(item: OwnedKiteItem): number {
+  return calculateKiteSellPrice({
+    modelId: item.modelId,
+    extraRabiolaMeters: item.extraRabiolaMeters,
+    silkPatternId: item.customization.silkPatternId,
+    shapesCount: item.customization.shapes.length,
+    rodFinish: item.customization.frame.rodStyle?.finish,
+    capturedCutId: item.capturedCutId,
+  });
+}
+
+export interface SellKiteResult {
+  state: InventoryState;
+  sold: boolean;
+  soldItem: OwnedKiteItem | null;
+  earnedCoins: number;
+  error: string | null;
+}
+
+/**
+ * Sells an owned kite at Loja do Seu Zé.
+ * Guards: prevents selling unowned kites and prevents selling the currently equipped kite.
+ */
+export function sellKiteFromInventory(
+  state: InventoryState,
+  instanceId: string,
+): SellKiteResult {
+  const target = state.kites.find((k) => k.instanceId === instanceId);
+  if (!target) {
+    return {
+      state,
+      sold: false,
+      soldItem: null,
+      earnedCoins: 0,
+      error: 'Pipa não encontrada no inventário.',
+    };
+  }
+  if (state.equippedKiteInstanceId === instanceId) {
+    return {
+      state,
+      sold: false,
+      soldItem: null,
+      earnedCoins: 0,
+      error: 'Desequipe esta pipa no inventário antes de vendê-la.',
+    };
+  }
+  const earnedCoins = getOwnedKiteSellPrice(target);
+  return {
+    state: {
+      ...state,
+      coins: state.coins + earnedCoins,
+      kites: state.kites.filter((k) => k.instanceId !== instanceId),
+    },
+    sold: true,
+    soldItem: target,
+    earnedCoins,
+    error: null,
+  };
+}
+
+export function creditCoins(state: InventoryState, amount: number): InventoryState {
+  if (!Number.isFinite(amount) || amount <= 0) return state;
+  return {
+    ...state,
+    coins: Math.max(0, state.coins + Math.floor(amount)),
+  };
+}
+
+const INVENTORY_STORAGE_KEY = 'rei_da_pipa_inventory_v2';
+
+export function loadSavedInventory(): InventoryState {
+  const def = createInitialInventoryState();
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return def;
+  }
+  try {
+    const raw = window.localStorage.getItem(INVENTORY_STORAGE_KEY);
+    if (!raw) return def;
+    const parsed = JSON.parse(raw) as Partial<InventoryState>;
+    if (!parsed || !Array.isArray(parsed.kites)) {
+      return def;
+    }
+
+    const kites: OwnedKiteItem[] = parsed.kites
+      .filter((k) => k && typeof k.instanceId === 'string' && k.modelId in KITE_CATALOG)
+      .map((k) => {
+        const spec = KITE_CATALOG[k.modelId];
+        const baseCustom = createDefaultCustomizationForModel(k.modelId);
+        const rawCustom = k.customization;
+        const customization: KiteCustomizationConfig = rawCustom
+          ? {
+              modelId: k.modelId,
+              useClassicSilk: rawCustom.useClassicSilk ?? true,
+              silkPatternId:
+                typeof rawCustom.silkPatternId === 'string' && rawCustom.silkPatternId.length > 0
+                  ? rawCustom.silkPatternId
+                  : null,
+              silkBaseColor:
+                typeof rawCustom.silkBaseColor === 'string'
+                  ? rawCustom.silkBaseColor
+                  : baseCustom.silkBaseColor,
+              frame: isFrameEditableModel(k.modelId) && rawCustom.frame
+                ? {
+                    presetId: rawCustom.frame.presetId || baseCustom.frame.presetId,
+                    bicoSizeCm: Number(rawCustom.frame.bicoSizeCm ?? baseCustom.frame.bicoSizeCm),
+                    spine: { ...baseCustom.frame.spine, ...(rawCustom.frame.spine || {}) },
+                    upper: { ...baseCustom.frame.upper, ...(rawCustom.frame.upper || {}) },
+                    lower: { ...baseCustom.frame.lower, ...(rawCustom.frame.lower || {}) },
+                    rodStyle:
+                      rawCustom.frame.rodStyle && typeof rawCustom.frame.rodStyle.finish === 'string'
+                        ? { ...rawCustom.frame.rodStyle }
+                        : undefined,
+                  }
+                : {
+                    ...baseCustom.frame,
+                    rodStyle:
+                      rawCustom.frame?.rodStyle && typeof rawCustom.frame.rodStyle.finish === 'string'
+                        ? { ...rawCustom.frame.rodStyle }
+                        : undefined,
+                  },
+              shapes: Array.isArray(rawCustom.shapes)
+                ? rawCustom.shapes.map((s, i) => ({
+                    id: typeof s.id === 'string' ? s.id : `shape-${i}`,
+                    kind: s.kind || 'band',
+                    color: typeof s.color === 'string' ? s.color : '#ef4444',
+                    x: Number(s.x ?? 0),
+                    y: Number(s.y ?? 0),
+                    scale: Number(s.scale ?? 1),
+                    width: Number(s.width ?? 0.6),
+                    height: Number(s.height ?? 0.3),
+                    rotationDeg: Number(s.rotationDeg ?? 0),
+                  }))
+                : [],
+            }
+          : baseCustom;
+
+        return {
+          instanceId: k.instanceId,
+          modelId: k.modelId,
+          name: typeof k.name === 'string' ? k.name : spec.name,
+          extraRabiolaMeters: spec.hasRabiola
+            ? Math.max(0, Math.min(spec.maxExtraRabiolaMeters, Math.floor(Number(k.extraRabiolaMeters ?? 0))))
+            : 0,
+          customization,
+          ...(typeof k.capturedCutId === 'string' ? { capturedCutId: k.capturedCutId } : {}),
+        };
+      });
+
+    // Restore gear while filtering out old removed generic models and preserving real shop specs
+    const gearMap = new Map<string, OwnedGearItem>();
+    for (const g of def.gear) {
+      gearMap.set(g.id, { ...g });
+    }
+    if (Array.isArray(parsed.gear)) {
+      for (const rawG of parsed.gear) {
+        if (
+          rawG &&
+          typeof rawG.id === 'string' &&
+          (rawG.category === 'carretilhas' || rawG.category === 'linhas')
+        ) {
+          if (rawG.category === 'linhas') {
+            const lineSpec = LINE_TYPE_CATALOG[rawG.id];
+            if (!lineSpec) continue; // drop removed generic lines
+            gearMap.set(lineSpec.id, {
+              id: lineSpec.id,
+              category: 'linhas',
+              name: lineSpec.name,
+              subtitle: `${lineSpec.typeName} · ${lineSpec.maxLineMeters}m`,
+              imageUrl: lineSpec.imageUrl,
+            });
+          } else {
+            const carSpec = CARRETILHA_SHOP_CATALOG.find((c) => c.id === rawG.id);
+            if (!carSpec) continue; // drop removed generic carretilhas
+            gearMap.set(carSpec.id, {
+              id: carSpec.id,
+              category: 'carretilhas',
+              name: carSpec.name,
+              subtitle: `${carSpec.stampStyle} · ${carSpec.colorLabel}`,
+              imageUrl: carSpec.imageUrl,
+            });
+          }
+        }
+      }
+    }
+    const gear = Array.from(gearMap.values());
+
+    const ownedSedas: Record<string, number> = {};
+    if (parsed.ownedSedas && typeof parsed.ownedSedas === 'object') {
+      for (const [sid, qty] of Object.entries(parsed.ownedSedas)) {
+        if (getSedaSpecById(sid) && typeof qty === 'number' && Number.isFinite(qty) && qty > 0) {
+          ownedSedas[sid] = Math.floor(qty);
+        }
+      }
+    }
+
+    const rodSet = new Set<RodFinishId>(['bambu_natural']);
+    if (Array.isArray(parsed.ownedRodFinishes)) {
+      for (const rf of parsed.ownedRodFinishes) {
+        if (VARETA_SHOP_CATALOG.some((v) => v.id === rf)) {
+          rodSet.add(rf as RodFinishId);
+        }
+      }
+    }
+
+    const ownedBikes: BikeId[] = Array.isArray(parsed.ownedBikes)
+      ? Array.from(new Set(parsed.ownedBikes.filter((id): id is BikeId => isValidBikeId(id))))
+      : [];
+    const equippedBikeId: BikeId | null =
+      isValidBikeId(parsed.equippedBikeId) && ownedBikes.includes(parsed.equippedBikeId)
+        ? parsed.equippedBikeId
+        : ownedBikes[0] ?? null;
+
+    const ownedBamboos: BambooId[] = Array.isArray(parsed.ownedBamboos)
+      ? Array.from(new Set(parsed.ownedBamboos.filter((id): id is BambooId => isValidBambooId(id))))
+      : [];
+    const equippedBambooId: BambooId | null =
+      isValidBambooId(parsed.equippedBambooId) && ownedBamboos.includes(parsed.equippedBambooId)
+        ? parsed.equippedBambooId
+        : null;
+
+    const equippedCarretilhaId =
+      typeof parsed.equippedCarretilhaId === 'string' &&
+      gear.some((g) => g.id === parsed.equippedCarretilhaId && g.category === 'carretilhas')
+        ? parsed.equippedCarretilhaId
+        : def.equippedCarretilhaId;
+
+    const equippedLinhaId =
+      typeof parsed.equippedLinhaId === 'string' &&
+      gear.some((g) => g.id === parsed.equippedLinhaId && g.category === 'linhas')
+        ? parsed.equippedLinhaId
+        : def.equippedLinhaId;
+
+    return {
+      coins: typeof parsed.coins === 'number' && Number.isFinite(parsed.coins) ? Math.max(0, Math.floor(parsed.coins)) : def.coins,
+      kites,
+      gear,
+      ownedSedas,
+      ownedRodFinishes: Array.from(rodSet),
+      ownedBikes,
+      equippedBikeId,
+      ownedBamboos,
+      equippedBambooId,
+      // Requirement: Player spawns on the map without any equipped/flying kite
+      equippedKiteInstanceId: null,
+      equippedCarretilhaId,
+      equippedLinhaId,
+      maxSlots: def.maxSlots,
+    };
+  } catch {
+    return def;
+  }
+}
+
+export function saveInventoryToStorage(state: InventoryState): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(INVENTORY_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors
+  }
+}

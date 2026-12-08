@@ -1,0 +1,136 @@
+import React, { useEffect, useState } from 'react';
+import { ArrowLeft, Check, MapPin } from 'lucide-react';
+import { MAP_DEFINITIONS, MAP_PREVIEW_IMAGES } from '../game/gameSettings';
+import type { PlayableMapId } from '../game/types';
+
+interface MapSelectModalProps {
+  initialMapId: PlayableMapId;
+  onConfirm: (mapId: PlayableMapId) => void;
+  onBack: () => void;
+}
+
+export const MapSelectModal: React.FC<MapSelectModalProps> = ({
+  initialMapId,
+  onConfirm,
+  onBack,
+}) => {
+  const [selectedId, setSelectedId] = useState<PlayableMapId>(initialMapId);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        onBack();
+      } else if (e.code === 'ArrowLeft') {
+        setSelectedId('bairro_livre');
+      } else if (e.code === 'ArrowRight') {
+        setSelectedId('pipao_rabioludo');
+      } else if (e.code === 'Enter') {
+        e.preventDefault();
+        onConfirm(selectedId);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onBack, onConfirm, selectedId]);
+
+  return (
+    <div
+      data-testid="map-select-modal"
+      className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-6 bg-[#06090F]/80"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Selecionar Mapa"
+    >
+      <div className="w-full max-w-4xl rounded-xl bg-[#14171D] border-2 border-white/15 shadow-[0_24px_64px_rgba(0,0,0,0.8)] text-white overflow-hidden">
+        {/* Header */}
+        <div className="flex items-center justify-between px-5 sm:px-7 py-4 bg-[#191D25] border-b border-white/10">
+          <div className="flex items-center gap-3">
+            <MapPin className="w-6 h-6 text-[#FACC15]" aria-hidden="true" />
+            <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white">
+              Selecionar Mapa
+            </h2>
+          </div>
+          <span className="hidden sm:inline text-xs font-bold uppercase tracking-wider text-[#94A3B8]">
+            Escolha a região para empinar
+          </span>
+        </div>
+
+        {/* Two Map Cards Only: Bairro Aberto & Pipão Rabioludo */}
+        <div className="p-4 sm:p-6 grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
+          {MAP_DEFINITIONS.map((map) => {
+            const isSelected = selectedId === map.id;
+            const previewUrl = MAP_PREVIEW_IMAGES[map.id];
+            return (
+              <button
+                key={map.id}
+                type="button"
+                data-testid={`map-card-${map.id}`}
+                aria-pressed={isSelected}
+                onClick={() => setSelectedId(map.id)}
+                className={`group text-left rounded-xl overflow-hidden bg-[#0E1117] transition-all duration-150 cursor-pointer flex flex-col ${
+                  isSelected
+                    ? 'ring-3 ring-[#FACC15] border border-[#FACC15] shadow-[0_10px_30px_rgba(250,204,21,0.22)]'
+                    : 'border border-white/15 hover:border-white/40'
+                }`}
+              >
+                <div className="relative w-full aspect-[16/10] overflow-hidden bg-[#1B2230]">
+                  <img
+                    src={previewUrl}
+                    alt={map.name}
+                    className={
+                      map.id === 'pipao_rabioludo'
+                        ? 'w-full h-full object-cover object-[50%_72%] scale-[1.07] transition-transform duration-300 group-hover:scale-110'
+                        : 'w-full h-full object-cover object-center transition-transform duration-300 group-hover:scale-105'
+                    }
+                  />
+                  <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#090C12]/90 via-[#090C12]/35 to-transparent" />
+                  <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded bg-[#0B0F17]/80 border border-white/15 text-[11px] font-bold text-[#FDE68A]">
+                    {map.regionLabel}
+                  </div>
+                  {isSelected && (
+                    <div className="absolute top-2.5 right-2.5 w-7 h-7 rounded-full bg-[#FACC15] text-[#0E1218] flex items-center justify-center shadow">
+                      <Check className="w-4 h-4 stroke-[3]" />
+                    </div>
+                  )}
+                  <div className="absolute bottom-2.5 inset-x-4 text-center">
+                    <div className="text-xl sm:text-2xl font-black tracking-tight text-white [text-shadow:0_2px_8px_rgba(0,0,0,0.95)]">
+                      {map.name}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="px-4 py-3 text-xs font-medium text-[#CBD5E1] leading-relaxed">
+                  {map.description}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Footer Actions: Voltar & Selecionar */}
+        <div className="flex items-center justify-between gap-3 px-5 sm:px-7 py-4 bg-[#101319] border-t border-white/10">
+          <button
+            type="button"
+            data-testid="map-select-back-btn"
+            onClick={onBack}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#202632] hover:bg-[#2C3444] text-white font-bold text-sm border border-white/15 transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Voltar</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="map-select-confirm-btn"
+            onClick={() => onConfirm(selectedId)}
+            className="inline-flex items-center gap-2 px-7 py-2.5 rounded-lg bg-[#FACC15] hover:bg-[#FDE047] active:translate-y-0.5 text-[#0E1218] font-black text-base tracking-wide border-2 border-[#0B0E14] shadow-[0_4px_0_#A16207] transition-all cursor-pointer"
+          >
+            <Check className="w-5 h-5 stroke-[3]" />
+            <span>Selecionar</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
