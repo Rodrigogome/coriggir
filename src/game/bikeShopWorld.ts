@@ -253,10 +253,19 @@ export function buildCompositeBicycleMesh(
   forkGroup.add(bar);
 
   for (const sx of [-0.24, 0.24]) {
-    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.023, 0.023, 0.12, 7), seatMat);
+    const gripGeo = new THREE.CylinderGeometry(0.023, 0.023, 0.12, 7);
+    const grip = new THREE.Mesh(gripGeo, seatMat);
     grip.rotation.z = Math.PI / 2;
     grip.position.set(sx, 0.72, 0.06);
     forkGroup.add(grip);
+    if (sx < 0) {
+      // Share identical grip geometry on the opposite side
+      const gripR = new THREE.Mesh(gripGeo, seatMat);
+      gripR.rotation.z = Math.PI / 2;
+      gripR.position.set(-sx, 0.72, 0.06);
+      forkGroup.add(gripR);
+      break;
+    }
   }
   group.add(forkGroup);
 
@@ -283,14 +292,16 @@ export function buildCompositeBicycleMesh(
   headTube.position.set(0, 0.77, -0.35);
   group.add(headTube);
 
-  // Rear stays
+  // Rear stays (shared geometries for left & right stays)
+  const chainStayGeo = new THREE.CylinderGeometry(0.015, 0.015, 0.48, 6);
+  const seatStayGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.52, 6);
   for (const sx of [-0.05, 0.05]) {
-    const stay = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.48, 6), frameMat);
+    const stay = new THREE.Mesh(chainStayGeo, frameMat);
     stay.rotation.x = Math.PI / 2 - 0.12;
     stay.position.set(sx, 0.37, 0.30);
     group.add(stay);
 
-    const seatStay = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.52, 6), frameMat);
+    const seatStay = new THREE.Mesh(seatStayGeo, frameMat);
     seatStay.rotation.x = -0.78;
     seatStay.position.set(sx, 0.56, 0.36);
     group.add(seatStay);
@@ -509,11 +520,10 @@ export function buildBikeShopBuilding(
     { x: b.maxX - 1.3, z: b.minZ + 3.3, rotY: -0.42, color: '#16A34A', accent: '#38BDF8' },
     { x: b.maxX - 1.3, z: b.minZ + 5.3, rotY: -0.42, color: '#EAB308', accent: '#0F172A' },
   ];
+  const standGeo = new THREE.BoxGeometry(0.55, 0.14, 1.35);
+  const standMat = new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.7 });
   for (const sb of showroomBikes) {
-    const stand = new THREE.Mesh(
-      new THREE.BoxGeometry(0.55, 0.14, 1.35),
-      new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.7 }),
-    );
+    const stand = new THREE.Mesh(standGeo, standMat);
     stand.position.set(sb.x, b.floorY + 0.07, sb.z);
     root.add(stand);
 
@@ -526,12 +536,14 @@ export function buildBikeShopBuilding(
   // Spare wheels & tires racked along back wall
   const tireWallMat = new THREE.MeshStandardMaterial({ color: '#18181B', roughness: 0.88 });
   const rimWallMat = new THREE.MeshStandardMaterial({ color: '#94A3B8', roughness: 0.3, metalness: 0.6 });
+  const wallTireGeo = new THREE.TorusGeometry(0.30, 0.04, 7, 14);
+  const wallRimGeo = new THREE.TorusGeometry(0.24, 0.016, 6, 12);
   for (let i = 0; i < 4; i++) {
-    const tire = new THREE.Mesh(new THREE.TorusGeometry(0.30, 0.04, 7, 14), tireWallMat);
+    const tire = new THREE.Mesh(wallTireGeo, tireWallMat);
     tire.position.set(b.minX + 1.4 + i * 0.9, b.floorY + 2.35, b.maxZ - 0.34);
     root.add(tire);
     if (i % 2 === 0) {
-      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.016, 6, 12), rimWallMat);
+      const rim = new THREE.Mesh(wallRimGeo, rimWallMat);
       rim.position.copy(tire.position);
       root.add(rim);
     }
@@ -539,8 +551,9 @@ export function buildBikeShopBuilding(
 
   // Interior ceiling lights (emissive strips for fast software WebGL + optional PointLight)
   const stripMat = new THREE.MeshBasicMaterial({ color: '#FEF9C3' });
+  const stripGeo = new THREE.BoxGeometry(3.8, 0.06, 0.25);
   for (const lz of [b.minZ + 2.8, b.minZ + 6.2]) {
-    const strip = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.06, 0.25), stripMat);
+    const strip = new THREE.Mesh(stripGeo, stripMat);
     strip.position.set(cx, b.ceilingY - 0.08, lz);
     root.add(strip);
   }

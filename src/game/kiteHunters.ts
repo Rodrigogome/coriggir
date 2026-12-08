@@ -1048,6 +1048,8 @@ export class KiteHunterWorldManager {
   private readonly visuals: HunterVisualSlot[] = [];
   private readonly reelLineMat: THREE.ShaderMaterial;
   private readonly isManualMode: boolean;
+  private _hunterCandidatesScratch: CutKiteHunterCandidate[] = [];
+  private _hunterCandidatePool: CutKiteHunterCandidate[] = [];
 
   constructor(
     scene: THREE.Scene,
@@ -1265,16 +1267,35 @@ export class KiteHunterWorldManager {
       onCutKiteCollected?: (cutId: string, hunter: HunterBotSim | ManualXepeiroSim) => void;
     },
   ): string[] {
-    const candidates: CutKiteHunterCandidate[] = cutKiteStates.map((c) => ({
-      cutId: c.cutId,
-      x: c.x,
-      y: c.y,
-      z: c.z,
-      hasLanded: c.hasLanded,
-      trailingLineMeters: c.trailingLineMeters ?? 4,
-      hooked: Boolean(c.hookedToPlayer || c.hookedToBotId),
-      collected: c.collected,
-    }));
+    const candidates = this._hunterCandidatesScratch ?? (this._hunterCandidatesScratch = []);
+    candidates.length = 0;
+    for (let i = 0; i < cutKiteStates.length; i++) {
+      const c = cutKiteStates[i];
+      let slot = this._hunterCandidatePool?.[i];
+      if (!slot) {
+        slot = {
+          cutId: c.cutId,
+          x: c.x,
+          y: c.y,
+          z: c.z,
+          hasLanded: c.hasLanded,
+          trailingLineMeters: c.trailingLineMeters ?? 4,
+          hooked: Boolean(c.hookedToPlayer || c.hookedToBotId),
+          collected: c.collected,
+        };
+        (this._hunterCandidatePool ?? (this._hunterCandidatePool = [])).push(slot);
+      } else {
+        slot.cutId = c.cutId;
+        slot.x = c.x;
+        slot.y = c.y;
+        slot.z = c.z;
+        slot.hasLanded = c.hasLanded;
+        slot.trailingLineMeters = c.trailingLineMeters ?? 4;
+        slot.hooked = Boolean(c.hookedToPlayer || c.hookedToBotId);
+        slot.collected = c.collected;
+      }
+      candidates.push(slot);
+    }
 
     if (this.isManualMode) {
       const elapsedTime = opts.elapsedTime ?? 0;

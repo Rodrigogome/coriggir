@@ -671,7 +671,8 @@ export class TailPhysics {
     groundHeightFn: (x: number, z: number) => number,
   ): number {
     if (this.spineGroundValid[i] === 1) {
-      const thresh = y > this.spineGroundCache[i] + 10.0 ? 2.5 : 0.75;
+      const clearance = y - this.spineGroundCache[i];
+      const thresh = clearance > 10.0 ? 2.5 : clearance > 2.0 ? 0.55 : 0.025;
       if (
         Math.abs(x - this.spineGroundX[i]) <= thresh &&
         Math.abs(z - this.spineGroundZ[i]) <= thresh
@@ -1138,6 +1139,27 @@ export class TailPhysics {
       const sideSign = (r & 1) === 0 ? 1 : -1;
       const invRbSpan = 1 / Math.max(1, this.ribbonNodeCount - 1);
 
+      // Pré-computa rajada coerente e decaimento de esteira 1x por fitinha (constantes ao longo dos ~0.3m da fita)
+      const wDirX = this.frameWindDirX;
+      const wDirZ = this.frameWindDirZ;
+      const flowCoordR = ax * wDirX + az * wDirZ;
+      const advA = flowCoordR * 0.55 - this.frameWindAdvSpeedA;
+      const advB = (ax * -wDirZ + az * wDirX) * 0.85 + ay * 0.48 - this.frameWindAdvSpeedB;
+      const gustWave1 = Math.sin(advA + ay * 0.25);
+      const gustWave2 = Math.cos(advB * 1.17 + advA * 0.43);
+      const gustAmp = this.frameWindGustAmp;
+      const ribbonWindX = this.frameWindWx + (-wDirZ * gustWave1 * gustAmp);
+      const ribbonWindY = this.frameWindWy + gustWave2 * gustAmp * 0.55;
+      const ribbonWindZ = this.frameWindWz + (wDirX * gustWave1 * gustAmp * 0.85);
+      const wakeFalloff = Math.exp(-distAlongCord * 0.55);
+      const wakeAmp = pullWake * 0.9 * wakeFalloff * this.frameWindTurbScale;
+      const totalTurbXY = this.frameWindTurbAmp + wakeAmp;
+      const totalTurbY = this.frameWindTurbAmp * 0.8 + wakeAmp * 0.75;
+      const t47 = this.frameWindT47;
+      const t31 = this.frameWindT31;
+      const t41 = this.frameWindT41;
+      const t44 = this.frameWindT44;
+
       for (let k = 1; k < this.ribbonNodeCount; k++) {
         const kIdx = k * 3;
         const x = rb.pos[kIdx];
@@ -1163,20 +1185,17 @@ export class TailPhysics {
         // Gravidade leve de papel de seda (pende natural em ar calmo e curva com elegância no vento)
         vy += onFloor ? 0 : ribbonGravityDt;
 
-        // Vento local avaliado na posição real desta partícula da fitinha
-        this.evaluateLocalWind(
-          x,
-          y,
-          z,
-          distAlongCord,
-          pullWake * 0.9,
-          rb.turbulenceOffset + k * 0.38,
-          this.tmpWind,
-        );
+        // Turbulência espacial 3D fina avaliada na posição real desta partícula da fitinha
+        const phase = rb.turbulenceOffset + k * 0.38;
+        const tx =
+          Math.sin(x * 1.7 + y * 2.3 - t47 + phase) *
+          Math.cos(z * 1.4 + t31 + phase * 0.5);
+        const ty = Math.sin(z * 2.1 - x * 1.3 + t41 + phase * 0.7) * 0.75;
+        const tz = Math.cos(x * 1.9 + z * 1.6 - t44 - phase * 0.35);
 
-        const relX = this.tmpWind.x - vx;
-        const relY = this.tmpWind.y - vy;
-        const relZ = this.tmpWind.z - vz;
+        const relX = ribbonWindX + tx * totalTurbXY - vx;
+        const relY = ribbonWindY + ty * totalTurbY - vy;
+        const relZ = ribbonWindZ + tz * totalTurbXY - vz;
         const relMag = Math.sqrt(relX * relX + relY * relY + relZ * relZ);
 
         // Arrasto aerodinâmico anisotrópico: maior resistência perpendicular ao segmento da fita

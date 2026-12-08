@@ -656,9 +656,9 @@ function communitySlopeY(z: number): number {
 function rawHillsideHeight(x: number, z: number): number {
   let h = communitySlopeY(z);
 
-  // Subtle natural hillside undulations where favela terraces nestle
-  if (z < 46 && z >= -224) {
-    const tFade = smoothstep(46, 10, z);
+  // Subtle natural hillside undulations where favela terraces nestle (feathered cleanly before Pedra Grande)
+  if (z < 46 && z >= -228) {
+    const tFade = smoothstep(46, 10, z) * smoothstep(-228, -196, z);
     const wave =
       Math.sin(x * 0.036 + 0.35) * 1.8 +
       Math.cos(x * 0.072 - z * 0.028) * 0.95;
@@ -730,58 +730,63 @@ function morroBaseTerrainHeightAt(x: number, z: number): number {
     }
   }
 
-  // 2. Level Praça do Mirante + Pipas da Laje Favela Shop Pad at exact y = 20.0m
-  if (z >= -94 && z <= -54 && x >= -34 && x <= 24) {
-    const dxPad = x < -25 ? -25 - x : x > 14 ? x - 14 : 0;
-    const dzPad = z < -84 ? -84 - z : z > -64 ? z + 64 : 0;
-    const edgeDist = Math.hypot(dxPad, dzPad);
-    if (edgeDist < 10.0) {
-      const padBlend = 1 - smoothstep(0, 10.0, edgeDist);
-      h = h + (20.0 - h) * padBlend;
-    }
-  }
-
-  // 3. Level Campinho do Alto Soccer Field at exact y = 48.0m
-  if (z >= -192 && z <= -144 && x >= -4 && x <= 48) {
+  // 2. Level Campinho do Alto Soccer Field at exact y = 48.0m
+  if (z >= -196 && z <= -140 && x >= -8 && x <= 52) {
     const dxPad = x < 6 ? 6 - x : x > 38 ? x - 38 : 0;
-    const dzPad = z < -184 ? -184 - z : z > -154 ? z + 154 : 0;
+    const dzPad = z < -185 ? -185 - z : z > -153 ? z + 153 : 0;
     const edgeDist = Math.hypot(dxPad, dzPad);
-    if (edgeDist < 10.0) {
-      const padBlend = 1 - smoothstep(0, 10.0, edgeDist);
+    if (edgeDist < 11.0) {
+      const padBlend = 1 - smoothstep(0, 11.0, edgeDist);
       h = h + (48.0 - h) * padBlend;
     }
   }
 
-  // 4. Level main serpentine Avenida da Comunidade + West/East flanking community streets
-  if (z <= 54 && z >= -214) {
+  // 3. Level main serpentine Avenida da Comunidade + West/East flanking community streets
+  // Smoothly feathered in Z so road carving never introduces cliff tears at Pedra Grande base.
+  if (z <= 56 && z >= -226) {
     const roadY = communitySlopeY(z);
+    const mainZEase = smoothstep(-226, -210, z) * smoothstep(56, 48, z);
 
-    const dMain = perpRoadDist(x, z, favelaRoadCenterX);
-    if (dMain < 8.8) {
-      const blend = 1 - smoothstep(4.2, 8.8, dMain);
-      // Smoothly transition past Mirante pad around z = -74
-      const miranteEase = Math.exp(-Math.pow((z + 74) / 14, 2));
-      const targetY = roadY + (20.0 - roadY) * miranteEase;
-      h = h + (targetY - h) * blend;
+    const mainCx = favelaRoadCenterX(z);
+    const dxMain = Math.abs(x - mainCx);
+    if (dxMain < 14) {
+      const slopeMain = favelaRoadCenterX(z + 0.5) - favelaRoadCenterX(z - 0.5);
+      const dMain = dxMain / Math.sqrt(1 + slopeMain * slopeMain);
+      if (dMain < 8.8) {
+        const blend = (1 - smoothstep(4.2, 8.8, dMain)) * mainZEase;
+        // Smoothly transition past Mirante pad around z = -74
+        const miranteEase = Math.exp(-Math.pow((z + 74) / 14, 2));
+        const targetY = roadY + (20.0 - roadY) * miranteEase;
+        h = h + (targetY - h) * blend;
+      }
     }
 
-    if (z <= 48 && z >= -208) {
-      const dWest = perpRoadDist(x, z, favelaWestDirtTrailX);
-      if (dWest < 6.4) {
-        const wBlend = 1 - smoothstep(2.6, 6.4, dWest);
-        h = h + (roadY - h) * wBlend;
+    if (z <= 52 && z >= -220) {
+      const flankZEase = smoothstep(-220, -206, z) * smoothstep(52, 44, z);
+      const dxWest = Math.abs(x - favelaWestDirtTrailX(z));
+      if (dxWest < 12) {
+        const slopeW = favelaWestDirtTrailX(z + 0.5) - favelaWestDirtTrailX(z - 0.5);
+        const dWest = dxWest / Math.sqrt(1 + slopeW * slopeW);
+        if (dWest < 7.6) {
+          const wBlend = (1 - smoothstep(2.6, 7.6, dWest)) * flankZEase;
+          h = h + (roadY - h) * wBlend;
+        }
       }
 
-      const dEast = perpRoadDist(x, z, favelaEastDirtTrailX);
-      if (dEast < 6.4) {
-        const eBlend = 1 - smoothstep(2.6, 6.4, dEast);
-        h = h + (roadY - h) * eBlend;
+      const dxEast = Math.abs(x - favelaEastDirtTrailX(z));
+      if (dxEast < 12) {
+        const slopeE = favelaEastDirtTrailX(z + 0.5) - favelaEastDirtTrailX(z - 0.5);
+        const dEast = dxEast / Math.sqrt(1 + slopeE * slopeE);
+        if (dEast < 7.6) {
+          const eBlend = (1 - smoothstep(2.6, 7.6, dEast)) * flankZEase;
+          h = h + (roadY - h) * eBlend;
+        }
       }
     }
 
     // Transverse contour alley connectors (z = -24, z = -124, z = -194)
-    for (const cZ of [-24, -124, -194]) {
-      if (x >= -64 && x <= 68) {
+    if (x >= -64 && x <= 68) {
+      for (const cZ of [-24, -124, -194]) {
         const dz = Math.abs(z - cZ);
         if (dz < 5.0) {
           const cBlend = 1 - smoothstep(2.0, 5.0, dz);
@@ -792,12 +797,28 @@ function morroBaseTerrainHeightAt(x: number, z: number): number {
     }
   }
 
-  // Outer West forest path
-  if (z <= 68 && z >= -214) {
-    const dOuterW = perpRoadDist(x, z, westDirtTrailCenterX);
-    if (dOuterW < 6.0) {
-      const blend = 1 - smoothstep(2.5, 6.0, dOuterW);
-      h = h + (communitySlopeY(z) - h) * blend;
+  // 4. Level Praça do Mirante + Pipas da Laje Favela Shop Pad at exact y = 20.0m (applied after road carving so terrain never pokes the plaza)
+  if (z >= -98 && z <= -50 && x >= -38 && x <= 28) {
+    const dxPad = x < -25 ? -25 - x : x > 12 ? x - 12 : 0;
+    const dzPad = z < -85 ? -85 - z : z > -63 ? z + 63 : 0;
+    const edgeDist = Math.hypot(dxPad, dzPad);
+    if (edgeDist < 12.0) {
+      const padBlend = 1 - smoothstep(0, 12.0, edgeDist);
+      h = h + (20.0 - h) * padBlend;
+    }
+  }
+
+  // Outer West forest path (feathered smoothly at both Z ends & wider embankment shoulder)
+  if (z <= 72 && z >= -228) {
+    const dxOuterW = Math.abs(x - westDirtTrailCenterX(z));
+    if (dxOuterW < 14) {
+      const outerZEase = smoothstep(-228, -212, z) * smoothstep(72, 64, z);
+      const slopeOW = westDirtTrailCenterX(z + 0.5) - westDirtTrailCenterX(z - 0.5);
+      const dOuterW = dxOuterW / Math.sqrt(1 + slopeOW * slopeOW);
+      if (dOuterW < 8.4) {
+        const blend = (1 - smoothstep(2.5, 8.4, dOuterW)) * outerZEase;
+        h = h + (communitySlopeY(z) - h) * blend;
+      }
     }
   }
 
@@ -1466,19 +1487,26 @@ export function buildDefaultWorldMap(): WorldMapDocument {
       }
     }
 
-    // Narrow concrete community alleys (becos / vielas) bridging across contours
+    // Narrow concrete community alleys (becos / vielas) segmented along X so each strip follows hillside contours cleanly
     for (const [idx, cZ] of [-24, -124, -194].entries()) {
-      dirtRoads.push({
-        id: `beco-trans-${idx}`,
-        name: `Beco da Vista ${idx + 1}`,
-        kind: 'alley',
-        x: 2.0,
-        z: cZ,
-        width: 126.0,
-        length: 3.6,
-        rotationY: 0,
-        followTerrain: true,
-      });
+      const segs = 10;
+      const xMin = -62;
+      const xMax = 66;
+      const segLen = (xMax - xMin) / segs + 0.8;
+      for (let s = 0; s < segs; s++) {
+        const sx = xMin + ((s + 0.5) / segs) * (xMax - xMin);
+        dirtRoads.push({
+          id: `beco-trans-${idx}-${s}`,
+          name: `Beco da Vista ${idx + 1}`,
+          kind: 'alley',
+          x: sx,
+          z: cZ,
+          width: 3.6,
+          length: segLen,
+          rotationY: Math.PI / 2,
+          followTerrain: true,
+        });
+      }
     }
 
     // 4. Utility Poles & Dense Crisscrossing Overhead Power Wires (Photos 1, 3, 4, 5)

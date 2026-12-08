@@ -127,7 +127,9 @@ export class TailRenderer {
   private trisPerRibbon = 0;
   private paletteColors: THREE.Color[] = [];
   private disposed = false;
-  private lastStaticLayoutKey = '';
+  private lastRibbonCount = -1;
+  private lastRibbonStride = -1;
+  private lastSegStride = -1;
 
   constructor(config: TailConfig) {
     this.group.name = 'kite_rabiola';
@@ -268,7 +270,9 @@ if (skySilhouette > 0.001) {
     );
     this.ribbonGeo.setIndex(new THREE.BufferAttribute(this.ribbonIndices, 1));
     this.ribbonGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 10);
-    this.lastStaticLayoutKey = '';
+    this.lastRibbonCount = -1;
+    this.lastRibbonStride = -1;
+    this.lastSegStride = -1;
 
     this.ribbonMesh = new THREE.Mesh(this.ribbonGeo, this.ribbonMat);
     this.ribbonMesh.frustumCulled = true;
@@ -378,9 +382,15 @@ if (skySilhouette > 0.001) {
       ribbonStride = Math.min(ribbonStride, maxReadableStride);
     }
 
-    const layoutKey = `${physics.ribbons.length}:${ribbonStride}:${segStride}`;
-    const staticDirty = layoutKey !== this.lastStaticLayoutKey;
-    this.lastStaticLayoutKey = layoutKey;
+    const staticDirty =
+      physics.ribbons.length !== this.lastRibbonCount ||
+      ribbonStride !== this.lastRibbonStride ||
+      segStride !== this.lastSegStride;
+    if (staticDirty) {
+      this.lastRibbonCount = physics.ribbons.length;
+      this.lastRibbonStride = ribbonStride;
+      this.lastSegStride = segStride;
+    }
 
     const rNodes = physics.ribbonNodeCount;
     const totalSections = this.ribbonSegments + 1;

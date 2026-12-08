@@ -229,11 +229,23 @@ export class KiteLineSimulation {
     contactKind: null,
     dragStrength: 0,
   };
+  private _nodeGroundYScratch = new Float32Array(64);
+  private _nodeGroundXCache = new Float32Array(64);
+  private _nodeGroundZCache = new Float32Array(64);
+  private _nodeGroundValid = new Uint8Array(64);
+  private lastGroundFn: ((x: number, z: number) => number) | null = null;
+  private readonly _effectiveHandScratch = { x: 0, y: 0, z: 0 };
 
   constructor(nodeCount = 29) {
     this.nodeCount = Math.max(6, nodeCount);
     this.positions = new Float32Array(this.nodeCount * 3);
     this.prevPositions = new Float32Array(this.nodeCount * 3);
+    if (this.nodeCount > this._nodeGroundYScratch.length) {
+      this._nodeGroundYScratch = new Float32Array(this.nodeCount);
+      this._nodeGroundXCache = new Float32Array(this.nodeCount);
+      this._nodeGroundZCache = new Float32Array(this.nodeCount);
+      this._nodeGroundValid = new Uint8Array(this.nodeCount);
+    }
   }
 
   public resetConnected(
@@ -242,6 +254,7 @@ export class KiteLineSimulation {
     initialSag = 0.24,
     guidePoints: Array<{ x: number; y: number; z: number }> = [],
   ): void {
+    this._nodeGroundValid.fill(0);
     this.connectedToKite = true;
     this.isRetracting = false;
     this.retractCompleted = false;
@@ -252,13 +265,11 @@ export class KiteLineSimulation {
     this.opacity = 0.96;
     this.windingSpeed = 0;
     this.windingDirection = 0;
-    this.obstacleContact = {
-      collided: false,
-      snagged: false,
-      snagPoint: null,
-      contactKind: null,
-      dragStrength: 0,
-    };
+    this.obstacleContact.collided = false;
+    this.obstacleContact.snagged = false;
+    this.obstacleContact.snagPoint = null;
+    this.obstacleContact.contactKind = null;
+    this.obstacleContact.dragStrength = 0;
 
     const leadCount = Math.min(guidePoints.length, this.nodeCount - 4);
     for (let g = 0; g < leadCount; g++) {
@@ -790,13 +801,11 @@ export class KiteLineSimulation {
   }
 
   private stepRetracting(params: KiteLineStepParams, dt: number): void {
-    this.obstacleContact = {
-      collided: false,
-      snagged: false,
-      snagPoint: null,
-      contactKind: null,
-      dragStrength: 0,
-    };
+    this.obstacleContact.collided = false;
+    this.obstacleContact.snagged = false;
+    this.obstacleContact.snagPoint = null;
+    this.obstacleContact.contactKind = null;
+    this.obstacleContact.dragStrength = 0;
     this.connectedToKite = false;
     const { reelExit } = params;
     const N = this.nodeCount;
@@ -868,14 +877,13 @@ export class KiteLineSimulation {
       leadCount > 0 && this.retractRemainingLength < 0.45
         ? 1 - this.retractRemainingLength / 0.45
         : 0;
-    const effectiveHand =
-      finalSpoolPull > 0 && leadCount > 0
-        ? {
-            x: reelExit.x + (spoolOrigin.x - reelExit.x) * finalSpoolPull,
-            y: reelExit.y + (spoolOrigin.y - reelExit.y) * finalSpoolPull,
-            z: reelExit.z + (spoolOrigin.z - reelExit.z) * finalSpoolPull,
-          }
-        : reelExit;
+    let effectiveHand = reelExit;
+    if (finalSpoolPull > 0 && leadCount > 0) {
+      this._effectiveHandScratch.x = reelExit.x + (spoolOrigin.x - reelExit.x) * finalSpoolPull;
+      this._effectiveHandScratch.y = reelExit.y + (spoolOrigin.y - reelExit.y) * finalSpoolPull;
+      this._effectiveHandScratch.z = reelExit.z + (spoolOrigin.z - reelExit.z) * finalSpoolPull;
+      effectiveHand = this._effectiveHandScratch;
+    }
 
     for (let g = 0; g < leadCount; g++) {
       const gp = guides[g];
@@ -900,6 +908,10 @@ export class KiteLineSimulation {
     const airVertDamp = Math.exp(-0.45 * dt);
     const groundDamp = Math.exp(-10.0 * dt);
 
+    if (this._nodeGroundYScratch.length < N) {
+      this._nodeGroundYScratch = new Float32Array(N);
+    }
+    const groundYs = this._nodeGroundYScratch;
     for (let i = handNode + 1; i < N; i++) {
       const u = (i - handNode) / (spanCount - 1);
       const idx = i * 3;
@@ -907,7 +919,9 @@ export class KiteLineSimulation {
       const y = this.positions[idx + 1];
       const z = this.positions[idx + 2];
 
-      const minNodeGroundY = params.groundHeightFn(x, z) + 0.06;
+      const gy = params.groundHeightFn(x, z);
+      groundYs[i] = gy;
+      const minNodeGroundY = gy + 0.06;
       const onGround = y <= minNodeGroundY + 0.04;
       const horizDamp = onGround ? groundDamp : airHorizDamp;
       const vertDamp = onGround ? 0.2 : airVertDamp;
@@ -992,10 +1006,10 @@ export class KiteLineSimulation {
       params.trees,
       false,
     );
-    // Prevent vertical ground-bounce on settled nodes
+    // Prevent vertical ground-bounce on settled nodes (reuse groundYs populated by applyWorldClearance)
     for (let i = handNode + 1; i < N; i++) {
       const idx = i * 3;
-      const minY = params.groundHeightFn(this.positions[idx], this.positions[idx + 2]) + 0.06;
+      const minY = groundYs[i] + 0.06;
       if (this.positions[idx + 1] <= minY + 0.005) {
         this.prevPositions[idx + 1] = Math.min(this.prevPositions[idx + 1], this.positions[idx + 1]);
       }
@@ -1019,47 +1033,85 @@ export class KiteLineSimulation {
     let contactKind: 'tree_branch' | 'cane_stalk' | 'obstacle' | null = null;
     let dragStrength = 0;
 
-    let nMinX = Infinity;
-    let nMaxX = -Infinity;
     let nMinY = Infinity;
     let nMaxY = -Infinity;
-    let nMinZ = Infinity;
-    let nMaxZ = -Infinity;
+    let lowMinX = Infinity;
+    let lowMaxX = -Infinity;
+    let lowMinZ = Infinity;
+    let lowMaxZ = -Infinity;
+    let hasLowNodes = false;
     const hasNodes = endExclusive > startIdx;
+    if (this._nodeGroundYScratch.length < endExclusive) {
+      this._nodeGroundYScratch = new Float32Array(endExclusive);
+      this._nodeGroundXCache = new Float32Array(endExclusive);
+      this._nodeGroundZCache = new Float32Array(endExclusive);
+      this._nodeGroundValid = new Uint8Array(endExclusive);
+    }
+    if (this.lastGroundFn !== groundHeightFn) {
+      this.lastGroundFn = groundHeightFn;
+      this._nodeGroundValid.fill(0);
+    }
+    const groundYs = this._nodeGroundYScratch;
+    const gCacheX = this._nodeGroundXCache;
+    const gCacheZ = this._nodeGroundZCache;
+    const gValid = this._nodeGroundValid;
     if (hasNodes) {
       for (let i = startIdx; i < endExclusive; i++) {
         const idx = i * 3;
         const nx = this.positions[idx];
         const ny = this.positions[idx + 1];
         const nz = this.positions[idx + 2];
-        if (nx < nMinX) nMinX = nx;
-        if (nx > nMaxX) nMaxX = nx;
+        let gy: number;
+        if (gValid[i]) {
+          const prevGy = groundYs[i];
+          const thresh = ny > prevGy + 16 ? 4.5 : ny > prevGy + 2.5 ? 1.4 : 0.25;
+          if (Math.abs(nx - gCacheX[i]) < thresh && Math.abs(nz - gCacheZ[i]) < thresh) {
+            gy = prevGy;
+          } else {
+            gy = groundHeightFn(nx, nz);
+            groundYs[i] = gy;
+            gCacheX[i] = nx;
+            gCacheZ[i] = nz;
+          }
+        } else {
+          gy = groundHeightFn(nx, nz);
+          groundYs[i] = gy;
+          gCacheX[i] = nx;
+          gCacheZ[i] = nz;
+          gValid[i] = 1;
+        }
         if (ny < nMinY) nMinY = ny;
         if (ny > nMaxY) nMaxY = ny;
-        if (nz < nMinZ) nMinZ = nz;
-        if (nz > nMaxZ) nMaxZ = nz;
+        // Skip spatial grid/tree lookups for sky segments high above terrain/buildings
+        if (ny < gy + 24.0) {
+          hasLowNodes = true;
+          if (nx < lowMinX) lowMinX = nx;
+          if (nx > lowMaxX) lowMaxX = nx;
+          if (nz < lowMinZ) lowMinZ = nz;
+          if (nz > lowMaxZ) lowMaxZ = nz;
+        }
       }
     }
 
-    _nearbyTreeSpheresScratch.length = 0;
+    let nearbyTreeCount = 0;
     let nearbyTrees: Array<{ x: number; y: number; z: number; r: number }> | null = null;
-    if (trees && trees.length > 0 && hasNodes) {
+    if (hasLowNodes && trees && trees.length > 0) {
       const pad = 7.5;
       queryTreesInBounds(
         trees,
-        nMinX - pad,
-        nMaxX + pad,
-        nMinZ - pad,
-        nMaxZ + pad,
+        lowMinX - pad,
+        lowMaxX + pad,
+        lowMinZ - pad,
+        lowMaxZ + pad,
         _nearbyTreeSpecsScratch,
       );
       for (let t = 0; t < _nearbyTreeSpecsScratch.length; t++) {
         const tr = _nearbyTreeSpecsScratch[t];
         if (
-          tr.x < nMinX - pad ||
-          tr.x > nMaxX + pad ||
-          tr.z < nMinZ - pad ||
-          tr.z > nMaxZ + pad
+          tr.x < lowMinX - pad ||
+          tr.x > lowMaxX + pad ||
+          tr.z < lowMinZ - pad ||
+          tr.z > lowMaxZ + pad
         ) {
           continue;
         }
@@ -1067,20 +1119,30 @@ export class KiteLineSimulation {
         const baseY = tr.baseY ?? groundHeightFn(tr.x, tr.z);
         const cy = tr.kind === 'palm' ? baseY + 5.75 * scale : baseY + 3.45 * scale;
         const r = tr.kind === 'palm' ? 2.6 * scale * 0.92 : 2.55 * scale * 1.05;
-        _nearbyTreeSpheresScratch.push({ x: tr.x, y: cy, z: tr.z, r });
+        let entry = _nearbyTreeSpheresScratch[nearbyTreeCount];
+        if (!entry) {
+          entry = { x: tr.x, y: cy, z: tr.z, r };
+          _nearbyTreeSpheresScratch[nearbyTreeCount] = entry;
+        } else {
+          entry.x = tr.x;
+          entry.y = cy;
+          entry.z = tr.z;
+          entry.r = r;
+        }
+        nearbyTreeCount += 1;
       }
-      if (_nearbyTreeSpheresScratch.length > 0) {
+      if (nearbyTreeCount > 0) {
         nearbyTrees = _nearbyTreeSpheresScratch;
       }
     }
 
     const qPad = margin + (recordContact ? 0.08 : 0);
     const localCols =
-      colliderQuery && hasNodes
-        ? colliderQuery(nMinX - qPad, nMaxX + qPad, nMinZ - qPad, nMaxZ + qPad)
+      hasLowNodes && colliderQuery
+        ? colliderQuery(lowMinX - qPad, lowMaxX + qPad, lowMinZ - qPad, lowMaxZ + qPad)
         : null;
-    const boxes = localCols ? localCols.boxes : boxColliders;
-    const cylinders = localCols ? localCols.cylinders : cylinderColliders;
+    const boxes = hasLowNodes ? (localCols ? localCols.boxes : boxColliders) : undefined;
+    const cylinders = hasLowNodes ? (localCols ? localCols.cylinders : cylinderColliders) : undefined;
 
     for (let i = startIdx; i < endExclusive; i++) {
       const idx = i * 3;
@@ -1088,7 +1150,7 @@ export class KiteLineSimulation {
       let y = this.positions[idx + 1];
       let z = this.positions[idx + 2];
 
-      const minGroundY = groundHeightFn(x, z) + 0.06;
+      const minGroundY = groundYs[i] + 0.06;
       if (y < minGroundY) {
         y = minGroundY;
       }
@@ -1195,7 +1257,7 @@ export class KiteLineSimulation {
 
       if (nearbyTrees) {
         const touchPad = recordContact ? 0.08 : 0;
-        for (let t = 0; t < nearbyTrees.length; t++) {
+        for (let t = 0; t < nearbyTreeCount; t++) {
           const c = nearbyTrees[t];
           const dx = x - c.x;
           const dy = y - c.y;
@@ -1274,13 +1336,11 @@ export class KiteLineSimulation {
     }
 
     if (recordContact) {
-      this.obstacleContact = {
-        collided,
-        snagged,
-        snagPoint,
-        contactKind,
-        dragStrength,
-      };
+      this.obstacleContact.collided = collided;
+      this.obstacleContact.snagged = snagged;
+      this.obstacleContact.snagPoint = snagPoint;
+      this.obstacleContact.contactKind = contactKind;
+      this.obstacleContact.dragStrength = dragStrength;
     }
   }
 }
@@ -1522,6 +1582,10 @@ export class KitePhysicalLine {
   private lastCameraPos = { x: 0, y: 1.6, z: 1 };
   private lastTension = 0.2;
   private lastLineLength = 15.5;
+  private staticAttrsDirty = true;
+  private lastSolidR = -1;
+  private lastSolidG = -1;
+  private lastSolidB = -1;
 
   constructor(nodeCount = 29, visualOpts: KiteThreadVisualOptions = {}) {
     this.sim = new KiteLineSimulation(nodeCount);
@@ -1736,6 +1800,7 @@ export class KitePhysicalLine {
       this.material.uniforms.uUseSegments.value = 1.0;
       this.material.color.setHex(baseColorHex ?? layout.spans[0].segment.colorHex);
     }
+    this.staticAttrsDirty = true;
     this.rebuildRenderGeometry();
   }
 
@@ -1756,7 +1821,9 @@ export class KitePhysicalLine {
     kiteAttach: { x: number; y: number; z: number },
     guidePoints: Array<{ x: number; y: number; z: number }> = [],
   ): void {
-    this.lastReelExit = { ...reelExit };
+    this.lastReelExit.x = reelExit.x;
+    this.lastReelExit.y = reelExit.y;
+    this.lastReelExit.z = reelExit.z;
     this.sim.resetConnected(reelExit, kiteAttach, 0.24, guidePoints);
     this.syncVisualState(reelExit, kiteAttach);
   }
@@ -1768,7 +1835,9 @@ export class KitePhysicalLine {
     trailingNodeCount: number,
     guidePoints: Array<{ x: number; y: number; z: number }> = [],
   ): void {
-    this.lastReelExit = { ...reelExit };
+    this.lastReelExit.x = reelExit.x;
+    this.lastReelExit.y = reelExit.y;
+    this.lastReelExit.z = reelExit.z;
     this.sim.resetFromTrailingLine(
       reelExit,
       kiteAttach,
@@ -1792,7 +1861,9 @@ export class KitePhysicalLine {
   }
 
   public update(params: KiteLineStepParams, skipVisualUpload = false): void {
-    this.lastReelExit = { ...params.reelExit };
+    this.lastReelExit.x = params.reelExit.x;
+    this.lastReelExit.y = params.reelExit.y;
+    this.lastReelExit.z = params.reelExit.z;
     this.lastTension = params.tension;
     this.lastLineLength = params.lineLength;
     if (params.cameraPos) {
@@ -1882,33 +1953,58 @@ export class KitePhysicalLine {
     let ribCount = 0;
     _tmpCam.set(this.lastCameraPos.x, this.lastCameraPos.y, this.lastCameraPos.z);
 
+    let staticDirty = this.staticAttrsDirty;
     if (spans.length === 0) {
       _tmpSegColor.copy(this.material.color);
       const r = _tmpSegColor.r;
       const g = _tmpSegColor.g;
       const b = _tmpSegColor.b;
-      for (let i = 0; i < N - 1 && segCount < this.maxRenderSegs; i++) {
-        const i0 = i * 3;
-        const i1 = (i + 1) * 3;
-        this.pushRenderSegment(
-          segCount++,
-          pos[i0],
-          pos[i0 + 1],
-          pos[i0 + 2],
-          pos[i1],
-          pos[i1 + 1],
-          pos[i1 + 2],
-          i * invSpanCount,
-          (i + 1) * invSpanCount,
-          r,
-          g,
-          b,
-          1.0,
-          1.0,
-        );
+      if (r !== this.lastSolidR || g !== this.lastSolidG || b !== this.lastSolidB) {
+        staticDirty = true;
+        this.lastSolidR = r;
+        this.lastSolidG = g;
+        this.lastSolidB = b;
+      }
+      if (staticDirty) {
+        for (let i = 0; i < N - 1 && segCount < this.maxRenderSegs; i++) {
+          const i0 = i * 3;
+          const i1 = (i + 1) * 3;
+          this.pushRenderSegment(
+            segCount++,
+            pos[i0],
+            pos[i0 + 1],
+            pos[i0 + 2],
+            pos[i1],
+            pos[i1 + 1],
+            pos[i1 + 2],
+            i * invSpanCount,
+            (i + 1) * invSpanCount,
+            r,
+            g,
+            b,
+            1.0,
+            1.0,
+          );
+        }
+      } else {
+        // Hot path for single-color lines (all bots): update position buffer only
+        const rp = this.renderPositions;
+        for (let i = 0; i < N - 1 && segCount < this.maxRenderSegs; i++) {
+          const i0 = i * 3;
+          const i1 = (i + 1) * 3;
+          const p0 = segCount * 6;
+          rp[p0] = pos[i0];
+          rp[p0 + 1] = pos[i0 + 1];
+          rp[p0 + 2] = pos[i0 + 2];
+          rp[p0 + 3] = pos[i1];
+          rp[p0 + 4] = pos[i1 + 1];
+          rp[p0 + 5] = pos[i1 + 2];
+          segCount++;
+        }
       }
       this.nearRibbonGeo.setDrawRange(0, 0);
     } else {
+      staticDirty = true;
       for (let i = 0; i < N - 1 && segCount < this.maxRenderSegs; i++) {
         const u0 = i * invSpanCount;
         const u1 = (i + 1) * invSpanCount;
@@ -2033,10 +2129,13 @@ export class KitePhysicalLine {
 
     this.geometry.setDrawRange(0, segCount * 2);
     (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-    (this.geometry.attributes.aLineU as THREE.BufferAttribute).needsUpdate = true;
-    (this.geometry.attributes.aSegColor as THREE.BufferAttribute).needsUpdate = true;
-    (this.geometry.attributes.aSegThickness as THREE.BufferAttribute).needsUpdate = true;
-    (this.geometry.attributes.aSegFiberScale as THREE.BufferAttribute).needsUpdate = true;
+    if (staticDirty) {
+      (this.geometry.attributes.aLineU as THREE.BufferAttribute).needsUpdate = true;
+      (this.geometry.attributes.aSegColor as THREE.BufferAttribute).needsUpdate = true;
+      (this.geometry.attributes.aSegThickness as THREE.BufferAttribute).needsUpdate = true;
+      (this.geometry.attributes.aSegFiberScale as THREE.BufferAttribute).needsUpdate = true;
+      this.staticAttrsDirty = false;
+    }
 
     // Position pooled 3D Knot Meshes cleanly at every join parameter u
     for (let k = 0; k < this.knotPool.length; k++) {
@@ -2076,7 +2175,9 @@ export class KitePhysicalLine {
     const dy = kiteAttach.y - reelExit.y;
     const dz = kiteAttach.z - reelExit.z;
     const len = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
-    this.lastForwardDir = { x: dx / len, y: dy / len, z: dz / len };
+    this.lastForwardDir.x = dx / len;
+    this.lastForwardDir.y = dy / len;
+    this.lastForwardDir.z = dz / len;
 
     this.lineMesh.visible = this.sim.visible;
     this.material.opacity = this.sim.opacity;
@@ -2132,6 +2233,10 @@ export class CutTrailingLineSim {
   public readonly nodeCount: number;
   public readonly positions: Float32Array;
   private readonly prevPositions: Float32Array;
+  private readonly groundCache: Float32Array;
+  private readonly groundCacheX: Float32Array;
+  private readonly groundCacheZ: Float32Array;
+  private readonly groundCacheValid: Uint8Array;
   public totalLengthMeters = 5.0;
   public initialized = false;
   public phaseOffset = 0;
@@ -2140,6 +2245,10 @@ export class CutTrailingLineSim {
     this.nodeCount = Math.max(6, nodeCount);
     this.positions = new Float32Array(this.nodeCount * 3);
     this.prevPositions = new Float32Array(this.nodeCount * 3);
+    this.groundCache = new Float32Array(this.nodeCount);
+    this.groundCacheX = new Float32Array(this.nodeCount);
+    this.groundCacheZ = new Float32Array(this.nodeCount);
+    this.groundCacheValid = new Uint8Array(this.nodeCount);
     this.phaseOffset = phaseOffset;
   }
 
@@ -2246,6 +2355,9 @@ export class CutTrailingLineSim {
     const airVertDamp = Math.exp(-0.55 * dt);
     const groundDamp = Math.exp(-12.0 * dt);
 
+    const lenScale = Math.min(1.42, 0.78 + this.totalLengthMeters * 0.022);
+    const waveFreq = this.totalLengthMeters < 10 ? 4.8 : 3.4;
+
     for (let i = 1; i < N; i++) {
       const u = i / (N - 1);
       const idx = i * 3;
@@ -2253,7 +2365,27 @@ export class CutTrailingLineSim {
       const y = this.positions[idx + 1];
       const z = this.positions[idx + 2];
 
-      const minGroundY = groundHeightFn(x, z) + 0.045;
+      let baseGy: number;
+      if (this.groundCacheValid[i] === 1) {
+        const clearance = y - this.groundCache[i];
+        const thresh = clearance > 10.0 ? 2.5 : clearance > 2.0 ? 0.5 : 0.02;
+        if (Math.abs(x - this.groundCacheX[i]) <= thresh && Math.abs(z - this.groundCacheZ[i]) <= thresh) {
+          baseGy = this.groundCache[i];
+        } else {
+          baseGy = groundHeightFn(x, z);
+          this.groundCache[i] = baseGy;
+          this.groundCacheX[i] = x;
+          this.groundCacheZ[i] = z;
+        }
+      } else {
+        baseGy = groundHeightFn(x, z);
+        this.groundCache[i] = baseGy;
+        this.groundCacheX[i] = x;
+        this.groundCacheZ[i] = z;
+        this.groundCacheValid[i] = 1;
+      }
+
+      const minGroundY = baseGy + 0.045;
       const onGround = y <= minGroundY + 0.04;
       let inCaneStalks = false;
       if (
@@ -2264,7 +2396,7 @@ export class CutTrailingLineSim {
         z <= CANAVIAL_BOUNDS.maxZ
       ) {
         const cane = getCaneVegetationAt(x, z);
-        if (cane.inCane && y < minGroundY - 0.045 + cane.heightM) {
+        if (cane.inCane && y < baseGy + cane.heightM) {
           inCaneStalks = true;
         }
       }
@@ -2284,8 +2416,6 @@ export class CutTrailingLineSim {
       this.prevPositions[idx + 1] = y;
       this.prevPositions[idx + 2] = z;
 
-      const lenScale = Math.min(1.42, 0.78 + this.totalLengthMeters * 0.022);
-      const waveFreq = this.totalLengthMeters < 10 ? 4.8 : 3.4;
       const wave =
         Math.sin(elapsedTime * waveFreq - u * 4.2 + this.phaseOffset) * 0.38 * u * nodeFlutter * lenScale;
       const crossWave =
@@ -2341,8 +2471,20 @@ export class CutTrailingLineSim {
 
     for (let i = 1; i < N; i++) {
       const idx = i * 3;
-      const minY = groundHeightFn(this.positions[idx], this.positions[idx + 2]) + 0.045;
-      if (this.positions[idx + 1] < minY) {
+      const ny = this.positions[idx + 1];
+      const cachedGy = this.groundCache[i];
+      if (ny > cachedGy + 3.0) continue;
+      const nx = this.positions[idx];
+      const nz = this.positions[idx + 2];
+      const gy =
+        Math.abs(nx - this.groundCacheX[i]) < 0.02 && Math.abs(nz - this.groundCacheZ[i]) < 0.02
+          ? cachedGy
+          : groundHeightFn(nx, nz);
+      this.groundCache[i] = gy;
+      this.groundCacheX[i] = nx;
+      this.groundCacheZ[i] = nz;
+      const minY = gy + 0.045;
+      if (ny < minY) {
         this.positions[idx + 1] = minY;
         this.prevPositions[idx + 1] = minY;
       }
@@ -2416,9 +2558,12 @@ export class KiteTrailingLine {
     groundHeightFn: (x: number, z: number) => number,
     kiteLanded = false,
     branchPin: { x: number; y: number; z: number } | null = null,
+    skipVisualUpload = false,
   ): void {
     this.sim.step(bridleKnot, wind, elapsedTime, dt, groundHeightFn, kiteLanded, branchPin);
-    (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    if (!skipVisualUpload) {
+      (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    }
   }
 
   public dispose(): void {

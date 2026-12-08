@@ -149,6 +149,7 @@ export interface BotAiOpponentInfo {
 
 export interface BotAiEnvironment {
   opponents: readonly BotAiOpponentInfo[];
+  cruzoOpponentIds?: ReadonlySet<string>;
   rabiolaSnagged?: boolean;
   lineObstacleContact?: LineObstacleContact | null;
 }
@@ -234,6 +235,9 @@ export interface BotSimState {
   lastGroundBelowKite?: number;
   lastGroundKiteX?: number;
   lastGroundKiteZ?: number;
+  lastPlayerGroundX?: number;
+  lastPlayerGroundZ?: number;
+  lastPlayerGroundY?: number;
 }
 
 function makeBotCustomConfig(
@@ -1288,7 +1292,19 @@ export function stepBotSim(
   const stepBlend = 1 - Math.exp(-2.8 * dt);
   sim.player.x += (targetX - sim.player.x) * stepBlend;
   sim.player.z += (targetZ - sim.player.z) * stepBlend;
-  const sampledY = groundHeightFn(sim.player.x, sim.player.z, sim.homeY);
+  let sampledY: number;
+  if (
+    sim.lastPlayerGroundY !== undefined &&
+    Math.abs(sim.player.x - (sim.lastPlayerGroundX ?? 0)) < 0.12 &&
+    Math.abs(sim.player.z - (sim.lastPlayerGroundZ ?? 0)) < 0.12
+  ) {
+    sampledY = sim.lastPlayerGroundY;
+  } else {
+    sampledY = groundHeightFn(sim.player.x, sim.player.z, sim.homeY);
+    sim.lastPlayerGroundX = sim.player.x;
+    sim.lastPlayerGroundZ = sim.player.z;
+    sim.lastPlayerGroundY = sampledY;
+  }
   if (sim.isRooftop && sim.homeY != null) {
     sim.player.y = Math.max(sim.homeY - 0.08, Math.min(sim.homeY + 0.12, sampledY < sim.homeY - 0.5 ? sim.homeY : sampledY));
   } else {
@@ -1328,8 +1344,8 @@ export function stepBotSim(
   if (
     sim.lastGroundBelowKite !== undefined &&
     sim.kite.y > sim.lastGroundBelowKite + 16 &&
-    Math.abs(sim.kite.x - (sim.lastGroundKiteX ?? 0)) < 1.2 &&
-    Math.abs(sim.kite.z - (sim.lastGroundKiteZ ?? 0)) < 1.2
+    Math.abs(sim.kite.x - (sim.lastGroundKiteX ?? 0)) < 3.5 &&
+    Math.abs(sim.kite.z - (sim.lastGroundKiteZ ?? 0)) < 3.5
   ) {
     groundBelowKite = sim.lastGroundBelowKite;
   } else {
@@ -1386,7 +1402,7 @@ export function stepBotSim(
     for (let i = 0; i < env.opponents.length; i++) {
       const opp = env.opponents[i];
       if (opp.id === sim.id) continue;
-      if (opp.inCruzoWithMe) {
+      if (opp.inCruzoWithMe || (env.cruzoOpponentIds !== undefined && env.cruzoOpponentIds.has(opp.id))) {
         cruzoOpponent = opp;
       }
       const d = Math.hypot(
@@ -2174,7 +2190,7 @@ export function stepBotVsCutKiteAparo(
       if (b.botKite.mode !== 'flying' || b.nodeCount < 2) continue;
       // Fast XZ distance pre-filter against the bot's full line span (hand -> kite, supports 300-500m lines)
       const s0 = b.startNode * 3;
-      const s1 = (b.startNode + b.nodeCount - 1) * 3;
+      const s1 = (b.nodeCount - 1) * 3;
       const ax = b.linePositions[s0];
       const az = b.linePositions[s0 + 2];
       const bx = b.linePositions[s1];
@@ -2194,6 +2210,7 @@ export function stepBotVsCutKiteAparo(
           b.nodeCount,
           cutRabiolaPositions,
           cutRabiolaCount,
+          RABIOLA_SNAG_CONSTANTS.engageDistanceM,
         );
         if (rabM && rabM.dist <= RABIOLA_SNAG_CONSTANTS.engageDistanceM && (!bestMatch || rabM.dist < bestMatch.dist)) {
           bestMatch = rabM;
@@ -2211,6 +2228,7 @@ export function stepBotVsCutKiteAparo(
         cut.yaw,
         cut.pitch,
         cut.roll,
+        1.05,
       );
       if (bodyM && bodyM.dist <= 1.05 && (!bestMatch || bodyM.dist < bestMatch.dist)) {
         bestMatch = bodyM;
@@ -2479,6 +2497,7 @@ interface BotVisualEntry {
   cabrestoMesh: THREE.Line;
   pendingLaunchReset?: boolean;
   accumVisualDt: number;
+  lastAppliedWingFlex: number;
   lineMinX: number;
   lineMaxX: number;
   lineMinY: number;
@@ -2502,6 +2521,48 @@ const _tmpV1 = new THREE.Vector3();
 const _tmpV2 = new THREE.Vector3();
 const _tmpV3 = new THREE.Vector3();
 const EMPTY_FLOAT32 = new Float32Array(0);
+
+function updateBotRigAnchorMatrices(rig: BotCharacterRig, includeCrank: boolean): void {
+  rig.group.updateMatrix();
+  rig.group.matrixWorld.copy(rig.group.matrix);
+  let torsoParentWorld = rig.group.matrixWorld;
+  if (rig.bodyGroup) {
+    rig.bodyGroup.updateMatrix();
+    rig.bodyGroup.matrixWorld.multiplyMatrices(rig.group.matrixWorld, rig.bodyGroup.matrix);
+    torsoParentWorld = rig.bodyGroup.matrixWorld;
+  }
+  rig.rightArm.updateMatrix();
+  rig.rightArm.matrixWorld.multiplyMatrices(torsoParentWorld, rig.rightArm.matrix);
+  rig.leftArm.updateMatrix();
+  rig.leftArm.matrixWorld.multiplyMatrices(torsoParentWorld, rig.leftArm.matrix);
+  rig.carretilha.group.updateMatrix();
+  rig.carretilha.group.matrixWorld.multiplyMatrices(
+    rig.leftArm.matrixWorld,
+    rig.carretilha.group.matrix,
+  );
+  rig.carretilha.spoolExitAnchor.updateMatrix();
+  rig.carretilha.spoolExitAnchor.matrixWorld.multiplyMatrices(
+    rig.carretilha.group.matrixWorld,
+    rig.carretilha.spoolExitAnchor.matrix,
+  );
+  rig.carretilha.cupLipAnchor.updateMatrix();
+  rig.carretilha.cupLipAnchor.matrixWorld.multiplyMatrices(
+    rig.carretilha.group.matrixWorld,
+    rig.carretilha.cupLipAnchor.matrix,
+  );
+  if (includeCrank) {
+    rig.carretilha.spoolGroup.updateMatrix();
+    rig.carretilha.spoolGroup.matrixWorld.multiplyMatrices(
+      rig.carretilha.group.matrixWorld,
+      rig.carretilha.spoolGroup.matrix,
+    );
+    rig.carretilha.crankHoleAnchor.updateMatrix();
+    rig.carretilha.crankHoleAnchor.matrixWorld.multiplyMatrices(
+      rig.carretilha.spoolGroup.matrixWorld,
+      rig.carretilha.crankHoleAnchor.matrix,
+    );
+  }
+}
 
 export class KiteBotWorldManager {
   private scene: THREE.Scene;
@@ -2653,6 +2714,7 @@ export class KiteBotWorldManager {
         cabrestoMat,
         cabrestoMesh,
         accumVisualDt: 0,
+        lastAppliedWingFlex: 0,
         lineMinX: 0,
         lineMaxX: 0,
         lineMinY: 0,
@@ -2837,12 +2899,10 @@ export class KiteBotWorldManager {
         this.rabiolaSnag.active &&
         this.rabiolaSnag.mode === 'bot_flying' &&
         this.rabiolaSnag.targetId === b.sim.id;
-      for (let k = 0; k < flyingOpponents.length; k++) {
-        flyingOpponents[k].inCruzoWithMe = this._cruzoBotIdsScratch.has(flyingOpponents[k].id);
-      }
 
       stepBotSim(b.sim, elapsedTime, dt, inCruzo, surfaceHeightAt, otherModels, Math.random, {
         opponents: flyingOpponents,
+        cruzoOpponentIds: this._cruzoBotIdsScratch,
         rabiolaSnagged,
         lineObstacleContact: b.line.sim.obstacleContact,
       });
@@ -3517,7 +3577,8 @@ export class KiteBotWorldManager {
       c.kite.group.rotation.order = 'YXZ';
       c.kite.group.rotation.set(c.state.pitch, c.state.yaw, c.state.roll, 'YXZ');
       c.kite.setWingFlex(0);
-      c.kite.group.updateMatrixWorld(true);
+      c.kite.group.updateMatrix();
+      c.kite.group.matrixWorld.copy(c.kite.group.matrix);
 
       _tmpV1.copy(c.kite.anchors.bridleTop).applyMatrix4(c.kite.group.matrixWorld);
       _tmpV2.copy(c.kite.anchors.bridleBottom).applyMatrix4(c.kite.group.matrixWorld);
@@ -3546,15 +3607,15 @@ export class KiteBotWorldManager {
           ? c.state.snagBranchPoint
           : null;
 
-      const localCutWind = evaluateWindFieldAt(c.state.x, c.state.z, elapsedTime);
       c.trailingLine.update(
         { x: _tmpV3.x, y: _tmpV3.y, z: _tmpV3.z },
-        { x: localCutWind.windX, y: localCutWind.windY, z: localCutWind.windZ },
+        { x: cutWind.windX, y: cutWind.windY, z: cutWind.windZ },
         elapsedTime,
         dt,
         surfaceHeightAt,
         c.state.hasLanded,
         branchPin,
+        skipVisualUploads,
       );
 
       if (c.rabiola) {
@@ -3576,9 +3637,9 @@ export class KiteBotWorldManager {
         c.rabiola.update(
           _tmpV1,
           {
-            windX: localCutWind.windX,
-            windY: localCutWind.windY,
-            windZ: localCutWind.windZ,
+            windX: cutWind.windX,
+            windY: cutWind.windY,
+            windZ: cutWind.windZ,
             kiteVx: c.state.vx,
             kiteVy: c.state.vy,
             kiteVz: c.state.vz,
@@ -3642,6 +3703,7 @@ export class KiteBotWorldManager {
     this._visualTick = (this._visualTick + 1) & 1023;
     const allowDistThrottle = !skipVisualUploads && playerPos != null && getSharedTailCameraZoom() < 2.2;
     const obsX = playerPos ? playerPos.x : 0;
+    const obsY = playerPos ? playerPos.y : 0;
     const obsZ = playerPos ? playerPos.z : 0;
 
     for (let i = 0; i < this.bots.length; i++) {
@@ -3664,11 +3726,10 @@ export class KiteBotWorldManager {
         !botRabiolaPin &&
         b.sim.kite.mode === 'flying'
       ) {
-        const pdx = b.sim.player.x - obsX;
-        const pdz = b.sim.player.z - obsZ;
         const kdx = b.sim.kite.x - obsX;
+        const kdy = b.sim.kite.y - obsY;
         const kdz = b.sim.kite.z - obsZ;
-        if (pdx * pdx + pdz * pdz > 115 * 115 && kdx * kdx + kdz * kdz > 115 * 115) {
+        if (kdx * kdx + kdy * kdy + kdz * kdz > 90 * 90) {
           b.accumVisualDt += dt;
           if (((i + this._visualTick) & 1) !== 0) {
             // Update kite transform every frame so position stays sharp, skip heavy rope/rabiola pass
@@ -4104,7 +4165,7 @@ export class KiteBotWorldManager {
     reachMeters: number,
   ): CutKiteBambooPokeResult {
     return attemptBambooFreeCutKite(
-      this.cutKites.map((c) => c.state),
+      this.getCutKiteStates(),
       originX,
       originY,
       originZ,
@@ -4324,7 +4385,7 @@ export class KiteBotWorldManager {
         // Hold carretilha steady in front of torso, tilt head down toward spool, crank handle
         rig.leftArm.rotation.set(-0.28, 0.24, 0, 'YXZ');
         rig.headGroup.rotation.set(-0.22, 0, 0, 'YXZ');
-        rig.group.updateMatrixWorld(true);
+        updateBotRigAnchorMatrices(rig, true);
 
         rig.carretilha.crankHoleAnchor.getWorldPosition(_tmpV1);
         rig.group.worldToLocal(_tmpV1);
@@ -4418,7 +4479,7 @@ export class KiteBotWorldManager {
         rig.headGroup.rotation.set(0.14, Math.sin(elapsedTime * 0.8 + sim.aiSeed) * 0.18, 0, 'YXZ');
       }
     }
-    rig.group.updateMatrixWorld(true);
+    updateBotRigAnchorMatrices(rig, false);
 
     rig.handLineWorld.copy(rig.handLineLocal).applyMatrix4(rig.rightArm.matrixWorld);
     rig.carretilha.spoolExitAnchor.getWorldPosition(rig.spoolWorld);
@@ -4451,7 +4512,8 @@ export class KiteBotWorldManager {
       kite.group.rotation.order = 'YXZ';
       kite.group.rotation.set(0.24 + liftOut * 0.1, sim.player.yaw + 0.12, 0, 'YXZ');
       kite.setWingFlex(0);
-      kite.group.updateMatrixWorld(true);
+      kite.group.updateMatrix();
+      kite.group.matrixWorld.copy(kite.group.matrix);
     }
 
     if (!showKite) {
@@ -4537,8 +4599,12 @@ export class KiteBotWorldManager {
     kite.group.position.set(kp.x, kp.y, kp.z);
     kite.group.rotation.order = 'YXZ';
     kite.group.rotation.set(kp.pitch, kp.yaw, kp.roll, 'YXZ');
-    kite.setWingFlex(kp.wingFlex);
-    kite.group.updateMatrixWorld(true);
+    if (resetAll || kp.wingFlex === 0 || Math.abs(kp.wingFlex - entry.lastAppliedWingFlex) >= 0.014) {
+      kite.setWingFlex(kp.wingFlex);
+      entry.lastAppliedWingFlex = kp.wingFlex;
+    }
+    kite.group.updateMatrix();
+    kite.group.matrixWorld.copy(kite.group.matrix);
 
     // 3. Bot rabiola (with kite sail anti-clipping capsule + distance LOD)
     if (rabiola) {

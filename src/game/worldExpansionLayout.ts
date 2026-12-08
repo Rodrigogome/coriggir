@@ -324,97 +324,103 @@ export function expandedBaseTerrainHeightAt(
     return morroTerrainFn(x, z);
   }
 
-  let expH = 2.0;
-
-  if (z <= BAIRRO_Z_END) {
+  const evalBairroH = (bx: number, bz: number): number => {
     const gentleUndulation =
-      Math.sin(z * 0.018) * Math.cos(x * 0.022) * 0.55 * smoothstep(125, 220, z);
-    expH = 2.0 + gentleUndulation;
+      Math.sin(bz * 0.018) * Math.cos(bx * 0.022) * 0.55 * smoothstep(125, 220, bz);
+    let h = 2.0 + gentleUndulation;
 
     if (
-      x >= CAMPINHO_BAIRRO_BOUNDS.minX - 6 &&
-      x <= CAMPINHO_BAIRRO_BOUNDS.maxX + 6 &&
-      z >= CAMPINHO_BAIRRO_BOUNDS.minZ - 6 &&
-      z <= CAMPINHO_BAIRRO_BOUNDS.maxZ + 6
+      bx >= CAMPINHO_BAIRRO_BOUNDS.minX - 6 &&
+      bx <= CAMPINHO_BAIRRO_BOUNDS.maxX + 6 &&
+      bz >= CAMPINHO_BAIRRO_BOUNDS.minZ - 6 &&
+      bz <= CAMPINHO_BAIRRO_BOUNDS.maxZ + 6
     ) {
-      expH = 2.0;
+      h = 2.0;
     }
 
-    const absX = Math.abs(x);
+    const absX = Math.abs(bx);
     if (absX > 172) {
       const hillT = smoothstep(172, 420, absX);
       const ridge =
         28.0 +
-        14.0 * Math.sin(z * 0.022 + (x > 0 ? 0.5 : 2.1)) +
-        6.0 * Math.cos(x * 0.031 - z * 0.015);
-      expH += hillT * ridge;
+        14.0 * Math.sin(bz * 0.022 + (bx > 0 ? 0.5 : 2.1)) +
+        6.0 * Math.cos(bx * 0.031 - bz * 0.015);
+      h += hillT * ridge;
     }
 
-    const dAve = perpRoadDist(x, z, bairroMainAvenueCenterX);
+    const dAve = perpRoadDist(bx, bz, bairroMainAvenueCenterX);
     if (dAve < 9.5) {
       const blend = 1 - smoothstep(5.8, 9.5, dAve);
-      expH = expH + (2.0 - expH) * blend;
+      h = h + (2.0 - h) * blend;
     }
-  } else if (z <= ROAD_Z_END) {
-    const roadX = scenicRoadCenterX(z);
-    const roadY = scenicRoadHeightY(z);
-    const distFromRoad = Math.abs(x - roadX);
+    return h;
+  };
+
+  const evalRoadH = (rx: number, rz: number): number => {
+    const roadX = scenicRoadCenterX(rz);
+    const roadY = scenicRoadHeightY(rz);
+    const distFromRoad = Math.abs(rx - roadX);
 
     // Chapter envelopes to alternate open valley panoramas vs closed mountain ridges
     const valleyOpenness =
-      Math.exp(-Math.pow((z - 1340) / 310, 2)) +
-      0.7 * Math.exp(-Math.pow((z - 2340) / 210, 2));
+      Math.exp(-Math.pow((rz - 1340) / 310, 2)) +
+      0.7 * Math.exp(-Math.pow((rz - 2340) / 210, 2));
     const flankScale = clamp(1.0 - valleyOpenness * 0.52, 0.42, 1.15);
 
     const countrysideWave =
-      Math.sin(x * 0.022 + z * 0.011) * 5.8 +
-      Math.cos(z * 0.016 - x * 0.019) * 4.2;
+      Math.sin(rx * 0.022 + rz * 0.011) * 5.8 +
+      Math.cos(rz * 0.016 - rx * 0.019) * 4.2;
     const flankClimb =
       smoothstep(20, 195, distFromRoad) * (24.0 + countrysideWave) * flankScale;
 
     // Dramatic multi-peak distant mountains ("morros e montanhas ao longe")
-    const absX = Math.abs(x);
+    const absX = Math.abs(rx);
     const mountainPeaks =
       62.0 +
-      26.0 * Math.sin(z * 0.0095 + (x > 0 ? 0.4 : 2.2)) +
-      16.0 * Math.cos(x * 0.018 - z * 0.014) +
-      10.0 * Math.sin((x + z) * 0.027);
+      26.0 * Math.sin(rz * 0.0095 + (rx > 0 ? 0.4 : 2.2)) +
+      16.0 * Math.cos(rx * 0.018 - rz * 0.014) +
+      10.0 * Math.sin((rx + rz) * 0.027);
     const distantMountains = smoothstep(162, 435, absX) * mountainPeaks;
 
-    expH = roadY + flankClimb + distantMountains;
+    let h = roadY + flankClimb + distantMountains;
 
     // Gently terrace agricultural plantation plots so crop rows sit cleanly on soil beds
-    if (z >= 1075 && z <= 1615) {
+    if (rz >= 1075 && rz <= 1615) {
       for (let i = 0; i < PLANTATION_PLOTS.length; i++) {
         const p = PLANTATION_PLOTS[i];
-        const dxPad = Math.max(0, Math.abs(x - p.centerX) - p.width * 0.5);
-        const dzPad = Math.max(0, Math.abs(z - p.centerZ) - p.length * 0.5);
+        const dxPad = Math.max(0, Math.abs(rx - p.centerX) - p.width * 0.5);
+        const dzPad = Math.max(0, Math.abs(rz - p.centerZ) - p.length * 0.5);
         const edgeDist = Math.hypot(dxPad, dzPad);
         if (edgeDist < 12) {
           const blend = 1 - smoothstep(0, 12, edgeDist);
-          expH = expH + (p.baseY - expH) * blend;
+          h = h + (p.baseY - h) * blend;
         }
       }
     }
 
-    // Flatten roadbed generously across curved highway width so 8-14m terrain grid triangles never clip over asphalt
-    const perpD = perpRoadDist(x, z, scenicRoadCenterX);
-    if (perpD < 19.5) {
-      const roadBlend = 1 - smoothstep(8.6, 19.5, perpD);
-      expH = expH + (roadY - expH) * roadBlend;
+    // Flatten roadbed generously across curved highway width so terrain grid triangles never clip over asphalt
+    if (distFromRoad < 28) {
+      const slope = scenicRoadCenterX(rz + 0.5) - scenicRoadCenterX(rz - 0.5);
+      const perpD = distFromRoad / Math.sqrt(1 + slope * slope);
+      if (perpD < 19.5) {
+        const roadBlend = 1 - smoothstep(8.6, 19.5, perpD);
+        h = h + (roadY - h) * roadBlend;
+      }
     }
-  } else if (z <= FESTIVAL_Z_END) {
-    // Broad sunlit Kite Festival Plateau (z = 2680..3140)
-    const sideRatio = Math.abs(x) / 96;
-    const endNorthEase = smoothstep(FESTIVAL_Z_START, FESTIVAL_Z_START + 45, z);
+    return h;
+  };
+
+  const evalFestivalH = (fx: number, fz: number): number => {
+    const sideRatio = Math.abs(fx) / 96;
+    const endNorthEase = smoothstep(FESTIVAL_Z_START - 20, FESTIVAL_Z_START + 45, fz);
     const rollingTurf =
-      Math.sin(x * 0.029 + z * 0.022) * 0.78 +
-      Math.cos(x * 0.052 - z * 0.04) * 0.4;
+      Math.sin(fx * 0.029 + fz * 0.022) * 0.78 +
+      Math.cos(fx * 0.052 - fz * 0.04) * 0.4;
     const flankSlope = smoothstep(0.86, 1.9, sideRatio) * 18.0 * endNorthEase;
     const outerMountain =
-      smoothstep(178, 440, Math.abs(x)) *
-      (56.0 + 18.0 * Math.cos(z * 0.017) + 12.0 * Math.sin(x * 0.021));
-    expH =
+      smoothstep(178, 440, Math.abs(fx)) *
+      (56.0 + 18.0 * Math.cos(fz * 0.017) + 12.0 * Math.sin(fx * 0.021));
+    let h =
       18.0 +
       rollingTurf * smoothstep(0.58, 1.15, sideRatio) +
       flankSlope +
@@ -422,49 +428,80 @@ export function expandedBaseTerrainHeightAt(
 
     // Keep parking zone, central kite arena, & Barraca de Bambu pad flat around 18.0m
     if (
-      z >= FESTIVAL_PARKING_BOUNDS.minZ - 12 &&
-      z <= FESTIVAL_PARKING_BOUNDS.maxZ + 12 &&
-      Math.abs(x) < 82
+      fz >= FESTIVAL_PARKING_BOUNDS.minZ - 12 &&
+      fz <= FESTIVAL_PARKING_BOUNDS.maxZ + 12 &&
+      Math.abs(fx) < 82
     ) {
-      const pxBlend = 1 - smoothstep(66, 82, Math.abs(x));
-      expH = expH + (18.0 - expH) * pxBlend;
+      const pxBlend = 1 - smoothstep(66, 82, Math.abs(fx));
+      h = h + (18.0 - h) * pxBlend;
     }
-    if (z <= FESTIVAL_Z_START + 95 && Math.abs(x) < 13) {
-      const b = 1 - smoothstep(5.5, 13.0, Math.abs(x));
-      expH = expH + (18.0 - expH) * b;
+    if (fz <= FESTIVAL_Z_START + 95 && Math.abs(fx) < 13) {
+      const b = 1 - smoothstep(5.5, 13.0, Math.abs(fx));
+      h = h + (18.0 - h) * b;
     }
-    const dBamboo = Math.hypot(x - BAMBOO_SHOP_ANCHOR.x, z - BAMBOO_SHOP_ANCHOR.z);
-    if (dBamboo < 18) {
-      const b = 1 - smoothstep(9, 18, dBamboo);
-      expH = expH + (18.0 - expH) * b;
+    if (
+      Math.abs(fx - BAMBOO_SHOP_ANCHOR.x) < 18 &&
+      Math.abs(fz - BAMBOO_SHOP_ANCHOR.z) < 18
+    ) {
+      const dBamboo = Math.hypot(fx - BAMBOO_SHOP_ANCHOR.x, fz - BAMBOO_SHOP_ANCHOR.z);
+      if (dBamboo < 18) {
+        const b = 1 - smoothstep(9, 18, dBamboo);
+        h = h + (18.0 - h) * b;
+      }
     }
-    if (z >= 3094 && z <= 3118 && Math.abs(x) <= 46) {
-      const edgeX = smoothstep(36, 46, Math.abs(x));
-      const edgeZ = z < 3100 ? smoothstep(3094, 3100, z) : z > 3113 ? smoothstep(3118, 3113, z) : 1.0;
+    if (fz >= 3094 && fz <= 3118 && Math.abs(fx) <= 46) {
+      const edgeX = smoothstep(36, 46, Math.abs(fx));
+      const edgeZ = fz < 3100 ? smoothstep(3094, 3100, fz) : fz > 3113 ? smoothstep(3118, 3113, fz) : 1.0;
       const alamedaBlend = (1 - edgeX) * edgeZ;
-      expH = expH + (18.0 - expH) * alamedaBlend;
+      h = h + (18.0 - h) * alamedaBlend;
     }
-  } else {
-    // Mata do Festival (z = 3140..3740): noticeably irregular, hilly Brazilian forest
-    const enterT = smoothstep(MATA_Z_START, MATA_Z_START + 85, z);
+    return h;
+  };
+
+  const evalMataH = (mx: number, mz: number): number => {
+    const enterT = smoothstep(MATA_Z_START, MATA_Z_START + 85, mz);
     const forestHills =
-      Math.sin(x * 0.031 + 0.7) * 8.4 +
-      Math.cos(z * 0.035 - x * 0.021) * 6.8 +
-      Math.sin((x - z) * 0.068) * 3.1 +
-      Math.cos(x * 0.11 + z * 0.08) * 1.4 +
-      13.5 * smoothstep(0.12, 0.96, (z - MATA_Z_START) / (MATA_Z_END - MATA_Z_START));
-    const flankRise = smoothstep(135, 420, Math.abs(x)) * 42.0;
+      Math.sin(mx * 0.031 + 0.7) * 8.4 +
+      Math.cos(mz * 0.035 - mx * 0.021) * 6.8 +
+      Math.sin((mx - mz) * 0.068) * 3.1 +
+      Math.cos(mx * 0.11 + mz * 0.08) * 1.4 +
+      13.5 * smoothstep(0.12, 0.96, (mz - MATA_Z_START) / (MATA_Z_END - MATA_Z_START));
+    const flankRise = smoothstep(135, 420, Math.abs(mx)) * 42.0;
 
     // Winding footpath cuts a slightly smoother corridor through the irregular ridges
-    const trailX = Math.sin((z - MATA_Z_START) * 0.017) * 30.0;
-    const distTrail = Math.abs(x - trailX);
+    const trailX = Math.sin((mz - MATA_Z_START) * 0.017) * 30.0;
+    const distTrail = Math.abs(mx - trailX);
     const trailEase = smoothstep(3.8, 17, distTrail);
-    expH = 18.0 + enterT * (forestHills * (0.42 + 0.58 * trailEase) + flankRise);
+    let h = 18.0 + enterT * (forestHills * (0.42 + 0.58 * trailEase) + flankRise);
 
     // Southern mountain horizon rim enclosing deep Mata past z = 3700
-    if (z > MATA_Z_END - 40) {
-      expH += smoothstep(MATA_Z_END - 40, MATA_Z_END + 140, z) * 54.0;
+    if (mz > MATA_Z_END - 40) {
+      h += smoothstep(MATA_Z_END - 40, MATA_Z_END + 140, mz) * 54.0;
     }
+    return h;
+  };
+
+  let expH: number;
+  if (z < 556) {
+    expH = evalBairroH(x, z);
+  } else if (z <= 612) {
+    const hb = evalBairroH(x, z);
+    const hr = evalRoadH(x, z);
+    expH = hb + (hr - hb) * smoothstep(556, 612, z);
+  } else if (z < 2640) {
+    expH = evalRoadH(x, z);
+  } else if (z <= 2720) {
+    const hr = evalRoadH(x, z);
+    const hf = evalFestivalH(x, z);
+    expH = hr + (hf - hr) * smoothstep(2640, 2720, z);
+  } else if (z < 3100) {
+    expH = evalFestivalH(x, z);
+  } else if (z <= 3180) {
+    const hf = evalFestivalH(x, z);
+    const hm = evalMataH(x, z);
+    expH = hf + (hm - hf) * smoothstep(3100, 3180, z);
+  } else {
+    expH = evalMataH(x, z);
   }
 
   // Smooth blend across z ∈ [96, 114] so Morro's Largo da Entrada transitions seamlessly to Bairro
@@ -474,7 +511,7 @@ export function expandedBaseTerrainHeightAt(
     return morroH + (expH - morroH) * tBlend;
   }
 
-  // Smoothly branch East into Estrada do Canavial & Pipão Rabioludo (keeping x <= 460 outside the z=1612 junction 100% preserved)
+  // Smoothly branch East into Estrada do Canavial & Pipão Rabioludo (keeping x <= 415 outside the z=1612 junction 100% preserved)
   if (isPipaoRabioludoDomain(x, z)) {
     return pipaoRabioludoTerrainHeightAt(x, z, expH);
   }
@@ -825,6 +862,7 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
       length: 416,
       rotationY: 0,
       baseY: 2.0,
+      followTerrain: true,
     });
     const zSpans = subtractIntervals(140, 556, ewCrossingGaps);
     for (let spIdx = 0; spIdx < zSpans.length; spIdx++) {
@@ -841,6 +879,7 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
           length: len,
           rotationY: 0,
           baseY: 2.0,
+          followTerrain: true,
         },
         {
           id: `bairro-ns-swR-${sIdx}-${spIdx}`,
@@ -851,6 +890,7 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
           length: len,
           rotationY: 0,
           baseY: 2.0,
+          followTerrain: true,
         },
       );
     }
@@ -890,6 +930,7 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
       length: 306,
       rotationY: Math.PI / 2,
       baseY: 2.0,
+      followTerrain: true,
     });
     for (const [sideSuffix, sz] of [
       ['swN', ez - 4.55],
@@ -912,6 +953,7 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
           length: x1 - x0,
           rotationY: Math.PI / 2,
           baseY: 2.0,
+          followTerrain: true,
         });
       }
     }
@@ -934,6 +976,7 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
       length: beco.zMax - beco.zMin,
       rotationY: 0,
       baseY: 2.0,
+      followTerrain: true,
     });
   }
 

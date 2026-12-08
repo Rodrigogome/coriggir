@@ -363,7 +363,13 @@ export class ThreeEngine {
     geo: THREE.PlaneGeometry;
     cx: number;
     cz: number;
+    row: number;
+    col: number;
+    segs: number;
   }> = [];
+  private terrainChunkMeshes: THREE.Mesh[] = [];
+  private readonly _chunkFrustum = new THREE.Frustum();
+  private readonly _chunkFrustumMatrix = new THREE.Matrix4();
   private editableWorldGroup: THREE.Group | null = null;
   private editableBandGroups: Array<{
     group: THREE.Group;
@@ -372,6 +378,7 @@ export class ThreeEngine {
     zMin: number;
     zMax: number;
   }> = [];
+  private bikeShopGroup: THREE.Group | null = null;
   private bambooShopGroup: THREE.Group | null = null;
   private lobbyShowcase: LobbyShowcaseDiorama | null = null;
   private editableDisposables: Array<{ dispose: () => void }> = [];
@@ -714,7 +721,7 @@ export class ThreeEngine {
         distanceExponent: 1.5,
         thickness: 1.35,
         scale: 1.0,
-        samples: 12,
+        samples: 8,
         distanceFallOff: 1.0,
       });
       gtaoPass.updatePdMaterial({
@@ -724,7 +731,7 @@ export class ThreeEngine {
         radius: 4,
         radiusExponent: 1,
         rings: 2,
-        samples: 8,
+        samples: 4,
       });
       composer.addPass(gtaoPass);
       this.gtaoPass = gtaoPass;
@@ -760,7 +767,44 @@ export class ThreeEngine {
     void this.loadSavedWorldFromServer();
   }
 
+  private updateTerrainChunkCulling(): void {
+    if (this.terrainChunks.length === 0) return;
+    if (this.isLobbyShowcasePhase(this.phase)) {
+      for (let i = 0; i < this.terrainChunks.length; i++) {
+        this.terrainChunks[i].mesh.visible = false;
+      }
+      return;
+    }
+    if (this.phase === 'editor') {
+      for (let i = 0; i < this.terrainChunks.length; i++) {
+        this.terrainChunks[i].mesh.visible = true;
+      }
+      return;
+    }
+    this.camera.updateMatrixWorld();
+    this._chunkFrustumMatrix.multiplyMatrices(
+      this.camera.projectionMatrix,
+      this.camera.matrixWorldInverse,
+    );
+    this._chunkFrustum.setFromProjectionMatrix(this._chunkFrustumMatrix);
+    const camX = this.camera.position.x;
+    const camZ = this.camera.position.z;
+    const maxDistSq = 2450 * 2450;
+    for (let i = 0; i < this.terrainChunks.length; i++) {
+      const chunk = this.terrainChunks[i];
+      const dx = chunk.cx - camX;
+      const dz = chunk.cz - camZ;
+      if (dx * dx + dz * dz >= maxDistSq) {
+        chunk.mesh.visible = false;
+      } else {
+        const bs = chunk.geo.boundingSphere;
+        chunk.mesh.visible = bs ? this._chunkFrustum.intersectsSphere(bs) : true;
+      }
+    }
+  }
+
   private renderFrame(): void {
+    this.updateTerrainChunkCulling();
     if (this.skyDomeMesh) {
       this.skyDomeMesh.position.copy(this.camera.position);
     }
@@ -856,233 +900,47 @@ export class ThreeEngine {
     disposables.push(terrainMat);
 
     this.terrainChunks = [];
+    this.terrainChunkMeshes = [];
     const chunkSize = 280;
-    const uniformSegs = this.isSoftwareGl ? 20 : 35; // Exact divisors of 280m (14m / 8m) -> zero T-junctions & bit-identical seam edges
-    const addTerrainChunk = (cx: number, cz: number, segs: number) => {
+    const uniformSegs = this.isSoftwareGl ? 20 : 35; // Exact divisors of 280m (14m / 8m)
+    const morroSegs = uniformSegs * 2; // 7m / 4m high-res grid for central Morro & Pedra Grande cliffs
+    const addTerrainChunk = (
+      cx: number,
+      cz: number,
+      row: number,
+      col: number,
+      segs: number,
+    ) => {
       const chunkGeo = new THREE.PlaneGeometry(chunkSize, chunkSize, segs, segs);
       chunkGeo.rotateX(-Math.PI / 2);
       chunkGeo.translate(cx, 0, cz);
       const chunkMesh = new THREE.Mesh(chunkGeo, terrainMat);
       chunkMesh.receiveShadow = true;
       this.scene.add(chunkMesh);
-      this.terrainChunks.push({ mesh: chunkMesh, geo: chunkGeo, cx, cz });
+      this.terrainChunks.push({ mesh: chunkMesh, geo: chunkGeo, cx, cz, row, col, segs });
+      this.terrainChunkMeshes.push(chunkMesh);
       disposables.push(chunkGeo);
     };
 
-    // Complete 16x14 rectangular terrain grid (X: -560..3360, Z: -520..3960) with unified segs
+    // Complete 16x14 terrain grid (X: -560..3360, Z: -520..3960), 2x denser on central Morro + Pedra Grande
     for (let row = 0; row < 16; row++) {
       const cz = -380 + row * chunkSize;
       for (let col = 0; col <= 13; col++) {
         const cx = -420 + col * chunkSize;
-        addTerrainChunk(cx, cz, uniformSegs);
+        const isMorroCenter = (row === 0 || row === 1) && (col === 1 || col === 2);
+        addTerrainChunk(cx, cz, row, col, isMorroCenter ? morroSegs : uniformSegs);
       }
     }
     this.updateTerrainGeometryVerticesAndColors();
 
-    // 2. Fixed Structural Landmark Roads (Estrada da Subida + Avenida da Comunidade + Caminhos de Terra da Favela)
-    const roadMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: textures.asphaltMap,
-      normalMap: textures.asphaltNormal,
-      normalScale: new THREE.Vector2(0.85, 0.85),
-      roughness: 0.90,
-      roughnessMap: textures.asphaltRoughness,
-      metalness: 0.03,
-    });
-    const dirtRibbonMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: textures.dirtRoadMap,
-      normalMap: textures.dirtRoadNormal,
-      normalScale: new THREE.Vector2(0.95, 0.95),
-      roughness: 0.96,
-      roughnessMap: textures.dirtRoadRoughness,
-      metalness: 0.0,
-    });
-    disposables.push(roadMat, dirtRibbonMat);
-
-    const buildSlopedRoadRibbon = (
-      zStart: number,
-      zEnd: number,
-      segs: number,
-      halfWidth: number,
-      centerFn: (z: number) => number,
-      mat: THREE.Material,
-      withCurbs = true,
-    ) => {
-      const verts: number[] = [];
-      const uvs: number[] = [];
-      const indices: number[] = [];
-      const skirtVerts: number[] = [];
-      const skirtIndices: number[] = [];
-      const curbVerts: number[] = [];
-      const curbIndices: number[] = [];
-
-      let distAccum = 0;
-      let prevCx = centerFn(zStart);
-      for (let i = 0; i <= segs; i++) {
-        const t = i / segs;
-        const z = zStart + (zEnd - zStart) * t;
-        const cx = centerFn(z);
-        const slope = centerFn(z + 0.4) - centerFn(z - 0.4);
-        const invNorm = 1 / Math.hypot(1, slope);
-        const perpX = invNorm;
-        const perpZ = -slope * invNorm;
-
-        const lx = cx - perpX * halfWidth;
-        const lz = z - perpZ * halfWidth;
-        const rx = cx + perpX * halfWidth;
-        const rz = z + perpZ * halfWidth;
-
-        const yC = terrainHeightAt(cx, z) + 0.055;
-        const yL = Math.max(yC - 0.04, terrainHeightAt(lx, lz) + 0.055);
-        const yR = Math.max(yC - 0.04, terrainHeightAt(rx, rz) + 0.055);
-
-        if (i > 0) {
-          distAccum += Math.hypot(cx - prevCx, (zEnd - zStart) / segs);
-        }
-        prevCx = cx;
-
-        verts.push(lx, yL, lz, rx, yR, rz);
-        uvs.push(0, distAccum * 0.14, 1, distAccum * 0.14);
-
-        // Downward edge skirts (-0.55m) eliminate side gaps / floating edges on steep hillsides
-        skirtVerts.push(
-          lx, yL, lz,
-          lx - perpX * 0.25, yL - 0.55, lz - perpZ * 0.25,
-          rx, yR, rz,
-          rx + perpX * 0.25, yR - 0.55, rz + perpZ * 0.25,
-        );
-
-        if (withCurbs) {
-          const clx = cx - perpX * (halfWidth + 0.36);
-          const clz = z - perpZ * (halfWidth + 0.36);
-          const crx = cx + perpX * (halfWidth + 0.36);
-          const crz = z + perpZ * (halfWidth + 0.36);
-          curbVerts.push(
-            clx, yL + 0.09, clz,
-            lx, yL + 0.09, lz,
-            rx, yR + 0.09, rz,
-            crx, yR + 0.09, crz,
-          );
-        }
-
-        if (i < segs) {
-          const r0 = i * 2;
-          const r1 = (i + 1) * 2;
-          indices.push(r0, r0 + 1, r1, r0 + 1, r1 + 1, r1);
-
-          const s0 = i * 4;
-          const s1 = (i + 1) * 4;
-          skirtIndices.push(s0, s1, s0 + 1, s0 + 1, s1, s1 + 1);
-          skirtIndices.push(s0 + 2, s0 + 3, s1 + 2, s0 + 3, s1 + 3, s1 + 2);
-
-          if (withCurbs) {
-            const c0 = i * 4;
-            const c1 = (i + 1) * 4;
-            curbIndices.push(c0, c0 + 1, c1, c0 + 1, c1 + 1, c1);
-            curbIndices.push(c0 + 2, c0 + 3, c1 + 2, c0 + 3, c1 + 3, c1 + 2);
-          }
-        }
-      }
-
-      const rGeo = new THREE.BufferGeometry();
-      rGeo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
-      rGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-      rGeo.setIndex(indices);
-      rGeo.computeVertexNormals();
-      const rMesh = new THREE.Mesh(rGeo, mat);
-      rMesh.receiveShadow = true;
-      this.scene.add(rMesh);
-      disposables.push(rGeo);
-
-      const sGeo = new THREE.BufferGeometry();
-      sGeo.setAttribute('position', new THREE.Float32BufferAttribute(skirtVerts, 3));
-      sGeo.setIndex(skirtIndices);
-      sGeo.computeVertexNormals();
-      const sMesh = new THREE.Mesh(sGeo, res.concreteMat);
-      sMesh.receiveShadow = true;
-      this.scene.add(sMesh);
-      disposables.push(sGeo);
-
-      if (withCurbs) {
-        const cGeo = new THREE.BufferGeometry();
-        cGeo.setAttribute('position', new THREE.Float32BufferAttribute(curbVerts, 3));
-        cGeo.setIndex(curbIndices);
-        cGeo.computeVertexNormals();
-        const cMesh = new THREE.Mesh(cGeo, res.concreteMat);
-        cMesh.receiveShadow = true;
-        this.scene.add(cMesh);
-        disposables.push(cGeo);
-      }
-    };
-
-    // Avenida da Comunidade climbing straight from Largo da Entrada (z = 54) up to Alto do Morro (z = -212)
-    buildSlopedRoadRibbon(54.0, -212.0, 88, 4.1, favelaRoadCenterX, roadMat, true);
-    // Flanking Favela hillside dirt/concrete streets (Encosta Oeste, Encosta Leste, Caminho da Pedra)
-    buildSlopedRoadRibbon(48.0, -208.0, 64, 2.6, favelaWestDirtTrailX, dirtRibbonMat, false);
-    buildSlopedRoadRibbon(48.0, -208.0, 64, 2.6, favelaEastDirtTrailX, dirtRibbonMat, false);
-    buildSlopedRoadRibbon(68.0, -214.0, 64, 2.7, westDirtTrailCenterX, dirtRibbonMat, false);
-
-    // Cross-hillside Favela contour becos connecting West Street <-> Avenida <-> East Street
-    for (const contourZ of [-24, -124, -194]) {
-      const segs = 32;
-      const xStart = -64;
-      const xEnd = 66;
-      const verts: number[] = [];
-      const uvs: number[] = [];
-      const idx: number[] = [];
-      for (let i = 0; i <= segs; i++) {
-        const t = i / segs;
-        const cx = xStart + (xEnd - xStart) * t;
-        const y = terrainHeightAt(cx, contourZ) + 0.055;
-        verts.push(cx, y, contourZ - 1.85, cx, y, contourZ + 1.85);
-        uvs.push(0, t * 7, 1, t * 7);
-        if (i < segs) {
-          const r0 = i * 2;
-          const r1 = (i + 1) * 2;
-          idx.push(r0, r1, r0 + 1, r0 + 1, r1, r1 + 1);
-        }
-      }
-      const cGeo = new THREE.BufferGeometry();
-      cGeo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
-      cGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-      cGeo.setIndex(idx);
-      cGeo.computeVertexNormals();
-      const cMesh = new THREE.Mesh(cGeo, dirtRibbonMat);
-      cMesh.receiveShadow = true;
-      this.scene.add(cMesh);
-      disposables.push(cGeo);
-    }
-
-    // Largo da Entrada Community Plaza Surface (exact y = 2.0m pad)
-    const largoGeo = new THREE.BoxGeometry(60.0, 0.16, 44.0);
-    const largoMesh = new THREE.Mesh(largoGeo, res.concreteMat);
-    largoMesh.position.set(1.0, 1.94, 72.0);
-    largoMesh.receiveShadow = true;
-    this.scene.add(largoMesh);
-    disposables.push(largoGeo);
-
-    // Praça do Mirante Terrace (exact y = 20.0m mid-hill terrace)
-    const favPlazaW = FAVELA_PLAZA_BOUNDS.maxX - FAVELA_PLAZA_BOUNDS.minX + 12.0;
-    const favPlazaD = FAVELA_PLAZA_BOUNDS.maxZ - FAVELA_PLAZA_BOUNDS.minZ;
-    const favPlazaGeo = new THREE.BoxGeometry(favPlazaW, 0.24, favPlazaD);
-    const favPlazaMesh = new THREE.Mesh(favPlazaGeo, res.concreteMat);
-    favPlazaMesh.position.set(
-      (FAVELA_PLAZA_BOUNDS.minX + FAVELA_PLAZA_BOUNDS.maxX) / 2 - 5.0,
-      19.9,
-      (FAVELA_PLAZA_BOUNDS.minZ + FAVELA_PLAZA_BOUNDS.maxZ) / 2,
-    );
-    favPlazaMesh.receiveShadow = true;
-    this.scene.add(favPlazaMesh);
-    disposables.push(favPlazaGeo);
-
-    // Zebra Crosswalk at Largo da Entrada exit onto Avenida da Comunidade
+    // Zebra Crosswalk at Largo da Entrada exit onto Avenida da Comunidade (seated on terrain + asphalt lift)
     const stripeMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.75 });
     const stripeGeo = new THREE.PlaneGeometry(0.62, 2.6);
     stripeGeo.rotateX(-Math.PI / 2);
     for (let s = 0; s < 5; s++) {
+      const sx = -0.3 + s * 1.15;
       const stripe = new THREE.Mesh(stripeGeo, stripeMat);
-      stripe.position.set(-0.3 + s * 1.15, 2.05, 51.2);
+      stripe.position.set(sx, terrainHeightAt(sx, 51.2) + 0.165, 51.2);
       this.scene.add(stripe);
     }
     disposables.push(stripeGeo, stripeMat);
@@ -1122,7 +980,32 @@ export class ThreeEngine {
     disposables.push(favelaShop);
 
     const bikeShopGroup = buildBikeShopBuilding(castShadows, res);
+    this.bikeShopGroup = bikeShopGroup;
     this.scene.add(bikeShopGroup);
+    disposables.push({
+      dispose: () => {
+        const geos = new Set<THREE.BufferGeometry>();
+        const mats = new Set<THREE.Material>();
+        bikeShopGroup.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            const m = obj as THREE.Mesh;
+            if (m.geometry) geos.add(m.geometry);
+            if (Array.isArray(m.material)) {
+              m.material.forEach((mat) => mats.add(mat));
+            } else if (m.material) {
+              mats.add(m.material);
+            }
+          }
+        });
+        geos.forEach((g) => g.dispose());
+        mats.forEach((mat) => {
+          if (mat instanceof THREE.MeshBasicMaterial && mat.map) {
+            mat.map.dispose();
+          }
+          mat.dispose();
+        });
+      },
+    });
 
     const bambooShopGroup = buildBambooShopBuilding(BAMBOO_SHOP_BOUNDS.baseY);
     this.bambooShopGroup = bambooShopGroup;
@@ -1428,6 +1311,9 @@ export class ThreeEngine {
       this.lobbyShowcase?.dispose();
       this.lobbyShowcase = null;
       this.terrainChunks = [];
+      this.terrainChunkMeshes = [];
+      this.bikeShopGroup = null;
+      this.bambooShopGroup = null;
       this.disposeLiveNpcManagers();
       this.skyDomeDispose?.();
       this.skyDomeMesh = null;
@@ -1502,6 +1388,38 @@ export class ThreeEngine {
               : Math.round(rz * 16) / 16;
         posAttr.setXYZ(i, x, terrainHeightAt(x, z), z);
       }
+
+      // Stitch high-res Morro chunk outer seams to neighboring coarse chunks so T-junction gaps are strictly 0.000m
+      const isMorroCenter =
+        (chunk.row === 0 || chunk.row === 1) && (chunk.col === 1 || chunk.col === 2);
+      if (isMorroCenter && chunk.segs > 0 && chunk.segs % 2 === 0) {
+        const segs = chunk.segs;
+        const stride = segs + 1;
+        if (chunk.col === 1) {
+          for (let iy = 1; iy < segs; iy += 2) {
+            const prevY = posAttr.getY((iy - 1) * stride);
+            const nextY = posAttr.getY((iy + 1) * stride);
+            posAttr.setY(iy * stride, (prevY + nextY) * 0.5);
+          }
+        } else if (chunk.col === 2) {
+          for (let iy = 1; iy < segs; iy += 2) {
+            const prevY = posAttr.getY((iy - 1) * stride + segs);
+            const nextY = posAttr.getY((iy + 1) * stride + segs);
+            posAttr.setY(iy * stride + segs, (prevY + nextY) * 0.5);
+          }
+        }
+        if (chunk.row === 1) {
+          const zAtRow0 = posAttr.getZ(0);
+          const southIy = Math.abs(zAtRow0 - maxEdgeZ) < 0.02 ? 0 : segs;
+          const rowBase = southIy * stride;
+          for (let ix = 1; ix < segs; ix += 2) {
+            const prevY = posAttr.getY(rowBase + ix - 1);
+            const nextY = posAttr.getY(rowBase + ix + 1);
+            posAttr.setY(rowBase + ix, (prevY + nextY) * 0.5);
+          }
+        }
+      }
+
       posAttr.needsUpdate = true;
       terrainGeo.computeVertexNormals();
 
@@ -1661,6 +1579,11 @@ export class ThreeEngine {
         focusX <= band.xMax + bandRadius &&
         focusZ >= band.zMin - bandRadius &&
         focusZ <= band.zMax + bandRadius;
+    }
+    if (this.bikeShopGroup) {
+      this.bikeShopGroup.visible =
+        focusX < 620 &&
+        (this.phase === 'editor' ? focusZ < 1100 : focusZ < 760);
     }
     if (this.bambooShopGroup) {
       this.bambooShopGroup.visible =
@@ -2241,10 +2164,11 @@ export class ThreeEngine {
     const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
-    if (this.terrainChunks.length > 0) {
-      const meshes = this.terrainChunks.map((c) => c.mesh);
-      meshes.forEach((m) => m.updateMatrixWorld(true));
-      const hits = this.raycaster.intersectObjects(meshes, false);
+    if (this.terrainChunkMeshes.length > 0) {
+      for (let i = 0; i < this.terrainChunkMeshes.length; i++) {
+        this.terrainChunkMeshes[i].updateMatrixWorld(true);
+      }
+      const hits = this.raycaster.intersectObjects(this.terrainChunkMeshes, false);
       if (hits.length > 0) {
         const pt = hits[0].point;
         const cx = Math.max(-540, Math.min(2900, pt.x));
@@ -3497,13 +3421,9 @@ export class ThreeEngine {
       }
     }
 
-    for (const chunk of this.terrainChunks) {
-      chunk.mesh.visible =
-        !inShowcase &&
-        (this.phase === 'editor' ||
-          Math.hypot(chunk.cx - this.camera.position.x, chunk.cz - this.camera.position.z) < 2450);
-    }
+    this.updateTerrainChunkCulling();
     if (this.editableWorldGroup) this.editableWorldGroup.visible = !inShowcase;
+    if (this.bikeShopGroup && inShowcase) this.bikeShopGroup.visible = false;
     if (this.bambooShopGroup && inShowcase) this.bambooShopGroup.visible = false;
     if (this.trafficManager) this.trafficManager.root.visible = !inShowcase;
     if (this.playerCarVisual) this.playerCarVisual.group.visible = !inShowcase;
@@ -5170,15 +5090,6 @@ export class ThreeEngine {
         this.forestKiteManager?.update(dt, this.tourTime, activeFocusZ);
         this.pipaoWorld?.update(this.tourTime, activeFocusX, activeFocusZ, this.phase === 'editor');
         this.updateWorldZoneProximityVisibility(activeFocusX, activeFocusZ);
-
-        // Terrain chunk distance culling (all chunks visible in editor for reliable raycasting)
-        const camX = this.camera.position.x;
-        const camZ = this.camera.position.z;
-        for (const chunk of this.terrainChunks) {
-          chunk.mesh.visible =
-            this.phase === 'editor' ||
-            Math.hypot(chunk.cx - camX, chunk.cz - camZ) < 2450;
-        }
       }
     }
 

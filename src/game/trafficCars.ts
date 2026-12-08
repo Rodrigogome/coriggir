@@ -256,6 +256,16 @@ export class BairroTrafficManager {
   public readonly root = new THREE.Group();
   private readonly cars: TrafficCarRuntime[] = [];
   private readonly surfaceHeightAt: (x: number, z: number) => number;
+  private readonly _posesScratch: Array<{ routeIndex: number; x: number; z: number }> = [];
+  private readonly _carStateScratch = {
+    routeIndex: 0,
+    waypointIndex: 0,
+    segmentT: 0,
+    speedMps: 0,
+    x: 0,
+    z: 0,
+    yaw: 0,
+  };
 
   constructor(surfaceHeightAt: (x: number, z: number) => number) {
     this.surfaceHeightAt = surfaceHeightAt;
@@ -328,23 +338,31 @@ export class BairroTrafficManager {
     this.root.visible = nearBairro;
     if (!nearBairro) return;
 
-    const poses = this.cars.map((c) => ({
-      routeIndex: c.spec.routeIndex,
-      x: c.x,
-      z: c.z,
-    }));
+    const poses = this._posesScratch;
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      let p = poses[i];
+      if (!p) {
+        p = { routeIndex: c.spec.routeIndex, x: c.x, z: c.z };
+        poses[i] = p;
+      } else {
+        p.routeIndex = c.spec.routeIndex;
+        p.x = c.x;
+        p.z = c.z;
+      }
+    }
+    poses.length = this.cars.length;
 
+    const state = this._carStateScratch;
     for (let i = 0; i < this.cars.length; i++) {
       const car = this.cars[i];
-      const state = {
-        routeIndex: car.spec.routeIndex,
-        waypointIndex: car.spec.waypointIndex,
-        segmentT: car.spec.segmentT,
-        speedMps: car.spec.speedMps,
-        x: car.x,
-        z: car.z,
-        yaw: car.yaw,
-      };
+      state.routeIndex = car.spec.routeIndex;
+      state.waypointIndex = car.spec.waypointIndex;
+      state.segmentT = car.spec.segmentT;
+      state.speedMps = car.spec.speedMps;
+      state.x = car.x;
+      state.z = car.z;
+      state.yaw = car.yaw;
 
       advanceTrafficCarPose(BAIRRO_TRAFFIC_ROUTES, state, poses, i, clampedDt);
 
@@ -353,15 +371,17 @@ export class BairroTrafficManager {
       car.x = state.x;
       car.z = state.z;
       car.yaw = state.yaw;
-      car.y = this.surfaceHeightAt(car.x, car.z);
-      car.wheelAngle += car.spec.speedMps * clampedDt * 2.9;
-
       poses[i].x = car.x;
       poses[i].z = car.z;
 
-      const distSq = (car.x - playerX) ** 2 + (car.z - playerZ) ** 2;
-      car.group.visible = distSq < 520 * 520;
-      if (car.group.visible) {
+      const dx = car.x - playerX;
+      const dz = car.z - playerZ;
+      const distSq = dx * dx + dz * dz;
+      const visible = distSq < 520 * 520;
+      car.group.visible = visible;
+      if (visible) {
+        car.y = this.surfaceHeightAt(car.x, car.z);
+        car.wheelAngle += car.spec.speedMps * clampedDt * 2.9;
         car.group.position.set(car.x, car.y, car.z);
         car.group.rotation.y = car.yaw;
         for (let w = 0; w < car.wheels.length; w++) {

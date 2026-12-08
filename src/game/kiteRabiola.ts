@@ -377,6 +377,10 @@ export class DetachedRabiolaEntity {
     cameraPos?: Vec3Like | null,
     skipVisualUpload = false,
   ): void {
+    if (this.hasLanded && this.ageAfterLanding > 0.85) {
+      this.ageAfterLanding += dt;
+      return;
+    }
     const landed = this.rabiola.updateFreeFall(
       wind,
       elapsedTime,

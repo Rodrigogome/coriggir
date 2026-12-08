@@ -5,6 +5,9 @@ import type { KitePhysicsState } from './kitePhysics';
 import type { RabiolaSnagPin } from './kiteRabiola';
 import { CANAVIAL_BOUNDS, getCaneVegetationAt } from './pipaoRabioludoLayout';
 import type { TreeSpec } from './types';
+import { queryTreesInBounds } from './worldLayout';
+
+const _cutTreeQueryScratch: TreeSpec[] = [];
 
 export interface Vec3 {
   x: number;
@@ -621,9 +624,14 @@ export function stepCruzoSystem(
   let matchInfo: ClosestLineMatch | null = null;
 
   if (cruzo.active && cruzo.botId) {
-    const currentTarget = candidates.find(
-      (c) => c.botId === cruzo.botId && c.botKite.mode === 'flying',
-    );
+    let currentTarget: CruzoStepCandidate | undefined;
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i];
+      if (c.botId === cruzo.botId && c.botKite.mode === 'flying') {
+        currentTarget = c;
+        break;
+      }
+    }
     if (currentTarget) {
       const m = findClosestPolylineCrossing(
         playerLinePos,
@@ -1178,17 +1186,47 @@ export function findLineToKiteBodyCrossing(
   yaw: number,
   pitch: number,
   roll: number,
+  maxDistThreshold?: number,
 ): KiteBodyCrossingMatch | null {
   const spanA = playerNodeCount - 1 - playerStartNode;
   if (spanA < 2) return null;
 
-  let bestDistSq = Infinity;
+  const hasMax = maxDistThreshold !== undefined && Number.isFinite(maxDistThreshold) && maxDistThreshold >= 0;
+  if (hasMax) {
+    const bodyPad = 0.8 + maxDistThreshold!;
+    const minKx = kitePos.x - bodyPad;
+    const maxKx = kitePos.x + bodyPad;
+    const minKy = kitePos.y - bodyPad;
+    const maxKy = kitePos.y + bodyPad;
+    const minKz = kitePos.z - bodyPad;
+    const maxKz = kitePos.z + bodyPad;
+    let overlaps = false;
+    for (let i = playerStartNode; i < playerNodeCount - 1; i++) {
+      const i0 = i * 3;
+      const i1 = (i + 1) * 3;
+      const x0 = playerLinePos[i0];
+      const x1 = playerLinePos[i1];
+      if ((x0 > x1 ? x0 : x1) < minKx || (x0 < x1 ? x0 : x1) > maxKx) continue;
+      const y0 = playerLinePos[i0 + 1];
+      const y1 = playerLinePos[i1 + 1];
+      if ((y0 > y1 ? y0 : y1) < minKy || (y0 < y1 ? y0 : y1) > maxKy) continue;
+      const z0 = playerLinePos[i0 + 2];
+      const z1 = playerLinePos[i1 + 2];
+      if ((z0 > z1 ? z0 : z1) < minKz || (z0 < z1 ? z0 : z1) > maxKz) continue;
+      overlaps = true;
+      break;
+    }
+    if (!overlaps) return null;
+  }
+
+  let bestDistSq = hasMax ? maxDistThreshold! * maxDistThreshold! + 1e-6 : Infinity;
   let bestParamA = 0.5;
   let bestPtA: Vec3 = { x: 0, y: 0, z: 0 };
   let bestPtB: Vec3 = { x: 0, y: 0, z: 0 };
   let bestDirA: Vec3 = { x: 0, y: 1, z: 0 };
   let bestDirB: Vec3 = { x: 0, y: 1, z: 0 };
   let bestLocalB: Vec3 = { x: 0, y: 0, z: 0 };
+  let found = false;
 
   for (let s = 0; s < KITE_BODY_LOCAL_SEGMENTS.length; s++) {
     const [la, lb] = KITE_BODY_LOCAL_SEGMENTS[s];
@@ -1208,6 +1246,14 @@ export function findLineToKiteBodyCrossing(
       z: (q2z - p2z) / lenB,
     };
 
+    const segPad = hasMax ? maxDistThreshold! : Infinity;
+    const bMinX = (p2x < q2x ? p2x : q2x) - segPad;
+    const bMaxX = (p2x > q2x ? p2x : q2x) + segPad;
+    const bMinY = (p2y < q2y ? p2y : q2y) - segPad;
+    const bMaxY = (p2y > q2y ? p2y : q2y) + segPad;
+    const bMinZ = (p2z < q2z ? p2z : q2z) - segPad;
+    const bMaxZ = (p2z > q2z ? p2z : q2z) + segPad;
+
     for (let i = playerStartNode; i < playerNodeCount - 1; i++) {
       const i0 = i * 3;
       const i1 = (i + 1) * 3;
@@ -1217,6 +1263,11 @@ export function findLineToKiteBodyCrossing(
       const q1x = playerLinePos[i1];
       const q1y = playerLinePos[i1 + 1];
       const q1z = playerLinePos[i1 + 2];
+      if (hasMax) {
+        if ((p1x > q1x ? p1x : q1x) < bMinX || (p1x < q1x ? p1x : q1x) > bMaxX) continue;
+        if ((p1y > q1y ? p1y : q1y) < bMinY || (p1y < q1y ? p1y : q1y) > bMaxY) continue;
+        if ((p1z > q1z ? p1z : q1z) < bMinZ || (p1z < q1z ? p1z : q1z) > bMaxZ) continue;
+      }
 
       const res = closestSegmentPair3D(
         p1x,
@@ -1256,11 +1307,12 @@ export function findLineToKiteBodyCrossing(
           y: la.y + (lb.y - la.y) * res.t2,
           z: la.z + (lb.z - la.z) * res.t2,
         };
+        found = true;
       }
     }
   }
 
-  if (!Number.isFinite(bestDistSq)) return null;
+  if (!found || !Number.isFinite(bestDistSq)) return null;
   return {
     dist: Math.sqrt(bestDistSq),
     paramA: bestParamA,
@@ -2001,8 +2053,16 @@ export function stepCutKiteGlideFall(
     cut.y > floorY + 1.1 &&
     cut.y <= floorY + 22.0
   ) {
-    for (let i = 0; i < trees.length; i++) {
-      const tree = trees[i];
+    queryTreesInBounds(
+      trees,
+      cut.x - 6,
+      cut.x + 6,
+      cut.z - 6,
+      cut.z + 6,
+      _cutTreeQueryScratch,
+    );
+    for (let i = 0; i < _cutTreeQueryScratch.length; i++) {
+      const tree = _cutTreeQueryScratch[i];
       if (Math.abs(tree.x - cut.x) > 5.5 || Math.abs(tree.z - cut.z) > 5.5) {
         continue;
       }
@@ -2425,6 +2485,7 @@ export function findLineToRabiolaCrossing(
   playerNodeCount: number,
   rabiolaPositions: Float32Array,
   rabiolaCount: number,
+  maxDistThreshold?: number,
 ): ClosestLineMatch | null {
   return findClosestPolylineCrossing(
     playerLinePos,
@@ -2437,6 +2498,7 @@ export function findLineToRabiolaCrossing(
     RABIOLA_SNAG_CONSTANTS.maxLineParamU,
     RABIOLA_SNAG_CONSTANTS.minRabiolaParamU,
     RABIOLA_SNAG_CONSTANTS.maxRabiolaParamU,
+    maxDistThreshold,
   );
 }
 
@@ -2654,6 +2716,7 @@ export function stepRabiolaSnagSystem(
           playerNodeCount,
           current.rabiolaPositions,
           current.rabiolaCount,
+          RABIOLA_SNAG_CONSTANTS.breakDistanceM,
         );
         if (m && m.dist <= RABIOLA_SNAG_CONSTANTS.breakDistanceM) {
           matched = current;
@@ -2669,6 +2732,7 @@ export function stepRabiolaSnagSystem(
           kState.yaw,
           kState.pitch,
           kState.roll,
+          RABIOLA_SNAG_CONSTANTS.breakDistanceM,
         );
         if (mBody && mBody.dist <= RABIOLA_SNAG_CONSTANTS.breakDistanceM) {
           matched = current;
@@ -2707,10 +2771,13 @@ export function stepRabiolaSnagSystem(
               playerNodeCount,
               cand.rabiolaPositions,
               cand.rabiolaCount,
+              RABIOLA_SNAG_CONSTANTS.engageDistanceM,
             )
           : null;
 
       const kObj = cand.mode === 'cut_voada' ? cand.cutKite : cand.botKite;
+      const bodyMaxDist =
+        cand.mode === 'cut_voada' ? RABIOLA_SNAG_CONSTANTS.engageDistanceM : 0.95;
       const mBody = findLineToKiteBodyCrossing(
         playerLinePos,
         playerStartNode,
@@ -2719,11 +2786,10 @@ export function stepRabiolaSnagSystem(
         kObj.yaw,
         kObj.pitch,
         kObj.roll,
+        bodyMaxDist,
       );
 
       const rabHit = mRab && mRab.dist <= RABIOLA_SNAG_CONSTANTS.engageDistanceM;
-      const bodyMaxDist =
-        cand.mode === 'cut_voada' ? RABIOLA_SNAG_CONSTANTS.engageDistanceM : 0.95;
       const bodyHit = mBody && mBody.dist <= bodyMaxDist;
 
       let chosenMatch: ClosestLineMatch | null = null;

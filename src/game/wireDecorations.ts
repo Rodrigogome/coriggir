@@ -220,6 +220,24 @@ export function generateWireDecorationPlacements(
   return placements;
 }
 
+function createCurledUnitRibbonGeo(): THREE.PlaneGeometry {
+  const stripW = 0.017;
+  const rGeo = new THREE.PlaneGeometry(stripW, 1.0, 1, 3);
+  const posAttr = rGeo.attributes.position as THREE.BufferAttribute;
+  for (let v = 0; v < posAttr.count; v++) {
+    const py = posAttr.getY(v);
+    const dropFrac = 0.5 - py; // 0 at top knot, 1 at bottom tip
+    const px = posAttr.getX(v);
+    const curlX = Math.sin(dropFrac * 4.2) * 0.022 * dropFrac;
+    const curlZ = Math.cos(dropFrac * 3.7) * 0.024 * dropFrac;
+    posAttr.setXYZ(v, px + curlX, -dropFrac, curlZ);
+  }
+  rGeo.computeVertexNormals();
+  return rGeo;
+}
+
+const _ribDummy = new THREE.Object3D();
+
 function buildDrapedRabiolaMesh(
   startLocal: THREE.Vector3,
   lengthMeters: number,
@@ -230,8 +248,11 @@ function buildDrapedRabiolaMesh(
   threadMat: THREE.Material,
   ribbonMatPrimary: THREE.Material,
   ribbonMatAccent: THREE.Material,
+  sharedRibbonGeo: THREE.BufferGeometry,
 ): THREE.Group {
   const g = new THREE.Group();
+  const primaryMatrices: THREE.Matrix4[] = [];
+  const accentMatrices: THREE.Matrix4[] = [];
 
   const buildBranch = (
     dirX: number,
@@ -256,7 +277,7 @@ function buildDrapedRabiolaMesh(
     const lineMesh = new THREE.Line(lineGeo, threadMat);
     g.add(lineMesh);
 
-    // Individual curled thin paper fitinhas attached along the spine cord
+    // Individual curled thin paper fitinhas attached along the spine cord (instanced per material)
     for (let r = 0; r < ribbonCount; r++) {
       const frac = 0.08 + (r / Math.max(1, ribbonCount - 1)) * 0.88;
       const f = frac * segs;
@@ -269,26 +290,16 @@ function buildDrapedRabiolaMesh(
       const az = p0.z + (p1.z - p0.z) * alpha;
 
       const stripLen = 0.28 + ((r * 31 + branchSeed) % 7) * 0.025;
-      const stripW = 0.017;
-      const rGeo = new THREE.PlaneGeometry(stripW, stripLen, 1, 3);
-      const posAttr = rGeo.attributes.position as THREE.BufferAttribute;
-      for (let v = 0; v < posAttr.count; v++) {
-        const py = posAttr.getY(v);
-        const dropFrac = 0.5 - py / stripLen; // 0 at top knot, 1 at bottom tip
-        const px = posAttr.getX(v);
-        const curlX = Math.sin(dropFrac * 4.2 + r * 1.3) * 0.022 * dropFrac;
-        const curlZ = Math.cos(dropFrac * 3.7 + r * 2.1) * 0.024 * dropFrac;
-        posAttr.setXYZ(v, px + curlX, -dropFrac * stripLen, curlZ);
-      }
-      rGeo.computeVertexNormals();
-      disposables.push(rGeo);
+      _ribDummy.position.set(ax, ay, az);
+      _ribDummy.rotation.set(0, (r * 1.15 + branchSeed) % (Math.PI * 2), ((r % 3) - 1) * 0.14);
+      _ribDummy.scale.set(1, stripLen, 1);
+      _ribDummy.updateMatrix();
 
-      const mat = (r + branchSeed) % 5 === 0 ? ribbonMatAccent : ribbonMatPrimary;
-      const strip = new THREE.Mesh(rGeo, mat);
-      strip.position.set(ax, ay, az);
-      strip.rotation.y = (r * 1.15 + branchSeed) % (Math.PI * 2);
-      strip.rotation.z = ((r % 3) - 1) * 0.14;
-      g.add(strip);
+      if ((r + branchSeed) % 5 === 0) {
+        accentMatrices.push(_ribDummy.matrix.clone());
+      } else {
+        primaryMatrices.push(_ribDummy.matrix.clone());
+      }
     }
   };
 
@@ -315,6 +326,19 @@ function buildDrapedRabiolaMesh(
     buildBranch(0.28, 0.24, lengthMeters, seed, 12);
   }
 
+  const pushInst = (matrices: THREE.Matrix4[], mat: THREE.Material) => {
+    if (matrices.length === 0) return;
+    const inst = new THREE.InstancedMesh(sharedRibbonGeo, mat, matrices.length);
+    for (let i = 0; i < matrices.length; i++) {
+      inst.setMatrixAt(i, matrices[i]);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    inst.computeBoundingSphere();
+    g.add(inst);
+  };
+  pushInst(primaryMatrices, ribbonMatPrimary);
+  pushInst(accentMatrices, ribbonMatAccent);
+
   return g;
 }
 
@@ -327,6 +351,7 @@ function buildWeatheredBambooAndScraps(
   disposables: Array<{ dispose: () => void }>,
   bambooMat: THREE.Material,
   threadMat: THREE.Material,
+  getSilkMat: (hex: string) => THREE.Material,
 ): THREE.Group {
   const g = new THREE.Group();
   const halfH = 0.24 * scale;
@@ -375,19 +400,8 @@ function buildWeatheredBambooAndScraps(
   g.add(new THREE.Line(rimGeo, threadMat));
 
   // 2. Torn / weathered silk patches (much larger jagged panels for `torn_kite`, small ragged scraps for `bamboo_frame_scraps`)
-  const silkMatA = new THREE.MeshStandardMaterial({
-    color: silkHex,
-    roughness: 0.76,
-    metalness: 0.0,
-    side: THREE.DoubleSide,
-  });
-  const silkMatB = new THREE.MeshStandardMaterial({
-    color: accentHex,
-    roughness: 0.78,
-    metalness: 0.0,
-    side: THREE.DoubleSide,
-  });
-  disposables.push(silkMatA, silkMatB);
+  const silkMatA = getSilkMat(silkHex);
+  const silkMatB = getSilkMat(accentHex);
 
   const buildPatch = (verts: number[], mat: THREE.Material) => {
     const geo = new THREE.BufferGeometry();
@@ -503,7 +517,23 @@ export function buildWireKiteDecorationsLayer(
     metalness: 0.02,
     side: THREE.DoubleSide,
   });
-  disposables.push(threadMat, bambooMat, ribbonBlackMat, ribbonAccentMat);
+  const sharedRibbonGeo = createCurledUnitRibbonGeo();
+  const silkMatPool = new Map<string, THREE.MeshStandardMaterial>();
+  const getSilkMat = (hex: string): THREE.MeshStandardMaterial => {
+    let mat = silkMatPool.get(hex);
+    if (!mat) {
+      mat = new THREE.MeshStandardMaterial({
+        color: hex,
+        roughness: 0.76,
+        metalness: 0.0,
+        side: THREE.DoubleSide,
+      });
+      silkMatPool.set(hex, mat);
+      disposables.push(mat);
+    }
+    return mat;
+  };
+  disposables.push(threadMat, bambooMat, ribbonBlackMat, ribbonAccentMat, sharedRibbonGeo);
 
   for (const item of placements) {
     const itemGroup = new THREE.Group();
@@ -574,6 +604,7 @@ export function buildWireKiteDecorationsLayer(
           threadMat,
           ribbonBlackMat,
           ribbonAccentMat,
+          sharedRibbonGeo,
         );
         itemGroup.add(rabGroup);
       }
@@ -587,6 +618,7 @@ export function buildWireKiteDecorationsLayer(
         disposables,
         bambooMat,
         threadMat,
+        getSilkMat,
       );
       scraps.rotation.order = 'YXZ';
       scraps.rotation.set(
@@ -609,6 +641,7 @@ export function buildWireKiteDecorationsLayer(
         threadMat,
         ribbonBlackMat,
         ribbonAccentMat,
+        sharedRibbonGeo,
       );
       itemGroup.add(rabGroup);
     }

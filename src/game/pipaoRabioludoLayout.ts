@@ -337,8 +337,8 @@ export interface PipaoRoadSurfaceInfo {
  * Returns true for coordinates inside Pipão Rabioludo OR inside its East-branch junction corridor off Estrada do Festival.
  */
 export function isPipaoRabioludoDomain(x: number, z: number): boolean {
-  if (x > 460 && z >= 500 && z <= 3750) return true;
-  if (x > PIPAO_JUNCTION_ROAD_X + 4.5 && x <= 460) {
+  if (x > 415 && z >= 500 && z <= 3750) return true;
+  if (x > PIPAO_JUNCTION_ROAD_X + 4.5 && x <= 415 && z >= 1530 && z <= 2280) {
     const roadZ = estradaCanavialCenterZ(x);
     if (Math.abs(z - roadZ) <= 68) return true;
   }
@@ -556,78 +556,111 @@ export function pipaoRabioludoTerrainHeightAt(
   westernBaseHeight: number,
 ): number {
   const highwayY = estradaCanavialHeightY(x);
-  const inCanavial =
-    x >= CANAVIAL_BOUNDS.minX - 60 &&
-    x <= CANAVIAL_BOUNDS.maxX + 60 &&
-    z >= CANAVIAL_BOUNDS.minZ - 60 &&
-    z <= CANAVIAL_BOUNDS.maxZ + 60;
-
-  // Rural pasture approach (x = junction..1120) blended seamlessly into the Canavial plateau
-  const dRoad = perpDistToHighway(x, z);
-  const pastureRoll =
-    Math.sin(x * 0.017 + z * 0.013) * 3.8 +
-    Math.cos(z * 0.021 - x * 0.011) * 2.6 +
-    Math.sin((x - z) * 0.032) * 1.1;
-  const flankRise = smoothstep(22, 185, dRoad) * (8.5 + pastureRoll);
-  const farBorderHills =
-    smoothstep(230, 520, dRoad) * (34.0 + Math.sin(x * 0.012 + z * 0.01) * 11.0);
-  const pastureH = highwayY + flankRise + farBorderHills;
-
-  const caneRoll =
-    Math.sin(x * 0.014 + 0.4) * 1.15 +
-    Math.cos(z * 0.016 - x * 0.009) * 0.95 +
-    Math.sin((x + z) * 0.038) * 0.35;
-  const outX = Math.max(0, CANAVIAL_BOUNDS.minX - x, x - CANAVIAL_BOUNDS.maxX);
-  const outZ = Math.max(0, CANAVIAL_BOUNDS.minZ - z, z - CANAVIAL_BOUNDS.maxZ);
-  const outDist = Math.hypot(outX, outZ);
-  const hillRise =
-    outDist > 25
-      ? smoothstep(25, 340, outDist) *
-        (34.0 + 11.0 * Math.sin(x * 0.009 + z * 0.011) + 5.5 * Math.cos(x * 0.02 - z * 0.015))
-      : 0;
-  const plateauH =
-    ARENA_PIPAO_BOUNDS.floorY + (inCanavial ? caneRoll : caneRoll * 1.6) + hillRise;
-
   const eastOpenT = smoothstep(690, 1110, x);
-  let pH = pastureH + (plateauH - pastureH) * eastOpenT;
+
+  const hasRoadCorridor = x >= PIPAO_JUNCTION_ROAD_X - 4 && x <= PIPAO_HIGHWAY_END_X + 20;
+  let roadZ = PIPAO_JUNCTION_Z;
+  let dRoad = Infinity;
+  if (hasRoadCorridor || eastOpenT < 1) {
+    roadZ = estradaCanavialCenterZ(x);
+    const slope =
+      estradaCanavialCenterZ(Math.min(PIPAO_HIGHWAY_END_X, x + 0.5)) -
+      estradaCanavialCenterZ(Math.max(PIPAO_HIGHWAY_START_X, x - 0.5));
+    dRoad = Math.abs(z - roadZ) / Math.sqrt(1 + slope * slope);
+  }
+
+  let pastureH = 0;
+  if (eastOpenT < 1) {
+    const pastureRoll =
+      Math.sin(x * 0.017 + z * 0.013) * 3.8 +
+      Math.cos(z * 0.021 - x * 0.011) * 2.6 +
+      Math.sin((x - z) * 0.032) * 1.1;
+    const flankRise = dRoad > 22 ? smoothstep(22, 185, dRoad) * (8.5 + pastureRoll) : 0;
+    const farBorderHills =
+      dRoad > 230
+        ? smoothstep(230, 520, dRoad) * (34.0 + Math.sin(x * 0.012 + z * 0.01) * 11.0)
+        : 0;
+    pastureH = highwayY + flankRise + farBorderHills;
+  }
+
+  let plateauH = 0;
+  if (eastOpenT > 0) {
+    const inCanavial =
+      x >= CANAVIAL_BOUNDS.minX - 60 &&
+      x <= CANAVIAL_BOUNDS.maxX + 60 &&
+      z >= CANAVIAL_BOUNDS.minZ - 60 &&
+      z <= CANAVIAL_BOUNDS.maxZ + 60;
+    const caneRoll =
+      Math.sin(x * 0.014 + 0.4) * 1.15 +
+      Math.cos(z * 0.016 - x * 0.009) * 0.95 +
+      Math.sin((x + z) * 0.038) * 0.35;
+    let hillRise = 0;
+    if (!inCanavial) {
+      const outX = Math.max(0, CANAVIAL_BOUNDS.minX - x, x - CANAVIAL_BOUNDS.maxX);
+      const outZ = Math.max(0, CANAVIAL_BOUNDS.minZ - z, z - CANAVIAL_BOUNDS.maxZ);
+      const outDist = Math.hypot(outX, outZ);
+      if (outDist > 25) {
+        hillRise =
+          smoothstep(25, 340, outDist) *
+          (34.0 + 11.0 * Math.sin(x * 0.009 + z * 0.011) + 5.5 * Math.cos(x * 0.02 - z * 0.015));
+      }
+    }
+    plateauH = ARENA_PIPAO_BOUNDS.floorY + (inCanavial ? caneRoll : caneRoll * 1.6) + hillRise;
+  }
+
+  let pH =
+    eastOpenT <= 0
+      ? pastureH
+      : eastOpenT >= 1
+        ? plateauH
+        : pastureH + (plateauH - pastureH) * eastOpenT;
 
   // Keep Arena Pipão Rabioludo + 26m skirt completely flat at floorY (14.0m) for multi-bot kite flying
-  const dxArena = Math.max(0, ARENA_PIPAO_BOUNDS.minX - x, x - ARENA_PIPAO_BOUNDS.maxX);
-  const dzArena = Math.max(0, ARENA_PIPAO_BOUNDS.minZ - z, z - ARENA_PIPAO_BOUNDS.maxZ);
-  const distArena = Math.hypot(dxArena, dzArena);
-  if (distArena < 36) {
-    const arenaBlend = 1 - smoothstep(10, 36, distArena);
-    pH = pH + (ARENA_PIPAO_BOUNDS.floorY - pH) * arenaBlend;
+  if (
+    x > ARENA_PIPAO_BOUNDS.minX - 36 &&
+    x < ARENA_PIPAO_BOUNDS.maxX + 36 &&
+    z > ARENA_PIPAO_BOUNDS.minZ - 36 &&
+    z < ARENA_PIPAO_BOUNDS.maxZ + 36
+  ) {
+    const dxArena = Math.max(0, ARENA_PIPAO_BOUNDS.minX - x, x - ARENA_PIPAO_BOUNDS.maxX);
+    const dzArena = Math.max(0, ARENA_PIPAO_BOUNDS.minZ - z, z - ARENA_PIPAO_BOUNDS.maxZ);
+    const distArena = Math.hypot(dxArena, dzArena);
+    if (distArena < 36) {
+      const arenaBlend = 1 - smoothstep(10, 36, distArena);
+      pH = pH + (ARENA_PIPAO_BOUNDS.floorY - pH) * arenaBlend;
+    }
   }
 
   // Keep turnaround apron gently leveled around highway height
-  const dTurn = Math.hypot(x - PIPAO_TURNAROUND_CENTER.x, z - PIPAO_TURNAROUND_CENTER.z);
-  if (dTurn < PIPAO_TURNAROUND_CENTER.radius + 14) {
-    const turnBlend = 1 - smoothstep(PIPAO_TURNAROUND_CENTER.radius - 4, PIPAO_TURNAROUND_CENTER.radius + 14, dTurn);
-    const padY = estradaCanavialHeightY(PIPAO_TURNAROUND_CENTER.x);
-    pH = pH + (padY - pH) * turnBlend;
+  const turnRPad = PIPAO_TURNAROUND_CENTER.radius + 14;
+  if (
+    Math.abs(x - PIPAO_TURNAROUND_CENTER.x) < turnRPad &&
+    Math.abs(z - PIPAO_TURNAROUND_CENTER.z) < turnRPad
+  ) {
+    const dTurn = Math.hypot(x - PIPAO_TURNAROUND_CENTER.x, z - PIPAO_TURNAROUND_CENTER.z);
+    if (dTurn < turnRPad) {
+      const turnBlend = 1 - smoothstep(PIPAO_TURNAROUND_CENTER.radius - 4, turnRPad, dTurn);
+      const padY = estradaCanavialHeightY(PIPAO_TURNAROUND_CENTER.x);
+      pH = pH + (padY - pH) * turnBlend;
+    }
   }
 
   // Flatten Estrada do Canavial roadbed cleanly across a wide margin (11m flat plateau + 24m shoulder)
   // so 8-10m terrain grid triangles never clip upward through the dirt road edges.
-  if (x >= PIPAO_JUNCTION_ROAD_X - 4 && x <= PIPAO_HIGHWAY_END_X + 20) {
-    const dRoad = perpDistToHighway(x, z);
-    if (dRoad < 24.0) {
-      const roadBlend = 1 - smoothstep(11.0, 24.0, dRoad);
-      // Tiny realistic dirt road irregularity (±3.5cm) confined to road centerline
-      const rutMicro = Math.sin(x * 0.16) * 0.035 * (1 - smoothstep(3.5, 6.0, dRoad));
-      pH = pH + (highwayY + rutMicro - pH) * roadBlend;
-    }
+  if (hasRoadCorridor && dRoad < 24.0) {
+    const roadBlend = 1 - smoothstep(11.0, 24.0, dRoad);
+    // Tiny realistic dirt road irregularity (±3.5cm) confined to road centerline
+    const rutMicro = dRoad < 6.0 ? Math.sin(x * 0.16) * 0.035 * (1 - smoothstep(3.5, 6.0, dRoad)) : 0;
+    pH = pH + (highwayY + rutMicro - pH) * roadBlend;
   }
 
   // Smoothly blend with western Estrada do Festival world across the curved junction corridor (x <= 510)
   if (x <= 510) {
     const eastBlend = smoothstep(415, 510, x);
     const jxBlend = smoothstep(PIPAO_JUNCTION_ROAD_X + 4.5, PIPAO_JUNCTION_ROAD_X + 22, x);
-    const roadZ = estradaCanavialCenterZ(x);
     const jzBlend = 1 - smoothstep(22, 62, Math.abs(z - roadZ));
     const junctionCorridorBlend = jxBlend * jzBlend;
-    const totalBlend = Math.max(eastBlend, junctionCorridorBlend);
+    const totalBlend = eastBlend > junctionCorridorBlend ? eastBlend : junctionCorridorBlend;
     return westernBaseHeight + (pH - westernBaseHeight) * totalBlend;
   }
 

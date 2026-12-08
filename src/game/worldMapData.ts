@@ -1,4 +1,4 @@
-import { cloneCustomization, type RodFinishId } from './kiteCustomization';
+import { cloneCustomization, type RodFinishId } from './kiteCustomization.ts';
 import type {
   BotPlacementSpec,
   BotPersonality,
@@ -15,7 +15,7 @@ import type {
 } from './types';
 
 export const WORLD_MAP_LOCAL_CACHE_KEY = 'rei_da_pipa_3d_world_map_v6';
-export const PIPAO_LAYOUT_REVISION = 3;
+export const PIPAO_LAYOUT_REVISION = 4;
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
@@ -548,7 +548,8 @@ function isLegacyPipaoProceduralDirtRoad(r: RoadSegmentSpec): boolean {
   return (
     r.id.startsWith('pipao-') ||
     r.id.startsWith('carreador-') ||
-    r.id.startsWith('trilha-')
+    r.id.startsWith('trilha-') ||
+    r.id.startsWith('beco-trans-')
   );
 }
 
@@ -561,7 +562,13 @@ function isLegacyPipaoProceduralProp(p: WorldPropSpec): boolean {
 }
 
 function isLegacyBairroEstradaAsphalt(r: RoadSegmentSpec): boolean {
-  return r.id.startsWith('bairro-ave-') || r.id.startsWith('estrada-seg-');
+  return (
+    r.id.startsWith('bairro-ave-') ||
+    r.id.startsWith('bairro-ns-') ||
+    r.id.startsWith('bairro-ew-') ||
+    r.id.startsWith('bairro-beco-') ||
+    r.id.startsWith('estrada-seg-')
+  );
 }
 
 function isLegacyBairroSidewalk(s: RoadSegmentSpec): boolean {
@@ -574,7 +581,7 @@ function isLegacyBairroSidewalk(s: RoadSegmentSpec): boolean {
 
 /**
  * Upgrades pre-fix saved maps (e.g. .data/world-map.json or older local caches)
- * so Pipão Rabioludo and Bairro->Estrada roads, sidewalks, fences, and tree heights match
+ * so Pipão Rabioludo, Morro becos, and Bairro->Estrada roads, sidewalks, fences, and tree heights match
  * the updated layout while preserving 100% of user-placed bots, xepeiros, terrainMods,
  * and custom editor items.
  */

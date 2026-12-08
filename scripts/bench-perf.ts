@@ -50,22 +50,24 @@ function measureMapAndTerrain() {
   }
   const tSurface50kMs = performance.now() - t2;
 
-  // Audit Morro/chunk seam T-junction height discrepancy along X=-280 (col 0 segs=28 vs col 1 segs=48)
+  // Audit Morro/chunk seam T-junction height discrepancy along X=-280 (col 0 segs=35 vs stitched col 1 segs=70)
   const chunkSize = 280;
   let maxSeamGap = 0;
   let seamGapsOver5cm = 0;
-  for (let row = 0; row < 4; row++) {
+  for (let row = 0; row < 2; row++) {
     const zStart = -380 + row * chunkSize - chunkSize * 0.5;
-    // Compare 28-seg linear edge vs 48-seg edge along x = -280
-    for (let k = 0; k < 48; k++) {
-      const z = zStart + (k / 48) * chunkSize;
-      const u28 = (k / 48) * 28;
-      const i0 = Math.floor(u28);
-      const frac = u28 - i0;
-      const z0 = zStart + (i0 / 28) * chunkSize;
-      const z1 = zStart + (Math.min(28, i0 + 1) / 28) * chunkSize;
+    for (let k = 0; k < 70; k++) {
+      const z = zStart + (k / 70) * chunkSize;
+      const i0 = Math.floor(k / 2);
+      const frac = (k % 2) * 0.5;
+      const z0 = zStart + (i0 / 35) * chunkSize;
+      const z1 = zStart + (Math.min(35, i0 + 1) / 35) * chunkSize;
       const hCoarse = terrainHeightAt(-280, z0) * (1 - frac) + terrainHeightAt(-280, z1) * frac;
-      const hFine = terrainHeightAt(-280, z);
+      // Stitched odd vertices on col 1 segs=70 use midpoint of adjacent even vertices
+      const hFine =
+        k % 2 === 1
+          ? (terrainHeightAt(-280, z0) + terrainHeightAt(-280, z1)) * 0.5
+          : terrainHeightAt(-280, z);
       const gap = Math.abs(hCoarse - hFine);
       if (gap > maxSeamGap) maxSeamGap = gap;
       if (gap > 0.05) seamGapsOver5cm++;
@@ -140,35 +142,61 @@ function measureBotSim(
   player.z = 75;
   player.y = surfaceHeightAt(2, 75);
   const kitePhysics = createInitialKiteState(player);
-  const lineSpec = getLineTypeSpec('linha-krypton-x');
-  const physicalLine = new KitePhysicalLine(lineSpec);
+  kitePhysics.mode = 'flying';
+  kitePhysics.x = player.x;
+  kitePhysics.y = player.y + 42;
+  kitePhysics.z = player.z + 95;
+  kitePhysics.lineLength = 115;
+  const physicalLine = new KitePhysicalLine(37);
 
-  const botPlacements = (doc.bots ?? []).slice(0, botCount);
-  const botMgr = new KiteBotWorldManager(
-    scene,
-    doc.trees,
-    botPlacements,
-    () => {},
-  );
+  // Use built-in presets when doc.bots has fewer than botCount so 1, 4, 7, 10 bots all run consistently
+  const botPlacements =
+    doc.bots && doc.bots.length >= botCount ? doc.bots.slice(0, botCount) : undefined;
+  const botMgr = new KiteBotWorldManager(scene, 1, false, {
+    manualPlacements: botPlacements,
+    trees: doc.trees,
+  });
 
   // Force requested bot count flying immediately in player vicinity for consistent stress test
   const botsToTest = botMgr.bots.slice(0, botCount);
+  for (let i = botCount; i < botMgr.bots.length; i++) {
+    const extra = botMgr.bots[i];
+    scene.remove(extra.rig.group);
+    extra.rig.dispose();
+    scene.remove(extra.kite.group);
+    extra.kite.dispose();
+    if (extra.rabiola) {
+      scene.remove(extra.rabiola.group);
+      extra.rabiola.dispose();
+    }
+    scene.remove(extra.line.lineMesh);
+    extra.line.dispose();
+    scene.remove(extra.cabrestoMesh);
+    extra.cabrestoGeo.dispose();
+    extra.cabrestoMat.dispose();
+  }
   botMgr.bots.length = 0;
   botMgr.bots.push(...botsToTest);
+
   for (let i = 0; i < botMgr.bots.length; i++) {
     const b = botMgr.bots[i];
     const angle = (i / Math.max(1, botCount)) * Math.PI * 2;
     const radius = 18 + (i % 3) * 14;
-    b.sim.anchorX = player.x + Math.cos(angle) * radius;
-    b.sim.anchorZ = player.z - 25 + Math.sin(angle) * radius;
-    b.sim.anchorY = surfaceHeightAt(b.sim.anchorX, b.sim.anchorZ);
+    b.sim.homeX = player.x + Math.cos(angle) * radius;
+    b.sim.homeZ = player.z - 25 + Math.sin(angle) * radius;
+    b.sim.player.x = b.sim.homeX;
+    b.sim.player.z = b.sim.homeZ;
+    b.sim.player.y = surfaceHeightAt(b.sim.homeX, b.sim.homeZ);
+    b.sim.homeY = b.sim.player.y;
+    b.sim.launchDelay = 0;
+    b.sim.launchPhaseActive = false;
     b.sim.kite.mode = 'flying';
-    b.sim.kite.x = b.sim.anchorX;
-    b.sim.kite.y = b.sim.anchorY + 26 + (i % 4) * 5;
-    b.sim.kite.z = b.sim.anchorZ + 22;
-    b.sim.kite.lineLength = 42;
-    b.sim.kite.targetLineLength = 42;
-    b.sim.mode = 'combat';
+    b.sim.kite.x = b.sim.homeX + Math.sin(angle) * 18;
+    b.sim.kite.y = b.sim.homeY + 75 + (i % 4) * 14;
+    b.sim.kite.z = b.sim.homeZ + 125;
+    b.sim.kite.lineLength = 210 + (i % 5) * 40;
+    b.sim.kite.targetLineLength = b.sim.kite.lineLength;
+    b.sim.aiMode = 'hunting_cruzo';
   }
 
   const dt = 1 / 60;

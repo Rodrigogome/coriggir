@@ -194,6 +194,7 @@ export class FestivalWorldManager {
       }
       inst.instanceMatrix.needsUpdate = true;
       if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+      inst.computeBoundingSphere();
       this.plantationsGroup.add(inst);
     };
 
@@ -318,6 +319,24 @@ export class FestivalWorldManager {
     const tableMat = new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.8 });
     const coolerMat = new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.5 });
 
+    const tentLegGeo = new THREE.CylinderGeometry(0.045, 0.045, 2.5, 6);
+    const canopyGeo = new THREE.ConeGeometry(2.85, 0.95, 4);
+    const tableGeo = new THREE.BoxGeometry(2.3, 0.78, 0.92);
+    const coolerGeo = new THREE.BoxGeometry(0.62, 0.46, 0.42);
+    const canopyMatCache = new Map<string, THREE.MeshStandardMaterial>();
+    const getCanopyMat = (color: string): THREE.MeshStandardMaterial => {
+      let mat = canopyMatCache.get(color);
+      if (!mat) {
+        mat = new THREE.MeshStandardMaterial({
+          color,
+          roughness: 0.72,
+          side: THREE.DoubleSide,
+        });
+        canopyMatCache.set(color, mat);
+      }
+      return mat;
+    };
+
     for (const t of FESTIVAL_TENT_LAYOUTS) {
       const g = new THREE.Group();
       g.position.set(t.x, terrainHeightAt(t.x, t.z), t.z);
@@ -329,27 +348,22 @@ export class FestivalWorldManager {
         [-1.8, 1.8],
         [1.8, 1.8],
       ]) {
-        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 2.5, 6), poleMat);
+        const leg = new THREE.Mesh(tentLegGeo, poleMat);
         leg.position.set(px, 1.25, pz);
         g.add(leg);
       }
 
-      const canopyMat = new THREE.MeshStandardMaterial({
-        color: t.color,
-        roughness: 0.72,
-        side: THREE.DoubleSide,
-      });
-      const canopy = new THREE.Mesh(new THREE.ConeGeometry(2.85, 0.95, 4), canopyMat);
+      const canopy = new THREE.Mesh(canopyGeo, getCanopyMat(t.color));
       canopy.rotation.y = Math.PI / 4;
       canopy.position.y = 2.85;
       g.add(canopy);
 
-      const table = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.78, 0.92), tableMat);
+      const table = new THREE.Mesh(tableGeo, tableMat);
       table.position.set(0, 0.39, 0);
       g.add(table);
 
       if (t.hasKioskSign) {
-        const cooler = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.46, 0.42), coolerMat);
+        const cooler = new THREE.Mesh(coolerGeo, coolerMat);
         cooler.position.set(1.25, 0.23, 0.4);
         g.add(cooler);
       }
@@ -363,18 +377,28 @@ export class FestivalWorldManager {
       { ax: -38, az: BAMBOO_SHOP_ANCHOR.z - 28, bx: 24, bz: BAMBOO_SHOP_ANCHOR.z - 22 },
     ];
     const flagColors = ['#ef4444', '#facc15', '#22c55e', '#38bdf8', '#f97316', '#a855f7'];
+    const postGeo = new THREE.CylinderGeometry(0.07, 0.08, 4.6, 8);
+    const wireMat = new THREE.LineBasicMaterial({ color: '#1e293b' });
+    const triGeo = new THREE.ConeGeometry(0.24, 0.45, 3);
+    triGeo.rotateX(Math.PI);
+    const flagMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    const steps = 26;
+    const maxFlags = bannerSpan.length * (steps - 1);
+    const flagInst = new THREE.InstancedMesh(triGeo, flagMat, maxFlags);
+    const flagDummy = new THREE.Object3D();
+    const flagColor = new THREE.Color();
+    let flagIdx = 0;
+
     for (const sp of bannerSpan) {
       const ya = terrainHeightAt(sp.ax, sp.az) + 4.4;
       const yb = terrainHeightAt(sp.bx, sp.bz) + 4.4;
 
-      const postGeo = new THREE.CylinderGeometry(0.07, 0.08, 4.6, 8);
       const pA = new THREE.Mesh(postGeo, poleMat);
       pA.position.set(sp.ax, ya - 2.3, sp.az);
       const pB = new THREE.Mesh(postGeo, poleMat);
       pB.position.set(sp.bx, yb - 2.3, sp.bz);
       this.festivalGroup.add(pA, pB);
 
-      const steps = 26;
       const pts: THREE.Vector3[] = [];
       for (let i = 0; i <= steps; i++) {
         const u = i / steps;
@@ -385,25 +409,27 @@ export class FestivalWorldManager {
         pts.push(new THREE.Vector3(px, py, pz));
 
         if (i > 0 && i < steps) {
-          const triGeo = new THREE.ConeGeometry(0.24, 0.45, 3);
-          triGeo.rotateX(Math.PI);
-          const flag = new THREE.Mesh(
-            triGeo,
-            new THREE.MeshBasicMaterial({
-              color: flagColors[i % flagColors.length],
-              side: THREE.DoubleSide,
-            }),
-          );
-          flag.position.set(px, py - 0.22, pz);
-          this.festivalGroup.add(flag);
+          flagDummy.position.set(px, py - 0.22, pz);
+          flagDummy.rotation.set(0, 0, 0);
+          flagDummy.scale.set(1, 1, 1);
+          flagDummy.updateMatrix();
+          flagInst.setMatrixAt(flagIdx, flagDummy.matrix);
+          flagColor.set(flagColors[i % flagColors.length]);
+          flagInst.setColorAt(flagIdx, flagColor);
+          flagIdx += 1;
         }
       }
       const wire = new THREE.Line(
         new THREE.BufferGeometry().setFromPoints(pts),
-        new THREE.LineBasicMaterial({ color: '#1e293b' }),
+        wireMat,
       );
       this.festivalGroup.add(wire);
     }
+    flagInst.count = flagIdx;
+    flagInst.instanceMatrix.needsUpdate = true;
+    if (flagInst.instanceColor) flagInst.instanceColor.needsUpdate = true;
+    flagInst.computeBoundingSphere();
+    this.festivalGroup.add(flagInst);
   }
 
   private buildFestivalCrowd(
@@ -413,6 +439,15 @@ export class FestivalWorldManager {
     const shirts = ['#ef4444', '#f8fafc', '#2563eb', '#eab308', '#16a34a', '#111827', '#f97316', '#ec4899'];
     const shorts = ['#1e293b', '#334155', '#0f172a', '#475569'];
     const skins = ['#c68b59', '#8d5524', '#e0ac69', '#a5694f'];
+
+    const legMats = shorts.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.85 }));
+    const shirtMats = shirts.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.8 }));
+    const skinMats = skins.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.72 }));
+
+    const legGeo = new THREE.BoxGeometry(0.32, 0.78, 0.22);
+    const torsoGeo = new THREE.BoxGeometry(0.38, 0.62, 0.24);
+    const headGeo = new THREE.SphereGeometry(0.14, 10, 8);
+    const armGeo = new THREE.BoxGeometry(0.11, 0.52, 0.11);
 
     for (let i = 0; i < 42; i++) {
       // Cluster spectators near perimeter tents & parking while leaving middle arena open for user F10 bots
@@ -426,23 +461,23 @@ export class FestivalWorldManager {
       g.position.set(px, py, pz);
       g.rotation.y = rand() * Math.PI * 2;
 
-      const legMat = new THREE.MeshStandardMaterial({ color: shorts[i % shorts.length], roughness: 0.85 });
-      const shirtMat = new THREE.MeshStandardMaterial({ color: shirts[i % shirts.length], roughness: 0.8 });
-      const skinMat = new THREE.MeshStandardMaterial({ color: skins[i % skins.length], roughness: 0.72 });
+      const legMat = legMats[i % legMats.length];
+      const shirtMat = shirtMats[i % shirtMats.length];
+      const skinMat = skinMats[i % skinMats.length];
 
-      const legs = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.78, 0.22), legMat);
+      const legs = new THREE.Mesh(legGeo, legMat);
       legs.position.y = 0.39;
       g.add(legs);
 
-      const torso = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.62, 0.24), shirtMat);
+      const torso = new THREE.Mesh(torsoGeo, shirtMat);
       torso.position.y = 1.08;
       g.add(torso);
 
-      const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), skinMat);
+      const head = new THREE.Mesh(headGeo, skinMat);
       head.position.y = 1.54;
       g.add(head);
 
-      const rightArm = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.52, 0.11), skinMat);
+      const rightArm = new THREE.Mesh(armGeo, skinMat);
       rightArm.position.set(0.24, 1.24, 0.14);
       rightArm.rotation.x = -0.95;
       g.add(rightArm);
@@ -508,6 +543,7 @@ export class FestivalWorldManager {
     bushInst.count = placedBushes;
     bushInst.instanceMatrix.needsUpdate = true;
     if (bushInst.instanceColor) bushInst.instanceColor.needsUpdate = true;
+    bushInst.computeBoundingSphere();
     this.mataPropsGroup.add(bushInst);
 
     // 2. Woodland fern/undergrowth crossed-frond rosettes (deeply rooted, zero inverted flat discs) & mossy logs
@@ -582,6 +618,7 @@ export class FestivalWorldManager {
     fernInst.count = placedFerns;
     fernInst.instanceMatrix.needsUpdate = true;
     if (fernInst.instanceColor) fernInst.instanceColor.needsUpdate = true;
+    fernInst.computeBoundingSphere();
     this.mataPropsGroup.add(fernInst);
 
     const logCount = 56;
@@ -605,6 +642,7 @@ export class FestivalWorldManager {
     }
     logInst.count = placedLogs;
     logInst.instanceMatrix.needsUpdate = true;
+    logInst.computeBoundingSphere();
     this.mataPropsGroup.add(logInst);
   }
 
@@ -627,16 +665,20 @@ export class FestivalWorldManager {
   }
 
   public dispose(): void {
+    const geos = new Set<THREE.BufferGeometry>();
+    const mats = new Set<THREE.Material>();
     this.root.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh || (obj as THREE.Line).isLine) {
         const m = obj as THREE.Mesh;
-        m.geometry.dispose();
+        if (m.geometry) geos.add(m.geometry);
         if (Array.isArray(m.material)) {
-          m.material.forEach((mat) => mat.dispose());
-        } else {
-          m.material.dispose();
+          m.material.forEach((mat) => mats.add(mat));
+        } else if (m.material) {
+          mats.add(m.material);
         }
       }
     });
+    geos.forEach((g) => g.dispose());
+    mats.forEach((m) => m.dispose());
   }
 }

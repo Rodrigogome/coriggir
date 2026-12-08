@@ -644,6 +644,7 @@ function createInstancedLayer(
   if (mesh.instanceColor) {
     mesh.instanceColor.needsUpdate = true;
   }
+  mesh.computeBoundingSphere();
   return mesh;
 }
 
@@ -2164,37 +2165,59 @@ export function buildRoadSegmentsLayer(
     yLift: number,
   ) => {
     if (seg.followTerrain) {
-      const segCount = Math.max(6, Math.min(64, Math.round(seg.length / 3)));
+      const segCount = Math.max(6, Math.min(128, Math.round(seg.length / 4)));
       const hw = seg.width * 0.5;
       const hl = seg.length * 0.5;
       const cos = Math.cos(seg.rotationY);
       const sin = Math.sin(seg.rotationY);
+      const ewOffset = seg.id.startsWith('bairro-ew-') ? 0.004 : 0;
+      const lift = yLift + ewOffset;
+      const skirtDrop = seg.kind === 'sidewalk' ? 0.28 : 0.42;
       const verts: number[] = [];
       const uvs: number[] = [];
       const indices: number[] = [];
+      // 5 vertices per cross-section: [leftSkirtBottom, leftTop, centerTop, rightTop, rightSkirtBottom]
       for (let i = 0; i <= segCount; i++) {
         const t = i / segCount;
         const lz = -hl + seg.length * t;
-        const lxL = -hw;
-        const lxR = hw;
-        const wxL = seg.x + lxL * cos + lz * sin;
-        const wzL = seg.z - lxL * sin + lz * cos;
-        const wxR = seg.x + lxR * cos + lz * sin;
-        const wzR = seg.z - lxR * sin + lz * cos;
+        const wxL = seg.x - hw * cos + lz * sin;
+        const wzL = seg.z + hw * sin + lz * cos;
+        const wxC = seg.x + lz * sin;
+        const wzC = seg.z + lz * cos;
+        const wxR = seg.x + hw * cos + lz * sin;
+        const wzR = seg.z - hw * sin + lz * cos;
+
+        const yC = terrainHeightAt(wxC, wzC) + lift;
+        const yL = Math.max(yC - 0.14, terrainHeightAt(wxL, wzL) + lift);
+        const yR = Math.max(yC - 0.14, terrainHeightAt(wxR, wzR) + lift);
+        const yCMid = Math.max(yC, (yL + yR) * 0.5);
+        const vCoord = (t * seg.length) / 14;
+
         verts.push(
-          wxL,
-          terrainHeightAt(wxL, wzL) + yLift,
-          wzL,
-          wxR,
-          terrainHeightAt(wxR, wzR) + yLift,
-          wzR,
+          wxL, yL - skirtDrop, wzL,
+          wxL, yL, wzL,
+          wxC, yCMid, wzC,
+          wxR, yR, wzR,
+          wxR, yR - skirtDrop, wzR,
         );
-        uvs.push(0, (t * seg.length) / 14, 1, (t * seg.length) / 14);
+        uvs.push(
+          0, vCoord,
+          0, vCoord,
+          0.5, vCoord,
+          1, vCoord,
+          1, vCoord,
+        );
         if (i < segCount) {
-          const r0 = i * 2;
-          const r1 = (i + 1) * 2;
-          // CCW winding for upward (+Y) normal: (+Z) x (+X) = +Y
+          const r0 = i * 5;
+          const r1 = (i + 1) * 5;
+          // Left skirt (outward -X normal): (r0+0, r0+1, r1+0), (r0+1, r1+1, r1+0)
           indices.push(r0, r1, r0 + 1, r0 + 1, r1, r1 + 1);
+          // Left half deck (+Y normal): (r0+1, r1+1, r0+2), (r0+2, r1+1, r1+2)
+          indices.push(r0 + 1, r1 + 1, r0 + 2, r0 + 2, r1 + 1, r1 + 2);
+          // Right half deck (+Y normal): (r0+2, r1+2, r0+3), (r0+3, r1+2, r1+3)
+          indices.push(r0 + 2, r1 + 2, r0 + 3, r0 + 3, r1 + 2, r1 + 3);
+          // Right skirt (outward +X normal): (r0+3, r1+3, r0+4), (r0+4, r1+3, r1+4)
+          indices.push(r0 + 3, r1 + 3, r0 + 4, r0 + 4, r1 + 3, r1 + 4);
         }
       }
       const geo = new THREE.BufferGeometry();
@@ -2258,7 +2281,13 @@ export function buildRoadSegmentsLayer(
   }
 
   for (const sw of sidewalks) {
-    buildSegGeo(sw, sidewalkGeos, 0.18, 0.24);
+    const swThickness =
+      sw.id === 'plaza-mirante'
+        ? 1.4
+        : sw.id === 'plaza-largo-entrada'
+          ? 0.45
+          : 0.18;
+    buildSegGeo(sw, sidewalkGeos, swThickness, 0.24);
   }
 
   const addMergedBucket = (geos: THREE.BufferGeometry[], mat: THREE.Material) => {
