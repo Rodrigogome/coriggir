@@ -53,7 +53,63 @@ export type SilkShapeKind =
   | 'cross'
   | 'checker'
   | 'sunburst'
-  | 'frame_border';
+  | 'frame_border'
+  | 'saltire'
+  | 'bolt'
+  | 'maltese'
+  | 'hex_star'
+  | 't_block'
+  | 'h_block'
+  | 'quadrants'
+  | 'concentric_squares'
+  | 'concentric_diamonds'
+  | 'pinstripes'
+  | 'tri_lattice'
+  | 'pinwheel'
+  | 'corner_tri'
+  | 'radial_flame';
+
+export const PERSONALIZAR_QUICK_COLORS: readonly string[] = [
+  '#f8fafc',
+  '#ef4444',
+  '#facc15',
+  '#22c55e',
+  '#3b82f6',
+  '#8b5cf6',
+  '#ec4899',
+  '#f97316',
+  '#0f172a',
+];
+
+export const PERSONALIZAR_EXTRA_SILK_COLORS: readonly string[] = [
+  '#16a34a', // Verde Bandeira
+  '#c084fc', // Lilás
+  '#06b6d4', // Ciano
+  '#84cc16', // Verde Limão
+  '#1d4ed8', // Azul Royal
+  '#dc2626', // Vermelho Vivo
+  '#7c3aed', // Roxo Intenso
+  '#881337', // Vinho
+  '#db2777', // Rosa Choque
+  '#0d9488', // Turquesa / Verde Água
+  '#111827', // Preto Seda
+  '#eab308', // Amarelo Ouro
+  '#fb7185', // Coral / Salmão
+  '#38bdf8', // Azul Celeste
+];
+
+export function getPersonalizarSilkColors(): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of [...PERSONALIZAR_QUICK_COLORS, ...PERSONALIZAR_EXTRA_SILK_COLORS]) {
+    const norm = raw.trim().toLowerCase();
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      out.push(norm);
+    }
+  }
+  return out;
+}
 
 export interface SilkShape {
   id: string;
@@ -369,6 +425,20 @@ export function createSilkShape(kind: SilkShapeKind, color = '#ef4444'): SilkSha
     checker: { x: 0, y: 0.05, width: 1.15, height: 1.15, rotationDeg: 0 },
     sunburst: { x: 0, y: 0.1, width: 1.5, height: 1.5, rotationDeg: 0 },
     frame_border: { x: 0, y: 0, width: 1.94, height: 1.94, rotationDeg: 0 },
+    saltire: { x: 0, y: 0.02, width: 2.0, height: 2.0, rotationDeg: 0 },
+    bolt: { x: 0, y: 0.04, width: 0.65, height: 1.35, rotationDeg: 0 },
+    maltese: { x: 0, y: 0.06, width: 0.88, height: 0.88, rotationDeg: 0 },
+    hex_star: { x: 0, y: 0.08, width: 0.96, height: 0.96, rotationDeg: 0 },
+    t_block: { x: 0, y: 0.0, width: 1.92, height: 1.92, rotationDeg: 0 },
+    h_block: { x: 0, y: 0.0, width: 1.92, height: 1.92, rotationDeg: 0 },
+    quadrants: { x: 0, y: 0.0, width: 2.0, height: 2.0, rotationDeg: 0 },
+    concentric_squares: { x: 0, y: 0.06, width: 1.48, height: 1.48, rotationDeg: 0 },
+    concentric_diamonds: { x: 0, y: 0.04, width: 1.65, height: 1.65, rotationDeg: 0 },
+    pinstripes: { x: 0, y: 0.0, width: 2.0, height: 2.0, rotationDeg: 0 },
+    tri_lattice: { x: 0, y: 0.04, width: 1.96, height: 1.96, rotationDeg: 0 },
+    pinwheel: { x: 0, y: 0.06, width: 1.96, height: 1.96, rotationDeg: 0 },
+    corner_tri: { x: -0.5, y: 0.5, width: 1.0, height: 1.0, rotationDeg: 0 },
+    radial_flame: { x: 0, y: 0.04, width: 1.85, height: 1.85, rotationDeg: 0 },
   };
   const d = defaults[kind];
   return {
@@ -384,6 +454,21 @@ export function createSilkShape(kind: SilkShapeKind, color = '#ef4444'): SilkSha
   };
 }
 
+export const PERSONALIZAR_UI_SHAPE_KINDS: readonly SilkShapeKind[] = [
+  'band',
+  'stripe_v',
+  'circle',
+  'triangle',
+  'diamond',
+  'star',
+  'half',
+  'chevron',
+  'cross',
+  'checker',
+  'sunburst',
+  'frame_border',
+];
+
 export const SHAPE_LABELS: Record<SilkShapeKind, string> = {
   band: 'Faixa Horizontal',
   stripe_v: 'Faixa Vertical',
@@ -397,6 +482,20 @@ export const SHAPE_LABELS: Record<SilkShapeKind, string> = {
   checker: 'Xadrez',
   sunburst: 'Raios Solares',
   frame_border: 'Borda / Moldura',
+  saltire: 'Cruz em X',
+  bolt: 'Raio',
+  maltese: 'Cruz de Malta',
+  hex_star: 'Estrela 6 Pontas',
+  t_block: 'Bloco em T',
+  h_block: 'Bloco em H',
+  quadrants: 'Quatro Quadrantes',
+  concentric_squares: 'Quadrados Concêntricos',
+  concentric_diamonds: 'Losangos Concêntricos',
+  pinstripes: 'Listras Finas',
+  tri_lattice: 'Mosaico Triangular',
+  pinwheel: 'Catavento / Leque',
+  corner_tri: 'Triângulo de Canto',
+  radial_flame: 'Chamas Tribais',
 };
 
 export interface UndoRedoHistory<T> {

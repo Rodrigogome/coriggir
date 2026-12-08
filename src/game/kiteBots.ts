@@ -792,7 +792,7 @@ const BOT_MODEL_DISPLAY_NAMES: Record<KiteModelId, string> = {
   raia: 'Raia',
   peixinho: 'Peixinho',
   flechinha: 'Flechinha',
-  tradicional: 'Pipão',
+  tradicional: 'Pipa',
 };
 
 export function pickNextBotKiteSpec(
@@ -803,23 +803,32 @@ export function pickNextBotKiteSpec(
   placementSpec?: BotPlacementSpec,
   usedSignatures?: Set<string>,
 ): BotKiteVariantSpec {
-  void prevModelId;
   void activeOtherModels;
   const pipaoLatao = isPipaoLataoBot(placementSpec);
-  const allowRandomModel = !pipaoLatao && (placementSpec ? placementSpec.randomModel === true : true);
-  let forcedModelId: KiteModelId = 'tradicional';
-  if (!pipaoLatao && !allowRandomModel && placementSpec?.modelId) {
-    forcedModelId = placementSpec.modelId;
-  }
+  const allowRandomModel = !pipaoLatao && placementSpec?.randomModel === true;
+  const forcedModelId: KiteModelId | undefined = pipaoLatao
+    ? 'tradicional'
+    : !placementSpec
+    ? prevModelId
+    : !allowRandomModel && placementSpec.modelId
+    ? placementSpec.modelId
+    : undefined;
 
   const bundle = generateBotKiteBundle({
     spec: placementSpec,
     forcedModelId,
+    avoidModelId: allowRandomModel ? prevModelId : undefined,
     usedSignatures,
     rng,
   });
 
-  const displayName = pipaoLatao ? 'Pipão Latão' : BOT_MODEL_DISPLAY_NAMES[bundle.modelId];
+  const displayName = pipaoLatao
+    ? 'Pipão Latão'
+    : bundle.category === 'pipao'
+    ? 'Pipão'
+    : bundle.category === 'tradicional'
+    ? 'Pipa Tradicional'
+    : BOT_MODEL_DISPLAY_NAMES[bundle.modelId];
 
   return {
     modelId: bundle.modelId,

@@ -71,13 +71,14 @@ function renderSedaPatternSvgOverlay(
 ): string {
   const spec = getSedaSpecById(sedaId);
   if (!spec) return '';
-  const cx = minX + spanW * 0.5;
-  const cy = minY + spanH * 0.5;
-  const r = Math.min(spanW, spanH) * 0.28;
-  return `<rect x="${minX.toFixed(1)}" y="${minY.toFixed(1)}" width="${spanW.toFixed(1)}" height="${spanH.toFixed(1)}" fill="${escapeXml(spec.baseColor)}"/>
-    <polygon points="${cx.toFixed(1)},${(minY + spanH * 0.14).toFixed(1)} ${(minX + spanW * 0.86).toFixed(1)},${cy.toFixed(1)} ${cx.toFixed(1)},${(minY + spanH * 0.86).toFixed(1)} ${(minX + spanW * 0.14).toFixed(1)},${cy.toFixed(1)}" fill="${escapeXml(spec.secondaryColor)}" opacity="0.32"/>
-    <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r.toFixed(1)}" fill="${escapeXml(spec.accentColor)}" opacity="0.9"/>
-    <image href="${escapeXml(spec.imageUrl)}" x="${minX.toFixed(1)}" y="${minY.toFixed(1)}" width="${spanW.toFixed(1)}" height="${spanH.toFixed(1)}" preserveAspectRatio="xMidYMid slice"/>`;
+  let out = `<rect x="${minX.toFixed(1)}" y="${minY.toFixed(1)}" width="${spanW.toFixed(1)}" height="${spanH.toFixed(1)}" fill="${escapeXml(spec.baseColor)}"/>`;
+  if (spec.shapes && spec.shapes.length > 0) {
+    out += spec.shapes.map((s) => renderShapeSvg(s, minX, minY, spanW, spanH)).join('');
+  }
+  if (spec.imageUrl) {
+    out += `<image href="${escapeXml(spec.imageUrl)}" x="${minX.toFixed(1)}" y="${minY.toFixed(1)}" width="${spanW.toFixed(1)}" height="${spanH.toFixed(1)}" preserveAspectRatio="xMidYMid slice"/>`;
+  }
+  return out;
 }
 
 function resolveStickStrokeColor(
@@ -121,6 +122,8 @@ function renderShapeSvg(
       return `<ellipse cx="0" cy="0" rx="${(w * 0.5).toFixed(2)}" ry="${(h * 0.5).toFixed(2)}" fill="${color}" transform="${transform}"/>`;
     case 'triangle':
       return `<polygon points="0,${(-h * 0.55).toFixed(2)} ${(w * 0.52).toFixed(2)},${(h * 0.45).toFixed(2)} ${(-w * 0.52).toFixed(2)},${(h * 0.45).toFixed(2)}" fill="${color}" transform="${transform}"/>`;
+    case 'corner_tri':
+      return `<polygon points="${(-w * 0.5).toFixed(2)},${(-h * 0.5).toFixed(2)} ${(w * 0.5).toFixed(2)},${(-h * 0.5).toFixed(2)} ${(-w * 0.5).toFixed(2)},${(h * 0.5).toFixed(2)}" fill="${color}" transform="${transform}"/>`;
     case 'diamond':
       return `<polygon points="0,${(-h * 0.55).toFixed(2)} ${(w * 0.5).toFixed(2)},0 0,${(h * 0.55).toFixed(2)} ${(-w * 0.5).toFixed(2)},0" fill="${color}" transform="${transform}"/>`;
     case 'star': {
@@ -138,33 +141,168 @@ function renderShapeSvg(
       }
       return `<polygon points="${pts.join(' ')}" fill="${color}" transform="${transform}"/>`;
     }
+    case 'hex_star': {
+      const rx = w * 0.5;
+      const ry = h * 0.5;
+      const up: string[] = [];
+      const dn: string[] = [];
+      for (let i = 0; i < 3; i++) {
+        const a1 = (i * Math.PI * 2) / 3 - Math.PI / 2;
+        const a2 = (i * Math.PI * 2) / 3 + Math.PI / 2;
+        up.push(`${(Math.cos(a1) * rx).toFixed(2)},${(Math.sin(a1) * ry).toFixed(2)}`);
+        dn.push(`${(Math.cos(a2) * rx).toFixed(2)},${(Math.sin(a2) * ry).toFixed(2)}`);
+      }
+      return `<g transform="${transform}"><polygon points="${up.join(' ')}" fill="${color}"/><polygon points="${dn.join(' ')}" fill="${color}"/></g>`;
+    }
     case 'chevron': {
       const hw = w * 0.5;
       const hh = h * 0.5;
-      const thick = Math.max(2, h * 0.34);
+      const tipDrop = h * 0.48;
       const pts = [
-        `${(-hw).toFixed(2)},${(hh - thick).toFixed(2)}`,
-        `0,${(-hh).toFixed(2)}`,
-        `${hw.toFixed(2)},${(hh - thick).toFixed(2)}`,
-        `${hw.toFixed(2)},${hh.toFixed(2)}`,
-        `0,${(-hh + thick).toFixed(2)}`,
-        `${(-hw).toFixed(2)},${hh.toFixed(2)}`,
+        `${(-hw).toFixed(2)},${(-h * 0.48).toFixed(2)}`,
+        `0,${(tipDrop * 0.15).toFixed(2)}`,
+        `${hw.toFixed(2)},${(-h * 0.48).toFixed(2)}`,
+        `${hw.toFixed(2)},${(h * 0.08).toFixed(2)}`,
+        `0,${(h * 0.58).toFixed(2)}`,
+        `${(-hw).toFixed(2)},${(h * 0.08).toFixed(2)}`,
       ].join(' ');
+      void hh;
       return `<polygon points="${pts}" fill="${color}" transform="${transform}"/>`;
     }
     case 'cross': {
-      const armW = Math.max(2, w * 0.34);
-      const armH = Math.max(2, h * 0.34);
+      const armW = Math.max(2, w * 0.22);
+      const armH = Math.max(2, h * 0.22);
       return `<g transform="${transform}"><rect x="${(-armW * 0.5).toFixed(2)}" y="${(-h * 0.5).toFixed(2)}" width="${armW.toFixed(2)}" height="${h.toFixed(2)}" fill="${color}"/><rect x="${(-w * 0.5).toFixed(2)}" y="${(-armH * 0.5).toFixed(2)}" width="${w.toFixed(2)}" height="${armH.toFixed(2)}" fill="${color}"/></g>`;
     }
-    case 'checker': {
-      const cols = 4;
-      const rows = 4;
-      const cw = w / cols;
-      const ch = h / rows;
+    case 'saltire': {
+      const diag = Math.hypot(w, h) * 1.15;
+      const arm = Math.max(2, Math.min(w, h) * 0.16);
+      return `<g transform="${transform}"><rect x="${(-diag * 0.5).toFixed(2)}" y="${(-arm * 0.5).toFixed(2)}" width="${diag.toFixed(2)}" height="${arm.toFixed(2)}" fill="${color}" transform="rotate(45)"/><rect x="${(-diag * 0.5).toFixed(2)}" y="${(-arm * 0.5).toFixed(2)}" width="${diag.toFixed(2)}" height="${arm.toFixed(2)}" fill="${color}" transform="rotate(-45)"/></g>`;
+    }
+    case 'bolt': {
+      const pts = [
+        `${(-w * 0.06).toFixed(2)},${(-h * 0.52).toFixed(2)}`,
+        `${(w * 0.24).toFixed(2)},${(-h * 0.52).toFixed(2)}`,
+        `${(w * 0.02).toFixed(2)},${(-h * 0.06).toFixed(2)}`,
+        `${(w * 0.28).toFixed(2)},${(-h * 0.06).toFixed(2)}`,
+        `${(-w * 0.16).toFixed(2)},${(h * 0.52).toFixed(2)}`,
+        `${(-w * 0.02).toFixed(2)},${(h * 0.07).toFixed(2)}`,
+        `${(-w * 0.28).toFixed(2)},${(h * 0.07).toFixed(2)}`,
+      ].join(' ');
+      return `<polygon points="${pts}" fill="${color}" transform="${transform}"/>`;
+    }
+    case 'maltese': {
+      const rx = w * 0.5;
+      const ry = h * 0.5;
+      const n = 0.72;
+      const f = 0.38;
+      const pts = [
+        `0,0`,
+        `${(-rx * f).toFixed(2)},${(-ry).toFixed(2)}`,
+        `0,${(-ry * n).toFixed(2)}`,
+        `${(rx * f).toFixed(2)},${(-ry).toFixed(2)}`,
+        `0,0`,
+        `${rx.toFixed(2)},${(-ry * f).toFixed(2)}`,
+        `${(rx * n).toFixed(2)},0`,
+        `${rx.toFixed(2)},${(ry * f).toFixed(2)}`,
+        `0,0`,
+        `${(rx * f).toFixed(2)},${ry.toFixed(2)}`,
+        `0,${(ry * n).toFixed(2)}`,
+        `${(-rx * f).toFixed(2)},${ry.toFixed(2)}`,
+        `0,0`,
+        `${(-rx).toFixed(2)},${(ry * f).toFixed(2)}`,
+        `${(-rx * n).toFixed(2)},0`,
+        `${(-rx).toFixed(2)},${(-ry * f).toFixed(2)}`,
+      ].join(' ');
+      return `<polygon points="${pts}" fill="${color}" transform="${transform}"/>`;
+    }
+    case 't_block': {
+      const barH = h * 0.24;
+      const stemW = w * 0.26;
+      return `<g transform="${transform}"><rect x="${(-w * 0.5).toFixed(2)}" y="${(-h * 0.5).toFixed(2)}" width="${w.toFixed(2)}" height="${barH.toFixed(2)}" fill="${color}"/><rect x="${(-stemW * 0.5).toFixed(2)}" y="${(-h * 0.5).toFixed(2)}" width="${stemW.toFixed(2)}" height="${h.toFixed(2)}" fill="${color}"/></g>`;
+    }
+    case 'h_block': {
+      const pillarW = w * 0.22;
+      const offsetX = w * 0.27;
+      const barH = h * 0.24;
+      return `<g transform="${transform}"><rect x="${(-offsetX - pillarW * 0.5).toFixed(2)}" y="${(-h * 0.5).toFixed(2)}" width="${pillarW.toFixed(2)}" height="${h.toFixed(2)}" fill="${color}"/><rect x="${(offsetX - pillarW * 0.5).toFixed(2)}" y="${(-h * 0.5).toFixed(2)}" width="${pillarW.toFixed(2)}" height="${h.toFixed(2)}" fill="${color}"/><rect x="${(-offsetX).toFixed(2)}" y="${(-barH * 0.5).toFixed(2)}" width="${(offsetX * 2).toFixed(2)}" height="${barH.toFixed(2)}" fill="${color}"/></g>`;
+    }
+    case 'quadrants':
+      return `<g transform="${transform}"><rect x="0" y="${(-h * 0.5).toFixed(2)}" width="${(w * 0.5).toFixed(2)}" height="${(h * 0.5).toFixed(2)}" fill="${color}"/><rect x="${(-w * 0.5).toFixed(2)}" y="0" width="${(w * 0.5).toFixed(2)}" height="${(h * 0.5).toFixed(2)}" fill="${color}"/></g>`;
+    case 'concentric_squares': {
+      const d = [0.5, 0.37, 0.25, 0.14, 0.06]
+        .map((f) => {
+          const x = (-w * f).toFixed(2);
+          const y = (-h * f).toFixed(2);
+          const sw = (w * f * 2).toFixed(2);
+          const sh = (h * f * 2).toFixed(2);
+          return `M${x} ${y} h${sw} v${sh} h-${sw} Z`;
+        })
+        .join(' ');
+      return `<path d="${d}" fill="${color}" fill-rule="evenodd" transform="${transform}"/>`;
+    }
+    case 'concentric_diamonds': {
+      const d = [0.52, 0.38, 0.25, 0.13]
+        .map((f) => `M0 ${(-h * f).toFixed(2)} L${(w * f).toFixed(2)} 0 L0 ${(h * f).toFixed(2)} L${(-w * f).toFixed(2)} 0 Z`)
+        .join(' ');
+      return `<path d="${d}" fill="${color}" fill-rule="evenodd" transform="${transform}"/>`;
+    }
+    case 'pinstripes': {
+      const count = 6;
+      const step = w / count;
+      const stripeW = step * 0.44;
+      const x0 = -w * 0.5 + step * 0.28;
       let rects = '';
-      for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
+      for (let i = 0; i < count; i++) {
+        rects += `<rect x="${(x0 + i * step).toFixed(2)}" y="${(-h * 0.5).toFixed(2)}" width="${stripeW.toFixed(2)}" height="${h.toFixed(2)}" fill="${color}"/>`;
+      }
+      return `<g transform="${transform}">${rects}</g>`;
+    }
+    case 'tri_lattice': {
+      const grid = 4;
+      const cw = w / grid;
+      const ch = h / grid;
+      const x0 = -w * 0.5;
+      const y0 = -h * 0.5;
+      let tris = '';
+      for (let r = 0; r < grid; r++) {
+        for (let c = 0; c < grid; c++) {
+          const lx = x0 + c * cw;
+          const ly = y0 + r * ch;
+          const pts =
+            (r + c) % 2 === 0
+              ? `${lx.toFixed(2)},${ly.toFixed(2)} ${(lx + cw).toFixed(2)},${ly.toFixed(2)} ${lx.toFixed(2)},${(ly + ch).toFixed(2)}`
+              : `${(lx + cw).toFixed(2)},${ly.toFixed(2)} ${(lx + cw).toFixed(2)},${(ly + ch).toFixed(2)} ${lx.toFixed(2)},${(ly + ch).toFixed(2)}`;
+          tris += `<polygon points="${pts}" fill="${color}"/>`;
+        }
+      }
+      return `<g transform="${transform}">${tris}</g>`;
+    }
+    case 'pinwheel': {
+      const sectors = 8;
+      const rad = Math.hypot(w, h) * 0.55;
+      let tris = '';
+      for (let i = 0; i < sectors; i += 2) {
+        const a0 = (i * Math.PI * 2) / sectors;
+        const a1 = ((i + 1) * Math.PI * 2) / sectors;
+        tris += `<polygon points="0,0 ${(Math.cos(a0) * rad).toFixed(2)},${(Math.sin(a0) * rad).toFixed(2)} ${(Math.cos(a1) * rad).toFixed(2)},${(Math.sin(a1) * rad).toFixed(2)}" fill="${color}"/>`;
+      }
+      return `<g transform="${transform}">${tris}</g>`;
+    }
+    case 'radial_flame': {
+      let paths = '';
+      for (const sx of [-1, 1]) {
+        paths += `<path d="M ${(sx * w * 0.04).toFixed(2)} ${(-h * 0.48).toFixed(2)} Q ${(sx * w * 0.24).toFixed(2)} ${(-h * 0.22).toFixed(2)} ${(sx * w * 0.14).toFixed(2)} 0 Q ${(sx * w * 0.34).toFixed(2)} ${(-h * 0.16).toFixed(2)} ${(sx * w * 0.48).toFixed(2)} ${(-h * 0.44).toFixed(2)} Q ${(sx * w * 0.42).toFixed(2)} ${(h * 0.06).toFixed(2)} ${(sx * w * 0.22).toFixed(2)} ${(h * 0.26).toFixed(2)} Q ${(sx * w * 0.14).toFixed(2)} ${(h * 0.08).toFixed(2)} ${(sx * w * 0.04).toFixed(2)} ${(h * 0.48).toFixed(2)} Z" fill="${color}"/>`;
+      }
+      return `<g transform="${transform}">${paths}</g>`;
+    }
+    case 'checker': {
+      const grid = w > spanW * 0.72 && h > spanH * 0.72 ? 6 : 4;
+      const cw = w / grid;
+      const ch = h / grid;
+      let rects = '';
+      for (let r = 0; r < grid; r++) {
+        for (let c = 0; c < grid; c++) {
           if ((r + c) % 2 === 0) {
             const rx = -w * 0.5 + c * cw;
             const ry = -h * 0.5 + r * ch;
@@ -179,9 +317,9 @@ function renderShapeSvg(
       let tris = '';
       for (let i = 0; i < rays; i++) {
         const a0 = (i / rays) * Math.PI * 2;
-        const a1 = a0 + Math.PI / rays;
-        const p1 = `${(Math.cos(a0) * w * 0.6).toFixed(2)},${(Math.sin(a0) * h * 0.6).toFixed(2)}`;
-        const p2 = `${(Math.cos(a1) * w * 0.6).toFixed(2)},${(Math.sin(a1) * h * 0.6).toFixed(2)}`;
+        const a1 = a0 + Math.PI / (rays * 1.35);
+        const p1 = `${(Math.cos(a0) * w * 0.65).toFixed(2)},${(Math.sin(a0) * h * 0.65).toFixed(2)}`;
+        const p2 = `${(Math.cos(a1) * w * 0.65).toFixed(2)},${(Math.sin(a1) * h * 0.65).toFixed(2)}`;
         tris += `<polygon points="0,0 ${p1} ${p2}" fill="${color}"/>`;
       }
       return `<g transform="${transform}">${tris}</g>`;
@@ -442,6 +580,8 @@ export interface KiteThumbnailRealSedaLayers {
   tailDataUri: string | null;
   shapesDataUri: string | null;
   frameDataUri: string;
+  isLuminous?: boolean;
+  glowColor?: string;
 }
 
 /**
@@ -506,7 +646,8 @@ export function getKiteThumbnailRealSedaLayers(
     const spanH = maxY - minY;
 
     const tailSvg = `<path d="M ${botTip.x.toFixed(1)} ${botTip.y.toFixed(1)} Q ${(botTip.x - 6).toFixed(1)} ${(botTip.y + 7).toFixed(1)}, ${(botTip.x - 13).toFixed(1)} ${(botTip.y + 9).toFixed(1)}" stroke="#CBD5E1" stroke-width="1.3" fill="none" stroke-linecap="round"/>`;
-    const shapesSvg = customization.shapes
+    const allShapes = [...(specSeda.shapes ?? []), ...customization.shapes];
+    const shapesSvg = allShapes
       .map((s) => renderShapeSvg(s, minX, minY, spanW, spanH))
       .join('');
 
@@ -531,6 +672,8 @@ export function getKiteThumbnailRealSedaLayers(
       tailDataUri: toSvgUri(tailSvg),
       shapesDataUri: shapesSvg ? toSvgUri(shapesSvg) : null,
       frameDataUri: toSvgUri(frameSvg),
+      isLuminous: Boolean(specSeda.isLuminous),
+      glowColor: specSeda.glowColor || specSeda.accentColor,
     };
   }
 
@@ -563,7 +706,8 @@ export function getKiteThumbnailRealSedaLayers(
   const tailSvg = spec.hasRabiola
     ? `<path d="M ${cx.toFixed(1)} ${maxY.toFixed(1)} Q ${(cx - 5).toFixed(1)} ${(maxY + 6).toFixed(1)}, ${(cx - 11).toFixed(1)} ${(maxY + 8).toFixed(1)}" stroke="#CBD5E1" stroke-width="1.3" fill="none" stroke-linecap="round"/>`
     : '';
-  const shapesSvg = customization.shapes
+  const allShapes = [...(specSeda.shapes ?? []), ...customization.shapes];
+  const shapesSvg = allShapes
     .map((s) => renderShapeSvg(s, minX, minY, spanW, spanH))
     .join('');
   const frameSvg = `<polygon points="${clipPoints}" fill="none" stroke="rgba(15,23,42,0.45)" stroke-width="1.2"/>`;
@@ -579,6 +723,8 @@ export function getKiteThumbnailRealSedaLayers(
     tailDataUri: tailSvg ? toSvgUri(tailSvg) : null,
     shapesDataUri: shapesSvg ? toSvgUri(shapesSvg) : null,
     frameDataUri: toSvgUri(frameSvg),
+    isLuminous: Boolean(specSeda.isLuminous),
+    glowColor: specSeda.glowColor || specSeda.accentColor,
   };
 }
 

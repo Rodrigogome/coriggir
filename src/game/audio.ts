@@ -264,18 +264,10 @@ export class ProceduralAudio {
     }
   }
 
-  public setMusicPlaying(enabled: boolean): void {
-    this.musicEnabled = enabled;
-    if (enabled && !this.ctx && typeof window !== 'undefined') {
-      // Attempt non-blocking context creation if user already interacted or browser allows autoplay
-      this.tryInitContext(true);
-    }
+  public setMusicPlaying(_enabled: boolean): void {
+    this.musicEnabled = false;
+    this.stopMusicLoop();
     this.syncGainNodes();
-    if (enabled) {
-      this.startMusicLoop();
-    } else {
-      this.stopMusicLoop();
-    }
   }
 
   private tryInitContext(autoResume: boolean): void {

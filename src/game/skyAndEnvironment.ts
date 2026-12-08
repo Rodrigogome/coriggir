@@ -7,8 +7,16 @@ export const SUN_SKY_CONSTANTS = {
   fogDensity: 0.00043,
 };
 
+export const NIGHT_SKY_CONSTANTS = {
+  horizonHex: 0x0b152a,
+  midHex: 0x050b1b,
+  zenithHex: 0x02050f,
+  fogDensity: 0.00046,
+};
+
 /**
- * Procedural sunlit afternoon Brazilian sky dome with Rayleigh horizon scattering and natural cumulus/cirrus clouds.
+ * Procedural sunlit afternoon Brazilian sky dome with Rayleigh horizon scattering and natural cumulus/cirrus clouds,
+ * plus optional starry night mode via `uNightMix`.
  * When `applyInlineOutput` is false (when EffectComposer + OutputPass handles ACESFilmic & sRGB),
  * the sky outputs linear HDR color so tone-mapping and gamma are never applied twice.
  */
@@ -28,6 +36,7 @@ export function createSunnyBlueSkyDome(
       uMidColor: { value: new THREE.Color(SUN_SKY_CONSTANTS.midHex) },
       uHorizonColor: { value: new THREE.Color(SUN_SKY_CONSTANTS.horizonHex) },
       uTime: { value: 0 },
+      uNightMix: { value: 0 },
     },
     vertexShader: /* glsl */ `
       varying vec3 vWorldDir;
@@ -43,6 +52,7 @@ export function createSunnyBlueSkyDome(
       uniform vec3 uMidColor;
       uniform vec3 uHorizonColor;
       uniform float uTime;
+      uniform float uNightMix;
       varying vec3 vWorldDir;
 
       float hash21(vec2 p) {
@@ -77,21 +87,25 @@ export function createSunnyBlueSkyDome(
       void main() {
         vec3 dir = normalize(vWorldDir);
         float h = clamp(dir.y, 0.0, 1.0);
+        float night = clamp(uNightMix, 0.0, 1.0);
 
-        // Natural sunlit afternoon sky gradient: hazy horizon -> atmospheric blue -> deep cobalt zenith
+        // Sky gradient: hazy horizon -> atmospheric blue -> deep cobalt zenith (or dark starry sky)
         float midMix = smoothstep(0.0, 0.30, h);
         float zenMix = smoothstep(0.20, 0.84, h);
         vec3 skyCol = mix(uHorizonColor, uMidColor, midMix);
         skyCol = mix(skyCol, uZenithColor, zenMix);
 
-        // Warm Mie atmospheric scatter around sun & crisp solar disc
+        // Warm sun scatter/disc in day; cool lunar disc/halo at night
         float sunCos = max(dot(dir, normalize(uSunDir)), 0.0);
         float scatter = pow(sunCos, 5.0) * (1.0 - smoothstep(0.0, 0.48, h)) * 0.16;
         float halo = pow(sunCos, 16.0) * 0.20 + pow(sunCos, 200.0) * 0.55;
         float disc = smoothstep(0.99935, 0.99975, sunCos) * 1.45;
-        skyCol += vec3(1.0, 0.93, 0.82) * (halo + scatter) + vec3(1.0, 0.98, 0.92) * disc;
+        vec3 dayGlow = vec3(1.0, 0.93, 0.82) * (halo + scatter) + vec3(1.0, 0.98, 0.92) * disc;
+        vec3 nightGlow = vec3(0.45, 0.62, 0.95) * (pow(sunCos, 24.0) * 0.16) + vec3(0.86, 0.92, 1.0) * (smoothstep(0.9992, 0.99965, sunCos) * 0.95);
+        skyCol += mix(dayGlow, nightGlow, night);
 
-        // Dual-layer sunlit cumulus & wispy high clouds
+        // Clouds + Stars occlusion mask
+        float totalCloud = 0.0;
         if (dir.y > 0.025) {
           vec2 uv = dir.xz / (dir.y + 0.16);
           vec2 drift = vec2(uTime * 0.0032, uTime * 0.0016);
@@ -104,14 +118,34 @@ export function createSunnyBlueSkyDome(
           float horizonFade = smoothstep(0.025, 0.18, dir.y);
           float cloudMask = smoothstep(0.60, 0.80, wispy) * horizonFade;
           float wispEdge = smoothstep(0.54, 0.69, wispy) * 0.25 * horizonFade;
-          float totalCloud = clamp(cloudMask + wispEdge * (1.0 - cloudMask), 0.0, 0.92);
+          totalCloud = clamp(cloudMask + wispEdge * (1.0 - cloudMask), 0.0, 0.92);
 
-          // Self-shadowing light from sun angle + silver-lined cloud tops
           float shade = clamp(0.68 + 0.30 * detail + sunCos * 0.14, 0.66, 1.04);
-          vec3 cloudShadow = vec3(0.76, 0.84, 0.94);
-          vec3 cloudBright = vec3(1.01, 0.99, 0.95);
+          vec3 dayCloudShadow = vec3(0.76, 0.84, 0.94);
+          vec3 dayCloudBright = vec3(1.01, 0.99, 0.95);
+          vec3 nightCloudShadow = vec3(0.05, 0.08, 0.15);
+          vec3 nightCloudBright = vec3(0.14, 0.19, 0.30);
+          vec3 cloudShadow = mix(dayCloudShadow, nightCloudShadow, night);
+          vec3 cloudBright = mix(dayCloudBright, nightCloudBright, night);
           vec3 cloudCol = mix(cloudShadow, cloudBright, clamp(shade, 0.0, 1.0));
-          skyCol = mix(skyCol, cloudCol, totalCloud);
+          skyCol = mix(skyCol, cloudCol, totalCloud * mix(1.0, 0.62, night));
+        }
+
+        // Crisp procedural night starfield above horizon (occluded by clouds)
+        if (night > 0.01 && dir.y > 0.03) {
+          vec2 starUv = dir.xz / (dir.y + 0.38) * 145.0;
+          vec2 cell = floor(starUv);
+          vec2 local = fract(starUv) - 0.5;
+          float rnd = hash21(cell);
+          if (rnd > 0.962) {
+            vec2 offset = (vec2(hash21(cell + 19.3), hash21(cell + 71.7)) - 0.5) * 0.55;
+            float dist = length(local - offset);
+            float starCore = smoothstep(0.24, 0.02, dist);
+            float twinkle = 0.72 + 0.28 * sin(uTime * 2.2 + rnd * 90.0);
+            float starFade = smoothstep(0.03, 0.26, dir.y) * (1.0 - totalCloud * 0.85);
+            vec3 starCol = mix(vec3(0.82, 0.90, 1.0), vec3(1.0, 0.95, 0.84), fract(rnd * 37.0));
+            skyCol += starCol * (starCore * twinkle * starFade * night * 1.15);
+          }
         }
 
         gl_FragColor = vec4(skyCol, 1.0);

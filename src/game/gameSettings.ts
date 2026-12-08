@@ -5,6 +5,7 @@ import type {
   PlayableMapId,
   ResolutionPreset,
   ShadowQuality,
+  SkyTimeMode,
 } from './types';
 
 export const GAME_SETTINGS_STORAGE_KEY = 'rei_da_pipa_settings_v1';
@@ -31,6 +32,11 @@ export const SHADOW_OPTIONS: ReadonlyArray<{ id: ShadowQuality; label: string }>
   { id: 'desligadas', label: 'Desligadas' },
   { id: 'medias', label: 'Médias' },
   { id: 'altas', label: 'Altas' },
+];
+
+export const SKY_TIME_OPTIONS: ReadonlyArray<{ id: SkyTimeMode; label: string }> = [
+  { id: 'dia', label: 'Dia (Ensolarado)' },
+  { id: 'noite', label: 'Noite (Estrelada)' },
 ];
 
 export const DEFAULT_KEYBINDS: KeyBindingsConfig = {
@@ -65,8 +71,10 @@ export function createDefaultGameSettings(): GameSettings {
     quality: 'alta',
     resolution: '1920x1080',
     shadows: 'altas',
+    skyTimeMode: 'dia',
     masterVolume: 100,
-    musicVolume: 70,
+    musicEnabled: true,
+    musicVolume: 60,
     sfxVolume: 100,
     sensitivity: 1.0,
     zoomSensitivity: 1.0,
@@ -97,6 +105,10 @@ function isShadowQuality(v: unknown): v is ShadowQuality {
   return v === 'desligadas' || v === 'medias' || v === 'altas';
 }
 
+function isSkyTimeMode(v: unknown): v is SkyTimeMode {
+  return v === 'dia' || v === 'noite';
+}
+
 export function sanitizeGameSettings(raw: unknown): GameSettings {
   const def = createDefaultGameSettings();
   if (!raw || typeof raw !== 'object') return def;
@@ -116,11 +128,13 @@ export function sanitizeGameSettings(raw: unknown): GameSettings {
     quality: isQuality(obj.quality) ? obj.quality : def.quality,
     resolution: isResolution(obj.resolution) ? obj.resolution : def.resolution,
     shadows: isShadowQuality(obj.shadows) ? obj.shadows : def.shadows,
+    skyTimeMode: isSkyTimeMode(obj.skyTimeMode) ? obj.skyTimeMode : def.skyTimeMode,
     masterVolume: clamp(
       Number.isFinite(Number(obj.masterVolume)) ? Math.round(Number(obj.masterVolume)) : def.masterVolume,
       0,
       100,
     ),
+    musicEnabled: typeof obj.musicEnabled === 'boolean' ? obj.musicEnabled : def.musicEnabled,
     musicVolume: clamp(
       Number.isFinite(Number(obj.musicVolume)) ? Math.round(Number(obj.musicVolume)) : def.musicVolume,
       0,
@@ -213,7 +227,9 @@ export function computeEffectiveAudioGains(settings: GameSettings): {
     return { master: 0, music: 0, sfx: 0 };
   }
   const master = clamp(settings.masterVolume, 0, 100) / 100;
-  const music = master * (clamp(settings.musicVolume, 0, 100) / 100);
+  const music = settings.musicEnabled
+    ? master * (clamp(settings.musicVolume, 0, 100) / 100)
+    : 0;
   const sfx = master * (clamp(settings.sfxVolume, 0, 100) / 100);
   return { master, music, sfx };
 }
@@ -314,6 +330,8 @@ export const MAP_PREVIEW_IMAGES: Record<PlayableMapId, string> = {
 
 export const LOBBY_BACKGROUND_IMAGE =
   '/assets/aistudio/Remover_menus_e_nomes_da_2e55555d_2K_bb59329a.jpg';
+
+export const LOBBY_MUSIC_URL = '/assets/aistudio/Rei_da_Pipa_3D_8acbd7b8.wav';
 
 export interface MapSpawnPoint {
   x: number;

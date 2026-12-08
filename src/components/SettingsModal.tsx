@@ -19,6 +19,7 @@ import {
   QUALITY_OPTIONS,
   RESOLUTION_OPTIONS,
   SHADOW_OPTIONS,
+  SKY_TIME_OPTIONS,
 } from '../game/gameSettings';
 import type { GameSettings, KeyBindingsConfig } from '../game/types';
 
@@ -33,6 +34,7 @@ interface SettingsModalProps {
   settings: GameSettings;
   onApply: (next: GameSettings) => void;
   onClose: () => void;
+  onAudioPreview?: (draft: GameSettings) => void;
 }
 
 const TABS: ReadonlyArray<{
@@ -62,6 +64,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   onApply,
   onClose,
+  onAudioPreview,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTabId>('graficos');
   const [draft, setDraft] = useState<GameSettings>(() => ({
@@ -76,6 +79,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       keybinds: { ...settings.keybinds },
     });
   }, [settings]);
+
+  useEffect(() => {
+    onAudioPreview?.(draft);
+  }, [
+    onAudioPreview,
+    draft.masterVolume,
+    draft.musicEnabled,
+    draft.musicVolume,
+    draft.sfxVolume,
+    draft.muted,
+  ]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -118,6 +132,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     RESOLUTION_OPTIONS.find((r) => r.id === draft.resolution)?.label ?? '1920 x 1080';
   const shadowLabel =
     SHADOW_OPTIONS.find((s) => s.id === draft.shadows)?.label ?? 'Altas';
+  const skyTimeLabel =
+    SKY_TIME_OPTIONS.find((t) => t.id === draft.skyTimeMode)?.label ?? 'Dia (Ensolarado)';
 
   const handleRestoreDefaults = () => {
     setCapturingKey(null);
@@ -337,6 +353,54 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {/* Horário do Céu (Dia / Noite) */}
+                <div className="flex items-center justify-between gap-4 py-1.5 border-b border-white/10">
+                  <div>
+                    <div className="text-sm sm:text-base font-bold text-white">
+                      Horário do Céu
+                    </div>
+                    <div className="text-xs text-[#94A3B8]">
+                      Alterne entre dia ensolarado e noite estrelada para destacar sedas luminosas
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      data-testid="sky-time-prev-btn"
+                      aria-label="Alternar horário do céu"
+                      onClick={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          skyTimeMode: cycleOption(SKY_TIME_OPTIONS, prev.skyTimeMode, -1),
+                        }))
+                      }
+                      className="w-8 h-8 rounded bg-[#232834] hover:bg-[#2F3646] border border-white/15 flex items-center justify-center cursor-pointer"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <span
+                      data-testid="sky-time-value"
+                      className="w-32 text-center text-sm font-extrabold text-white"
+                    >
+                      {skyTimeLabel}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="sky-time-next-btn"
+                      aria-label="Próximo horário do céu"
+                      onClick={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          skyTimeMode: cycleOption(SKY_TIME_OPTIONS, prev.skyTimeMode, 1),
+                        }))
+                      }
+                      className="w-8 h-8 rounded bg-[#232834] hover:bg-[#2F3646] border border-white/15 flex items-center justify-center cursor-pointer"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
 
@@ -371,10 +435,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </span>
                 </div>
 
-                {/* Música */}
+                {/* Ativar / Desativar Música */}
+                <div className="flex items-center justify-between gap-4 pt-1 border-t border-white/10">
+                  <div>
+                    <div className="text-sm sm:text-base font-bold">Música no Lobby</div>
+                    <div className="text-xs text-[#94A3B8]">
+                      Ativa ou desativa a trilha musical do menu principal
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="music-enabled-toggle-btn"
+                    onClick={() =>
+                      setDraft((prev) => ({ ...prev, musicEnabled: !prev.musicEnabled }))
+                    }
+                    className={`px-4 py-1.5 rounded-lg text-xs font-black border cursor-pointer transition-colors ${
+                      draft.musicEnabled
+                        ? 'bg-[#22C55E]/20 border-[#22C55E] text-[#86EFAC]'
+                        : 'bg-[#232834] border-white/15 text-[#CBD5E1]'
+                    }`}
+                  >
+                    {draft.musicEnabled ? 'Ativada' : 'Desativada'}
+                  </button>
+                </div>
+
+                {/* Volume da Música */}
                 <div className="flex items-center justify-between gap-4">
                   <label htmlFor="music-vol" className="w-36 text-sm sm:text-base font-bold">
-                    Música
+                    Volume da Música
                   </label>
                   <input
                     id="music-vol"

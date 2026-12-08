@@ -74,6 +74,7 @@ import {
   sellKiteFromInventory,
   toggleEquipBamboo,
   unequipKite,
+  unequipSedaFromKite,
   updateOwnedKiteCustomization,
   type AddRabiolaResult,
   type ApplySedaResult,
@@ -215,7 +216,7 @@ import {
   resolveHorizontalCollisions,
   stepPlayer,
 } from './physics';
-import { createSunnyBlueSkyDome, SUN_SKY_CONSTANTS } from './skyAndEnvironment';
+import { createSunnyBlueSkyDome, NIGHT_SKY_CONSTANTS, SUN_SKY_CONSTANTS } from './skyAndEnvironment';
 import { createProceduralTextures } from './textures';
 import {
   computeTargetPixelRatio,
@@ -508,6 +509,8 @@ export class ThreeEngine {
   private skyDomeDispose: (() => void) | null = null;
   private outdoorEnvTex: THREE.Texture | null = null;
   private sunLight: THREE.DirectionalLight | null = null;
+  private skyFillLight: THREE.DirectionalLight | null = null;
+  private hemiLight: THREE.HemisphereLight | null = null;
   private sunDir = new THREE.Vector3();
   private readonly shadowOrthoRadius = 95;
   private disposeSceneAssets: (() => void) | null = null;
@@ -847,10 +850,12 @@ export class ThreeEngine {
     const skyFillLight = new THREE.DirectionalLight(0xa8d0ff, 0.44);
     skyFillLight.position.set(-this.sunDir.x * 80, 58, -this.sunDir.z * 80);
     this.scene.add(skyFillLight);
+    this.skyFillLight = skyFillLight;
 
     // Rich Sky Blue / Earth Bounce Hemisphere Fill
     const hemi = new THREE.HemisphereLight(0x7cbcf5, 0x6f5a44, 0.88);
     this.scene.add(hemi);
+    this.hemiLight = hemi;
   }
 
   private syncShadowFocus(fx: number, fy: number, fz: number): void {
@@ -3443,6 +3448,7 @@ export class ThreeEngine {
     if (this.skyDomeMat) {
       if (this.phase === 'initial_loading') {
         // Golden warm sunrise glow matching Reference Panel 1
+        this.skyDomeMat.uniforms.uNightMix.value = 0;
         this.skyDomeMat.uniforms.uHorizonColor.value.setHex(0xf7be84);
         this.skyDomeMat.uniforms.uMidColor.value.setHex(0x63a1e2);
         this.skyDomeMat.uniforms.uZenithColor.value.setHex(0x1f5dc2);
@@ -3457,8 +3463,10 @@ export class ThreeEngine {
         const sunTheta = THREE.MathUtils.degToRad(-145);
         this.sunDir.setFromSphericalCoords(1, sunPhi, sunTheta).normalize();
         this.skyDomeMat.uniforms.uSunDir.value.copy(this.sunDir);
+        this.applyDaylightRig();
       } else if (inShowcase) {
         // Bright sunny Brazilian daytime blue sky matching Reference Panel 2
+        this.skyDomeMat.uniforms.uNightMix.value = 0;
         this.skyDomeMat.uniforms.uHorizonColor.value.setHex(0xb8e1ff);
         this.skyDomeMat.uniforms.uMidColor.value.setHex(0x3a86e8);
         this.skyDomeMat.uniforms.uZenithColor.value.setHex(0x1453bc);
@@ -3473,8 +3481,41 @@ export class ThreeEngine {
         const sunTheta = THREE.MathUtils.degToRad(132);
         this.sunDir.setFromSphericalCoords(1, sunPhi, sunTheta).normalize();
         this.skyDomeMat.uniforms.uSunDir.value.copy(this.sunDir);
+        this.applyDaylightRig();
+      } else if (this.settings.skyTimeMode === 'noite') {
+        // Starry night gameplay sky (highlights luminous silks naturally without blinding surroundings)
+        this.skyDomeMat.uniforms.uNightMix.value = 1;
+        this.skyDomeMat.uniforms.uHorizonColor.value.setHex(NIGHT_SKY_CONSTANTS.horizonHex);
+        this.skyDomeMat.uniforms.uMidColor.value.setHex(NIGHT_SKY_CONSTANTS.midHex);
+        this.skyDomeMat.uniforms.uZenithColor.value.setHex(NIGHT_SKY_CONSTANTS.zenithHex);
+        if (this.scene.fog instanceof THREE.FogExp2) {
+          this.scene.fog.color.setHex(NIGHT_SKY_CONSTANTS.horizonHex);
+          this.scene.fog.density = NIGHT_SKY_CONSTANTS.fogDensity;
+        }
+        if (this.scene.background instanceof THREE.Color) {
+          this.scene.background.setHex(NIGHT_SKY_CONSTANTS.horizonHex);
+        }
+        const moonPhi = THREE.MathUtils.degToRad(90 - 38);
+        const moonTheta = THREE.MathUtils.degToRad(146);
+        this.sunDir.setFromSphericalCoords(1, moonPhi, moonTheta).normalize();
+        this.skyDomeMat.uniforms.uSunDir.value.copy(this.sunDir);
+        if (this.sunLight) {
+          this.sunLight.color.setHex(0x9bc5ff);
+          this.sunLight.intensity = 0.62;
+        }
+        if (this.skyFillLight) {
+          this.skyFillLight.color.setHex(0x3b82f6);
+          this.skyFillLight.intensity = 0.28;
+        }
+        if (this.hemiLight) {
+          this.hemiLight.color.setHex(0x284b8c);
+          this.hemiLight.groundColor.setHex(0x0b1220);
+          this.hemiLight.intensity = 0.42;
+        }
+        this.scene.environmentIntensity = 0.25;
       } else {
         // Restore gameplay sky & sun constants untouched
+        this.skyDomeMat.uniforms.uNightMix.value = 0;
         this.skyDomeMat.uniforms.uHorizonColor.value.setHex(SUN_SKY_CONSTANTS.horizonHex);
         this.skyDomeMat.uniforms.uMidColor.value.setHex(SUN_SKY_CONSTANTS.midHex);
         this.skyDomeMat.uniforms.uZenithColor.value.setHex(SUN_SKY_CONSTANTS.zenithHex);
@@ -3489,8 +3530,26 @@ export class ThreeEngine {
         const sunTheta = THREE.MathUtils.degToRad(138);
         this.sunDir.setFromSphericalCoords(1, sunPhi, sunTheta).normalize();
         this.skyDomeMat.uniforms.uSunDir.value.copy(this.sunDir);
+        this.applyDaylightRig();
       }
     }
+  }
+
+  private applyDaylightRig(): void {
+    if (this.sunLight) {
+      this.sunLight.color.setHex(0xfff5e4);
+      this.sunLight.intensity = 2.52;
+    }
+    if (this.skyFillLight) {
+      this.skyFillLight.color.setHex(0xa8d0ff);
+      this.skyFillLight.intensity = 0.44;
+    }
+    if (this.hemiLight) {
+      this.hemiLight.color.setHex(0x7cbcf5);
+      this.hemiLight.groundColor.setHex(0x6f5a44);
+      this.hemiLight.intensity = 0.88;
+    }
+    this.scene.environmentIntensity = 0.82;
   }
 
   public unlockAudio(): void {
@@ -3800,6 +3859,10 @@ export class ThreeEngine {
       this.dustPoints.visible = !next.reducedParticles;
     }
 
+    this.syncShowcaseVisibilityAndSky();
+    this.syncKiteVisuals(0.016, false);
+    this.renderFrame();
+
     if (this.phase === 'playing') {
       this.pushHudSnapshot(true);
     }
@@ -4082,6 +4145,23 @@ export class ThreeEngine {
 
   public applySedaToKite(instanceId: string, sedaId: string): ApplySedaResult {
     const res = applyOwnedSedaToKite(this.inventoryState, instanceId, sedaId);
+    if (!res.error && res.applied) {
+      this.inventoryState = res.state;
+      saveInventoryToStorage(this.inventoryState);
+      const updatedEquipped = getEquippedKite(this.inventoryState);
+      if (updatedEquipped && updatedEquipped.instanceId === instanceId) {
+        this.rebuildKiteMeshFromConfig(updatedEquipped.customization);
+        this.syncKiteVisuals(0.016, false);
+        this.renderFrame();
+      }
+      this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+      this.pushHudSnapshot(true);
+    }
+    return res;
+  }
+
+  public unequipSedaFromKite(instanceId: string): ApplySedaResult {
+    const res = unequipSedaFromKite(this.inventoryState, instanceId);
     if (!res.error && res.applied) {
       this.inventoryState = res.state;
       saveInventoryToStorage(this.inventoryState);
@@ -4771,6 +4851,10 @@ export class ThreeEngine {
         airSpeed: Math.hypot(kp.windX - kp.vx, kp.windY - kp.vy, kp.windZ - kp.vz),
         tension: kp.tension,
         sunDir: this.sunDir,
+        nightMix:
+          this.settings.skyTimeMode === 'noite' && !this.isLobbyShowcasePhase(this.phase)
+            ? 1
+            : 0,
       });
       this.kite.group.updateMatrixWorld(true);
 

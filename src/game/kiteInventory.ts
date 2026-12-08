@@ -661,10 +661,67 @@ export function applyOwnedSedaToKite(
     nextSedas[sedaId] = qty - 1;
   }
 
+  // Return any previously equipped catalog seda back to the player's stash
+  const prevSedaId = !target.customization.useClassicSilk
+    ? target.customization.silkPatternId
+    : null;
+  if (prevSedaId && prevSedaId !== sedaId && getSedaSpecById(prevSedaId)) {
+    nextSedas[prevSedaId] = (nextSedas[prevSedaId] ?? 0) + 1;
+  }
+
   const nextCustomization = cloneCustomization(target.customization);
   nextCustomization.useClassicSilk = false;
   nextCustomization.silkPatternId = sedaId;
   nextCustomization.silkBaseColor = spec.baseColor;
+
+  const nextKites = [...state.kites];
+  nextKites[kIdx] = {
+    ...target,
+    customization: nextCustomization,
+  };
+
+  return {
+    state: {
+      ...state,
+      ownedSedas: nextSedas,
+      kites: nextKites,
+    },
+    applied: true,
+    error: null,
+  };
+}
+
+/**
+ * Unequips the catalog Seda applied to a kite, restoring classic silk while
+ * returning 1 sheet of the removed Seda back into ownedSedas.
+ */
+export function unequipSedaFromKite(
+  state: InventoryState,
+  instanceId: string,
+): ApplySedaResult {
+  const kIdx = state.kites.findIndex((k) => k.instanceId === instanceId);
+  if (kIdx < 0) {
+    return { state, applied: false, error: 'Pipa não encontrada no inventário.' };
+  }
+  const target = state.kites[kIdx];
+  const prevSedaId = !target.customization.useClassicSilk
+    ? target.customization.silkPatternId
+    : null;
+
+  if (!prevSedaId) {
+    return { state, applied: true, error: null };
+  }
+
+  const nextSedas = { ...(state.ownedSedas || {}) };
+  if (getSedaSpecById(prevSedaId)) {
+    nextSedas[prevSedaId] = (nextSedas[prevSedaId] ?? 0) + 1;
+  }
+
+  const defCustom = createDefaultCustomizationForModel(target.modelId);
+  const nextCustomization = cloneCustomization(target.customization);
+  nextCustomization.useClassicSilk = true;
+  nextCustomization.silkPatternId = null;
+  nextCustomization.silkBaseColor = defCustom.silkBaseColor;
 
   const nextKites = [...state.kites];
   nextKites[kIdx] = {

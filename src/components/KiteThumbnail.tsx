@@ -32,6 +32,8 @@ export const KiteThumbnail: React.FC<KiteThumbnailProps> = ({
 
   if (realSedaLayers) {
     const clipId = `kt_real_${uid}`;
+    const glowFilterId = `kt_glow_${uid}`;
+    const glowHex = realSedaLayers.glowColor || '#38bdf8';
     return (
       <svg
         viewBox="0 0 100 100"
@@ -41,17 +43,23 @@ export const KiteThumbnail: React.FC<KiteThumbnailProps> = ({
         data-custom-base={customization.silkBaseColor}
         data-classic-silk={String(customization.useClassicSilk)}
         data-shapes-count={customization.shapes.length}
+        data-luminous={realSedaLayers.isLuminous ? 'true' : undefined}
         className={className}
       >
         <defs>
           <clipPath id={clipId}>
             <polygon points={realSedaLayers.clipPoints} />
           </clipPath>
+          {realSedaLayers.isLuminous && (
+            <filter id={glowFilterId} x="-25%" y="-25%" width="150%" height="150%">
+              <feDropShadow dx="0" dy="0" stdDeviation="2.6" floodColor={glowHex} floodOpacity="0.85" />
+            </filter>
+          )}
         </defs>
         {realSedaLayers.tailDataUri && (
           <image href={realSedaLayers.tailDataUri} x="0" y="0" width="100" height="100" />
         )}
-        <g clipPath={`url(#${clipId})`}>
+        <g clipPath={`url(#${clipId})`} filter={realSedaLayers.isLuminous ? `url(#${glowFilterId})` : undefined}>
           <rect
             x={realSedaLayers.minX}
             y={realSedaLayers.minY}
@@ -59,14 +67,16 @@ export const KiteThumbnail: React.FC<KiteThumbnailProps> = ({
             height={realSedaLayers.spanH}
             fill={realSedaLayers.sedaBaseColor}
           />
-          <image
-            href={realSedaLayers.sedaImageUrl}
-            x={realSedaLayers.minX}
-            y={realSedaLayers.minY}
-            width={realSedaLayers.spanW}
-            height={realSedaLayers.spanH}
-            preserveAspectRatio="xMidYMid slice"
-          />
+          {realSedaLayers.sedaImageUrl && (
+            <image
+              href={realSedaLayers.sedaImageUrl}
+              x={realSedaLayers.minX}
+              y={realSedaLayers.minY}
+              width={realSedaLayers.spanW}
+              height={realSedaLayers.spanH}
+              preserveAspectRatio="xMidYMid slice"
+            />
+          )}
           {realSedaLayers.shapesDataUri && (
             <image href={realSedaLayers.shapesDataUri} x="0" y="0" width="100" height="100" />
           )}

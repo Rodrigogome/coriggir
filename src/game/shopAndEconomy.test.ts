@@ -14,7 +14,14 @@ import {
   loadSavedInventory,
   saveInventoryToStorage,
   sellKiteFromInventory,
+  unequipSedaFromKite,
 } from './kiteInventory';
+import {
+  createDefaultCustomizationForModel,
+  FRAME_PRESETS,
+  type KiteModelId,
+} from './kiteCustomization';
+import { buildBrazilianKite } from './kiteModel';
 import { LINE_SHOP_ORDER, LINE_TYPE_CATALOG } from './kiteLineTypes';
 import { buildKiteThumbnailSvg } from './kiteThumbnail';
 import {
@@ -56,14 +63,30 @@ test('Cut reward generator always yields integer R$ 1..100 and never double-pays
   assert.equal(dup.nextCoins, 191);
 });
 
-test('Seda catalog covers 19 pure tissue-paper prints, deducts coins, applies onto kite & renders thumbnail', () => {
-  assert.equal(SEDA_CATALOG.length, 19);
-  assert.equal(new Set(SEDA_CATALOG.map((s) => s.imageUrl)).size, 19);
+test('Seda catalog covers illustrated, patterned, solid, and luminous sedas, deducts coins, applies/unequips cleanly & renders thumbnail', () => {
+  assert.equal(SEDA_CATALOG.length, 134);
+  assert.equal(new Set(SEDA_CATALOG.map((s) => s.id)).size, 134);
+  const pngUrls = SEDA_CATALOG.map((s) => s.imageUrl).filter((u) => u.length > 0);
+  assert.equal(pngUrls.length, 71);
+  assert.equal(new Set(pngUrls).size, 71);
+
+  const solidSedas = SEDA_CATALOG.filter((s) => s.kind === 'solida');
+  const luminousSedas = SEDA_CATALOG.filter((s) => s.kind === 'luminosa' || s.isLuminous);
+  const illustratedSedas = SEDA_CATALOG.filter((s) => s.kind === 'ilustrada');
+  const patternedSedas = SEDA_CATALOG.filter((s) => s.kind === 'estampada_padrao');
+  assert.equal(illustratedSedas.length, 55);
+  assert.equal(luminousSedas.length, 16);
+  assert.equal(solidSedas.length, 23);
+  assert.equal(patternedSedas.length, 40);
+
   const categories = new Set(SEDA_CATALOG.map((s) => s.category));
   for (const expected of [
+    'Ilustradas',
     'Geométricas',
     'Neon',
     'Tribais',
+    'Cores Sólidas',
+    'Luminosas',
     'Palhaços',
     'Demônios',
     'Monstros',
@@ -102,8 +125,94 @@ test('Seda catalog covers 19 pure tissue-paper prints, deducts coins, applies on
   const svg = buildKiteThumbnailSvg(updatedKite.modelId, updatedKite.customization);
   assert.match(svg, /kclip_peixinho/);
   assert.ok(svg.includes(targetSeda.baseColor));
-  assert.ok(svg.includes(targetSeda.accentColor));
   assert.ok(svg.includes(targetSeda.imageUrl));
+
+  // Verify geometric patterned shop seda renders its shapes into SVG
+  const geoPattern = patternedSedas.find((s) => (s.shapes?.length ?? 0) > 0)!;
+  const geoSvg = buildKiteThumbnailSvg('peixinho', {
+    ...createDefaultCustomizationForModel('peixinho'),
+    useClassicSilk: false,
+    silkPatternId: geoPattern.id,
+    silkBaseColor: geoPattern.baseColor,
+  });
+  assert.ok(geoSvg.includes(geoPattern.baseColor));
+  assert.ok(geoSvg.includes(geoPattern.shapes![0].color));
+
+  // Swapping to a solid seda returns +1 of the previous seda into ownedSedas
+  const solidSeda = solidSedas[0];
+  inv = buySedaFromShop(inv, solidSeda.id).state;
+  inv = applyOwnedSedaToKite(inv, targetKite.instanceId, solidSeda.id).state;
+  assert.equal(inv.ownedSedas[targetSeda.id], 1);
+  assert.equal(inv.ownedSedas[solidSeda.id] ?? 0, 0);
+
+  // Unequipping restores classic silk and returns +1 sheet of the solid seda
+  const unequipRes = unequipSedaFromKite(inv, targetKite.instanceId);
+  assert.equal(unequipRes.applied, true);
+  inv = unequipRes.state;
+  assert.equal(inv.ownedSedas[solidSeda.id], 1);
+  const afterUnequip = inv.kites.find((k) => k.instanceId === targetKite.instanceId)!;
+  assert.equal(afterUnequip.customization.silkPatternId ?? null, null);
+  assert.equal(afterUnequip.customization.useClassicSilk, true);
+});
+
+test('Luminous, solid, and pattern shop sedas build cleanly across all 5 kite models without visual errors', () => {
+  const sampleSedas = [
+    SEDA_CATALOG.find((s) => s.id === 'seda-lum-ciano')!,
+    SEDA_CATALOG.find((s) => s.id === 'seda-lum-raios-neon')!,
+    SEDA_CATALOG.find((s) => s.id === 'seda-solida-ef4444')!,
+    SEDA_CATALOG.find((s) => s.id === 'seda-bot-cruz_x_diamante')!,
+    SEDA_CATALOG.find((s) => s.kind === 'ilustrada')!,
+  ];
+  for (const seda of sampleSedas) {
+    assert.ok(seda, 'Expected sample seda');
+  }
+
+  const shapesToTest: Array<{ label: string; modelId: KiteModelId; isPipao?: boolean }> = [
+    { label: 'peixinho', modelId: 'peixinho' },
+    { label: 'flechinha', modelId: 'flechinha' },
+    { label: 'raia', modelId: 'raia' },
+    { label: 'tradicional', modelId: 'tradicional' },
+    { label: 'pipao', modelId: 'tradicional', isPipao: true },
+  ];
+
+  for (const seda of sampleSedas) {
+    for (const shape of shapesToTest) {
+      const cfg = createDefaultCustomizationForModel(shape.modelId);
+      if (shape.isPipao) {
+        const pipaoPreset = FRAME_PRESETS.find((p) => p.id === 'latao_grande')!;
+        cfg.frame = {
+          ...pipaoPreset.frame,
+          spine: { ...pipaoPreset.frame.spine },
+          upper: { ...pipaoPreset.frame.upper },
+          lower: { ...pipaoPreset.frame.lower },
+          rodStyle: {
+            ...cfg.frame.rodStyle,
+            finish: cfg.frame.rodStyle?.finish ?? 'bambu_natural',
+          },
+        };
+      }
+      cfg.useClassicSilk = false;
+      cfg.silkPatternId = seda.id;
+      cfg.silkBaseColor = seda.baseColor;
+
+      const built = buildBrazilianKite({
+        scale: shape.isPipao ? 2.66 : 2.1,
+        customization: cfg,
+      });
+      assert.equal(built.silkMesh.visible, true);
+      built.updateFlightVisuals?.({
+        elapsedTime: 1.5,
+        windSpeed: 8,
+        airSpeed: 8,
+        tension: 0.4,
+        nightMix: 1,
+      });
+      built.dispose();
+
+      const svg = buildKiteThumbnailSvg(shape.modelId, cfg, `${seda.id}_${shape.label}`);
+      assert.ok(svg.includes('<svg') && svg.includes('</svg>'));
+    }
+  }
 });
 
 test('Carretilhas (21) and Linhas (15) purchase, equip, reject insufficient coins, and exclude legacy generic lines', () => {

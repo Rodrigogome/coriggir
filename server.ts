@@ -346,6 +346,76 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // --- Bounded Range Streaming for Large Audio Assets (prevents >32MB proxy abort on Cloud Run) ---
+  const MAX_AUDIO_RANGE_BYTES = 4 * 1024 * 1024;
+  app.get('/assets/aistudio/Rei_da_Pipa_3D_8acbd7b8.wav', (req: Request, res: Response) => {
+    const candidates = IS_PROD
+      ? [
+          path.resolve(ROOT_DIR, 'dist/assets/aistudio/Rei_da_Pipa_3D_8acbd7b8.wav'),
+          path.resolve(ROOT_DIR, 'public/assets/aistudio/Rei_da_Pipa_3D_8acbd7b8.wav'),
+        ]
+      : [
+          path.resolve(ROOT_DIR, 'public/assets/aistudio/Rei_da_Pipa_3D_8acbd7b8.wav'),
+        ];
+    const audioPath = candidates.find((p) => fs.existsSync(p));
+    if (!audioPath) {
+      res.status(404).end();
+      return;
+    }
+
+    const stat = fs.statSync(audioPath);
+    const totalSize = stat.size;
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+
+    const rangeHeader = req.headers.range;
+    if (typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=')) {
+      const match = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader.trim());
+      if (!match) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        return;
+      }
+      const start = Number(match[1]);
+      if (!Number.isFinite(start) || start < 0 || start >= totalSize) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        return;
+      }
+      const requestedEnd = match[2] ? Number(match[2]) : totalSize - 1;
+      const boundedEnd = Math.min(
+        totalSize - 1,
+        Number.isFinite(requestedEnd) ? requestedEnd : totalSize - 1,
+        start + MAX_AUDIO_RANGE_BYTES - 1,
+      );
+      if (boundedEnd < start) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        return;
+      }
+
+      const chunkSize = boundedEnd - start + 1;
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${boundedEnd}/${totalSize}`);
+      res.setHeader('Content-Length', String(chunkSize));
+      const stream = fs.createReadStream(audioPath, { start, end: boundedEnd });
+      stream.on('error', () => {
+        if (!res.headersSent) res.status(500);
+        res.end();
+      });
+      stream.pipe(res);
+      return;
+    }
+
+    // No Range header: still cap single transfer chunk or stream cleanly
+    res.status(200);
+    res.setHeader('Content-Length', String(totalSize));
+    const stream = fs.createReadStream(audioPath);
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(500);
+      res.end();
+    });
+    stream.pipe(res);
+  });
+
   // --- Vite Middleware (Dev) or Dist Static Serving (Prod) ---
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');

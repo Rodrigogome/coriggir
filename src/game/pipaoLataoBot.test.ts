@@ -58,7 +58,9 @@ test('pipao_latao F10 preset strictly builds personalized large Brazilian Pipão
   );
   assert.ok(BOT_COLOR_LINE_IDS.includes(bot.lineId), `Unexpected bot lineId: ${bot.lineId}`);
   assert.ok(bot.rabiolaPalette.length >= 2, 'Expected non-empty rabiola color palette');
-  assert.ok(bot.customization.shapes.length >= 2, 'Expected varied silk shapes on Pipão Latão');
+  assert.equal(bot.customization.useClassicSilk, false);
+  assert.equal(bot.customization.silkPatternId ?? null, null);
+  assert.ok(bot.customization.silkBaseColor.startsWith('#'), 'Expected valid silk color on Pipão Latão');
   assert.ok(bot.customization.frame.rodStyle?.finish, 'Expected realistic rod style finish');
 
   // Even across relaunches, pickNextBotKiteSpec must never downgrade to Raia, Peixinho or Flechinha
@@ -78,7 +80,7 @@ test('pipao_latao F10 preset strictly builds personalized large Brazilian Pipão
 
 test('different Pipão Latão bots roll distinct rabiolão colors, frame variations, silk designs, and line colors', () => {
   const rng = makeSeededRng(7731);
-  const placements = Array.from({ length: 10 }, (_, idx) =>
+  const placements = Array.from({ length: 12 }, (_, idx) =>
     createBotFromPreset('pipao_latao', -40 + idx * 8, 2240 + idx * 3, 0),
   );
   const sims = createBotSimsFromPlacements(placements, rng);
@@ -87,12 +89,14 @@ test('different Pipão Latão bots roll distinct rabiolão colors, frame variati
   const rabiolaColors = new Set(sims.map((b) => b.rabiolaPalette.join('|')));
   const rodFinishes = new Set(sims.map((b) => b.customization.frame.rodStyle?.finish ?? 'default'));
   const silkColors = new Set(sims.map((b) => b.customization.silkBaseColor));
+  const patternedSims = sims.filter((b) => b.customization.shapes.length >= 1);
 
   assert.ok(lineIds.size >= 3, `Expected varied bot line colors, got ${lineIds.size}`);
   assert.ok(rabiolaLengths.size >= 4, `Expected varied 50-80m lengths, got ${rabiolaLengths.size}`);
   assert.ok(rabiolaColors.size >= 4, `Expected varied rabiolão palettes, got ${rabiolaColors.size}`);
   assert.ok(rodFinishes.size >= 3, `Expected varied rod finishes, got ${rodFinishes.size}`);
   assert.ok(silkColors.size >= 4, `Expected varied silk base colors, got ${silkColors.size}`);
+  assert.ok(patternedSims.length >= 4, `Expected multiple patterned Pipão Latão silks, got ${patternedSims.length}`);
   assert.ok(BOT_RABIOLA_PALETTES.length >= 5);
 });
 

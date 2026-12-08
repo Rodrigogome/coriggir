@@ -374,6 +374,7 @@ export interface HudSnapshot {
 export type GraphicsQuality = 'baixa' | 'media' | 'alta';
 export type ResolutionPreset = '1280x720' | '1600x900' | '1920x1080' | 'nativa';
 export type ShadowQuality = 'desligadas' | 'medias' | 'altas';
+export type SkyTimeMode = 'dia' | 'noite';
 
 export interface KeyBindingsConfig {
   launchOrCatch: string;
@@ -391,7 +392,9 @@ export interface GameSettings {
   quality: GraphicsQuality;
   resolution: ResolutionPreset;
   shadows: ShadowQuality;
+  skyTimeMode: SkyTimeMode;
   masterVolume: number;
+  musicEnabled: boolean;
   musicVolume: number;
   sfxVolume: number;
   sensitivity: number;

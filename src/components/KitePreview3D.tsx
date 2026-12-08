@@ -12,7 +12,7 @@ import {
 } from '../game/kiteCustomization';
 import { getLineTypeSpec } from '../game/kiteLineTypes';
 import { buildBrazilianKite, type BrazilianKiteInstance } from '../game/kiteModel';
-import { getBambooSpecById, type BambooId } from '../game/shopCatalog';
+import { getBambooSpecById, getSedaSpecById, type BambooId } from '../game/shopCatalog';
 
 interface KitePreview3DProps {
   config: KiteCustomizationConfig;
@@ -64,7 +64,13 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
     x: 0,
     y: 0,
   });
+  const keyLightRef = useRef<THREE.DirectionalLight | null>(null);
+  const backLightRef = useRef<THREE.DirectionalLight | null>(null);
+  const hemiLightRef = useRef<THREE.HemisphereLight | null>(null);
   const [viewAngleLabel, setViewAngleLabel] = useState<'Frente' | 'Verso' | '3D'>('3D');
+  const [studioLighting, setStudioLighting] = useState<'dia' | 'noite'>('dia');
+  const studioLightingRef = useRef<'dia' | 'noite'>('dia');
+  studioLightingRef.current = studioLighting;
 
   const renderNow = () => {
     const renderer = rendererRef.current;
@@ -132,6 +138,9 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
     rendererRef.current = renderer;
     sceneRef.current = scene;
     cameraRef.current = camera;
+    keyLightRef.current = keyLight;
+    backLightRef.current = backLight;
+    hemiLightRef.current = hemi;
 
     const ro = new ResizeObserver(() => {
       const nw = el.clientWidth;
@@ -167,6 +176,9 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
       rendererRef.current = null;
       sceneRef.current = null;
       cameraRef.current = null;
+      keyLightRef.current = null;
+      backLightRef.current = null;
+      hemiLightRef.current = null;
     };
   }, []);
 
@@ -302,8 +314,78 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
     });
     scene.add(kite.group);
     kiteRef.current = kite;
+    kite.updateFlightVisuals?.({
+      elapsedTime: 0,
+      windSpeed: 7.5,
+      airSpeed: 7.5,
+      tension: 0.32,
+      nightMix: studioLightingRef.current === 'noite' ? 1 : 0,
+    });
     renderNow();
   }, [config, frameOnly, whiteSilkPreview, highlightStick, previewMode, carretilhaVariantId, lineTypeId, bambooId]);
+
+  // Apply Dia / Noite studio lighting and animate luminous silks smoothly
+  useEffect(() => {
+    const scene = sceneRef.current;
+    const keyLight = keyLightRef.current;
+    const backLight = backLightRef.current;
+    const hemi = hemiLightRef.current;
+    const isNight = studioLighting === 'noite';
+
+    if (scene && keyLight && backLight && hemi) {
+      if (isNight) {
+        scene.background = new THREE.Color(0x050914);
+        keyLight.color.setHex(0x8bb2ff);
+        keyLight.intensity = 0.72;
+        backLight.color.setHex(0x38bdf8);
+        backLight.intensity = 0.58;
+        hemi.color.setHex(0x3b4d75);
+        hemi.groundColor.setHex(0x0a1120);
+        hemi.intensity = 0.45;
+      } else {
+        scene.background = new THREE.Color(0x162230);
+        keyLight.color.setHex(0xfff7e6);
+        keyLight.intensity = 2.1;
+        backLight.color.setHex(0xbae6fd);
+        backLight.intensity = 1.45;
+        hemi.color.setHex(0xe0f2fe);
+        hemi.groundColor.setHex(0x475569);
+        hemi.intensity = 1.15;
+      }
+    }
+
+    const sedaSpec = config.silkPatternId ? getSedaSpecById(config.silkPatternId) : null;
+    const shouldAnimate =
+      previewMode === 'kite' && (isNight || Boolean(sedaSpec?.isLuminous));
+
+    kiteRef.current?.updateFlightVisuals?.({
+      elapsedTime: 0,
+      windSpeed: 7.5,
+      airSpeed: 7.5,
+      tension: 0.32,
+      nightMix: isNight ? 1 : 0,
+    });
+    renderNow();
+
+    if (!shouldAnimate) return;
+
+    let rafId = 0;
+    const startMs = performance.now();
+    const tick = () => {
+      const elapsedTime = (performance.now() - startMs) * 0.001;
+      kiteRef.current?.updateFlightVisuals?.({
+        elapsedTime,
+        windSpeed: 7.5,
+        airSpeed: 7.5,
+        tension: 0.32,
+        nightMix: studioLightingRef.current === 'noite' ? 1 : 0,
+      });
+      renderNow();
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [studioLighting, previewMode, config]);
 
   const setPresetView = (preset: 'front' | 'back' | 'side' | 'reset') => {
     if (preset === 'front') {
@@ -365,22 +447,40 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
         }}
       />
 
-      {/* Top badge */}
-      <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded bg-[#0F172A]/85 border border-[#EAB308]/50 text-[11px] font-bold text-[#FDE68A] pointer-events-none">
-        {previewMode === 'carretilha'
-          ? 'Carretilha 3D'
-          : previewMode === 'linha'
-          ? 'Linha 3D'
-          : previewMode === 'bamboo'
-          ? `${getBambooSpecById(bambooId || 'bambu-pequeno')?.shortLabel ?? 'Bambu 3D'}`
-          : frameOnly
-          ? getModelId(config) === 'tradicional'
-            ? 'Armação 3D (3 Varetas)'
-            : 'Armação Traseira (2 Varetas Fixas)'
-          : whiteSilkPreview
-          ? 'Seda Branca'
-          : 'Prévia do Modelo'}
-        {viewAngleLabel !== '3D' ? ` · ${viewAngleLabel}` : ' · 3D'}
+      {/* Top badges & Studio Dia/Noite toggle */}
+      <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 pointer-events-none">
+        <div className="px-2.5 py-1 rounded bg-[#0F172A]/85 border border-[#EAB308]/50 text-[11px] font-bold text-[#FDE68A]">
+          {previewMode === 'carretilha'
+            ? 'Carretilha 3D'
+            : previewMode === 'linha'
+            ? 'Linha 3D'
+            : previewMode === 'bamboo'
+            ? `${getBambooSpecById(bambooId || 'bambu-pequeno')?.shortLabel ?? 'Bambu 3D'}`
+            : frameOnly
+            ? getModelId(config) === 'tradicional'
+              ? 'Armação 3D (3 Varetas)'
+              : 'Armação Traseira (2 Varetas Fixas)'
+            : whiteSilkPreview
+            ? 'Seda Branca'
+            : 'Prévia do Modelo'}
+          {viewAngleLabel !== '3D' ? ` · ${viewAngleLabel}` : ' · 3D'}
+        </div>
+
+        <button
+          type="button"
+          data-testid="preview-lighting-toggle"
+          onClick={() =>
+            setStudioLighting((prev) => (prev === 'dia' ? 'noite' : 'dia'))
+          }
+          className={`pointer-events-auto px-2.5 py-1 rounded border text-[11px] font-black cursor-pointer transition-colors ${
+            studioLighting === 'noite'
+              ? 'bg-[#082F49]/95 border-[#38BDF8] text-[#7DD3FC] shadow-[0_0_12px_rgba(56,189,248,0.35)]'
+              : 'bg-[#0F172A]/90 hover:bg-[#1E293B] border-[#FACC15]/60 text-[#FDE047]'
+          }`}
+          title="Alternar iluminação da prévia 3D entre Dia e Noite"
+        >
+          {studioLighting === 'noite' ? 'Noite ☾' : 'Dia ☀'}
+        </button>
       </div>
 
       {/* Bottom Camera Controls */}

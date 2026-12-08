@@ -23,6 +23,7 @@ import {
   createInitialInventoryState,
   type InventoryState,
 } from './game/kiteInventory';
+import { lobbyMusic } from './game/lobbyMusic';
 import {
   connectPolesWithWire,
   createBotFromPreset,
@@ -238,6 +239,20 @@ export default function App() {
     engineRef.current?.updateSettings(settings);
   }, [settings]);
 
+  // Synchronize lobby background music track across screens & settings without restarting inside lobby menus
+  useEffect(() => {
+    if (phase === 'initial_loading') {
+      lobbyMusic.preload();
+    }
+    lobbyMusic.sync(phase, settings);
+  }, [phase, settings]);
+
+  useEffect(() => {
+    return () => {
+      lobbyMusic.dispose();
+    };
+  }, []);
+
   // Smooth real-milestone progress ramp during Initial Loading -> auto-enter Lobby at 100%
   useEffect(() => {
     if (phase !== 'initial_loading') return;
@@ -269,9 +284,10 @@ export default function App() {
     }
   }, [phase, initProgress.enginePct, initProgress.visualPct]);
 
-  // Unlock WebAudio on first user gesture during menu/loading screens
+  // Unlock WebAudio & lobby music on first user gesture during menu/loading screens
   const handleUnlockMenuAudio = useCallback(() => {
     engineRef.current?.unlockAudio();
+    lobbyMusic.unlockFromGesture();
   }, []);
 
   useEffect(() => {
@@ -282,12 +298,25 @@ export default function App() {
     ) {
       return;
     }
-    const onGesture = () => engineRef.current?.unlockAudio();
-    window.addEventListener('pointerdown', onGesture, { passive: true });
-    window.addEventListener('keydown', onGesture, { passive: true });
+    const onGesture = () => {
+      engineRef.current?.unlockAudio();
+      lobbyMusic.unlockFromGesture();
+    };
+    const events: ReadonlyArray<keyof WindowEventMap> = [
+      'pointerdown',
+      'mousedown',
+      'pointerup',
+      'click',
+      'touchend',
+      'keydown',
+    ];
+    for (const ev of events) {
+      window.addEventListener(ev, onGesture, { capture: true, passive: true });
+    }
     return () => {
-      window.removeEventListener('pointerdown', onGesture);
-      window.removeEventListener('keydown', onGesture);
+      for (const ev of events) {
+        window.removeEventListener(ev, onGesture, { capture: true });
+      }
     };
   }, [phase]);
 
@@ -1150,7 +1179,11 @@ export default function App() {
             <SettingsModal
               settings={settings}
               onApply={(next) => setSettings(next)}
-              onClose={() => setLobbyModal('none')}
+              onAudioPreview={(preview) => lobbyMusic.sync(phase, preview)}
+              onClose={() => {
+                lobbyMusic.sync(phase, settings);
+                setLobbyModal('none');
+              }}
             />
           )}
 
@@ -1300,6 +1333,16 @@ export default function App() {
             }
             return engineRef.current.applySedaToKite(instanceId, sedaId);
           }}
+          onUnequipSedaFromKite={(instanceId) => {
+            if (!engineRef.current) {
+              return {
+                state: inventory,
+                applied: false,
+                error: 'Jogo ainda inicializando.',
+              };
+            }
+            return engineRef.current.unequipSedaFromKite(instanceId);
+          }}
           onEquipBamboo={(bambooId) => engineRef.current?.equipBambooById(bambooId)}
           onClose={handleResume}
         />
@@ -1338,6 +1381,16 @@ export default function App() {
               };
             }
             return engineRef.current.applySedaToKite(instanceId, sedaId);
+          }}
+          onUnequipSedaFromKite={(instanceId) => {
+            if (!engineRef.current) {
+              return {
+                state: inventory,
+                applied: false,
+                error: 'Jogo ainda inicializando.',
+              };
+            }
+            return engineRef.current.unequipSedaFromKite(instanceId);
           }}
           onBuyCarretilha={(carretilhaId) => {
             if (!engineRef.current) {

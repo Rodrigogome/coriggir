@@ -1,11 +1,25 @@
 import { BOT_CARRETILHA_VARIANTS, type BotCarretilhaVariant } from './botCarretilha';
-import { ROD_FINISH_LABELS, type RodFinishId } from './kiteCustomization';
-import type { KiteModelId } from './kiteCustomization';
+import {
+  getPersonalizarSilkColors,
+  ROD_FINISH_LABELS,
+  type KiteModelId,
+  type RodFinishId,
+  type SilkShape,
+} from './kiteCustomization';
+import {
+  BOT_SILK_PALETTES,
+  BOT_SILK_PATTERNS,
+  drawSilkShapeOnCanvas,
+  mkSilkShape,
+} from './silkPatternCatalog';
 
 export type SedaThemeCategory =
+  | 'Ilustradas'
   | 'Geométricas'
   | 'Neon'
   | 'Tribais'
+  | 'Cores Sólidas'
+  | 'Luminosas'
   | 'Palhaços'
   | 'Demônios'
   | 'Monstros'
@@ -15,16 +29,23 @@ export type SedaThemeCategory =
   | 'Lobo'
   | 'Faraó';
 
+export type SedaKind = 'ilustrada' | 'estampada_padrao' | 'solida' | 'luminosa';
+
 export interface SedaCatalogSpec {
   id: string;
   name: string;
   category: SedaThemeCategory;
+  kind?: SedaKind;
   price: number;
   baseColor: string;
   accentColor: string;
   secondaryColor: string;
   description: string;
   imageUrl: string;
+  shapes?: SilkShape[];
+  isLuminous?: boolean;
+  glowColor?: string;
+  glowIntensity?: number;
 }
 
 export interface CarretilhaShopSpec {
@@ -49,16 +70,94 @@ export interface VaretaShopSpec {
   description: string;
 }
 
+const SOLID_COLOR_META: Record<string, { name: string; price: number }> = {
+  '#f8fafc': { name: 'Seda Lisa Branco Puro', price: 6 },
+  '#ef4444': { name: 'Seda Lisa Vermelha', price: 6 },
+  '#facc15': { name: 'Seda Lisa Amarela', price: 6 },
+  '#22c55e': { name: 'Seda Lisa Verde', price: 6 },
+  '#3b82f6': { name: 'Seda Lisa Azul', price: 6 },
+  '#8b5cf6': { name: 'Seda Lisa Violeta', price: 7 },
+  '#ec4899': { name: 'Seda Lisa Rosa', price: 7 },
+  '#f97316': { name: 'Seda Lisa Laranja', price: 6 },
+  '#0f172a': { name: 'Seda Lisa Preta Noturna', price: 7 },
+  '#16a34a': { name: 'Seda Lisa Verde Bandeira', price: 6 },
+  '#c084fc': { name: 'Seda Lisa Lilás', price: 7 },
+  '#06b6d4': { name: 'Seda Lisa Ciano', price: 7 },
+  '#84cc16': { name: 'Seda Lisa Verde Limão', price: 7 },
+  '#1d4ed8': { name: 'Seda Lisa Azul Royal', price: 7 },
+  '#dc2626': { name: 'Seda Lisa Vermelho Vivo', price: 7 },
+  '#7c3aed': { name: 'Seda Lisa Roxo Intenso', price: 7 },
+  '#881337': { name: 'Seda Lisa Vinho', price: 8 },
+  '#db2777': { name: 'Seda Lisa Rosa Choque', price: 8 },
+  '#0d9488': { name: 'Seda Lisa Turquesa', price: 7 },
+  '#111827': { name: 'Seda Lisa Preto Fosco', price: 8 },
+  '#eab308': { name: 'Seda Lisa Amarelo Ouro', price: 8 },
+  '#fb7185': { name: 'Seda Lisa Coral', price: 7 },
+  '#38bdf8': { name: 'Seda Lisa Azul Celeste', price: 7 },
+};
+
+function mapBotPatternCategory(patternId: string): SedaThemeCategory {
+  if (patternId.includes('raios') || patternId.includes('sol')) return 'Neon';
+  if (patternId.includes('chamas')) return 'Tribais';
+  return 'Geométricas';
+}
+
+const BOT_PATTERN_SEDAS: SedaCatalogSpec[] = BOT_SILK_PATTERNS.filter((p) => !p.isSolid).map(
+  (pattern, idx) => {
+    const palette = BOT_SILK_PALETTES[(idx * 5) % BOT_SILK_PALETTES.length];
+    const shapes = pattern.buildShapes(palette, idx);
+    return {
+      id: `seda-bot-${pattern.id}`,
+      name: `Seda ${pattern.label}`,
+      category: mapBotPatternCategory(pattern.id),
+      kind: 'estampada_padrao',
+      price: 12 + (idx % 5) * 2,
+      baseColor: palette.base,
+      accentColor: palette.primary,
+      secondaryColor: palette.secondary,
+      description: `Recorte clássico ${pattern.label.toLowerCase()} na combinação ${palette.label}.`,
+      imageUrl: '',
+      shapes,
+    };
+  },
+);
+
+const SOLID_COLOR_SEDAS: SedaCatalogSpec[] = getPersonalizarSilkColors().map((hex, idx) => {
+  const norm = hex.toLowerCase();
+  const meta = SOLID_COLOR_META[norm] ?? {
+    name: `Seda Lisa Cor ${idx + 1}`,
+    price: 7,
+  };
+  return {
+    id: `seda-solida-${norm.slice(1)}`,
+    name: meta.name,
+    category: 'Cores Sólidas',
+    kind: 'solida',
+    price: meta.price,
+    baseColor: norm,
+    accentColor: norm,
+    secondaryColor: norm,
+    description: 'Papel de seda liso de cor única uniforme, sem estampas ou recortes.',
+    imageUrl: '',
+    shapes: [],
+  };
+});
+
 /**
- * 19 Real Sedas extracted from the 3 uploaded sprite sheets.
- * Every imageUrl points to the trimmed square tissue-paper swatch (NO bridle strings / NO complete kite frame).
+ * Full Shop Seda Catalog:
+ * - 19 Original PNG sedas (indices 0..18 preserved)
+ * - 40 Newly extracted Sheet A & Sheet C illustrated PNG sedas
+ * - 12 Sheet B luminous metallic-foil PNG sedas + 4 luminous neon patterned sedas
+ * - 36 Geometric / cut-out patterned sedas from the bot silk catalog
+ * - 23 Pure solid single-color sedas
  */
 export const SEDA_CATALOG: SedaCatalogSpec[] = [
-  // === Prancha 1: Geométricas & Raios (4) ===
+  // === Prancha 1 Original: Geométricas & Raios (4) ===
   {
     id: 'seda-geo-azul',
     name: 'Seda Cruz Azul Geométrica',
     category: 'Geométricas',
+    kind: 'estampada_padrao',
     price: 16,
     baseColor: '#0B4EA2',
     accentColor: '#38BDF8',
@@ -70,6 +169,7 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     id: 'seda-raios-neon',
     name: 'Seda Raios Limão & Roxo',
     category: 'Neon',
+    kind: 'estampada_padrao',
     price: 20,
     baseColor: '#7C0FE1',
     accentColor: '#A3E635',
@@ -81,6 +181,7 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     id: 'seda-leque-ciano',
     name: 'Seda Leque Ciano & Rosa',
     category: 'Geométricas',
+    kind: 'estampada_padrao',
     price: 18,
     baseColor: '#0891B2',
     accentColor: '#E879F9',
@@ -92,6 +193,7 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     id: 'seda-chamas-rubro',
     name: 'Seda Tribal Rubro & Preto',
     category: 'Tribais',
+    kind: 'estampada_padrao',
     price: 22,
     baseColor: '#991B1B',
     accentColor: '#111827',
@@ -100,11 +202,12 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     imageUrl: '/assets/shop/sedas/seda-chamas-rubro.png',
   },
 
-  // === Prancha 2: Estampas Ilustradas (9) ===
+  // === Prancha 2 Original: Estampas Ilustradas (9) ===
   {
     id: 'seda-coringa-roxo',
     name: 'Seda Coringa Sombrio',
     category: 'Palhaços',
+    kind: 'ilustrada',
     price: 28,
     baseColor: '#261034',
     accentColor: '#22C55E',
@@ -116,6 +219,7 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     id: 'seda-oni-rubro',
     name: 'Seda Máscara Oni Rubra',
     category: 'Demônios',
+    kind: 'ilustrada',
     price: 32,
     baseColor: '#7D1010',
     accentColor: '#FACC15',
@@ -127,6 +231,7 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     id: 'seda-palhaco-splash',
     name: 'Seda Palhaço Tinta Neon',
     category: 'Palhaços',
+    kind: 'ilustrada',
     price: 34,
     baseColor: '#08080A',
     accentColor: '#EC4899',
@@ -138,6 +243,7 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     id: 'seda-simbionte',
     name: 'Seda Simbionte Presas',
     category: 'Monstros',
+    kind: 'ilustrada',
     price: 30,
     baseColor: '#08080A',
     accentColor: '#38BDF8',
@@ -149,6 +255,7 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     id: 'seda-caveira-rei',
     name: 'Seda Caveira Coroada',
     category: 'Caveiras',
+    kind: 'ilustrada',
     price: 35,
     baseColor: '#2A343A',
     accentColor: '#FACC15',
@@ -160,6 +267,7 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     id: 'seda-kitsune-fogo',
     name: 'Seda Raposa Kitsune',
     category: 'Raposa',
+    kind: 'ilustrada',
     price: 32,
     baseColor: '#69100E',
     accentColor: '#F97316',
@@ -171,6 +279,7 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     id: 'seda-dragao-esmeralda',
     name: 'Seda Dragão Esmeralda',
     category: 'Dragão',
+    kind: 'ilustrada',
     price: 38,
     baseColor: '#103822',
     accentColor: '#4ADE80',
@@ -182,6 +291,7 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     id: 'seda-lobo-sombrio',
     name: 'Seda Lobo Olhos Roxos',
     category: 'Lobo',
+    kind: 'ilustrada',
     price: 30,
     baseColor: '#2A3238',
     accentColor: '#A855F7',
@@ -193,6 +303,7 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     id: 'seda-farao-ouro',
     name: 'Seda Faraó Dourado',
     category: 'Faraó',
+    kind: 'ilustrada',
     price: 36,
     baseColor: '#0E2242',
     accentColor: '#EAB308',
@@ -201,11 +312,12 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     imageUrl: '/assets/shop/sedas/seda-farao-ouro.png',
   },
 
-  // === Prancha 3: Dark & Neon Pro (6) ===
+  // === Prancha 3 Original: Dark & Neon Pro (6) ===
   {
     id: 'seda-coringa-caos',
     name: 'Seda Coringa Realista',
     category: 'Palhaços',
+    kind: 'ilustrada',
     price: 40,
     baseColor: '#101214',
     accentColor: '#16A34A',
@@ -217,6 +329,7 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     id: 'seda-bobo-roxo',
     name: 'Seda Bobo da Corte Roxo',
     category: 'Palhaços',
+    kind: 'ilustrada',
     price: 30,
     baseColor: '#101014',
     accentColor: '#9333EA',
@@ -228,6 +341,7 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     id: 'seda-oni-aco',
     name: 'Seda Oni Aço & Ciano',
     category: 'Demônios',
+    kind: 'ilustrada',
     price: 34,
     baseColor: '#0C3642',
     accentColor: '#38BDF8',
@@ -239,6 +353,7 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     id: 'seda-caveira-bobo',
     name: 'Seda Caveira Arlequim',
     category: 'Caveiras',
+    kind: 'ilustrada',
     price: 32,
     baseColor: '#0E0E10',
     accentColor: '#EA580C',
@@ -250,6 +365,7 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     id: 'seda-palhaco-ciborgue',
     name: 'Seda Palhaço Ciborgue',
     category: 'Palhaços',
+    kind: 'ilustrada',
     price: 42,
     baseColor: '#101012',
     accentColor: '#EF4444',
@@ -261,6 +377,7 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     id: 'seda-caveira-neon',
     name: 'Seda Caveira Tóxico Neon',
     category: 'Caveiras',
+    kind: 'ilustrada',
     price: 36,
     baseColor: '#0C0E0E',
     accentColor: '#84CC16',
@@ -268,6 +385,756 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     description: 'Seda preta encapuzada com caveira neon verde fluorescente.',
     imageUrl: '/assets/shop/sedas/seda-caveira-neon.png',
   },
+
+  // === Prancha A: 20 Novas Sedas Ilustradas ===
+  {
+    id: 'seda-palhaco-rubro',
+    name: 'Seda Palhaço Rubro',
+    category: 'Palhaços',
+    kind: 'ilustrada',
+    price: 32,
+    baseColor: '#151518',
+    accentColor: '#DC2626',
+    secondaryColor: '#38BDF8',
+    description: 'Seda escura com palhaço de cabelo vermelho e riso sinistro.',
+    imageUrl: '/assets/shop/sedas/seda-palhaco-rubro.png',
+  },
+  {
+    id: 'seda-arlequina-bicolor',
+    name: 'Seda Arlequina Bicolor',
+    category: 'Palhaços',
+    kind: 'ilustrada',
+    price: 30,
+    baseColor: '#18181B',
+    accentColor: '#EF4444',
+    secondaryColor: '#F472B6',
+    description: 'Estampa de seda dividida em vermelho e preto com máscara arlequina.',
+    imageUrl: '/assets/shop/sedas/seda-arlequina-bicolor.png',
+  },
+  {
+    id: 'seda-duende-verde',
+    name: 'Seda Duende Verde Fúria',
+    category: 'Monstros',
+    kind: 'ilustrada',
+    price: 30,
+    baseColor: '#0F1410',
+    accentColor: '#22C55E',
+    secondaryColor: '#FACC15',
+    description: 'Folha preta com monstro verde fluorescente de presas afiadas.',
+    imageUrl: '/assets/shop/sedas/seda-duende-verde.png',
+  },
+  {
+    id: 'seda-gorila-furia',
+    name: 'Seda Gorila Fúria',
+    category: 'Monstros',
+    kind: 'ilustrada',
+    price: 32,
+    baseColor: '#121010',
+    accentColor: '#FACC15',
+    secondaryColor: '#DC2626',
+    description: 'Estampa brutal com gorila dourado e vermelho sobre fundo preto.',
+    imageUrl: '/assets/shop/sedas/seda-gorila-furia.png',
+  },
+  {
+    id: 'seda-sorriso-arcoiris',
+    name: 'Seda Sorriso Pop Colorido',
+    category: 'Palhaços',
+    kind: 'ilustrada',
+    price: 28,
+    baseColor: '#0F172A',
+    accentColor: '#EC4899',
+    secondaryColor: '#38BDF8',
+    description: 'Seda urbana vibrante com sorriso estilo pop art multicolorido.',
+    imageUrl: '/assets/shop/sedas/seda-sorriso-arcoiris.png',
+  },
+  {
+    id: 'seda-coringa-caos-rubro',
+    name: 'Seda Coringa Caos Rubro',
+    category: 'Palhaços',
+    kind: 'ilustrada',
+    price: 38,
+    baseColor: '#7F1D1D',
+    accentColor: '#16A34A',
+    secondaryColor: '#F8FAFC',
+    description: 'Fundo vermelho intenso com retrato de palhaço de cabelo verde.',
+    imageUrl: '/assets/shop/sedas/seda-coringa-caos-rubro.png',
+  },
+  {
+    id: 'seda-ciclope-abissal',
+    name: 'Seda Ciclope Abissal',
+    category: 'Monstros',
+    kind: 'ilustrada',
+    price: 32,
+    baseColor: '#0F172A',
+    accentColor: '#F97316',
+    secondaryColor: '#0EA5E9',
+    description: 'Folha escura com criatura ciclope laranja e olho dourado gigante.',
+    imageUrl: '/assets/shop/sedas/seda-ciclope-abissal.png',
+  },
+  {
+    id: 'seda-tigre-bengala',
+    name: 'Seda Tigre de Bengala',
+    category: 'Ilustradas',
+    kind: 'ilustrada',
+    price: 34,
+    baseColor: '#141414',
+    accentColor: '#F59E0B',
+    secondaryColor: '#38BDF8',
+    description: 'Seda preta com tigre rugindo de olhos azuis marcantes.',
+    imageUrl: '/assets/shop/sedas/seda-tigre-bengala.png',
+  },
+  {
+    id: 'seda-pesadelo-roxo',
+    name: 'Seda Pesadelo Roxo',
+    category: 'Monstros',
+    kind: 'ilustrada',
+    price: 34,
+    baseColor: '#0B0912',
+    accentColor: '#EC4899',
+    secondaryColor: '#9333EA',
+    description: 'Seda dark com silhueta sombria de olhos magenta e presas.',
+    imageUrl: '/assets/shop/sedas/seda-pesadelo-roxo.png',
+  },
+  {
+    id: 'seda-caveira-glitch',
+    name: 'Seda Caveira Cyber Glitch',
+    category: 'Caveiras',
+    kind: 'ilustrada',
+    price: 36,
+    baseColor: '#090D16',
+    accentColor: '#22D3EE',
+    secondaryColor: '#D946EF',
+    description: 'Estampa preta com caveira cibernética em neon ciano e verde.',
+    imageUrl: '/assets/shop/sedas/seda-caveira-glitch.png',
+  },
+  {
+    id: 'seda-luchador-azul',
+    name: 'Seda Luchador Rubro & Azul',
+    category: 'Ilustradas',
+    kind: 'ilustrada',
+    price: 30,
+    baseColor: '#991B1B',
+    accentColor: '#1D4ED8',
+    secondaryColor: '#FACC15',
+    description: 'Seda vermelha com máscara tradicional de luta livre azul e ouro.',
+    imageUrl: '/assets/shop/sedas/seda-luchador-azul.png',
+  },
+  {
+    id: 'seda-oni-chifres',
+    name: 'Seda Oni Chifres Dourados',
+    category: 'Demônios',
+    kind: 'ilustrada',
+    price: 36,
+    baseColor: '#121212',
+    accentColor: '#DC2626',
+    secondaryColor: '#FACC15',
+    description: 'Seda preta com demônio Oni vermelho e raios dourados ao fundo.',
+    imageUrl: '/assets/shop/sedas/seda-oni-chifres.png',
+  },
+  {
+    id: 'seda-vampiro-noturno',
+    name: 'Seda Vampiro Noturno',
+    category: 'Monstros',
+    kind: 'ilustrada',
+    price: 32,
+    baseColor: '#3B1D5A',
+    accentColor: '#A855F7',
+    secondaryColor: '#DC2626',
+    description: 'Folha roxa com rosto de vampiro clássico de capa vermelha.',
+    imageUrl: '/assets/shop/sedas/seda-vampiro-noturno.png',
+  },
+  {
+    id: 'seda-palhaco-sombrio',
+    name: 'Seda Olhar do Palhaço',
+    category: 'Palhaços',
+    kind: 'ilustrada',
+    price: 28,
+    baseColor: '#0E0E10',
+    accentColor: '#FACC15',
+    secondaryColor: '#DC2626',
+    description: 'Estampa minimalista dark com olhos amarelos e sorriso afiado.',
+    imageUrl: '/assets/shop/sedas/seda-palhaco-sombrio.png',
+  },
+  {
+    id: 'seda-goblin-violeta',
+    name: 'Seda Goblin Violeta',
+    category: 'Monstros',
+    kind: 'ilustrada',
+    price: 30,
+    baseColor: '#4C1D95',
+    accentColor: '#84CC16',
+    secondaryColor: '#C084FC',
+    description: 'Seda roxa intensa com duende verde sorridente em destaque.',
+    imageUrl: '/assets/shop/sedas/seda-goblin-violeta.png',
+  },
+  {
+    id: 'seda-demonio-chamas',
+    name: 'Seda Demônio em Chamas',
+    category: 'Demônios',
+    kind: 'ilustrada',
+    price: 36,
+    baseColor: '#111111',
+    accentColor: '#F97316',
+    secondaryColor: '#DC2626',
+    description: 'Seda preta com máscara demoníaca ardente em fogo laranja e amarelo.',
+    imageUrl: '/assets/shop/sedas/seda-demonio-chamas.png',
+  },
+  {
+    id: 'seda-bobo-escarlate',
+    name: 'Seda Bobo Escarlate',
+    category: 'Palhaços',
+    kind: 'ilustrada',
+    price: 34,
+    baseColor: '#7F1D1D',
+    accentColor: '#111827',
+    secondaryColor: '#FACC15',
+    description: 'Papel de seda vermelho e preto com bobo da corte ameaçador.',
+    imageUrl: '/assets/shop/sedas/seda-bobo-escarlate.png',
+  },
+  {
+    id: 'seda-lobo-eletrico',
+    name: 'Seda Lobo Elétrico',
+    category: 'Lobo',
+    kind: 'ilustrada',
+    price: 34,
+    baseColor: '#0B1320',
+    accentColor: '#38BDF8',
+    secondaryColor: '#FACC15',
+    description: 'Seda azul-noturna com lobo feroz cercado por faíscas elétricas.',
+    imageUrl: '/assets/shop/sedas/seda-lobo-eletrico.png',
+  },
+  {
+    id: 'seda-palhaco-retro',
+    name: 'Seda Palhaço Retrô',
+    category: 'Palhaços',
+    kind: 'ilustrada',
+    price: 28,
+    baseColor: '#141414',
+    accentColor: '#F97316',
+    secondaryColor: '#EF4444',
+    description: 'Folha preta com palhaço estilo cartoon clássico de olhos hipnóticos.',
+    imageUrl: '/assets/shop/sedas/seda-palhaco-retro.png',
+  },
+  {
+    id: 'seda-caveira-acida',
+    name: 'Seda Caveira Ácida',
+    category: 'Caveiras',
+    kind: 'ilustrada',
+    price: 34,
+    baseColor: '#0B120C',
+    accentColor: '#4ADE80',
+    secondaryColor: '#84CC16',
+    description: 'Estampa negra com crânio ácido derretendo em verde limão.',
+    imageUrl: '/assets/shop/sedas/seda-caveira-acida.png',
+  },
+
+  // === Prancha C: 20 Novas Sedas Ilustradas ===
+  {
+    id: 'seda-coringa-prism',
+    name: 'Seda Coringa Prisma Roxo',
+    category: 'Palhaços',
+    kind: 'ilustrada',
+    price: 38,
+    baseColor: '#2E1065',
+    accentColor: '#22C55E',
+    secondaryColor: '#A855F7',
+    description: 'Seda facetada roxa com retrato sombrio do Coringa sorridente.',
+    imageUrl: '/assets/shop/sedas/seda-coringa-prism.png',
+  },
+  {
+    id: 'seda-caveira-bone',
+    name: 'Seda Caveira Boné Rubro',
+    category: 'Caveiras',
+    kind: 'ilustrada',
+    price: 34,
+    baseColor: '#141416',
+    accentColor: '#DC2626',
+    secondaryColor: '#E5E7EB',
+    description: 'Estampa de rua preta com caveira usando boné vermelho virado.',
+    imageUrl: '/assets/shop/sedas/seda-caveira-bone.png',
+  },
+  {
+    id: 'seda-caveira-osso',
+    name: 'Seda Crânio Clássico',
+    category: 'Caveiras',
+    kind: 'ilustrada',
+    price: 30,
+    baseColor: '#121316',
+    accentColor: '#E5E7EB',
+    secondaryColor: '#64748B',
+    description: 'Seda preta com crânio branco detalhado e textura geométrica.',
+    imageUrl: '/assets/shop/sedas/seda-caveira-osso.png',
+  },
+  {
+    id: 'seda-caveira-radioativa',
+    name: 'Seda Caveira Radioativa',
+    category: 'Caveiras',
+    kind: 'ilustrada',
+    price: 38,
+    baseColor: '#071412',
+    accentColor: '#4ADE80',
+    secondaryColor: '#22D3EE',
+    description: 'Folha escura com caveira esmeralda brilhante e faíscas neon.',
+    imageUrl: '/assets/shop/sedas/seda-caveira-radioativa.png',
+  },
+  {
+    id: 'seda-caveira-ouro-x',
+    name: 'Seda Caveira Ouro Cruzado',
+    category: 'Caveiras',
+    kind: 'ilustrada',
+    price: 42,
+    baseColor: '#141210',
+    accentColor: '#EAB308',
+    secondaryColor: '#FACC15',
+    description: 'Seda preta e dourada em X com crânio metálico em ouro puro.',
+    imageUrl: '/assets/shop/sedas/seda-caveira-ouro-x.png',
+  },
+  {
+    id: 'seda-palhaco-multicolor',
+    name: 'Seda Palhaço Arco-Íris',
+    category: 'Palhaços',
+    kind: 'ilustrada',
+    price: 34,
+    baseColor: '#111214',
+    accentColor: '#38BDF8',
+    secondaryColor: '#F97316',
+    description: 'Seda preta com palhaço sombrio de cabelo arco-íris vibrante.',
+    imageUrl: '/assets/shop/sedas/seda-palhaco-multicolor.png',
+  },
+  {
+    id: 'seda-ciborgue-neon',
+    name: 'Seda Ciborgue Neon',
+    category: 'Neon',
+    kind: 'ilustrada',
+    price: 40,
+    baseColor: '#090916',
+    accentColor: '#22D3EE',
+    secondaryColor: '#EC4899',
+    description: 'Estampa futurista com capacete cibernético em neon ciano e rosa.',
+    imageUrl: '/assets/shop/sedas/seda-ciborgue-neon.png',
+  },
+  {
+    id: 'seda-farao-luz',
+    name: 'Seda Faraó Sol Real',
+    category: 'Faraó',
+    kind: 'ilustrada',
+    price: 38,
+    baseColor: '#1E3A8A',
+    accentColor: '#FACC15',
+    secondaryColor: '#38BDF8',
+    description: 'Seda azul real e raios dourados com máscara imperial de faraó.',
+    imageUrl: '/assets/shop/sedas/seda-farao-luz.png',
+  },
+  {
+    id: 'seda-samurai-oni',
+    name: 'Seda Samurai Oni Imperial',
+    category: 'Demônios',
+    kind: 'ilustrada',
+    price: 40,
+    baseColor: '#7F1D1D',
+    accentColor: '#FACC15',
+    secondaryColor: '#111827',
+    description: 'Estampa japonesa com máscara Samurai Oni sobre raios dourados.',
+    imageUrl: '/assets/shop/sedas/seda-samurai-oni.png',
+  },
+  {
+    id: 'seda-caveira-fogo',
+    name: 'Seda Caveira Flamejante',
+    category: 'Caveiras',
+    kind: 'ilustrada',
+    price: 38,
+    baseColor: '#1C0D09',
+    accentColor: '#F97316',
+    secondaryColor: '#FACC15',
+    description: 'Folha escura com caveira envolvida em labaredas vivas.',
+    imageUrl: '/assets/shop/sedas/seda-caveira-fogo.png',
+  },
+  {
+    id: 'seda-bobo-dourado',
+    name: 'Seda Bobo Coroa Dourada',
+    category: 'Palhaços',
+    kind: 'ilustrada',
+    price: 32,
+    baseColor: '#CA8A04',
+    accentColor: '#7E22CE',
+    secondaryColor: '#16A34A',
+    description: 'Seda amarela vibrante com bobo da corte de gorro roxo e verde.',
+    imageUrl: '/assets/shop/sedas/seda-bobo-dourado.png',
+  },
+  {
+    id: 'seda-asas-celestiais',
+    name: 'Seda Asas Celestiais',
+    category: 'Ilustradas',
+    kind: 'ilustrada',
+    price: 36,
+    baseColor: '#0284C7',
+    accentColor: '#FACC15',
+    secondaryColor: '#F8FAFC',
+    description: 'Seda azul celeste e branca com asas douradas e auréola brilhante.',
+    imageUrl: '/assets/shop/sedas/seda-asas-celestiais.png',
+  },
+  {
+    id: 'seda-tigre-laranja',
+    name: 'Seda Tigre Selvagem',
+    category: 'Ilustradas',
+    kind: 'ilustrada',
+    price: 34,
+    baseColor: '#C2410C',
+    accentColor: '#FB923C',
+    secondaryColor: '#111827',
+    description: 'Folha laranja rajada com rosto de tigre em destaque central.',
+    imageUrl: '/assets/shop/sedas/seda-tigre-laranja.png',
+  },
+  {
+    id: 'seda-alien-neon',
+    name: 'Seda Alienígena Violeta',
+    category: 'Monstros',
+    kind: 'ilustrada',
+    price: 36,
+    baseColor: '#3B0764',
+    accentColor: '#4ADE80',
+    secondaryColor: '#A855F7',
+    description: 'Seda roxa espacial com alienígena de olhos verdes brilhantes.',
+    imageUrl: '/assets/shop/sedas/seda-alien-neon.png',
+  },
+  {
+    id: 'seda-mascara-vendetta',
+    name: 'Seda Máscara Anônima',
+    category: 'Ilustradas',
+    kind: 'ilustrada',
+    price: 34,
+    baseColor: '#111114',
+    accentColor: '#DC2626',
+    secondaryColor: '#F8FAFC',
+    description: 'Estampa preta e vermelha com icônica máscara branca sorridente.',
+    imageUrl: '/assets/shop/sedas/seda-mascara-vendetta.png',
+  },
+  {
+    id: 'seda-dragao-dourado',
+    name: 'Seda Dragão Imperial Ouro',
+    category: 'Dragão',
+    kind: 'ilustrada',
+    price: 44,
+    baseColor: '#7F1D1D',
+    accentColor: '#FACC15',
+    secondaryColor: '#111827',
+    description: 'Seda nobre preta e rubra com dragão chinês em ouro reluzente.',
+    imageUrl: '/assets/shop/sedas/seda-dragao-dourado.png',
+  },
+  {
+    id: 'seda-ceifador-ciano',
+    name: 'Seda Ceifador Espectral',
+    category: 'Caveiras',
+    kind: 'ilustrada',
+    price: 38,
+    baseColor: '#0A161A',
+    accentColor: '#22D3EE',
+    secondaryColor: '#94A3B8',
+    description: 'Folha escura com ceifador encapuzado e brilho ciano frio.',
+    imageUrl: '/assets/shop/sedas/seda-ceifador-ciano.png',
+  },
+  {
+    id: 'seda-luchador-ouro',
+    name: 'Seda Campeão Luchador',
+    category: 'Ilustradas',
+    kind: 'ilustrada',
+    price: 34,
+    baseColor: '#7F1D1D',
+    accentColor: '#FACC15',
+    secondaryColor: '#111827',
+    description: 'Seda rubra, preta e dourada com máscara dourada de lutador.',
+    imageUrl: '/assets/shop/sedas/seda-luchador-ouro.png',
+  },
+  {
+    id: 'seda-lobo-cyber',
+    name: 'Seda Lobo Cyber Gelo',
+    category: 'Lobo',
+    kind: 'ilustrada',
+    price: 40,
+    baseColor: '#08182E',
+    accentColor: '#38BDF8',
+    secondaryColor: '#E2E8F0',
+    description: 'Estampa azul-escura com lobo cibernético de circuitos brilhantes.',
+    imageUrl: '/assets/shop/sedas/seda-lobo-cyber.png',
+  },
+  {
+    id: 'seda-caveira-pirata',
+    name: 'Seda Caveira Pirata',
+    category: 'Caveiras',
+    kind: 'ilustrada',
+    price: 32,
+    baseColor: '#121316',
+    accentColor: '#DC2626',
+    secondaryColor: '#E5E7EB',
+    description: 'Seda preta de pirata com crânio, bandana vermelha e ossos cruzados.',
+    imageUrl: '/assets/shop/sedas/seda-caveira-pirata.png',
+  },
+
+  // === Prancha B: 12 Sedas Metalizadas Luminosas (Brilham à noite) ===
+  {
+    id: 'seda-lum-azul',
+    name: 'Seda Luminosa Azul Safira',
+    category: 'Luminosas',
+    kind: 'luminosa',
+    price: 44,
+    baseColor: '#1D4ED8',
+    accentColor: '#60A5FA',
+    secondaryColor: '#93C5FD',
+    description: 'Seda laminada azul safira com brilho próprio noturno suave e reflexo metálico.',
+    imageUrl: '/assets/shop/sedas/seda-lum-azul.png',
+    isLuminous: true,
+    glowColor: '#60A5FA',
+    glowIntensity: 0.92,
+  },
+  {
+    id: 'seda-lum-rubi',
+    name: 'Seda Luminosa Vermelho Rubi',
+    category: 'Luminosas',
+    kind: 'luminosa',
+    price: 44,
+    baseColor: '#BE123C',
+    accentColor: '#FB7185',
+    secondaryColor: '#FDA4AF',
+    description: 'Seda metalizada rubi com luminescência noturna elegante e reflexo espelhado.',
+    imageUrl: '/assets/shop/sedas/seda-lum-rubi.png',
+    isLuminous: true,
+    glowColor: '#FB7185',
+    glowIntensity: 0.9,
+  },
+  {
+    id: 'seda-lum-cobre',
+    name: 'Seda Luminosa Cobre Solar',
+    category: 'Luminosas',
+    kind: 'luminosa',
+    price: 44,
+    baseColor: '#C2410C',
+    accentColor: '#FB923C',
+    secondaryColor: '#FDBA74',
+    description: 'Seda metálica cobre quente que destaca sua pipa ao entardecer e à noite.',
+    imageUrl: '/assets/shop/sedas/seda-lum-cobre.png',
+    isLuminous: true,
+    glowColor: '#FB923C',
+    glowIntensity: 0.88,
+  },
+  {
+    id: 'seda-lum-ouro',
+    name: 'Seda Luminosa Ouro Puro',
+    category: 'Luminosas',
+    kind: 'luminosa',
+    price: 48,
+    baseColor: '#CA8A04',
+    accentColor: '#FACC15',
+    secondaryColor: '#FEF08A',
+    description: 'Folha dourada luminosa de alto destaque visual no céu noturno.',
+    imageUrl: '/assets/shop/sedas/seda-lum-ouro.png',
+    isLuminous: true,
+    glowColor: '#FACC15',
+    glowIntensity: 0.95,
+  },
+  {
+    id: 'seda-lum-esmeralda',
+    name: 'Seda Luminosa Verde Esmeralda',
+    category: 'Luminosas',
+    kind: 'luminosa',
+    price: 46,
+    baseColor: '#15803D',
+    accentColor: '#4ADE80',
+    secondaryColor: '#86EFAC',
+    description: 'Seda foil esmeralda com emissão esverdeada suave visível à distância.',
+    imageUrl: '/assets/shop/sedas/seda-lum-esmeralda.png',
+    isLuminous: true,
+    glowColor: '#4ADE80',
+    glowIntensity: 0.92,
+  },
+  {
+    id: 'seda-lum-roxo',
+    name: 'Seda Luminosa Roxo Ametista',
+    category: 'Luminosas',
+    kind: 'luminosa',
+    price: 46,
+    baseColor: '#6D28D9',
+    accentColor: '#C084FC',
+    secondaryColor: '#E9D5FF',
+    description: 'Seda roxa metalizada com brilho ultravioleta equilibrado no céu noturno.',
+    imageUrl: '/assets/shop/sedas/seda-lum-roxo.png',
+    isLuminous: true,
+    glowColor: '#C084FC',
+    glowIntensity: 0.92,
+  },
+  {
+    id: 'seda-lum-prata',
+    name: 'Seda Luminosa Prata Lunar',
+    category: 'Luminosas',
+    kind: 'luminosa',
+    price: 44,
+    baseColor: '#94A3B8',
+    accentColor: '#F1F5F9',
+    secondaryColor: '#E2E8F0',
+    description: 'Seda prateada cromada com brilho lunar limpo e reflexos suaves.',
+    imageUrl: '/assets/shop/sedas/seda-lum-prata.png',
+    isLuminous: true,
+    glowColor: '#E2E8F0',
+    glowIntensity: 0.85,
+  },
+  {
+    id: 'seda-lum-pink',
+    name: 'Seda Luminosa Pink Neon',
+    category: 'Luminosas',
+    kind: 'luminosa',
+    price: 48,
+    baseColor: '#DB2777',
+    accentColor: '#F472B6',
+    secondaryColor: '#FBCFE8',
+    description: 'Seda magenta espelhada com brilho rosa vibrante sem ofuscar o cenário.',
+    imageUrl: '/assets/shop/sedas/seda-lum-pink.png',
+    isLuminous: true,
+    glowColor: '#F472B6',
+    glowIntensity: 0.95,
+  },
+  {
+    id: 'seda-lum-ciano',
+    name: 'Seda Luminosa Azul Ciano',
+    category: 'Luminosas',
+    kind: 'luminosa',
+    price: 48,
+    baseColor: '#0891B2',
+    accentColor: '#22D3EE',
+    secondaryColor: '#A5F3FC',
+    description: 'Seda turquesa metálica com luminescência ciano cristalina à noite.',
+    imageUrl: '/assets/shop/sedas/seda-lum-ciano.png',
+    isLuminous: true,
+    glowColor: '#22D3EE',
+    glowIntensity: 0.95,
+  },
+  {
+    id: 'seda-lum-rose',
+    name: 'Seda Luminosa Rosé Champanhe',
+    category: 'Luminosas',
+    kind: 'luminosa',
+    price: 46,
+    baseColor: '#D98276',
+    accentColor: '#FDBA74',
+    secondaryColor: '#FECDD3',
+    description: 'Seda rosé metálica com toque perolado quente e brilho sutil à noite.',
+    imageUrl: '/assets/shop/sedas/seda-lum-rose.png',
+    isLuminous: true,
+    glowColor: '#FDBA74',
+    glowIntensity: 0.84,
+  },
+  {
+    id: 'seda-lum-onix',
+    name: 'Seda Luminosa Ônix Cromada',
+    category: 'Luminosas',
+    kind: 'luminosa',
+    price: 48,
+    baseColor: '#27272A',
+    accentColor: '#CBD5E1',
+    secondaryColor: '#94A3B8',
+    description: 'Seda grafite escura cromada com borda brilhante prateada no escuro.',
+    imageUrl: '/assets/shop/sedas/seda-lum-onix.png',
+    isLuminous: true,
+    glowColor: '#94A3B8',
+    glowIntensity: 0.86,
+  },
+  {
+    id: 'seda-lum-limao',
+    name: 'Seda Luminosa Limão Fluorescente',
+    category: 'Luminosas',
+    kind: 'luminosa',
+    price: 50,
+    baseColor: '#65A30D',
+    accentColor: '#BEF264',
+    secondaryColor: '#D9F99D',
+    description: 'Seda verde limão fluorescente de máxima nitidez durante voos noturnos.',
+    imageUrl: '/assets/shop/sedas/seda-lum-limao.png',
+    isLuminous: true,
+    glowColor: '#BEF264',
+    glowIntensity: 0.98,
+  },
+
+  // === 4 Sedas Luminosas Estampadas Neon ===
+  {
+    id: 'seda-lum-raios-neon',
+    name: 'Seda Luminosa Raios Laser',
+    category: 'Luminosas',
+    kind: 'luminosa',
+    price: 52,
+    baseColor: '#1E1B4B',
+    accentColor: '#A3E635',
+    secondaryColor: '#22D3EE',
+    description: 'Estampa de raios elétricos luminosos sobre azul-escuro noturno.',
+    imageUrl: '',
+    shapes: [
+      mkSilkShape('lrn-1', 'bolt', '#a3e635', -0.28, 0.06, 0.62, 1.38, -8),
+      mkSilkShape('lrn-2', 'bolt', '#22d3ee', 0.28, -0.04, 0.62, 1.38, 8),
+    ],
+    isLuminous: true,
+    glowColor: '#A3E635',
+    glowIntensity: 0.95,
+  },
+  {
+    id: 'seda-lum-ciano-magenta',
+    name: 'Seda Luminosa Estrela Cyber',
+    category: 'Luminosas',
+    kind: 'luminosa',
+    price: 54,
+    baseColor: '#0F172A',
+    accentColor: '#22D3EE',
+    secondaryColor: '#EC4899',
+    description: 'Corte em X ciano e estrela magenta com brilho fluorescente noturno.',
+    imageUrl: '',
+    shapes: [
+      mkSilkShape('lcm-x', 'saltire', '#22d3ee', 0, 0.02, 2.0, 2.0, 0),
+      mkSilkShape('lcm-star', 'star', '#ec4899', 0, 0.02, 0.68, 0.68, 0),
+    ],
+    isLuminous: true,
+    glowColor: '#22D3EE',
+    glowIntensity: 0.96,
+  },
+  {
+    id: 'seda-lum-xadrez-neon',
+    name: 'Seda Luminosa Xadrez Neon',
+    category: 'Luminosas',
+    kind: 'luminosa',
+    price: 52,
+    baseColor: '#090D16',
+    accentColor: '#EC4899',
+    secondaryColor: '#A855F7',
+    description: 'Xadrez rosa neon sobre preto profundo com brilho equilibrado à noite.',
+    imageUrl: '',
+    shapes: [
+      mkSilkShape('lxn-chk', 'checker', '#ec4899', 0, 0, 2.0, 2.0, 0),
+      mkSilkShape('lxn-dia', 'diamond', '#22d3ee', 0, 0.02, 0.42, 0.44, 0),
+    ],
+    isLuminous: true,
+    glowColor: '#EC4899',
+    glowIntensity: 0.92,
+  },
+  {
+    id: 'seda-lum-estrela-ouro',
+    name: 'Seda Luminosa Sol Dourado',
+    category: 'Luminosas',
+    kind: 'luminosa',
+    price: 54,
+    baseColor: '#1E293B',
+    accentColor: '#FACC15',
+    secondaryColor: '#FB923C',
+    description: 'Raios solares dourados luminosos que destacam a pipa no céu noturno.',
+    imageUrl: '',
+    shapes: [
+      mkSilkShape('lso-sun', 'sunburst', '#facc15', 0, 0.04, 2.1, 2.1, 10),
+      mkSilkShape('lso-core', 'circle', '#fb923c', 0, 0.04, 0.42, 0.42, 0),
+    ],
+    isLuminous: true,
+    glowColor: '#FACC15',
+    glowIntensity: 0.94,
+  },
+
+  // === 36 Sedas Estampadas dos Bots (Recortes & Geométricas) ===
+  ...BOT_PATTERN_SEDAS,
+
+  // === 23 Sedas Lisas de Uma Única Cor ===
+  ...SOLID_COLOR_SEDAS,
 ];
 
 export function getSedaSpecById(sedaId?: string | null): SedaCatalogSpec | null {
@@ -285,7 +1152,7 @@ interface SedaImageCacheEntry {
 const sedaImageCache = new Map<string, SedaImageCacheEntry>();
 
 function requestSedaImage(imageUrl: string, onLoad?: () => void): HTMLImageElement | null {
-  if (typeof Image === 'undefined') return null;
+  if (!imageUrl || typeof Image === 'undefined') return null;
   let entry = sedaImageCache.get(imageUrl);
   if (!entry) {
     const img = new Image();
@@ -323,14 +1190,15 @@ function requestSedaImage(imageUrl: string, onLoad?: () => void): HTMLImageEleme
 }
 
 /**
- * Paints the selected real Seda print onto a [size x size] canvas UV space
- * for 3D kite meshes, triggering onImageReady when the PNG finishes decoding.
+ * Paints the selected Seda (PNG artwork, geometric cut-outs, luminous foil, or solid single color)
+ * onto a [size x size] canvas UV space for 3D kite meshes, triggering onImageReady when a PNG finishes decoding.
  */
 export function paintSedaPatternOnCanvas(
   ctx: CanvasRenderingContext2D,
   sedaId: string,
   size: number,
   onImageReady?: () => void,
+  uvAspect = 1,
 ): boolean {
   const spec = getSedaSpecById(sedaId);
   if (!spec) return false;
@@ -339,27 +1207,40 @@ export function paintSedaPatternOnCanvas(
   ctx.fillStyle = spec.baseColor;
   ctx.fillRect(0, 0, size, size);
 
-  const loadedImg = requestSedaImage(spec.imageUrl, onImageReady);
-  if (loadedImg && loadedImg.naturalWidth > 0) {
-    ctx.drawImage(loadedImg, 0, 0, size, size);
-    ctx.restore();
-    return true;
+  // Draw procedural/geometric silk shapes if defined (used by bot-derived & neon luminous patterns)
+  if (spec.shapes && spec.shapes.length > 0) {
+    for (let i = 0; i < spec.shapes.length; i++) {
+      drawSilkShapeOnCanvas(ctx, spec.shapes[i], size, uvAspect);
+    }
   }
 
-  // Fallback gradient while PNG is decoding or in headless Node tests
-  const grad = ctx.createRadialGradient(
-    size * 0.5,
-    size * 0.45,
-    size * 0.05,
-    size * 0.5,
-    size * 0.5,
-    size * 0.62,
-  );
-  grad.addColorStop(0, spec.accentColor);
-  grad.addColorStop(0.55, spec.secondaryColor);
-  grad.addColorStop(1, spec.baseColor);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
+  // Only attempt image loading/drawing if the seda explicitly provides a PNG asset
+  if (spec.imageUrl) {
+    const loadedImg = requestSedaImage(spec.imageUrl, onImageReady);
+    if (loadedImg && loadedImg.naturalWidth > 0) {
+      ctx.drawImage(loadedImg, 0, 0, size, size);
+      ctx.restore();
+      return true;
+    }
+
+    if (!spec.shapes || spec.shapes.length === 0) {
+      // Fallback gradient only while an illustrated/foil PNG is decoding
+      const grad = ctx.createRadialGradient(
+        size * 0.5,
+        size * 0.45,
+        size * 0.05,
+        size * 0.5,
+        size * 0.5,
+        size * 0.62,
+      );
+      grad.addColorStop(0, spec.accentColor);
+      grad.addColorStop(0.55, spec.secondaryColor);
+      grad.addColorStop(1, spec.baseColor);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
+    }
+  }
+
   ctx.restore();
   return true;
 }

@@ -1195,12 +1195,12 @@ export function createBotFromPreset(
         capHex: '#eab308',
         skinHex: '#b87d52',
         modelId: 'tradicional',
-        kiteName: 'Pipão Aleatório',
+        kiteName: 'Pipa Aleatória',
         targetLineLength: 115,
-        kiteScale: 2.68,
+        kiteScale: 2.24,
         carretilhaVariantId: 'madeira-ouro',
         ...randomDefaults,
-        randomModel: false,
+        randomModel: true,
       };
     case 'biel':
       return {

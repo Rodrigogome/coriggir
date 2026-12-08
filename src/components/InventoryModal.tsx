@@ -13,6 +13,10 @@ import {
   type OwnedKiteItem,
 } from '../game/kiteInventory';
 import {
+  createDefaultCustomizationForModel,
+  type KiteCustomizationConfig,
+} from '../game/kiteCustomization';
+import {
   BAMBOO_CATALOG,
   getSedaSpecById,
   SEDA_CATALOG,
@@ -29,6 +33,7 @@ interface InventoryModalProps {
   onEquipGear: (gearId: string) => void;
   onAddRabiolaMeter: (instanceId: string) => void;
   onApplySedaToKite?: (instanceId: string, sedaId: string) => ApplySedaResult;
+  onUnequipSedaFromKite?: (instanceId: string) => ApplySedaResult;
   onEquipBamboo?: (bambooId: BambooId | null) => void;
   onClose: () => void;
 }
@@ -117,6 +122,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   onEquipGear,
   onAddRabiolaMeter,
   onApplySedaToKite,
+  onUnequipSedaFromKite,
   onEquipBamboo,
   onClose,
 }) => {
@@ -163,13 +169,19 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     [inventory.gear],
   );
 
+  const equippedKite = getEquippedKite(inventory);
+  const equippedSedaId =
+    equippedKite && !equippedKite.customization.useClassicSilk
+      ? equippedKite.customization.silkPatternId ?? null
+      : null;
+
   const sedasList = useMemo(
     () =>
       SEDA_CATALOG.map((spec) => ({
         spec,
         qty: inventory.ownedSedas?.[spec.id] ?? 0,
-      })).filter((entry) => entry.qty > 0),
-    [inventory.ownedSedas],
+      })).filter((entry) => entry.qty > 0 || entry.spec.id === equippedSedaId),
+    [inventory.ownedSedas, equippedSedaId],
   );
   const bamboosList = useMemo(
     () =>
@@ -192,7 +204,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
         setSelectedKiteId(raiasList[0]?.instanceId ?? null);
       }
     } else if (tab === 'sedas') {
-      setSelectedSedaId(sedasList[0]?.spec.id ?? null);
+      setSelectedSedaId(equippedSedaId ?? sedasList[0]?.spec.id ?? null);
     } else if (tab === 'carretilhas') {
       setSelectedGearId(inventory.equippedCarretilhaId || carretilhasList[0]?.id || null);
     } else if (tab === 'linhas') {
@@ -202,7 +214,6 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     }
   };
 
-  const equippedKite = getEquippedKite(inventory);
   const totalUsed = getInventoryTotalCount(inventory);
 
   const activeKiteList: OwnedKiteItem[] =
@@ -401,6 +412,14 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                         );
                       }
                       const isSelected = selectedSedaEntry?.spec.id === entry.spec.id;
+                      const isEquippedOnActive = equippedSedaId === entry.spec.id;
+                      const previewCfg: KiteCustomizationConfig = {
+                        ...createDefaultCustomizationForModel(equippedKite?.modelId ?? 'peixinho'),
+                        useClassicSilk: false,
+                        silkPatternId: entry.spec.id,
+                        silkBaseColor: entry.spec.baseColor,
+                        shapes: entry.spec.shapes ? [...entry.spec.shapes] : [],
+                      };
                       return (
                         <button
                           key={entry.spec.id}
@@ -413,14 +432,28 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                               : 'bg-[#1A1F29] hover:bg-[#222835] border-[#2E3544]'
                           }`}
                         >
+                          {isEquippedOnActive && (
+                            <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-[#22C55E] text-[#052E16] text-[8px] font-black uppercase leading-none">
+                              Em uso
+                            </span>
+                          )}
                           <span className="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-[#0F172A] border border-[#38BDF8]/60 text-[#38BDF8] text-[9px] font-black tabular-nums leading-none">
                             x{entry.qty}
                           </span>
-                          <img
-                            src={entry.spec.imageUrl}
-                            alt={entry.spec.name}
-                            className="w-12 h-12 object-cover mt-1 rounded pointer-events-none"
-                          />
+                          {entry.spec.imageUrl ? (
+                            <img
+                              src={entry.spec.imageUrl}
+                              alt={entry.spec.name}
+                              className="w-12 h-12 object-cover mt-1 rounded pointer-events-none"
+                            />
+                          ) : (
+                            <KiteThumbnail
+                              modelId={equippedKite?.modelId ?? 'peixinho'}
+                              customization={previewCfg}
+                              alt={entry.spec.name}
+                              className="w-12 h-12 object-contain mt-1 pointer-events-none"
+                            />
+                          )}
                           <span className="w-full text-[10px] font-bold text-[#E2E8F0] truncate text-center leading-tight">
                             {entry.spec.name}
                           </span>
@@ -607,46 +640,89 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                   {selectedSedaEntry ? (
                     <>
                       <div className="flex items-center gap-3 min-w-0">
-                        <img
-                          src={selectedSedaEntry.spec.imageUrl}
-                          alt={selectedSedaEntry.spec.name}
-                          className="w-12 h-12 rounded-lg bg-[#11141B] p-1 object-cover border border-[#2C3340]"
-                        />
+                        {selectedSedaEntry.spec.imageUrl ? (
+                          <img
+                            src={selectedSedaEntry.spec.imageUrl}
+                            alt={selectedSedaEntry.spec.name}
+                            className="w-12 h-12 rounded-lg bg-[#11141B] p-1 object-cover border border-[#2C3340]"
+                          />
+                        ) : (
+                          <KiteThumbnail
+                            modelId={equippedKite?.modelId ?? 'peixinho'}
+                            customization={{
+                              ...createDefaultCustomizationForModel(equippedKite?.modelId ?? 'peixinho'),
+                              useClassicSilk: false,
+                              silkPatternId: selectedSedaEntry.spec.id,
+                              silkBaseColor: selectedSedaEntry.spec.baseColor,
+                              shapes: selectedSedaEntry.spec.shapes
+                                ? [...selectedSedaEntry.spec.shapes]
+                                : [],
+                            }}
+                            alt={selectedSedaEntry.spec.name}
+                            className="w-12 h-12 rounded-lg bg-[#11141B] p-1 object-contain border border-[#2C3340]"
+                          />
+                        )}
                         <div className="min-w-0">
                           <div className="text-sm font-extrabold text-white truncate">
                             {selectedSedaEntry.spec.name} ({selectedSedaEntry.qty}x)
+                            {selectedSedaEntry.spec.isLuminous ? ' · Luminosa' : ''}
                           </div>
                           <div className="text-xs text-[#94A3B8]">
                             {invFeedback ??
                               (equippedKite
-                                ? `Pronta para aplicar em ${equippedKite.name}`
-                                : 'Equipe uma pipa para aplicar esta estampa de seda')}
+                                ? equippedSedaId === selectedSedaEntry.spec.id
+                                  ? `Equipada atualmente em ${equippedKite.name}`
+                                  : `Pronta para aplicar em ${equippedKite.name}`
+                                : 'Equipe uma pipa para aplicar esta seda')}
                           </div>
                         </div>
                       </div>
-                      {equippedKite && onApplySedaToKite && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const res = onApplySedaToKite(
-                              equippedKite.instanceId,
-                              selectedSedaEntry.spec.id,
-                            );
-                            if (res.applied) {
-                              setInvFeedback(
-                                `${getSedaSpecById(selectedSedaEntry.spec.id)?.name ?? 'Seda'} aplicada em ${equippedKite.name}!`,
-                              );
-                            }
-                          }}
-                          className="px-4 py-2 rounded-lg bg-[#0A84FF] hover:bg-[#38BDF8] hover:text-[#082F49] text-white text-xs font-black uppercase tracking-wider cursor-pointer"
-                        >
-                          Aplicar na Pipa Equipada
-                        </button>
-                      )}
+                      <div className="flex items-center gap-2">
+                        {equippedKite && equippedSedaId === selectedSedaEntry.spec.id && onUnequipSedaFromKite && (
+                          <button
+                            type="button"
+                            data-testid="inv-unequip-seda-btn"
+                            onClick={() => {
+                              const res = onUnequipSedaFromKite(equippedKite.instanceId);
+                              if (res.applied) {
+                                setInvFeedback(
+                                  `${selectedSedaEntry.spec.name} desequipada e devolvida ao inventário!`,
+                                );
+                              }
+                            }}
+                            className="px-4 py-2 rounded-lg bg-[#334155] hover:bg-[#475569] text-white text-xs font-black uppercase tracking-wider cursor-pointer"
+                          >
+                            Desequipar Seda
+                          </button>
+                        )}
+                        {equippedKite &&
+                          onApplySedaToKite &&
+                          equippedSedaId !== selectedSedaEntry.spec.id &&
+                          selectedSedaEntry.qty > 0 && (
+                            <button
+                              type="button"
+                              data-testid="inv-apply-seda-btn"
+                              onClick={() => {
+                                const res = onApplySedaToKite(
+                                  equippedKite.instanceId,
+                                  selectedSedaEntry.spec.id,
+                                );
+                                if (res.applied) {
+                                  setInvFeedback(
+                                    `${getSedaSpecById(selectedSedaEntry.spec.id)?.name ?? 'Seda'} aplicada em ${equippedKite.name}!`,
+                                  );
+                                }
+                              }}
+                              className="px-4 py-2 rounded-lg bg-[#0A84FF] hover:bg-[#38BDF8] hover:text-[#082F49] text-white text-xs font-black uppercase tracking-wider cursor-pointer"
+                            >
+                              Aplicar na Pipa Equipada
+                            </button>
+                          )}
+                      </div>
                     </>
                   ) : (
                     <div className="text-xs text-[#94A3B8]">
-                      Você ainda não possui sedas estampadas compradas. Visite a Loja do Seu Zé (aba Sedas)!
+                      Você ainda não possui sedas compradas. Visite a Loja do Seu Zé (aba Sedas)!
                     </div>
                   )}
                 </div>

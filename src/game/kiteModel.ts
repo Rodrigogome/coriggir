@@ -11,7 +11,8 @@ import {
   type SilkShape,
   type StickId,
 } from './kiteCustomization';
-import { paintSedaPatternOnCanvas } from './shopCatalog';
+import { getSedaSpecById, paintSedaPatternOnCanvas } from './shopCatalog';
+import { drawSilkShapeOnCanvas } from './silkPatternCatalog';
 
 /**
  * Traditional Brazilian 60cm Pipa proportions matching the reference frame (60 : 40 : 38)
@@ -547,17 +548,22 @@ export interface SilkShaderUniforms {
   uTension: { value: number };
   uSunDir: { value: THREE.Vector3 };
   uScaleInv: { value: number };
+  uLuminousStrength: { value: number };
+  uLuminousColor: { value: THREE.Color };
+  uNightMix: { value: number };
 }
 
 /**
- * Adds subtle wind-pressure membrane vibration, natural tension ripples, and warm backlit
- * paper/plastic translucency to kite silk without breaking opaque front-face invariants.
+ * Adds subtle wind-pressure membrane vibration, natural tension ripples, warm backlit
+ * paper/plastic translucency, and optional localized silk luminescence (especially vivid at night)
+ * without illuminating surrounding world geometry.
  */
 function applySilkWindAndTranslucencyShader(
   material: THREE.MeshStandardMaterial,
   scale: number,
   isTradicional: boolean,
   cacheTag: string,
+  luminousOptions?: { strength?: number; colorHex?: string },
 ): SilkShaderUniforms {
   const uniforms: SilkShaderUniforms = {
     uTime: { value: 0 },
@@ -566,9 +572,12 @@ function applySilkWindAndTranslucencyShader(
     uTension: { value: 0.25 },
     uSunDir: { value: new THREE.Vector3(0.45, 0.72, 0.52).normalize() },
     uScaleInv: { value: 1 / Math.max(0.2, scale) },
+    uLuminousStrength: { value: luminousOptions?.strength ?? 0 },
+    uLuminousColor: { value: new THREE.Color(luminousOptions?.colorHex || '#38bdf8') },
+    uNightMix: { value: 0 },
   };
 
-  material.customProgramCacheKey = () => `kite-silk-wind-translucency-${cacheTag}-v1`;
+  material.customProgramCacheKey = () => `kite-silk-wind-translucency-${cacheTag}-v2`;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uWindStrength = uniforms.uWindStrength;
@@ -576,6 +585,9 @@ function applySilkWindAndTranslucencyShader(
     shader.uniforms.uTension = uniforms.uTension;
     shader.uniforms.uSunDir = uniforms.uSunDir;
     shader.uniforms.uScaleInv = uniforms.uScaleInv;
+    shader.uniforms.uLuminousStrength = uniforms.uLuminousStrength;
+    shader.uniforms.uLuminousColor = uniforms.uLuminousColor;
+    shader.uniforms.uNightMix = uniforms.uNightMix;
 
     shader.vertexShader =
       `uniform float uTime;\nuniform float uWindStrength;\nuniform float uAirSpeed;\nuniform float uTension;\nuniform float uScaleInv;\nvarying vec3 vSilkWorldPos;\nvarying vec2 vSilkPanelUv;\n` +
@@ -610,7 +622,7 @@ function applySilkWindAndTranslucencyShader(
     );
 
     shader.fragmentShader =
-      `uniform vec3 uSunDir;\nuniform float uTension;\nuniform float uWindStrength;\nvarying vec3 vSilkWorldPos;\nvarying vec2 vSilkPanelUv;\n` +
+      `uniform vec3 uSunDir;\nuniform float uTime;\nuniform float uTension;\nuniform float uWindStrength;\nuniform float uLuminousStrength;\nuniform vec3 uLuminousColor;\nuniform float uNightMix;\nvarying vec3 vSilkWorldPos;\nvarying vec2 vSilkPanelUv;\n` +
       shader.fragmentShader;
 
     shader.fragmentShader = shader.fragmentShader.replace(
@@ -619,8 +631,9 @@ function applySilkWindAndTranslucencyShader(
       #include <emissivemap_fragment>
       vec3 viewDirW = normalize(cameraPosition - vSilkWorldPos);
       // Warm sunlit paper translucency when light shines from behind the kite
-      float sunAlign = max(0.0, dot(viewDirW, -normalize(uSunDir)));
-      float backlit = pow(sunAlign, 2.3) * ${isTradicional ? '0.46' : '0.34'};
+      float sunAlign = max(dot(viewDirW, -normalize(uSunDir)), 0.0);
+      float dayAtten = mix(1.0, 0.25, clamp(uNightMix, 0.0, 1.0));
+      float backlit = pow(sunAlign, 2.3) * ${isTradicional ? '0.46' : '0.34'} * dayAtten;
       // Subtle translucent bamboo silhouette when sun strongly backlights the paper
       float centerStickShadow = 1.0 - (1.0 - smoothstep(0.0, 0.018, abs(vSilkPanelUv.x - 0.5))) * 0.42;
       ${
@@ -628,136 +641,25 @@ function applySilkWindAndTranslucencyShader(
           ? 'float crossStickShadow = 1.0 - (1.0 - smoothstep(0.0, 0.022, abs(vSilkPanelUv.y - 0.36))) * 0.28;'
           : 'float crossStickShadow = 1.0;'
       }
-      float skyWrapGlow = 0.06 + 0.04 * clamp(uWindStrength, 0.0, 1.2);
+      float skyWrapGlow = (0.06 + 0.04 * clamp(uWindStrength, 0.0, 1.2)) * dayAtten;
       vec3 transColor = diffuseColor.rgb * (backlit * centerStickShadow * crossStickShadow + skyWrapGlow);
-      // Soft fiber micro-glint at grazing angles (never plastic specular)
+      // Soft fiber micro-glint at grazing angles
       float grazing = pow(1.0 - abs(dot(normalize(vNormal), vec3(0.0, 0.0, 1.0))), 2.2);
-      totalEmissiveRadiance += transColor + diffuseColor.rgb * (grazing * (0.045 + uTension * 0.03));
+      totalEmissiveRadiance += transColor + diffuseColor.rgb * (grazing * (0.045 + uTension * 0.03) * dayAtten);
+      // Localized self-glow for luminous silks (visible softly by day, vivid & balanced at night)
+      if (uLuminousStrength > 0.001) {
+        float lumPulse = 0.90 + 0.10 * sin(uTime * 2.4 + vSilkPanelUv.y * 5.0);
+        float lumFresnel = pow(1.0 - abs(dot(normalize(vNormal), viewDirW)), 1.85);
+        float nightBoost = mix(0.38, 1.08, clamp(uNightMix, 0.0, 1.0));
+        vec3 lumTint = mix(diffuseColor.rgb, uLuminousColor, 0.36);
+        float lumFactor = uLuminousStrength * nightBoost * lumPulse * (0.48 + 0.46 * lumFresnel);
+        totalEmissiveRadiance += lumTint * lumFactor;
+      }
       `,
     );
   };
   material.needsUpdate = true;
   return uniforms;
-}
-
-function drawShapeOnSilk(ctx: CanvasRenderingContext2D, shape: SilkShape, size: number): void {
-  ctx.save();
-  // Map x in [-1, 1] -> [0, size], y in [-1, 1] (top=+1, bottom=-1) -> [size, 0]
-  const cx = (shape.x * 0.5 + 0.5) * size;
-  const cy = (0.5 - shape.y * 0.5) * size;
-  ctx.translate(cx, cy);
-  ctx.rotate((-shape.rotationDeg * Math.PI) / 180);
-
-  const w = Math.max(4, shape.width * shape.scale * size * 0.5);
-  const h = Math.max(4, shape.height * shape.scale * size * 0.5);
-
-  ctx.fillStyle = shape.color;
-  ctx.beginPath();
-
-  switch (shape.kind) {
-    case 'band':
-    case 'stripe_v':
-    case 'half': {
-      ctx.rect(-w * 0.5, -h * 0.5, w, h);
-      break;
-    }
-    case 'circle': {
-      ctx.ellipse(0, 0, w * 0.5, h * 0.5, 0, 0, Math.PI * 2);
-      break;
-    }
-    case 'triangle': {
-      ctx.moveTo(0, -h * 0.55);
-      ctx.lineTo(w * 0.52, h * 0.45);
-      ctx.lineTo(-w * 0.52, h * 0.45);
-      ctx.closePath();
-      break;
-    }
-    case 'diamond': {
-      ctx.moveTo(0, -h * 0.55);
-      ctx.lineTo(w * 0.5, 0);
-      ctx.lineTo(0, h * 0.55);
-      ctx.lineTo(-w * 0.5, 0);
-      ctx.closePath();
-      break;
-    }
-    case 'star': {
-      const spikes = 5;
-      const rxOuter = w * 0.52;
-      const ryOuter = h * 0.52;
-      const rxInner = rxOuter * 0.42;
-      const ryInner = ryOuter * 0.42;
-      for (let i = 0; i < spikes * 2; i++) {
-        const ang = (i * Math.PI) / spikes - Math.PI / 2;
-        const rx = i % 2 === 0 ? rxOuter : rxInner;
-        const ry = i % 2 === 0 ? ryOuter : ryInner;
-        const px = Math.cos(ang) * rx;
-        const py = Math.sin(ang) * ry;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      break;
-    }
-    case 'chevron': {
-      const tipDrop = h * 0.48;
-      ctx.moveTo(-w * 0.5, -h * 0.48);
-      ctx.lineTo(0, tipDrop * 0.15);
-      ctx.lineTo(w * 0.5, -h * 0.48);
-      ctx.lineTo(w * 0.5, h * 0.08);
-      ctx.lineTo(0, h * 0.58);
-      ctx.lineTo(-w * 0.5, h * 0.08);
-      ctx.closePath();
-      break;
-    }
-    case 'cross': {
-      const armW = Math.max(8, w * 0.2);
-      const armH = Math.max(8, h * 0.2);
-      ctx.rect(-armW * 0.5, -h * 0.5, armW, h);
-      ctx.rect(-w * 0.5, -armH * 0.5, w, armH);
-      break;
-    }
-    case 'checker': {
-      const cols = 4;
-      const rows = 4;
-      const cellW = w / cols;
-      const cellH = h / rows;
-      const x0 = -w * 0.5;
-      const y0 = -h * 0.5;
-      for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-          if ((r + c) % 2 === 0) {
-            ctx.rect(x0 + c * cellW, y0 + r * cellH, cellW + 0.5, cellH + 0.5);
-          }
-        }
-      }
-      break;
-    }
-    case 'sunburst': {
-      const rays = 8;
-      const rx = w * 0.52;
-      const ry = h * 0.52;
-      for (let i = 0; i < rays; i++) {
-        const a0 = (i * Math.PI * 2) / rays;
-        const a1 = a0 + Math.PI / (rays * 1.45);
-        ctx.moveTo(0, 0);
-        ctx.lineTo(Math.cos(a0) * rx, Math.sin(a0) * ry);
-        ctx.lineTo(Math.cos(a1) * rx, Math.sin(a1) * ry);
-        ctx.closePath();
-      }
-      break;
-    }
-    case 'frame_border': {
-      const thick = Math.max(10, Math.min(w, h) * 0.14);
-      ctx.rect(-w * 0.5, -h * 0.5, w, thick);
-      ctx.rect(-w * 0.5, h * 0.5 - thick, w, thick);
-      ctx.rect(-w * 0.5, -h * 0.5, thick, h);
-      ctx.rect(w * 0.5 - thick, -h * 0.5, thick, h);
-      break;
-    }
-  }
-
-  ctx.fill();
-  ctx.restore();
 }
 
 function createCustomSilkTexture(
@@ -770,6 +672,7 @@ function createCustomSilkTexture(
   isDisposed?: () => boolean,
 ): { tex: THREE.CanvasTexture | null; isShared: boolean } {
   if (typeof document === 'undefined') return { tex: null, isShared: false };
+  const uvAspect = layout.upperWidth / Math.max(0.01, layout.yUpper - layout.yBot);
   const canCache = !silkPatternId;
   const cacheKey = canCache
     ? `custom|${baseColor}|${layout.yUpper.toFixed(3)}|${layout.yLower.toFixed(3)}|${layout.yBot.toFixed(3)}|${maxAnisotropy}|${JSON.stringify(shapes)}`
@@ -786,6 +689,8 @@ function createCustomSilkTexture(
   if (!ctx) return { tex: null, isShared: false };
 
   let tex: THREE.CanvasTexture | null = null;
+  const sedaSpec = silkPatternId ? getSedaSpecById(silkPatternId) : null;
+  const isPureSolid = sedaSpec?.kind === 'solida';
 
   const paintAll = (registerAsync: boolean) => {
     const onSedaReady = registerAsync
@@ -798,31 +703,32 @@ function createCustomSilkTexture(
       : undefined;
 
     // 1. Base silk color or Seda print sheet
-    if (!silkPatternId || !paintSedaPatternOnCanvas(ctx, silkPatternId, size, onSedaReady)) {
+    if (!silkPatternId || !paintSedaPatternOnCanvas(ctx, silkPatternId, size, onSedaReady, uvAspect)) {
       ctx.fillStyle = baseColor || '#f8fafc';
       ctx.fillRect(0, 0, size, size);
     }
 
     // 2. Added shapes in layer order
     for (let i = 0; i < shapes.length; i++) {
-      drawShapeOnSilk(ctx, shapes[i], size);
+      drawSilkShapeOnCanvas(ctx, shapes[i], size, uvAspect);
     }
 
-    // 3. Subtle translucent silk paper texture & bamboo stick shadows
-    const lowerT = clamp01((layout.yUpper - layout.yLower) / Math.max(0.01, layout.yUpper - layout.yBot));
-    const lowerPy = lowerT * size;
-    ctx.fillStyle = 'rgba(72, 52, 26, 0.08)';
-    ctx.fillRect(size * 0.5 - 1.5, 0, 3, size);
-    ctx.fillRect(0, lowerPy - 1, size, 2);
+    // 3. Subtle translucent silk paper texture & bamboo stick shadows (keep minimal on pure solid sedas)
+    if (!isPureSolid) {
+      const lowerT = clamp01((layout.yUpper - layout.yLower) / Math.max(0.01, layout.yUpper - layout.yBot));
+      const lowerPy = lowerT * size;
+      ctx.fillStyle = 'rgba(72, 52, 26, 0.08)';
+      ctx.fillRect(size * 0.5 - 1.5, 0, 3, size);
+      ctx.fillRect(0, lowerPy - 1, size, 2);
 
-    // Subtle paper weave lines
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.03)';
-    ctx.lineWidth = 1;
-    for (let y = 0; y < size; y += 8) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(size, y);
-      ctx.stroke();
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.03)';
+      ctx.lineWidth = 1;
+      for (let y = 0; y < size; y += 8) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(size, y);
+        ctx.stroke();
+      }
     }
   };
 
@@ -961,6 +867,7 @@ export interface KiteFlightVisualParams {
   airSpeed: number;
   tension: number;
   sunDir?: { x: number; y: number; z: number };
+  nightMix?: number;
 }
 
 export interface BrazilianKiteInstance {
@@ -1299,11 +1206,12 @@ function createCleanVariantSilkTexture(
   silkPatternId?: string | null,
   onTextureUpdate?: () => void,
   isDisposed?: () => boolean,
+  uvAspect = 1,
 ): { tex: THREE.CanvasTexture | null; isShared: boolean } {
   if (typeof document === 'undefined') return { tex: null, isShared: false };
   const canCache = !silkPatternId;
   const cacheKey = canCache
-    ? `variant|${baseColor}|${highlightSheen ? 1 : 0}|${maxAnisotropy}|${JSON.stringify(shapes)}`
+    ? `variant|${baseColor}|${highlightSheen ? 1 : 0}|${uvAspect.toFixed(2)}|${maxAnisotropy}|${JSON.stringify(shapes)}`
     : '';
   if (canCache) {
     const cached = sharedProceduralSilkTexCache.get(cacheKey);
@@ -1318,6 +1226,9 @@ function createCleanVariantSilkTexture(
 
   let tex: THREE.CanvasTexture | null = null;
 
+  const silkSedaSpec = silkPatternId ? getSedaSpecById(silkPatternId) : null;
+  const isPureSolid = silkSedaSpec?.kind === 'solida';
+
   const paintAll = (registerAsync: boolean) => {
     const onSedaReady = registerAsync
       ? () => {
@@ -1328,12 +1239,12 @@ function createCleanVariantSilkTexture(
         }
       : undefined;
 
-    if (!silkPatternId || !paintSedaPatternOnCanvas(ctx, silkPatternId, size, onSedaReady)) {
+    if (!silkPatternId || !paintSedaPatternOnCanvas(ctx, silkPatternId, size, onSedaReady, uvAspect)) {
       ctx.fillStyle = baseColor;
       ctx.fillRect(0, 0, size, size);
     }
 
-    if (highlightSheen) {
+    if (highlightSheen && !isPureSolid) {
       const grad = ctx.createLinearGradient(0, 0, size, size * 0.85);
       grad.addColorStop(0, 'rgba(255,255,255,0.12)');
       grad.addColorStop(0.45, 'rgba(255,255,255,0.0)');
@@ -1343,23 +1254,25 @@ function createCleanVariantSilkTexture(
     }
 
     for (let i = 0; i < shapes.length; i++) {
-      drawShapeOnSilk(ctx, shapes[i], size);
+      drawSilkShapeOnCanvas(ctx, shapes[i], size, uvAspect);
     }
 
-    // Subtle surface fiber/film variation so stretched silk never reads as flat toy color
-    const imgData = ctx.getImageData(0, 0, size, size);
-    const pxData = imgData.data;
-    for (let py = 0; py < size; py++) {
-      for (let px = 0; px < size; px++) {
-        const idx = (py * size + px) * 4;
-        const micro =
-          (Math.sin(px * 0.65 + py * 0.4) + Math.cos(px * 0.25 - py * 0.75)) * 2.2;
-        pxData[idx] = Math.max(0, Math.min(255, pxData[idx] + micro));
-        pxData[idx + 1] = Math.max(0, Math.min(255, pxData[idx + 1] + micro));
-        pxData[idx + 2] = Math.max(0, Math.min(255, pxData[idx + 2] + micro));
+    if (!isPureSolid) {
+      // Subtle surface fiber/film variation so stretched silk never reads as flat toy color
+      const imgData = ctx.getImageData(0, 0, size, size);
+      const pxData = imgData.data;
+      for (let py = 0; py < size; py++) {
+        for (let px = 0; px < size; px++) {
+          const idx = (py * size + px) * 4;
+          const micro =
+            (Math.sin(px * 0.65 + py * 0.4) + Math.cos(px * 0.25 - py * 0.75)) * 2.2;
+          pxData[idx] = Math.max(0, Math.min(255, pxData[idx] + micro));
+          pxData[idx + 1] = Math.max(0, Math.min(255, pxData[idx + 1] + micro));
+          pxData[idx + 2] = Math.max(0, Math.min(255, pxData[idx + 2] + micro));
+        }
       }
+      ctx.putImageData(imgData, 0, 0);
     }
-    ctx.putImageData(imgData, 0, 0);
   };
 
   paintAll(true);
@@ -1414,11 +1327,12 @@ function buildVariantKite(
   const defaultBase =
     modelId === 'raia' ? '#59c800' : modelId === 'flechinha' ? '#e64005' : '#669ec2';
 
+  const uvAspect = (spec.halfW * 2) / Math.max(0.01, spec.yTop - spec.yBot);
   let silkTex: THREE.CanvasTexture | null = null;
   let silkTexShared = false;
   if (!frameOnly) {
     if (whiteSilkPreview) {
-      const res = createCleanVariantSilkTexture('#f8fafc', [], false, maxAnisotropy);
+      const res = createCleanVariantSilkTexture('#f8fafc', [], false, maxAnisotropy, null, undefined, undefined, uvAspect);
       silkTex = res.tex;
       silkTexShared = res.isShared;
     } else if (config.useClassicSilk) {
@@ -1426,7 +1340,7 @@ function buildVariantKite(
         silkTex = createPeixinhoClassicTexture(maxAnisotropy);
         silkTexShared = true;
       } else {
-        const res = createCleanVariantSilkTexture(defaultBase, [], true, maxAnisotropy);
+        const res = createCleanVariantSilkTexture(defaultBase, [], true, maxAnisotropy, null, undefined, undefined, uvAspect);
         silkTex = res.tex;
         silkTexShared = res.isShared;
       }
@@ -1439,6 +1353,7 @@ function buildVariantKite(
         config.silkPatternId,
         options.onTextureUpdate,
         () => disposed,
+        uvAspect,
       );
       silkTex = res.tex;
       silkTexShared = res.isShared;
@@ -1447,20 +1362,28 @@ function buildVariantKite(
   if (silkTex && !silkTexShared) disposables.push(silkTex);
 
   const silkMaps = getSharedSilkSurfaceMaps(maxAnisotropy);
+  const silkSedaSpec =
+    !frameOnly && !whiteSilkPreview && !config.useClassicSilk && config.silkPatternId
+      ? getSedaSpecById(config.silkPatternId)
+      : null;
+  const isLuminousSilk = Boolean(silkSedaSpec?.isLuminous);
 
   const silkMat = new THREE.MeshStandardMaterial({
     color: silkTex ? 0xffffff : defaultBase,
     map: silkTex,
     normalMap: silkMaps?.normalMap ?? null,
-    normalScale: new THREE.Vector2(0.48, 0.48),
+    normalScale: new THREE.Vector2(isLuminousSilk ? 0.34 : 0.48, isLuminousSilk ? 0.34 : 0.48),
     roughnessMap: silkMaps?.roughnessMap ?? null,
-    roughness: modelId === 'peixinho' ? 0.62 : 0.46,
-    metalness: 0.02,
+    roughness: isLuminousSilk ? 0.26 : modelId === 'peixinho' ? 0.62 : 0.46,
+    metalness: isLuminousSilk ? 0.24 : 0.02,
     side: THREE.DoubleSide,
     transparent: false,
     opacity: 1.0,
   });
-  const silkUniforms = applySilkWindAndTranslucencyShader(silkMat, scale, false, modelId);
+  const silkUniforms = applySilkWindAndTranslucencyShader(silkMat, scale, false, modelId, {
+    strength: isLuminousSilk ? (silkSedaSpec?.glowIntensity ?? 0.9) : 0,
+    colorHex: silkSedaSpec?.glowColor || silkSedaSpec?.accentColor,
+  });
 
   const spineMatRes = getSharedRodMaterial(
     config.frame.rodStyle,
@@ -1627,6 +1550,9 @@ function buildVariantKite(
     silkUniforms.uWindStrength.value = Math.max(0, Math.min(1.5, params.windSpeed / 10.0));
     silkUniforms.uAirSpeed.value = params.airSpeed;
     silkUniforms.uTension.value = Math.max(0, Math.min(1, params.tension));
+    if (params.nightMix !== undefined) {
+      silkUniforms.uNightMix.value = clamp01(params.nightMix);
+    }
     if (params.sunDir) {
       silkUniforms.uSunDir.value.set(params.sunDir.x, params.sunDir.y, params.sunDir.z).normalize();
     }
@@ -1735,20 +1661,28 @@ export function buildBrazilianKite(options: BuildKiteOptions = {}): BrazilianKit
   const cordMat = getSharedCordMat();
   const lashingMat = getSharedLashingMat();
   const silkMaps = getSharedSilkSurfaceMaps(maxAnisotropy);
+  const silkSedaSpec =
+    !frameOnly && !whiteSilkPreview && !config.useClassicSilk && config.silkPatternId
+      ? getSedaSpecById(config.silkPatternId)
+      : null;
+  const isLuminousSilk = Boolean(silkSedaSpec?.isLuminous);
 
   const silkMat = new THREE.MeshStandardMaterial({
     color: silkTex ? 0xffffff : 0xd4d024,
     map: silkTex,
     normalMap: silkMaps?.normalMap ?? null,
-    normalScale: new THREE.Vector2(0.56, 0.56),
+    normalScale: new THREE.Vector2(isLuminousSilk ? 0.38 : 0.56, isLuminousSilk ? 0.38 : 0.56),
     roughnessMap: silkMaps?.roughnessMap ?? null,
-    roughness: 0.66,
-    metalness: 0.015,
+    roughness: isLuminousSilk ? 0.28 : 0.66,
+    metalness: isLuminousSilk ? 0.22 : 0.015,
     side: THREE.DoubleSide,
     transparent: true,
     opacity: 0.98,
   });
-  const silkUniforms = applySilkWindAndTranslucencyShader(silkMat, scale, true, 'tradicional');
+  const silkUniforms = applySilkWindAndTranslucencyShader(silkMat, scale, true, 'tradicional', {
+    strength: isLuminousSilk ? (silkSedaSpec?.glowIntensity ?? 0.9) : 0,
+    colorHex: silkSedaSpec?.glowColor || silkSedaSpec?.accentColor,
+  });
   disposables.push(silkMat);
 
   // === 1. EXACTLY 3 BAMBOO STICKS (Armação) ===
@@ -1901,6 +1835,9 @@ export function buildBrazilianKite(options: BuildKiteOptions = {}): BrazilianKit
     silkUniforms.uWindStrength.value = Math.max(0, Math.min(1.5, params.windSpeed / 10.0));
     silkUniforms.uAirSpeed.value = params.airSpeed;
     silkUniforms.uTension.value = Math.max(0, Math.min(1, params.tension));
+    if (params.nightMix !== undefined) {
+      silkUniforms.uNightMix.value = clamp01(params.nightMix);
+    }
     if (params.sunDir) {
       silkUniforms.uSunDir.value.set(params.sunDir.x, params.sunDir.y, params.sunDir.z).normalize();
     }

@@ -12,11 +12,16 @@ import {
   INITIAL_LOADING_TIPS,
   loadSavedGameSettings,
   LOBBY_BACKGROUND_IMAGE,
+  LOBBY_MUSIC_URL,
   MAP_DEFINITIONS,
   MAP_PREVIEW_IMAGES,
   saveGameSettings,
   sanitizeGameSettings,
 } from './gameSettings';
+import {
+  computeLobbyMusicVolume,
+  shouldPlayLobbyMusic,
+} from './lobbyMusic';
 import { ARENA_PIPAO_BOUNDS } from './pipaoRabioludoLayout';
 
 test('GameSettings sanitization clamps invalid inputs and preserves valid preferences', () => {
@@ -154,4 +159,34 @@ test('Key code formatter produces clean Brazilian labels', () => {
   assert.equal(formatKeyCodeLabel('KeyE'), 'E');
   assert.equal(formatKeyCodeLabel('Space'), 'Espaço');
   assert.equal(formatKeyCodeLabel('ArrowUp'), '↑');
+});
+
+test('Lobby music asset, defaults, toggle, and phase transitions follow specification', () => {
+  assert.equal(LOBBY_MUSIC_URL, '/assets/aistudio/Rei_da_Pipa_3D_8acbd7b8.wav');
+  assert.ok(
+    fs.existsSync(path.join(process.cwd(), 'public', LOBBY_MUSIC_URL.replace(/^\//, ''))),
+    'Exact lobby music WAV file must exist inside public/',
+  );
+
+  const defaults = createDefaultGameSettings();
+  assert.equal(defaults.musicEnabled, true);
+  assert.equal(defaults.musicVolume, 60);
+  const initialVol = computeLobbyMusicVolume(defaults);
+  assert.ok(initialVol >= 0.4 && initialVol <= 0.75, 'Initial lobby music volume should be pleasant and clearly audible');
+
+  assert.equal(shouldPlayLobbyMusic('initial_loading', defaults), false);
+  assert.equal(shouldPlayLobbyMusic('lobby', defaults), true);
+  assert.equal(shouldPlayLobbyMusic('map_loading', defaults), false);
+  assert.equal(shouldPlayLobbyMusic('playing', defaults), false);
+  assert.equal(shouldPlayLobbyMusic('paused', defaults), false);
+  assert.equal(shouldPlayLobbyMusic('exited', defaults), false);
+
+  const disabledMusic = sanitizeGameSettings({ ...defaults, musicEnabled: false });
+  assert.equal(disabledMusic.musicEnabled, false);
+  assert.equal(computeEffectiveAudioGains(disabledMusic).music, 0);
+  assert.equal(computeLobbyMusicVolume(disabledMusic), 0);
+  assert.equal(shouldPlayLobbyMusic('lobby', disabledMusic), false);
+
+  const mutedAll = sanitizeGameSettings({ ...defaults, muted: true });
+  assert.equal(shouldPlayLobbyMusic('lobby', mutedAll), false);
 });

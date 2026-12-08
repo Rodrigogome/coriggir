@@ -5,6 +5,8 @@ import {
   createSilkShape,
   FRAME_PRESETS,
   isFrameEditableModel,
+  PERSONALIZAR_QUICK_COLORS,
+  PERSONALIZAR_UI_SHAPE_KINDS,
   pushHistoryState,
   redoHistoryState,
   SHAPE_LABELS,
@@ -52,6 +54,7 @@ export interface ShopModalProps {
   onBuyKite: (modelId: KiteModelId) => BuyKiteResult;
   onBuySeda: (sedaId: string) => BuySedaResult;
   onApplySedaToKite: (instanceId: string, sedaId: string) => ApplySedaResult;
+  onUnequipSedaFromKite: (instanceId: string) => ApplySedaResult;
   onBuyCarretilha: (carretilhaId: string) => BuyGearResult;
   onBuyLinha: (lineId: string) => BuyGearResult;
   onBuyRodFinish: (finishId: RodFinishId) => BuyRodFinishResult;
@@ -86,17 +89,7 @@ const STICK_META: Array<{ id: StickId; label: string; short: string }> = [
   { id: 'lower', label: '3. Vareta Inferior', short: 'Inferior' },
 ];
 
-const QUICK_COLORS = [
-  '#f8fafc',
-  '#ef4444',
-  '#facc15',
-  '#22c55e',
-  '#3b82f6',
-  '#8b5cf6',
-  '#ec4899',
-  '#f97316',
-  '#0f172a',
-];
+const QUICK_COLORS = [...PERSONALIZAR_QUICK_COLORS];
 
 const CATEGORY_TABS: Array<{ id: ShopTab; label: string }> = [
   { id: 'sedas', label: 'Sedas' },
@@ -108,11 +101,32 @@ const CATEGORY_TABS: Array<{ id: ShopTab; label: string }> = [
   { id: 'inventario', label: 'Inventário' },
 ];
 
+type SedaFilterKind = 'todas' | 'ilustradas' | 'estampadas' | 'solidas' | 'luminosas';
+type SedaPreviewShape = 'auto' | 'tradicional' | 'pipao' | 'raia' | 'flechinha' | 'peixinho';
+
+const SEDA_FILTER_TABS: Array<{ id: SedaFilterKind; label: string }> = [
+  { id: 'todas', label: 'Todas' },
+  { id: 'ilustradas', label: 'Ilustradas' },
+  { id: 'estampadas', label: 'Estampadas' },
+  { id: 'solidas', label: 'Cores Sólidas' },
+  { id: 'luminosas', label: 'Luminosas' },
+];
+
+const SEDA_PREVIEW_SHAPES: Array<{ id: SedaPreviewShape; label: string }> = [
+  { id: 'auto', label: 'Pipa Ativa' },
+  { id: 'peixinho', label: 'Peixinho' },
+  { id: 'flechinha', label: 'Flechinha' },
+  { id: 'raia', label: 'Raia' },
+  { id: 'tradicional', label: 'Pipa Tradicional' },
+  { id: 'pipao', label: 'Pipão' },
+];
+
 export const ShopModal: React.FC<ShopModalProps> = ({
   inventory,
   onBuyKite,
   onBuySeda,
   onApplySedaToKite,
+  onUnequipSedaFromKite,
   onBuyCarretilha,
   onBuyLinha,
   onBuyRodFinish,
@@ -126,6 +140,8 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<ShopTab>('sedas');
+  const [sedaFilter, setSedaFilter] = useState<SedaFilterKind>('todas');
+  const [sedaPreviewShape, setSedaPreviewShape] = useState<SedaPreviewShape>('auto');
   const [previewSubject, setPreviewSubject] = useState<PreviewSubject>({
     mode: 'kite',
     modelId: null,
@@ -188,6 +204,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
         found.customization.shapes[found.customization.shapes.length - 1]?.id ?? null,
       );
       setSavedFeedback(false);
+      setSedaPreviewShape('auto');
       setPreviewSubject({ mode: 'kite', modelId: null, sedaId: null });
       if (jumpTab) {
         setActiveTab(jumpTab);
@@ -363,6 +380,29 @@ export const ShopModal: React.FC<ShopModalProps> = ({
     showNotice(`Estampa "${spec?.name ?? sedaId}" aplicada em ${editingItem.name}!`, 'ok');
   };
 
+  const handleUnequipSeda = () => {
+    if (!editingItem) return;
+    const prevSpec = config.silkPatternId ? getSedaSpecById(config.silkPatternId) : null;
+    const res = onUnequipSedaFromKite(editingItem.instanceId);
+    if (res.error) {
+      showNotice(res.error, 'error');
+      return;
+    }
+    const defaultCfg = createDefaultCustomizationForModel(editingItem.modelId);
+    setHistory((prev) => {
+      const next = cloneCustomization(prev.present);
+      next.useClassicSilk = defaultCfg.useClassicSilk;
+      next.silkPatternId = null;
+      next.silkBaseColor = defaultCfg.silkBaseColor;
+      return pushHistoryState(prev, next);
+    });
+    setPreviewSubject({ mode: 'kite', modelId: null, sedaId: null });
+    showNotice(
+      `Seda "${prevSpec?.name ?? 'estampada'}" desequipada de ${editingItem.name} e devolvida ao inventário!`,
+      'ok',
+    );
+  };
+
   const handleBuyCarretilha = (carretilhaId: string) => {
     const spec = CARRETILHA_SHOP_CATALOG.find((c) => c.id === carretilhaId);
     if (spec) {
@@ -491,6 +531,20 @@ export const ShopModal: React.FC<ShopModalProps> = ({
       checker: '#111827',
       sunburst: '#fb923c',
       frame_border: '#f8fafc',
+      saltire: '#facc15',
+      bolt: '#84cc16',
+      maltese: '#f8fafc',
+      hex_star: '#eab308',
+      t_block: '#dc2626',
+      h_block: '#facc15',
+      quadrants: '#1d4ed8',
+      concentric_squares: '#111827',
+      concentric_diamonds: '#06b6d4',
+      pinstripes: '#dc2626',
+      tri_lattice: '#f97316',
+      pinwheel: '#f97316',
+      corner_tri: '#1d4ed8',
+      radial_flame: '#111827',
     };
     const shape = createSilkShape(kind, defaultColors[kind]);
     commitChange((next) => {
@@ -562,6 +616,29 @@ export const ShopModal: React.FC<ShopModalProps> = ({
     let base: KiteCustomizationConfig;
     if (previewSubject.mode === 'kite' && previewSubject.modelId) {
       base = createDefaultCustomizationForModel(previewSubject.modelId);
+    } else if (
+      activeTab === 'sedas' &&
+      previewSubject.mode === 'kite' &&
+      sedaPreviewShape !== 'auto'
+    ) {
+      const targetModel: KiteModelId =
+        sedaPreviewShape === 'pipao' ? 'tradicional' : sedaPreviewShape;
+      base = createDefaultCustomizationForModel(targetModel);
+      if (sedaPreviewShape === 'pipao') {
+        const pipaoPreset = FRAME_PRESETS.find((p) => p.id === 'latao_grande');
+        if (pipaoPreset) {
+          base.frame = {
+            ...pipaoPreset.frame,
+            spine: { ...pipaoPreset.frame.spine },
+            upper: { ...pipaoPreset.frame.upper },
+            lower: { ...pipaoPreset.frame.lower },
+            rodStyle: {
+              ...base.frame.rodStyle,
+              finish: base.frame.rodStyle?.finish ?? 'bambu_natural',
+            },
+          };
+        }
+      }
     } else {
       base = cloneCustomization(config);
     }
@@ -572,7 +649,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
       if (sedaSpec) base.silkBaseColor = sedaSpec.baseColor;
     }
     return base;
-  }, [config, previewSubject]);
+  }, [config, previewSubject, activeTab, sedaPreviewShape]);
 
   const previewFrameOnly =
     activeTab === 'varetas' &&
@@ -594,6 +671,25 @@ export const ShopModal: React.FC<ShopModalProps> = ({
       SEDA_CATALOG.filter((s) => (inventory.ownedSedas?.[s.id] ?? 0) > 0),
     [inventory.ownedSedas],
   );
+
+  const sedaCountsByFilter = useMemo(
+    () => ({
+      todas: SEDA_CATALOG.length,
+      ilustradas: SEDA_CATALOG.filter((s) => s.kind === 'ilustrada').length,
+      estampadas: SEDA_CATALOG.filter((s) => s.kind === 'estampada_padrao').length,
+      solidas: SEDA_CATALOG.filter((s) => s.kind === 'solida').length,
+      luminosas: SEDA_CATALOG.filter((s) => s.kind === 'luminosa' || s.isLuminous).length,
+    }),
+    [],
+  );
+
+  const filteredSedas = useMemo(() => {
+    if (sedaFilter === 'todas') return SEDA_CATALOG;
+    if (sedaFilter === 'ilustradas') return SEDA_CATALOG.filter((s) => s.kind === 'ilustrada');
+    if (sedaFilter === 'estampadas') return SEDA_CATALOG.filter((s) => s.kind === 'estampada_padrao');
+    if (sedaFilter === 'solidas') return SEDA_CATALOG.filter((s) => s.kind === 'solida');
+    return SEDA_CATALOG.filter((s) => s.kind === 'luminosa' || Boolean(s.isLuminous));
+  }, [sedaFilter]);
 
   return (
     <div
@@ -793,28 +889,86 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                ======================================================= */}
             {activeTab === 'sedas' && (
               <section data-testid="panel-sedas" className="space-y-3">
-                <div className="rounded-xl p-3 bg-[#101C2E] border border-[#38BDF8]/60 shadow-[0_0_16px_rgba(56,189,248,0.12)] flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-black uppercase tracking-wider text-[#38BDF8]">
-                      Papéis de Seda Estampados
-                    </h3>
-                    <p className="text-xs text-[#CBD5E1]">
-                      Compre estampas individuais de papel de seda e aplique na superfície da sua pipa 3D.
-                    </p>
+                <div className="rounded-xl p-3 bg-[#101C2E] border border-[#38BDF8]/60 shadow-[0_0_16px_rgba(56,189,248,0.12)] space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-black uppercase tracking-wider text-[#38BDF8]">
+                        Papéis de Seda · Estampas, Lisas e Luminosas
+                      </h3>
+                      <p className="text-xs text-[#CBD5E1]">
+                        Visualize na prévia 3D (Dia/Noite e nos 5 modelos), compre e equipe na sua pipa ou desequipe quando quiser.
+                      </p>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-lg bg-[#0B131E] border border-[#38BDF8]/40 text-xs font-bold text-[#BAE6FD]">
+                      {filteredSedas.length} de {SEDA_CATALOG.length} sedas
+                    </span>
                   </div>
-                  <span className="px-2.5 py-1 rounded-lg bg-[#0B131E] border border-[#38BDF8]/40 text-xs font-bold text-[#BAE6FD]">
-                    {SEDA_CATALOG.length} estampas exclusivas
-                  </span>
+
+                  {/* Category Filter Bar */}
+                  <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filtrar tipos de seda">
+                    {SEDA_FILTER_TABS.map((f) => {
+                      const active = sedaFilter === f.id;
+                      const count = sedaCountsByFilter[f.id];
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          data-testid={`seda-filter-${f.id}`}
+                          onClick={() => setSedaFilter(f.id)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-black border cursor-pointer transition ${
+                            active
+                              ? f.id === 'luminosas'
+                                ? 'bg-[#0284C7] text-white border-[#38BDF8] shadow-[0_0_12px_rgba(56,189,248,0.45)]'
+                                : 'bg-[#EAB308] text-[#0B131E] border-[#FDE047]'
+                              : 'bg-[#0B131E] text-[#CBD5E1] border-[#2B405E] hover:border-[#38BDF8]'
+                          }`}
+                        >
+                          {f.label} ({count})
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* 5-Model 3D Preview Silhouette Selector */}
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#1E3048]">
+                    <span className="text-[11px] font-bold text-[#94A3B8] mr-1">
+                      Testar forma na prévia 3D:
+                    </span>
+                    {SEDA_PREVIEW_SHAPES.map((m) => {
+                      const active = sedaPreviewShape === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          data-testid={`seda-preview-model-${m.id}`}
+                          onClick={() => setSedaPreviewShape(m.id)}
+                          className={`px-2 py-0.5 rounded text-[11px] font-bold border cursor-pointer transition ${
+                            active
+                              ? 'bg-[#38BDF8]/25 text-[#BAE6FD] border-[#38BDF8]'
+                              : 'bg-[#0D1624] text-[#94A3B8] border-[#24364E] hover:text-white'
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {SEDA_CATALOG.map((seda) => {
+                  {filteredSedas.map((seda) => {
                     const ownedQty = inventory.ownedSedas?.[seda.id] ?? 0;
                     const canAfford = inventory.coins >= seda.price;
                     const isAppliedOnCurrent =
                       !config.useClassicSilk && config.silkPatternId === seda.id;
                     const isPreviewing =
                       previewSubject.mode === 'kite' && previewSubject.sedaId === seda.id;
+                    const thumbModelId: KiteModelId =
+                      sedaPreviewShape !== 'auto'
+                        ? sedaPreviewShape === 'pipao'
+                          ? 'tradicional'
+                          : sedaPreviewShape
+                        : editingItem?.modelId ?? 'peixinho';
 
                     return (
                       <div
@@ -823,6 +977,10 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                         className={`rounded-xl p-3 bg-[#121D2E] border transition flex flex-col justify-between gap-2.5 ${
                           isPreviewing
                             ? 'border-[#FACC15] shadow-[0_0_16px_rgba(250,204,21,0.22)]'
+                            : isAppliedOnCurrent
+                            ? 'border-[#22C55E]'
+                            : seda.isLuminous
+                            ? 'border-[#0284C7]/70 hover:border-[#38BDF8]'
                             : 'border-[#2B405E] hover:border-[#38BDF8]/70'
                         }`}
                       >
@@ -837,13 +995,32 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                               })
                             }
                             aria-label={`Visualizar estampa ${seda.name} na pipa 3D`}
-                            className="shrink-0 w-20 h-20 rounded-lg bg-[#0A111B] border border-[#334155] p-1 overflow-hidden cursor-pointer hover:border-[#FACC15]"
+                            className={`shrink-0 w-20 h-20 rounded-lg border p-1 overflow-hidden cursor-pointer hover:border-[#FACC15] ${
+                              seda.isLuminous
+                                ? 'bg-[#050B16] border-[#38BDF8]/50'
+                                : 'bg-[#0A111B] border-[#334155]'
+                            }`}
                           >
-                            <img
-                              src={seda.imageUrl}
-                              alt={`Estampa ${seda.name}`}
-                              className="w-full h-full object-cover rounded"
-                            />
+                            {seda.imageUrl ? (
+                              <img
+                                src={seda.imageUrl}
+                                alt={`Estampa ${seda.name}`}
+                                className="w-full h-full object-cover rounded"
+                              />
+                            ) : (
+                              <KiteThumbnail
+                                modelId={thumbModelId}
+                                customization={{
+                                  ...createDefaultCustomizationForModel(thumbModelId),
+                                  useClassicSilk: false,
+                                  silkPatternId: seda.id,
+                                  silkBaseColor: seda.baseColor,
+                                  shapes: seda.shapes ? [...seda.shapes] : [],
+                                }}
+                                alt={`Seda ${seda.name}`}
+                                className="w-full h-full object-contain"
+                              />
+                            )}
                           </button>
 
                           <div className="min-w-0 flex-1">
@@ -859,9 +1036,15 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                               <span className="px-1.5 py-0.5 rounded bg-[#1E293B] text-[#FDE68A] text-[10px] font-bold">
                                 {seda.category}
                               </span>
-                              <span className="px-1.5 py-0.5 rounded bg-[#0F172A] text-[#94A3B8] text-[10px] font-bold">
-                                Folha de Seda
-                              </span>
+                              {seda.isLuminous ? (
+                                <span className="px-1.5 py-0.5 rounded bg-[#082F49] border border-[#38BDF8]/50 text-[#7DD3FC] text-[10px] font-bold">
+                                  Brilha à noite
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-[#0F172A] text-[#94A3B8] text-[10px] font-bold">
+                                  {seda.kind === 'solida' ? 'Cor Única' : 'Folha de Seda'}
+                                </span>
+                              )}
                             </div>
                             <p className="mt-1.5 text-[11px] text-[#94A3B8] leading-snug">
                               {seda.description}
@@ -891,16 +1074,27 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                               Ver 3D
                             </button>
 
-                            {ownedQty > 0 && editingItem && (
+                            {isAppliedOnCurrent && editingItem ? (
                               <button
                                 type="button"
-                                data-testid={`apply-seda-${seda.id}`}
-                                disabled={isAppliedOnCurrent}
-                                onClick={() => handleApplySeda(seda.id)}
-                                className="px-2.5 py-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0EA5E9] disabled:bg-[#1E293B] disabled:text-[#4ADE80] text-white text-[11px] font-black cursor-pointer disabled:cursor-default"
+                                data-testid={`unequip-seda-${seda.id}`}
+                                onClick={handleUnequipSeda}
+                                className="px-2.5 py-1.5 rounded-lg bg-[#334155] hover:bg-[#475569] text-white text-[11px] font-black cursor-pointer"
                               >
-                                {isAppliedOnCurrent ? 'Aplicada' : 'Aplicar'}
+                                Desequipar
                               </button>
+                            ) : (
+                              ownedQty > 0 &&
+                              editingItem && (
+                                <button
+                                  type="button"
+                                  data-testid={`apply-seda-${seda.id}`}
+                                  onClick={() => handleApplySeda(seda.id)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0EA5E9] text-white text-[11px] font-black cursor-pointer"
+                                >
+                                  Equipar
+                                </button>
+                              )
                             )}
 
                             <button
@@ -1640,11 +1834,26 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                                 : 'bg-[#0F1926] border-[#334155] text-[#E2E8F0] hover:border-[#38BDF8]'
                             }`}
                           >
-                            <img
-                              src={seda.imageUrl}
-                              alt={seda.name}
-                              className="w-6 h-6 rounded object-cover"
-                            />
+                            {seda.imageUrl ? (
+                              <img
+                                src={seda.imageUrl}
+                                alt={seda.name}
+                                className="w-6 h-6 rounded object-cover"
+                              />
+                            ) : (
+                              <KiteThumbnail
+                                modelId={editingModelId}
+                                customization={{
+                                  ...createDefaultCustomizationForModel(editingModelId),
+                                  useClassicSilk: false,
+                                  silkPatternId: seda.id,
+                                  silkBaseColor: seda.baseColor,
+                                  shapes: seda.shapes ? [...seda.shapes] : [],
+                                }}
+                                alt={seda.name}
+                                className="w-6 h-6 object-contain shrink-0"
+                              />
+                            )}
                             <span>{seda.name}</span>
                             <span className="text-[10px] text-[#38BDF8]">({qty}x)</span>
                           </button>
@@ -1749,7 +1958,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                     Adicionar Formas & Recortes
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {(Object.keys(SHAPE_LABELS) as SilkShapeKind[]).map((kind) => (
+                    {PERSONALIZAR_UI_SHAPE_KINDS.map((kind) => (
                       <button
                         key={kind}
                         type="button"

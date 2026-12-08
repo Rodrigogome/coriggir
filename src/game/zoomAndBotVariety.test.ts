@@ -97,10 +97,10 @@ test('FirstPersonRig smoothly lowers hands proportional to continuous zoomLevel 
   assert.ok(rig.zoomDropY < -0.15 && rig.zoomDropY > -0.40);
 });
 
-test('Bot kite generator creates genuinely varied patterns, palettes, modified rods, and unique signatures', () => {
+test('Bot kite generator creates genuinely varied patterns, solid silks, palettes, modified rods, and unique signatures', () => {
   const rng = makeSeededRng(2026);
   const specs: BotPlacementSpec[] = [];
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 12; i++) {
     const presetKey = i % 4 === 0 ? 'aleatorio' : i % 4 === 1 ? 'biel' : i % 4 === 2 ? 'zequinha' : 'juninho';
     const b = createBotFromPreset(presetKey, i * 10, -20 - i * 8, 2, 0);
     b.id = `bot-var-${i}`;
@@ -109,7 +109,7 @@ test('Bot kite generator creates genuinely varied patterns, palettes, modified r
   }
 
   const sims = createBotSimsFromPlacements(specs, rng);
-  assert.equal(sims.length, 10);
+  assert.equal(sims.length, 12);
 
   const uniqueVisualSigs = new Set(
     sims.map((s) => {
@@ -118,7 +118,7 @@ test('Bot kite generator creates genuinely varied patterns, palettes, modified r
       return `${s.modelId}|${s.customization.silkBaseColor}|${shapesSig}|${rodSig}`;
     }),
   );
-  assert.equal(uniqueVisualSigs.size, 10, 'Every bot should receive a genuinely distinct customization & rod combo');
+  assert.equal(uniqueVisualSigs.size, 12, 'Every bot should receive a genuinely distinct customization & rod combo');
 
   const uniqueFinishes = new Set(sims.map((s) => s.customization.frame.rodStyle?.finish));
   assert.ok(uniqueFinishes.size >= 3, `Expected varied rod finishes across bots, got ${uniqueFinishes.size}`);
@@ -127,15 +127,17 @@ test('Bot kite generator creates genuinely varied patterns, palettes, modified r
   assert.ok(uniqueShapeKinds.size >= 5, `Expected rich geometric pattern variety, got ${uniqueShapeKinds.size}`);
 
   for (const s of sims) {
-    assert.equal(s.modelId, 'tradicional');
     assert.equal(s.customization.useClassicSilk, false);
-    assert.ok(s.customization.shapes.length >= 2);
-    assert.ok(s.kiteScale >= 2.55, `Expected large combat pipão scale >= 2.55, got ${s.kiteScale}`);
-    assert.ok(s.rabiolaMeters >= 44, `Expected long rabiolão >= 44m, got ${s.rabiolaMeters}`);
-    assert.ok(
-      s.customization.frame.bicoSizeCm <= 14.0,
-      `Expected small pointed bico <= 14cm, got ${s.customization.frame.bicoSizeCm}`,
-    );
+    assert.equal(s.customization.silkPatternId ?? null, null);
+    if (s.placementSpec?.presetKey !== 'aleatorio') {
+      assert.equal(s.modelId, 'tradicional');
+      assert.ok(s.kiteScale >= 2.55, `Expected large combat pipão scale >= 2.55, got ${s.kiteScale}`);
+      assert.ok(s.rabiolaMeters >= 44, `Expected long rabiolão >= 44m, got ${s.rabiolaMeters}`);
+      assert.ok(
+        s.customization.frame.bicoSizeCm <= 14.0,
+        `Expected small pointed bico <= 14cm, got ${s.customization.frame.bicoSizeCm}`,
+      );
+    }
   }
 });
 
