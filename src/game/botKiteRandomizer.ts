@@ -217,8 +217,6 @@ export const ALL_ROD_FINISHES: readonly RodFinishId[] = Object.keys(
   ROD_FINISH_LABELS,
 ) as RodFinishId[];
 
-const ALL_BOT_MODELS: readonly KiteModelId[] = ['tradicional', 'peixinho', 'raia', 'flechinha'];
-
 function pickFrom<T>(arr: readonly T[], rng: () => number): T {
   const r = Math.max(0, Math.min(0.999999, rng()));
   return arr[Math.floor(r * arr.length)];
@@ -261,35 +259,27 @@ export function buildBotFrameWithRodStyle(
           lower: { ...baseDef.frame.lower },
         };
 
-  if (isPipaoLatao && modelId === 'tradicional') {
-    // Authentic large Latão/Pipão rod variations (length, thickness, vertical shift & bow)
-    const spineLenDelta = (rng() - 0.35) * 10; // ~68..84 cm
-    const upperLenDelta = (rng() - 0.4) * 8;   // ~46..56 cm
-    const lowerLenDelta = (rng() - 0.4) * 7;   // ~41..51 cm
-    preset.spine.lengthCm = Number(
-      Math.max(68, Math.min(84, preset.spine.lengthCm + spineLenDelta)).toFixed(1),
-    );
-    preset.upper.lengthCm = Number(
-      Math.max(46, Math.min(58, preset.upper.lengthCm + upperLenDelta)).toFixed(1),
-    );
-    preset.lower.lengthCm = Number(
-      Math.max(41, Math.min(52, preset.lower.lengthCm + lowerLenDelta)).toFixed(1),
-    );
-    preset.bicoSizeCm = Number(
-      Math.max(16.5, Math.min(23.5, preset.bicoSizeCm + (rng() - 0.5) * 4.5)).toFixed(1),
-    );
-    preset.upper.offsetY = Number(
-      Math.max(-0.025, Math.min(0.028, (rng() - 0.5) * 0.044)).toFixed(3),
-    );
-    preset.lower.offsetY = Number(
-      Math.max(-0.032, Math.min(0.02, -0.008 + (rng() - 0.5) * 0.038)).toFixed(3),
-    );
-    preset.upper.curvature = Number(
-      Math.max(0.018, Math.min(0.082, preset.upper.curvature + (rng() - 0.5) * 0.028)).toFixed(3),
-    );
-    preset.lower.curvature = Number(
-      Math.max(0.014, Math.min(0.072, preset.lower.curvature + (rng() - 0.5) * 0.024)).toFixed(3),
-    );
+  if (modelId === 'tradicional') {
+    // Pipão brasileiro de combate: grande, corpo largo/quadrado, bico pequeno pontudo e varetas coerentes
+    const upperLen = Number((50 + rng() * 8).toFixed(1)); // 50..58 cm
+    const lowerLen = Number(
+      Math.max(45, Math.min(54, upperLen * (0.89 + rng() * 0.06))).toFixed(1),
+    ); // 45..54 cm (proporção larga e quadrada)
+    const spineLen = Number((67 + rng() * 9).toFixed(1)); // 67..76 cm
+    preset.presetId = 'pipao_combate';
+    preset.spine.lengthCm = spineLen;
+    preset.spine.curvature = 0;
+    preset.spine.offsetX = 0;
+    preset.spine.offsetY = 0;
+    preset.upper.lengthCm = upperLen;
+    preset.upper.offsetX = 0;
+    preset.upper.offsetY = Number((0.036 + rng() * 0.024).toFixed(3));
+    preset.upper.curvature = Number((0.022 + rng() * 0.028).toFixed(3));
+    preset.lower.lengthCm = lowerLen;
+    preset.lower.offsetX = 0;
+    preset.lower.offsetY = Number((-0.052 + rng() * 0.024).toFixed(3));
+    preset.lower.curvature = Number((0.018 + rng() * 0.024).toFixed(3));
+    preset.bicoSizeCm = Number((9.5 + rng() * 4.0).toFixed(1)); // 9.5..13.5 cm (bico pequeno e pontudo)
   }
 
   // Safe realistic stick thickness & arch bow tweaks
@@ -297,13 +287,13 @@ export function buildBotFrameWithRodStyle(
   const upperThickDelta = (rng() - 0.5) * 0.6;
   const lowerThickDelta = (rng() - 0.5) * 0.5;
   preset.spine.thicknessMm = Number(
-    Math.max(1.5, Math.min(3.3, preset.spine.thicknessMm + spineThickDelta)).toFixed(2),
+    Math.max(1.8, Math.min(3.3, preset.spine.thicknessMm + spineThickDelta)).toFixed(2),
   );
   preset.upper.thicknessMm = Number(
-    Math.max(1.3, Math.min(2.6, preset.upper.thicknessMm + upperThickDelta)).toFixed(2),
+    Math.max(1.5, Math.min(2.6, preset.upper.thicknessMm + upperThickDelta)).toFixed(2),
   );
   preset.lower.thicknessMm = Number(
-    Math.max(1.2, Math.min(2.4, preset.lower.thicknessMm + lowerThickDelta)).toFixed(2),
+    Math.max(1.4, Math.min(2.4, preset.lower.thicknessMm + lowerThickDelta)).toFixed(2),
   );
 
   if (modelId !== 'tradicional') {
@@ -360,7 +350,7 @@ export function resolveBotRabiolaMeters(
     return 50 + Math.floor(rng() * 31);
   }
   if (!randomRabiola) {
-    return KITE_CATALOG[modelId].baseRabiolaMeters;
+    return modelId === 'tradicional' ? 52 : KITE_CATALOG[modelId].baseRabiolaMeters;
   }
   if (modelId === 'peixinho') {
     return 4 + Math.floor(rng() * 6); // 4..9m
@@ -368,7 +358,8 @@ export function resolveBotRabiolaMeters(
   if (modelId === 'flechinha') {
     return 5 + Math.floor(rng() * 6); // 5..10m
   }
-  return 8 + Math.floor(rng() * 11); // tradicional: 8..18m
+  // Pipões de combate dos bots sempre usam rabiolões grandes e compridos (45..78m)
+  return 45 + Math.floor(rng() * 34);
 }
 
 /**
@@ -398,17 +389,18 @@ export function generateBotKiteBundle(options: {
     if (pipaoLatao) return 'tradicional';
     if (options.forcedModelId) return options.forcedModelId;
     if (!allowRandomModel && spec?.modelId) return spec.modelId;
-    const pool = options.avoidModelId
-      ? ALL_BOT_MODELS.filter((m) => m !== options.avoidModelId)
-      : ALL_BOT_MODELS;
-    return pickFrom(pool.length > 0 ? pool : ALL_BOT_MODELS, rng);
+    // Bots padrão usam exclusivamente pipões grandes e quadrados de combate
+    return 'tradicional';
   };
 
+  const chosenModel = chooseModel();
   const resolvedScale =
     typeof spec?.kiteScale === 'number' && Number.isFinite(spec.kiteScale)
-      ? spec.kiteScale
-      : pipaoLatao
-      ? Number((2.58 + rng() * 0.22).toFixed(2))
+      ? chosenModel === 'tradicional'
+        ? Math.max(2.55, spec.kiteScale)
+        : spec.kiteScale
+      : pipaoLatao || chosenModel === 'tradicional'
+      ? Number((2.58 + rng() * 0.24).toFixed(2))
       : 2.2;
   const resolvedLineId = spec?.lineId ?? pickBotLineId(rng);
   const resolvedRabPalette =
@@ -507,7 +499,7 @@ export function generateBotKiteBundle(options: {
       pipaoLatao,
     );
 
-    const signature = `${modelId}|${pattern.id}|${palette.id}|${rodFinish}`;
+    const signature = `${modelId}|${pattern.id}|${palette.id}|${rodFinish}|${rabiolaMeters}|${resolvedRabPalette.join(',')}`;
     const bundle: GeneratedBotKiteBundle = {
       modelId,
       patternId: pattern.id,

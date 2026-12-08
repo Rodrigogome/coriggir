@@ -41,6 +41,140 @@ export function computeReelAudioParams(
   };
 }
 
+export interface CarAudioInput {
+  playerInCar: boolean;
+  playerCarSpeedMps: number;
+  playerCarThrottle: number;
+  nearestTrafficDistM: number;
+  nearestTrafficSpeedMps: number;
+}
+
+export interface CarAudioParams {
+  active: boolean;
+  gain: number;
+  rpmFreqHz: number;
+  filterFreqHz: number;
+  isIdling: boolean;
+}
+
+export function computeCarAudioParams(input: CarAudioInput): CarAudioParams {
+  if (input.playerInCar) {
+    const absSpeed = Math.abs(input.playerCarSpeedMps);
+    const speedNorm = Math.max(0, Math.min(1, absSpeed / 24.5));
+    const throttleMag = Math.max(0, Math.min(1, Math.abs(input.playerCarThrottle)));
+    const isIdling = absSpeed < 0.35 && throttleMag < 0.08;
+    const revBoost = throttleMag * 0.24;
+    const rpmNorm = Math.min(1.15, speedNorm * 0.92 + revBoost);
+    return {
+      active: true,
+      gain: isIdling ? 0.026 : 0.036 + speedNorm * 0.044 + throttleMag * 0.02,
+      rpmFreqHz: 40 + rpmNorm * 88,
+      filterFreqHz: 190 + rpmNorm * 680 + throttleMag * 160,
+      isIdling,
+    };
+  }
+
+  const maxHearingDist = 55.0;
+  if (
+    !Number.isFinite(input.nearestTrafficDistM) ||
+    input.nearestTrafficDistM >= maxHearingDist ||
+    input.nearestTrafficSpeedMps <= 0.4
+  ) {
+    return {
+      active: false,
+      gain: 0,
+      rpmFreqHz: 42,
+      filterFreqHz: 200,
+      isIdling: false,
+    };
+  }
+
+  const prox = Math.max(0, Math.min(1, 1 - input.nearestTrafficDistM / maxHearingDist));
+  const atten = prox * prox;
+  const tNorm = Math.max(0, Math.min(1, input.nearestTrafficSpeedMps / 16.0));
+  return {
+    active: atten > 0.015,
+    gain: atten * (0.02 + tNorm * 0.036),
+    rpmFreqHz: 44 + tNorm * 58,
+    filterFreqHz: 180 + tNorm * 380 * prox,
+    isIdling: false,
+  };
+}
+
+export interface BikeAudioInput {
+  riding: boolean;
+  speedMps: number;
+  pedaling: boolean;
+}
+
+export interface BikeAudioParams {
+  active: boolean;
+  rollGain: number;
+  rollFreqHz: number;
+  pedalRateHz: number;
+  pedalGain: number;
+  freewheelClickRateHz: number;
+  freewheelClickGain: number;
+}
+
+export function computeBikeAudioParams(input: BikeAudioInput): BikeAudioParams {
+  const absSpeed = Math.abs(input.speedMps);
+  if (!input.riding || absSpeed <= 0.25) {
+    return {
+      active: false,
+      rollGain: 0,
+      rollFreqHz: 360,
+      pedalRateHz: 0,
+      pedalGain: 0,
+      freewheelClickRateHz: 0,
+      freewheelClickGain: 0,
+    };
+  }
+
+  const norm = Math.max(0, Math.min(1, (absSpeed - 0.25) / 13.5));
+  const isCoasting = !input.pedaling && absSpeed > 1.15;
+  return {
+    active: true,
+    rollGain: 0.008 + norm * 0.03,
+    rollFreqHz: 380 + norm * 720,
+    pedalRateHz: input.pedaling ? 1.3 + norm * 2.6 : 0,
+    pedalGain: input.pedaling ? 0.016 + norm * 0.022 : 0,
+    freewheelClickRateHz: isCoasting ? 10 + norm * 26 : 0,
+    freewheelClickGain: isCoasting ? 0.008 + norm * 0.011 : 0,
+  };
+}
+
+export interface KitePullAudioInput {
+  active: boolean;
+  pulling: boolean;
+  tension: number;
+  kiteSpeedMps: number;
+}
+
+export interface KitePullAudioParams {
+  active: boolean;
+  gain: number;
+  centerFreqHz: number;
+}
+
+export function computeKitePullAudioParams(input: KitePullAudioInput): KitePullAudioParams {
+  if (!input.active || !input.pulling || input.kiteSpeedMps <= 1.2) {
+    return {
+      active: false,
+      gain: 0,
+      centerFreqHz: 750,
+    };
+  }
+  const tensionNorm = Math.max(0, Math.min(1, input.tension));
+  const speedNorm = Math.max(0, Math.min(1, (input.kiteSpeedMps - 1.2) / 14.0));
+  const intensity = Math.min(1, tensionNorm * 0.65 + speedNorm * 0.45);
+  return {
+    active: intensity > 0.05,
+    gain: 0.008 + intensity * 0.032,
+    centerFreqHz: 820 + intensity * 1180,
+  };
+}
+
 // Pleasant warm Brazilian major-7 / choro-inspired chord & melody pattern (Hz)
 const MUSIC_PROGRESSION: ReadonlyArray<{ bass: number; chord: readonly number[]; lead: number }> = [
   { bass: 130.81, chord: [261.63, 329.63, 392.0, 493.88], lead: 523.25 }, // Cmaj7
@@ -65,8 +199,26 @@ export class ProceduralAudio {
   private musicTimerId: number | null = null;
   private musicStep = 0;
   private reelClickAccum = 0;
+  private bikePedalAccum = 0;
+  private bikeFreewheelAccum = 0;
   private noiseBuffer: AudioBuffer | null = null;
   private crispNoiseBuffer: AudioBuffer | null = null;
+
+  // Continuous car engine synth nodes
+  private carOscMain: OscillatorNode | null = null;
+  private carOscSub: OscillatorNode | null = null;
+  private carFilter: BiquadFilterNode | null = null;
+  private carGain: GainNode | null = null;
+
+  // Continuous bicycle tire/road synth nodes
+  private bikeNoiseSrc: AudioBufferSourceNode | null = null;
+  private bikeFilter: BiquadFilterNode | null = null;
+  private bikeGain: GainNode | null = null;
+
+  // Continuous taut kite-pull air shear synth nodes
+  private kitePullSrc: AudioBufferSourceNode | null = null;
+  private kitePullFilter: BiquadFilterNode | null = null;
+  private kitePullGain: GainNode | null = null;
 
   public applySettings(settings: GameSettings): void {
     this.audioSettings = settings;
@@ -74,6 +226,7 @@ export class ProceduralAudio {
     this.syncGainNodes();
     if (this.muted) {
       this.reelClickAccum = 0;
+      this.silenceContinuousMotionAudio();
     }
   }
 
@@ -83,6 +236,7 @@ export class ProceduralAudio {
     this.syncGainNodes();
     if (muted) {
       this.reelClickAccum = 0;
+      this.silenceContinuousMotionAudio();
     }
   }
 
@@ -156,7 +310,260 @@ export class ProceduralAudio {
   public pauseAmbience(): void {
     this.ambienceActive = false;
     this.reelClickAccum = 0;
+    this.silenceContinuousMotionAudio();
     this.syncGainNodes();
+  }
+
+  public silenceContinuousMotionAudio(): void {
+    this.bikePedalAccum = 0;
+    this.bikeFreewheelAccum = 0;
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (this.carGain) {
+      this.carGain.gain.setTargetAtTime(0, now, 0.04);
+    }
+    if (this.bikeGain) {
+      this.bikeGain.gain.setTargetAtTime(0, now, 0.04);
+    }
+    if (this.kitePullGain) {
+      this.kitePullGain.gain.setTargetAtTime(0, now, 0.04);
+    }
+  }
+
+  private ensureCarAudioNodes(): boolean {
+    if (!this.ctx || !this.sfxMasterGain) return false;
+    if (this.carOscMain && this.carOscSub && this.carFilter && this.carGain) return true;
+    const now = this.ctx.currentTime;
+
+    const oscMain = this.ctx.createOscillator();
+    oscMain.type = 'sawtooth';
+    oscMain.frequency.setValueAtTime(42, now);
+
+    const oscSub = this.ctx.createOscillator();
+    oscSub.type = 'triangle';
+    oscSub.frequency.setValueAtTime(21, now);
+
+    const subGain = this.ctx.createGain();
+    subGain.gain.setValueAtTime(0.65, now);
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(200, now);
+    filter.Q.setValueAtTime(1.1, now);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0, now);
+
+    oscMain.connect(filter);
+    oscSub.connect(subGain);
+    subGain.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxMasterGain);
+
+    oscMain.start(now);
+    oscSub.start(now);
+    this.carOscMain = oscMain;
+    this.carOscSub = oscSub;
+    this.carFilter = filter;
+    this.carGain = gain;
+    return true;
+  }
+
+  private ensureBikeAudioNodes(): boolean {
+    if (!this.ctx || !this.sfxMasterGain || !this.noiseBuffer) return false;
+    if (this.bikeNoiseSrc && this.bikeFilter && this.bikeGain) return true;
+    const now = this.ctx.currentTime;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(420, now);
+    filter.Q.setValueAtTime(1.2, now);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0, now);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxMasterGain);
+    src.start(now);
+
+    this.bikeNoiseSrc = src;
+    this.bikeFilter = filter;
+    this.bikeGain = gain;
+    return true;
+  }
+
+  private ensureKitePullAudioNodes(): boolean {
+    if (!this.ctx || !this.sfxMasterGain || !this.crispNoiseBuffer) return false;
+    if (this.kitePullSrc && this.kitePullFilter && this.kitePullGain) return true;
+    const now = this.ctx.currentTime;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.crispNoiseBuffer;
+    src.loop = true;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(900, now);
+    filter.Q.setValueAtTime(1.8, now);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0, now);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxMasterGain);
+    src.start(now);
+
+    this.kitePullSrc = src;
+    this.kitePullFilter = filter;
+    this.kitePullGain = gain;
+    return true;
+  }
+
+  public updateCarAudio(input: CarAudioInput): void {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const params = computeCarAudioParams(input);
+    if (this.muted || !this.ambienceActive || !params.active) {
+      if (this.carGain) {
+        this.carGain.gain.setTargetAtTime(0, now, 0.06);
+      }
+      return;
+    }
+    if (!this.ensureCarAudioNodes() || !this.carOscMain || !this.carOscSub || !this.carFilter || !this.carGain) {
+      return;
+    }
+    this.carOscMain.frequency.setTargetAtTime(params.rpmFreqHz, now, 0.07);
+    this.carOscSub.frequency.setTargetAtTime(params.rpmFreqHz * 0.5, now, 0.07);
+    this.carFilter.frequency.setTargetAtTime(params.filterFreqHz, now, 0.07);
+    this.carGain.gain.setTargetAtTime(params.gain, now, 0.07);
+  }
+
+  private triggerBikePedalStroke(atTime: number, gainAmp: number): void {
+    if (!this.ctx) return;
+    const target = this.getSfxTarget();
+    if (!target) return;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    const base = 175 + Math.random() * 22;
+    osc.frequency.setValueAtTime(base, atTime);
+    osc.frequency.exponentialRampToValueAtTime(92, atTime + 0.045);
+    g.gain.setValueAtTime(0.0001, atTime);
+    g.gain.linearRampToValueAtTime(gainAmp, atTime + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0004, atTime + 0.055);
+    osc.connect(g);
+    g.connect(target);
+    osc.start(atTime);
+    osc.stop(atTime + 0.06);
+  }
+
+  public updateBikeAudio(input: BikeAudioInput, dt: number): void {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const params = computeBikeAudioParams(input);
+    if (this.muted || !this.ambienceActive || !params.active || dt <= 0) {
+      this.bikePedalAccum = 0;
+      this.bikeFreewheelAccum = 0;
+      if (this.bikeGain) {
+        this.bikeGain.gain.setTargetAtTime(0, now, 0.04);
+      }
+      return;
+    }
+
+    if (this.ensureBikeAudioNodes() && this.bikeFilter && this.bikeGain) {
+      this.bikeFilter.frequency.setTargetAtTime(params.rollFreqHz, now, 0.06);
+      this.bikeGain.gain.setTargetAtTime(params.rollGain, now, 0.06);
+    }
+
+    const stepDt = Math.min(dt, 0.05);
+    if (params.pedalRateHz > 0) {
+      this.bikeFreewheelAccum = 0;
+      this.bikePedalAccum += params.pedalRateHz * stepDt;
+      if (this.bikePedalAccum >= 1) {
+        this.bikePedalAccum = this.bikePedalAccum % 1;
+        this.triggerBikePedalStroke(now, params.pedalGain);
+      }
+    } else if (params.freewheelClickRateHz > 0) {
+      this.bikePedalAccum = 0;
+      this.bikeFreewheelAccum += params.freewheelClickRateHz * stepDt;
+      let spawned = 0;
+      while (this.bikeFreewheelAccum >= 1 && spawned < 4) {
+        this.bikeFreewheelAccum -= 1;
+        const fracBehind = this.bikeFreewheelAccum / params.freewheelClickRateHz;
+        const offsetSec = Math.max(0, Math.min(stepDt, stepDt - fracBehind));
+        this.triggerRatchetClick(
+          now + offsetSec,
+          0.3,
+          1950,
+          params.freewheelClickGain,
+        );
+        spawned++;
+      }
+    }
+  }
+
+  public playKitePuxao(tension = 0.6): void {
+    if (this.muted || !this.ambienceActive || !this.ctx || this.ctx.state !== 'running') return;
+    const target = this.getSfxTarget();
+    if (!target) return;
+    const now = this.ctx.currentTime;
+    const tNorm = Math.max(0.2, Math.min(1, tension));
+
+    // Sharp taut-line air whip (puxão de pipa de combate)
+    if (this.crispNoiseBuffer) {
+      const nSrc = this.ctx.createBufferSource();
+      nSrc.buffer = this.crispNoiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(980 + tNorm * 450, now);
+      bp.frequency.exponentialRampToValueAtTime(2250 + tNorm * 650, now + 0.095);
+      bp.Q.value = 1.9;
+      const nGain = this.ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.058 + tNorm * 0.036, now + 0.012);
+      nGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.14);
+      nSrc.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(target);
+      nSrc.start(now, Math.random() * 0.4, 0.15);
+    }
+
+    // Tight string tension twang
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(250 + tNorm * 80, now);
+    osc.frequency.exponentialRampToValueAtTime(490 + tNorm * 140, now + 0.075);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.036 + tNorm * 0.018, now + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.095);
+    osc.connect(g);
+    g.connect(target);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
+
+  public updateKitePullAudio(input: KitePullAudioInput): void {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const params = computeKitePullAudioParams(input);
+    if (this.muted || !this.ambienceActive || !params.active) {
+      if (this.kitePullGain) {
+        this.kitePullGain.gain.setTargetAtTime(0, now, 0.05);
+      }
+      return;
+    }
+    if (!this.ensureKitePullAudioNodes() || !this.kitePullFilter || !this.kitePullGain) {
+      return;
+    }
+    this.kitePullFilter.frequency.setTargetAtTime(params.centerFreqHz, now, 0.06);
+    this.kitePullGain.gain.setTargetAtTime(params.gain, now, 0.06);
   }
 
   private startMusicLoop(): void {
@@ -668,6 +1075,24 @@ export class ProceduralAudio {
 
   public dispose(): void {
     this.stopMusicLoop();
+    try {
+      this.carOscMain?.stop();
+      this.carOscSub?.stop();
+      this.bikeNoiseSrc?.stop();
+      this.kitePullSrc?.stop();
+    } catch {
+      // Ignore already-stopped source nodes during teardown
+    }
+    this.carOscMain = null;
+    this.carOscSub = null;
+    this.carFilter = null;
+    this.carGain = null;
+    this.bikeNoiseSrc = null;
+    this.bikeFilter = null;
+    this.bikeGain = null;
+    this.kitePullSrc = null;
+    this.kitePullFilter = null;
+    this.kitePullGain = null;
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;
@@ -676,6 +1101,8 @@ export class ProceduralAudio {
       this.windGain = null;
       this.crispNoiseBuffer = null;
       this.reelClickAccum = 0;
+      this.bikePedalAccum = 0;
+      this.bikeFreewheelAccum = 0;
     }
   }
 }

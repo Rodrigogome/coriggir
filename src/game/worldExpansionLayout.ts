@@ -248,16 +248,20 @@ export function scenicRoadCenterX(z: number): number {
   if (z <= ROAD_Z_START) return joinX;
   if (z >= FESTIVAL_Z_START) return 0.0;
   const t = (z - ROAD_Z_START) / (ROAD_Z_END - ROAD_Z_START);
+  const joinSlope =
+    bairroMainAvenueCenterX(BAIRRO_Z_END) - bairroMainAvenueCenterX(BAIRRO_Z_END - 1);
+  const entryTangent = joinSlope * (z - ROAD_Z_START) * (1 - smoothstep(0.0, 0.045, t));
   const baseLine = joinX * (1 - smoothstep(0, 1, t));
   const envelope = Math.sin(t * Math.PI);
   const sweepA = Math.sin(t * Math.PI * 4.2) * 66.0 * envelope;
   const sweepB =
     Math.sin(t * Math.PI * 9.0 + 0.5) * 22.0 * envelope * smoothstep(0.08, 0.92, t);
-  return baseLine + sweepA + sweepB;
+  return baseLine + entryTangent + sweepA + sweepB;
 }
 
 /**
  * Rolling vertical elevation profile along the 2,100m Estrada do Festival:
+ * - Anchored smoothly to y = 2.0m at Bairro junction (z = 580) and y = 18.0m at Festival (z = 2680)
  * - Rural climb leaving the Bairro (z ~ 820, y ~ 13m)
  * - Gentle Vale das Plantações floor (z = 1100..1600, y ~ 9..12m)
  * - Rising curve through Corredor da Mata (z = 1620..2160, y ~ 15..24m)
@@ -267,12 +271,16 @@ export function scenicRoadHeightY(z: number): number {
   if (z <= ROAD_Z_START) return 2.0;
   if (z >= FESTIVAL_Z_START) return 18.0;
   const t = (z - ROAD_Z_START) / (ROAD_Z_END - ROAD_Z_START);
+  const endEase = smoothstep(0.0, 0.06, t) * smoothstep(1.0, 0.94, t);
   const rampToPlateau = 2.0 + 16.0 * smoothstep(0.0, 1.0, t);
   const ruralHill = Math.exp(-Math.pow((t - 0.13) / 0.09, 2)) * 9.5;
   const plantationValley = -Math.exp(-Math.pow((t - 0.36) / 0.13, 2)) * 5.2;
   const serraOverlook = Math.exp(-Math.pow((t - 0.80) / 0.11, 2)) * 14.5;
   const subtleWave = Math.sin(t * Math.PI * 7.0) * 2.2 * Math.sin(t * Math.PI);
-  return Math.max(1.5, rampToPlateau + ruralHill + plantationValley + serraOverlook + subtleWave);
+  return Math.max(
+    1.5,
+    rampToPlateau + (ruralHill + plantationValley + serraOverlook + subtleWave) * endEase,
+  );
 }
 
 function perpRoadDist(
@@ -362,7 +370,7 @@ export function expandedBaseTerrainHeightAt(
       Math.sin(x * 0.022 + z * 0.011) * 5.8 +
       Math.cos(z * 0.016 - x * 0.019) * 4.2;
     const flankClimb =
-      smoothstep(14, 190, distFromRoad) * (24.0 + countrysideWave) * flankScale;
+      smoothstep(20, 195, distFromRoad) * (24.0 + countrysideWave) * flankScale;
 
     // Dramatic multi-peak distant mountains ("morros e montanhas ao longe")
     const absX = Math.abs(x);
@@ -389,10 +397,10 @@ export function expandedBaseTerrainHeightAt(
       }
     }
 
-    // Flatten roadbed cleanly along curved highway width
+    // Flatten roadbed generously across curved highway width so 8-14m terrain grid triangles never clip over asphalt
     const perpD = perpRoadDist(x, z, scenicRoadCenterX);
-    if (perpD < 11.8) {
-      const roadBlend = 1 - smoothstep(5.4, 11.8, perpD);
+    if (perpD < 19.5) {
+      const roadBlend = 1 - smoothstep(8.6, 19.5, perpD);
       expH = expH + (roadY - expH) * roadBlend;
     }
   } else if (z <= FESTIVAL_Z_END) {
@@ -688,7 +696,11 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
     const xm = (x0 + x1) * 0.5;
     const dx = x1 - x0;
     const dz = zNext - z;
-    const segLen = Math.hypot(dx, dz) + 0.9;
+    const isEndTaper = zNext >= BAIRRO_Z_END - 14;
+    const segWidth = isEndTaper
+      ? 11.5 - (11.5 - 8.8) * smoothstep(BAIRRO_Z_END - 22, BAIRRO_Z_END, zMid)
+      : 11.5;
+    const segLen = Math.hypot(dx, dz) + (zNext >= BAIRRO_Z_END - 1 ? 1.6 : 0.9);
     const rotY = Math.atan2(dx, dz);
     const yMid = terrainHeightAt(xm, zMid);
 
@@ -698,7 +710,7 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
       kind: 'asphalt',
       x: xm,
       z: zMid,
-      width: 11.5,
+      width: segWidth,
       length: segLen,
       rotationY: rotY,
       baseY: yMid,
@@ -709,30 +721,32 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
       const perpX = Math.cos(rotY);
       const perpZ = -Math.sin(rotY);
       const swOffset = 6.9;
-      sidewalks.push(
-        {
-          id: `bairro-ave-swL-${aveIdx}`,
-          kind: 'sidewalk',
-          x: xm - perpX * swOffset,
-          z: zMid - perpZ * swOffset,
-          width: 2.2,
-          length: segLen,
-          rotationY: rotY,
-          baseY: yMid,
-          followTerrain: true,
-        },
-        {
-          id: `bairro-ave-swR-${aveIdx}`,
-          kind: 'sidewalk',
-          x: xm + perpX * swOffset,
-          z: zMid + perpZ * swOffset,
-          width: 2.2,
-          length: segLen,
-          rotationY: rotY,
-          baseY: yMid,
-          followTerrain: true,
-        },
-      );
+      if (zNext <= 564) {
+        sidewalks.push(
+          {
+            id: `bairro-ave-swL-${aveIdx}`,
+            kind: 'sidewalk',
+            x: xm - perpX * swOffset,
+            z: zMid - perpZ * swOffset,
+            width: 2.2,
+            length: segLen,
+            rotationY: rotY,
+            baseY: yMid,
+            followTerrain: true,
+          },
+          {
+            id: `bairro-ave-swR-${aveIdx}`,
+            kind: 'sidewalk',
+            x: xm + perpX * swOffset,
+            z: zMid + perpZ * swOffset,
+            width: 2.2,
+            length: segLen,
+            rotationY: rotY,
+            baseY: yMid,
+            followTerrain: true,
+          },
+        );
+      }
 
       if (aveIdx % 2 === 0 && z >= 118) {
         const pL = `bp-aveL-${aveIdx}`;
@@ -774,6 +788,31 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
     aveIdx += 1;
   }
 
+  // Helper to split a continuous sidewalk span cleanly at street intersections so concrete never slices across asphalt
+  const subtractIntervals = (
+    start: number,
+    end: number,
+    gaps: Array<[number, number]>,
+  ): Array<[number, number]> => {
+    const sorted = [...gaps].sort((a, b) => a[0] - b[0]);
+    const out: Array<[number, number]> = [];
+    let cursor = start;
+    for (const [gMin, gMax] of sorted) {
+      if (gMax <= cursor) continue;
+      if (gMin >= end) break;
+      if (gMin - cursor > 1.2) {
+        out.push([cursor, gMin]);
+      }
+      cursor = Math.max(cursor, gMax);
+    }
+    if (end - cursor > 1.2) {
+      out.push([cursor, end]);
+    }
+    return out;
+  };
+
+  const ewCrossingGaps: Array<[number, number]> = BAIRRO_EW_STREETS.map((ez) => [ez - 3.7, ez + 3.7]);
+
   for (let sIdx = 0; sIdx < BAIRRO_NS_STREETS.length; sIdx++) {
     const sx = BAIRRO_NS_STREETS[sIdx];
     asphaltRoads.push({
@@ -787,28 +826,34 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
       rotationY: 0,
       baseY: 2.0,
     });
-    sidewalks.push(
-      {
-        id: `bairro-ns-swL-${sIdx}`,
-        kind: 'sidewalk',
-        x: sx - 4.55,
-        z: 348,
-        width: 1.7,
-        length: 416,
-        rotationY: 0,
-        baseY: 2.0,
-      },
-      {
-        id: `bairro-ns-swR-${sIdx}`,
-        kind: 'sidewalk',
-        x: sx + 4.55,
-        z: 348,
-        width: 1.7,
-        length: 416,
-        rotationY: 0,
-        baseY: 2.0,
-      },
-    );
+    const zSpans = subtractIntervals(140, 556, ewCrossingGaps);
+    for (let spIdx = 0; spIdx < zSpans.length; spIdx++) {
+      const [z0, z1] = zSpans[spIdx];
+      const zMid = (z0 + z1) * 0.5;
+      const len = z1 - z0;
+      sidewalks.push(
+        {
+          id: `bairro-ns-swL-${sIdx}-${spIdx}`,
+          kind: 'sidewalk',
+          x: sx - 4.55,
+          z: zMid,
+          width: 1.7,
+          length: len,
+          rotationY: 0,
+          baseY: 2.0,
+        },
+        {
+          id: `bairro-ns-swR-${sIdx}-${spIdx}`,
+          kind: 'sidewalk',
+          x: sx + 4.55,
+          z: zMid,
+          width: 1.7,
+          length: len,
+          rotationY: 0,
+          baseY: 2.0,
+        },
+      );
+    }
 
     let prevNsPole: string | null = null;
     for (let pz = 162; pz <= 532; pz += 38) {
@@ -846,28 +891,30 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
       rotationY: Math.PI / 2,
       baseY: 2.0,
     });
-    sidewalks.push(
-      {
-        id: `bairro-ew-swN-${eIdx}`,
-        kind: 'sidewalk',
-        x: 1,
-        z: ez - 4.55,
-        width: 1.7,
-        length: 306,
-        rotationY: Math.PI / 2,
-        baseY: 2.0,
-      },
-      {
-        id: `bairro-ew-swS-${eIdx}`,
-        kind: 'sidewalk',
-        x: 1,
-        z: ez + 4.55,
-        width: 1.7,
-        length: 306,
-        rotationY: Math.PI / 2,
-        baseY: 2.0,
-      },
-    );
+    for (const [sideSuffix, sz] of [
+      ['swN', ez - 4.55],
+      ['swS', ez + 4.55],
+    ] as const) {
+      const aveX = bairroMainAvenueCenterX(sz);
+      const xGaps: Array<[number, number]> = [
+        ...BAIRRO_NS_STREETS.map((sx): [number, number] => [sx - 3.7, sx + 3.7]),
+        [aveX - 5.85, aveX + 5.85],
+      ];
+      const xSpans = subtractIntervals(-152, 154, xGaps);
+      for (let spIdx = 0; spIdx < xSpans.length; spIdx++) {
+        const [x0, x1] = xSpans[spIdx];
+        sidewalks.push({
+          id: `bairro-ew-${sideSuffix}-${eIdx}-${spIdx}`,
+          kind: 'sidewalk',
+          x: (x0 + x1) * 0.5,
+          z: sz,
+          width: 1.7,
+          length: x1 - x0,
+          rotationY: Math.PI / 2,
+          baseY: 2.0,
+        });
+      }
+    }
   }
 
   const bairroBecos: Array<{ x: number; zMin: number; zMax: number; id: string }> = [

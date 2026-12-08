@@ -379,6 +379,27 @@ export class BairroTrafficManager {
     return this.cars.map((c) => ({ x: c.x, z: c.z, yaw: c.yaw }));
   }
 
+  public getNearestCarTo(
+    x: number,
+    z: number,
+  ): { dist: number; speedMps: number } | null {
+    if (!this.root.visible || this.cars.length === 0) return null;
+    let bestDistSq = Infinity;
+    let bestSpeed = 0;
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      const dx = c.x - x;
+      const dz = c.z - z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestSpeed = c.spec.speedMps;
+      }
+    }
+    if (!Number.isFinite(bestDistSq)) return null;
+    return { dist: Math.sqrt(bestDistSq), speedMps: bestSpeed };
+  }
+
   public dispose(): void {
     this.root.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {

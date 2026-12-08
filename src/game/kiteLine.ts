@@ -3,7 +3,6 @@ import type { BoxCollider, CylinderCollider, PlayerState, TreeSpec } from './typ
 import type { AirborneLineLayout, AirborneLineSpan } from './recoveredLine';
 import { CANAVIAL_BOUNDS, getCaneVegetationAt } from './pipaoRabioludoLayout';
 import { queryTreesInBounds, type ColliderQueryFn } from './worldLayout';
-import type { AirborneLineLayout, AirborneLineSpan } from './recoveredLine';
 
 const _nearbyTreeSpecsScratch: TreeSpec[] = [];
 const _nearbyTreeSpheresScratch: Array<{ x: number; y: number; z: number; r: number }> = [];
@@ -776,19 +775,6 @@ export class KiteLineSimulation {
         this.positions[idx + 1] += (midY - this.positions[idx + 1]) * localSmooth;
         this.positions[idx + 2] += (midZ - this.positions[idx + 2]) * localSmooth;
       }
-
-      if (iter === solverPasses - 2) {
-        this.applyWorldClearance(
-          params.groundHeightFn,
-          params.boxColliders,
-          params.cylinderColliders,
-          handNode + 1,
-          N - 1,
-          params.colliderQuery,
-          params.trees,
-          false,
-        );
-      }
     }
 
     this.applyWorldClearance(
@@ -1035,6 +1021,8 @@ export class KiteLineSimulation {
 
     let nMinX = Infinity;
     let nMaxX = -Infinity;
+    let nMinY = Infinity;
+    let nMaxY = -Infinity;
     let nMinZ = Infinity;
     let nMaxZ = -Infinity;
     const hasNodes = endExclusive > startIdx;
@@ -1042,9 +1030,12 @@ export class KiteLineSimulation {
       for (let i = startIdx; i < endExclusive; i++) {
         const idx = i * 3;
         const nx = this.positions[idx];
+        const ny = this.positions[idx + 1];
         const nz = this.positions[idx + 2];
         if (nx < nMinX) nMinX = nx;
         if (nx > nMaxX) nMaxX = nx;
+        if (ny < nMinY) nMinY = ny;
+        if (ny > nMaxY) nMaxY = ny;
         if (nz < nMinZ) nMinZ = nz;
         if (nz > nMaxZ) nMaxZ = nz;
       }
@@ -1104,8 +1095,10 @@ export class KiteLineSimulation {
 
       if (boxes) {
         const touchPad = recordContact ? 0.08 : 0;
+        const boxPad = margin + touchPad;
         for (let b = 0; b < boxes.length; b++) {
           const box = boxes[b];
+          if (nMaxY <= box.minY || nMinY >= box.maxY + boxPad) continue;
           // Skip player's immediate shop interior walls/counter so walking near doorway stays clean
           if (box.id.endsWith('shop-counter')) continue;
           const insideStrict =
@@ -1168,9 +1161,11 @@ export class KiteLineSimulation {
 
       if (cylinders) {
         const touchPad = recordContact ? 0.08 : 0;
+        const cylPad = margin + touchPad;
         for (let c = 0; c < cylinders.length; c++) {
           const cyl = cylinders[c];
-          if (y < cyl.minY || y > cyl.maxY + margin + touchPad) continue;
+          if (nMaxY < cyl.minY || nMinY > cyl.maxY + cylPad) continue;
+          if (y < cyl.minY || y > cyl.maxY + cylPad) continue;
           const dx = x - cyl.x;
           const dz = z - cyl.z;
           const r = cyl.radius + margin;

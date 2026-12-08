@@ -15,7 +15,7 @@ import type {
 } from './types';
 
 export const WORLD_MAP_LOCAL_CACHE_KEY = 'rei_da_pipa_3d_world_map_v6';
-export const PIPAO_LAYOUT_REVISION = 2;
+export const PIPAO_LAYOUT_REVISION = 3;
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
@@ -560,10 +560,23 @@ function isLegacyPipaoProceduralProp(p: WorldPropSpec): boolean {
   return p.id.startsWith('prop-pipao-rock-');
 }
 
+function isLegacyBairroEstradaAsphalt(r: RoadSegmentSpec): boolean {
+  return r.id.startsWith('bairro-ave-') || r.id.startsWith('estrada-seg-');
+}
+
+function isLegacyBairroSidewalk(s: RoadSegmentSpec): boolean {
+  return (
+    s.id.startsWith('bairro-ave-sw') ||
+    s.id.startsWith('bairro-ns-sw') ||
+    s.id.startsWith('bairro-ew-sw')
+  );
+}
+
 /**
  * Upgrades pre-fix saved maps (e.g. .data/world-map.json or older local caches)
- * so Pipão Rabioludo roads, fences, and tree heights match the updated layout while
- * preserving 100% of user-placed bots, xepeiros, terrainMods, and custom editor items.
+ * so Pipão Rabioludo and Bairro->Estrada roads, sidewalks, fences, and tree heights match
+ * the updated layout while preserving 100% of user-placed bots, xepeiros, terrainMods,
+ * and custom editor items.
  */
 export function upgradeLegacyPipaoMapEntries(
   savedDoc: WorldMapDocument,
@@ -579,6 +592,22 @@ export function upgradeLegacyPipaoMapEntries(
     trees: [
       ...savedDoc.trees.filter((t) => !isLegacyPipaoProceduralTree(t)).map((t) => ({ ...t })),
       ...freshDefaultDoc.trees.filter(isLegacyPipaoProceduralTree).map((t) => ({ ...t })),
+    ],
+    asphaltRoads: [
+      ...savedDoc.asphaltRoads
+        .filter((r) => !isLegacyBairroEstradaAsphalt(r))
+        .map((r) => ({ ...r })),
+      ...freshDefaultDoc.asphaltRoads
+        .filter(isLegacyBairroEstradaAsphalt)
+        .map((r) => ({ ...r })),
+    ],
+    sidewalks: [
+      ...savedDoc.sidewalks
+        .filter((s) => !isLegacyBairroSidewalk(s))
+        .map((s) => ({ ...s })),
+      ...freshDefaultDoc.sidewalks
+        .filter(isLegacyBairroSidewalk)
+        .map((s) => ({ ...s })),
     ],
     dirtRoads: [
       ...savedDoc.dirtRoads

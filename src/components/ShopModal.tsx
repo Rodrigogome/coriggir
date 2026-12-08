@@ -1426,24 +1426,26 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                           />
                         </label>
 
-                        <label className="block p-2.5 rounded-lg bg-[#0F1926] border border-[#334155]">
-                          <div className="flex justify-between text-xs font-bold mb-1">
-                            <span>Curvatura / Envergadura</span>
-                            <span className="text-[#FACC15] tabular-nums">
-                              {(activeStickData.curvature * 100).toFixed(1)} cm
-                            </span>
-                          </div>
-                          <input
-                            type="range"
-                            data-testid="slider-stick-curvature"
-                            min={-0.04}
-                            max={0.09}
-                            step={0.002}
-                            value={activeStickData.curvature}
-                            onChange={(e) => updateStickField('curvature', Number(e.target.value))}
-                            className="w-full accent-[#EAB308]"
-                          />
-                        </label>
+                        {selectedStick !== 'spine' && (
+                          <label className="block p-2.5 rounded-lg bg-[#0F1926] border border-[#334155]">
+                            <div className="flex justify-between text-xs font-bold mb-1">
+                              <span>Curvatura / Envergadura</span>
+                              <span className="text-[#FACC15] tabular-nums">
+                                {(activeStickData.curvature * 100).toFixed(1)} cm
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              data-testid="slider-stick-curvature"
+                              min={-0.04}
+                              max={0.09}
+                              step={0.002}
+                              value={activeStickData.curvature}
+                              onChange={(e) => updateStickField('curvature', Number(e.target.value))}
+                              className="w-full accent-[#EAB308]"
+                            />
+                          </label>
+                        )}
 
                         {selectedStick === 'spine' && (
                           <label className="block p-2.5 rounded-lg bg-[#0F1926] border border-[#EAB308]/40">
@@ -1463,6 +1465,10 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                               onChange={(e) =>
                                 commitChange((next) => {
                                   next.frame.bicoSizeCm = Number(e.target.value);
+                                  next.frame.spine = {
+                                    ...next.frame.spine,
+                                    curvature: 0,
+                                  };
                                   return next;
                                 })
                               }

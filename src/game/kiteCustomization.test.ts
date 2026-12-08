@@ -105,6 +105,45 @@ test('changing bicoSizeCm alters strictly only the uncovered top spine tip witho
     assert.ok(Math.abs(posMin[i] - posMax[i]) < 1e-6);
   }
 
+  // Horizontal sticks stay 100% vertex-identical when only bicoSizeCm changes!
+  for (const stickName of ['stick_upper_horizontal', 'stick_lower_horizontal'] as const) {
+    const sMin = kMin.stickMeshes.find((m) => m.name === stickName)!;
+    const sMax = kMax.stickMeshes.find((m) => m.name === stickName)!;
+    const arrMin = sMin.geometry.attributes.position.array as Float32Array;
+    const arrMax = sMax.geometry.attributes.position.array as Float32Array;
+    assert.equal(arrMin.length, arrMax.length);
+    for (let i = 0; i < arrMin.length; i++) {
+      assert.ok(Math.abs(arrMin[i] - arrMax[i]) < 1e-6, `${stickName} must not move on bico change`);
+    }
+  }
+
+  // Central spine stays strictly vertical & straight (|): constant Z axis (no bow/curve) while only maxY rises
+  const spineMin = kMin.stickMeshes.find((m) => m.name === 'stick_spine_vertical')!;
+  const spineMax = kMax.stickMeshes.find((m) => m.name === 'stick_spine_vertical')!;
+  const spMinPos = spineMin.geometry.attributes.position.array as Float32Array;
+  const spMaxPos = spineMax.geometry.attributes.position.array as Float32Array;
+  const getBounds = (arr: Float32Array) => {
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 0; i < arr.length; i += 3) {
+      minY = Math.min(minY, arr[i + 1]);
+      maxY = Math.max(maxY, arr[i + 1]);
+      minZ = Math.min(minZ, arr[i + 2]);
+      maxZ = Math.max(maxZ, arr[i + 2]);
+    }
+    return { minY, maxY, minZ, maxZ };
+  };
+  const bMin = getBounds(spMinPos);
+  const bMax = getBounds(spMaxPos);
+  assert.ok(Math.abs(bMin.minY - bMax.minY) < 1e-5, 'spine bottom must remain anchored');
+  assert.ok(Math.abs(bMax.maxY - bMin.maxY - 0.16 * 1.5) < 1e-3, 'spine top must grow strictly by delta bico');
+  assert.ok(
+    Math.abs(bMax.minZ - bMin.minZ) < 1e-5 && Math.abs(bMax.maxZ - bMin.maxZ) < 1e-5,
+    'straight spine Z profile must not bow when bico height changes',
+  );
+
   kMin.dispose();
   kMax.dispose();
 });

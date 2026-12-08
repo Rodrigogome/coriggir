@@ -88,7 +88,13 @@ import {
   type KiteControlInput,
   type KitePhysicsState,
 } from './kitePhysics';
-import { DetachedRabiolaEntity, KiteRabiola, type RabiolaSnagPin } from './kiteRabiola';
+import {
+  DetachedRabiolaEntity,
+  KiteRabiola,
+  type RabiolaSnagPin,
+  type RabiolaWindState,
+} from './kiteRabiola';
+import { getSharedTailCameraZoom } from './TailRenderer';
 import {
   buildManualBotActor,
 } from './manualNpcVisuals';
@@ -225,6 +231,9 @@ export interface BotSimState {
   aiManeuverDuration?: number;
   aiTargetBicoAngle?: number;
   tenteioDir?: -1 | 1;
+  lastGroundBelowKite?: number;
+  lastGroundKiteX?: number;
+  lastGroundKiteZ?: number;
 }
 
 function makeBotCustomConfig(
@@ -269,7 +278,7 @@ function makeBotCustomConfig(
 }
 
 export const BOT_PRESETS: BotPreset[] = [
-  // === CORE BAIRRO BOTS (PRESERVED FIRST 4 FOR COMPATIBILITY & LIVELY SPAWN VIEW) ===
+  // === CORE BAIRRO BOTS (LARGE SQUARE COMBAT PIPÕES WITH SMALL BICO & LONG RABIOLÃO) ===
   {
     id: 'bot-juninho',
     name: 'Juninho',
@@ -280,15 +289,17 @@ export const BOT_PRESETS: BotPreset[] = [
     homeX: 11.5,
     homeZ: 27.5,
     baseYaw: 0.05,
-    modelId: 'flechinha',
-    kiteName: 'Flechinha do Juninho',
+    modelId: 'tradicional',
+    kiteName: 'Pipão do Juninho',
     lineId: 'linha-comum',
     targetLineLength: 92.0,
-    rabiolaMeters: 6,
+    rabiolaMeters: 48,
     region: 'bairro',
-    customization: makeBotCustomConfig('flechinha', {
-      useClassicSilk: true,
+    customization: makeBotCustomConfig('tradicional', {
+      useClassicSilk: false,
       silkBaseColor: '#e64005',
+      accentColor: '#facc15',
+      secondaryColor: '#ffffff',
     }),
   },
   {
@@ -301,15 +312,17 @@ export const BOT_PRESETS: BotPreset[] = [
     homeX: -6.0,
     homeZ: 25.5,
     baseYaw: -0.06,
-    modelId: 'peixinho',
-    kiteName: 'Peixinho do Biel',
+    modelId: 'tradicional',
+    kiteName: 'Pipão do Biel',
     lineId: 'linha-comum',
     targetLineLength: 85.0,
-    rabiolaMeters: 5,
+    rabiolaMeters: 52,
     region: 'bairro',
-    customization: makeBotCustomConfig('peixinho', {
-      useClassicSilk: true,
-      silkBaseColor: '#669ec2',
+    customization: makeBotCustomConfig('tradicional', {
+      useClassicSilk: false,
+      silkBaseColor: '#0ea5e9',
+      accentColor: '#ffffff',
+      secondaryColor: '#1e293b',
     }),
   },
   {
@@ -322,15 +335,17 @@ export const BOT_PRESETS: BotPreset[] = [
     homeX: -4.5,
     homeZ: -6.5,
     baseYaw: 0.08,
-    modelId: 'raia',
-    kiteName: 'Raia Verde do Zequinha',
+    modelId: 'tradicional',
+    kiteName: 'Pipão Verde do Zequinha',
     lineId: 'linha-pura-55',
     targetLineLength: 118.0,
-    rabiolaMeters: 0,
+    rabiolaMeters: 56,
     region: 'bairro',
-    customization: makeBotCustomConfig('raia', {
-      useClassicSilk: true,
-      silkBaseColor: '#59c800',
+    customization: makeBotCustomConfig('tradicional', {
+      useClassicSilk: false,
+      silkBaseColor: '#16a34a',
+      accentColor: '#facc15',
+      secondaryColor: '#ffffff',
     }),
   },
   {
@@ -344,14 +359,16 @@ export const BOT_PRESETS: BotPreset[] = [
     homeZ: -8.5,
     baseYaw: -0.08,
     modelId: 'tradicional',
-    kiteName: 'Pipa Clássica do Pedrinho',
+    kiteName: 'Pipão Clássico do Pedrinho',
     lineId: 'linha-encerada',
     targetLineLength: 135.0,
-    rabiolaMeters: 10,
+    rabiolaMeters: 58,
     region: 'bairro',
     customization: makeBotCustomConfig('tradicional', {
-      useClassicSilk: true,
+      useClassicSilk: false,
       silkBaseColor: '#d4d024',
+      accentColor: '#ef4444',
+      secondaryColor: '#7c3aed',
     }),
   },
 
@@ -367,10 +384,10 @@ export const BOT_PRESETS: BotPreset[] = [
     homeZ: 84.0,
     baseYaw: 0.14,
     modelId: 'tradicional',
-    kiteName: 'Pipa Roxa do Cauanzinho',
+    kiteName: 'Pipão Roxo do Cauanzinho',
     lineId: 'linha-encerada',
     targetLineLength: 175.0,
-    rabiolaMeters: 12,
+    rabiolaMeters: 60,
     region: 'bairro',
     customization: makeBotCustomConfig('tradicional', {
       useClassicSilk: false,
@@ -389,15 +406,15 @@ export const BOT_PRESETS: BotPreset[] = [
     homeX: -34.0,
     homeZ: 89.0,
     baseYaw: -0.15,
-    modelId: 'raia',
-    kiteName: 'Raia Azul do Luan',
+    modelId: 'tradicional',
+    kiteName: 'Pipão Azul do Luan',
     lineId: 'linha-pura-55',
     targetLineLength: 195.0,
-    rabiolaMeters: 0,
+    rabiolaMeters: 54,
     region: 'bairro',
-    customization: makeBotCustomConfig('raia', {
+    customization: makeBotCustomConfig('tradicional', {
       useClassicSilk: false,
-      silkBaseColor: '#0ea5e9',
+      silkBaseColor: '#0284c7',
       accentColor: '#ffffff',
       secondaryColor: '#facc15',
     }),
@@ -412,13 +429,13 @@ export const BOT_PRESETS: BotPreset[] = [
     homeX: 46.5,
     homeZ: 82.0,
     baseYaw: 0.12,
-    modelId: 'flechinha',
-    kiteName: 'Flechinha do Renatinho',
+    modelId: 'tradicional',
+    kiteName: 'Pipão do Renatinho',
     lineId: 'linha-chilena',
     targetLineLength: 235.0,
-    rabiolaMeters: 6,
+    rabiolaMeters: 64,
     region: 'bairro',
-    customization: makeBotCustomConfig('flechinha', {
+    customization: makeBotCustomConfig('tradicional', {
       useClassicSilk: false,
       silkBaseColor: '#dc2626',
       accentColor: '#fde047',
@@ -435,13 +452,13 @@ export const BOT_PRESETS: BotPreset[] = [
     homeX: 54.0,
     homeZ: 87.5,
     baseYaw: -0.16,
-    modelId: 'peixinho',
-    kiteName: 'Peixinho do Thierry',
+    modelId: 'tradicional',
+    kiteName: 'Pipão do Thierry',
     lineId: 'linha-encerada',
     targetLineLength: 215.0,
-    rabiolaMeters: 6,
+    rabiolaMeters: 50,
     region: 'bairro',
-    customization: makeBotCustomConfig('peixinho', {
+    customization: makeBotCustomConfig('tradicional', {
       useClassicSilk: false,
       silkBaseColor: '#16a34a',
       accentColor: '#facc15',
@@ -458,15 +475,17 @@ export const BOT_PRESETS: BotPreset[] = [
     homeX: -88.5,
     homeZ: -12.0,
     baseYaw: 0.05,
-    modelId: 'raia',
-    kiteName: 'Raia do Gustavo',
+    modelId: 'tradicional',
+    kiteName: 'Pipão do Gustavo',
     lineId: 'linha-pura-55',
     targetLineLength: 280.0,
-    rabiolaMeters: 0,
+    rabiolaMeters: 62,
     region: 'bairro',
-    customization: makeBotCustomConfig('raia', {
-      useClassicSilk: true,
-      silkBaseColor: '#59c800',
+    customization: makeBotCustomConfig('tradicional', {
+      useClassicSilk: false,
+      silkBaseColor: '#2563eb',
+      accentColor: '#f8fafc',
+      secondaryColor: '#ef4444',
     }),
   },
   {
@@ -480,10 +499,10 @@ export const BOT_PRESETS: BotPreset[] = [
     homeZ: 129.0,
     baseYaw: 0.02,
     modelId: 'tradicional',
-    kiteName: 'Pipa do Mateus',
+    kiteName: 'Pipão do Mateus',
     lineId: 'linha-chilena',
     targetLineLength: 340.0,
-    rabiolaMeters: 14,
+    rabiolaMeters: 68,
     region: 'bairro',
     customization: makeBotCustomConfig('tradicional', {
       useClassicSilk: false,
@@ -505,10 +524,10 @@ export const BOT_PRESETS: BotPreset[] = [
     homeZ: -241.0,
     baseYaw: 0.12,
     modelId: 'tradicional',
-    kiteName: 'Pipa da Laje do Menorzera',
+    kiteName: 'Pipão da Laje do Menorzera',
     lineId: 'linha-chilena',
     targetLineLength: 185.0,
-    rabiolaMeters: 12,
+    rabiolaMeters: 66,
     region: 'favela',
     customization: makeBotCustomConfig('tradicional', {
       useClassicSilk: false,
@@ -527,15 +546,17 @@ export const BOT_PRESETS: BotPreset[] = [
     homeX: 6.0,
     homeZ: -245.5,
     baseYaw: -0.14,
-    modelId: 'flechinha',
-    kiteName: 'Flechinha do Vitinho',
+    modelId: 'tradicional',
+    kiteName: 'Pipão do Vitinho',
     lineId: 'linha-encerada',
     targetLineLength: 210.0,
-    rabiolaMeters: 6,
+    rabiolaMeters: 54,
     region: 'favela',
-    customization: makeBotCustomConfig('flechinha', {
-      useClassicSilk: true,
-      silkBaseColor: '#e64005',
+    customization: makeBotCustomConfig('tradicional', {
+      useClassicSilk: false,
+      silkBaseColor: '#ea580c',
+      accentColor: '#ffffff',
+      secondaryColor: '#111827',
     }),
   },
   {
@@ -548,15 +569,17 @@ export const BOT_PRESETS: BotPreset[] = [
     homeX: 11.5,
     homeZ: -296.0,
     baseYaw: 0.04,
-    modelId: 'peixinho',
-    kiteName: 'Peixinho do Ryan',
+    modelId: 'tradicional',
+    kiteName: 'Pipão do Ryan',
     lineId: 'linha-pura-55',
     targetLineLength: 265.0,
-    rabiolaMeters: 5,
+    rabiolaMeters: 58,
     region: 'favela',
-    customization: makeBotCustomConfig('peixinho', {
-      useClassicSilk: true,
-      silkBaseColor: '#669ec2',
+    customization: makeBotCustomConfig('tradicional', {
+      useClassicSilk: false,
+      silkBaseColor: '#10b981',
+      accentColor: '#111827',
+      secondaryColor: '#facc15',
     }),
   },
   {
@@ -569,19 +592,21 @@ export const BOT_PRESETS: BotPreset[] = [
     homeX: -18.5,
     homeZ: -342.0,
     baseYaw: -0.05,
-    modelId: 'raia',
-    kiteName: 'Raia do Paulinho',
+    modelId: 'tradicional',
+    kiteName: 'Pipão do Paulinho',
     lineId: 'linha-chilena',
     targetLineLength: 315.0,
-    rabiolaMeters: 0,
+    rabiolaMeters: 70,
     region: 'favela',
-    customization: makeBotCustomConfig('raia', {
-      useClassicSilk: true,
-      silkBaseColor: '#59c800',
+    customization: makeBotCustomConfig('tradicional', {
+      useClassicSilk: false,
+      silkBaseColor: '#facc15',
+      accentColor: '#111827',
+      secondaryColor: '#ef4444',
     }),
   },
 
-  // === BOTS EMPINANDO PIPA NO ALTO DAS LAJES DA FAVELA ===
+  // === BOTS EMPINANDO PIPÃO NO ALTO DAS LAJES DA FAVELA ===
   {
     id: 'bot-dudu-laje',
     name: 'Dudu da Laje',
@@ -593,10 +618,10 @@ export const BOT_PRESETS: BotPreset[] = [
     homeZ: -268.0, // favela-laje-0
     baseYaw: 0.1,
     modelId: 'tradicional',
-    kiteName: 'Pipa do Dudu',
+    kiteName: 'Pipão do Dudu',
     lineId: 'linha-chilena',
     targetLineLength: 225.0,
-    rabiolaMeters: 12,
+    rabiolaMeters: 62,
     region: 'favela_laje',
     customization: makeBotCustomConfig('tradicional', {
       useClassicSilk: false,
@@ -615,13 +640,13 @@ export const BOT_PRESETS: BotPreset[] = [
     homeX: 34.5,
     homeZ: -268.0, // favela-laje-1
     baseYaw: -0.1,
-    modelId: 'raia',
-    kiteName: 'Raia do Kauan',
+    modelId: 'tradicional',
+    kiteName: 'Pipão do Kauan',
     lineId: 'linha-encerada',
     targetLineLength: 255.0,
-    rabiolaMeters: 0,
+    rabiolaMeters: 56,
     region: 'favela_laje',
-    customization: makeBotCustomConfig('raia', {
+    customization: makeBotCustomConfig('tradicional', {
       useClassicSilk: false,
       silkBaseColor: '#7c3aed',
       accentColor: '#facc15',
@@ -638,13 +663,13 @@ export const BOT_PRESETS: BotPreset[] = [
     homeX: -14.0,
     homeZ: -324.0, // favela-laje-4
     baseYaw: 0.06,
-    modelId: 'flechinha',
-    kiteName: 'Flechinha do Igor',
+    modelId: 'tradicional',
+    kiteName: 'Pipão do Igor',
     lineId: 'linha-chilena',
     targetLineLength: 310.0,
-    rabiolaMeters: 6,
+    rabiolaMeters: 68,
     region: 'favela_laje',
-    customization: makeBotCustomConfig('flechinha', {
+    customization: makeBotCustomConfig('tradicional', {
       useClassicSilk: false,
       silkBaseColor: '#1d4ed8',
       accentColor: '#ffffff',
@@ -661,13 +686,13 @@ export const BOT_PRESETS: BotPreset[] = [
     homeX: 4.0,
     homeZ: -378.0, // favela-laje-9
     baseYaw: 0.0,
-    modelId: 'peixinho',
-    kiteName: 'Peixinho do Erick',
+    modelId: 'tradicional',
+    kiteName: 'Pipão do Erick',
     lineId: 'linha-encerada',
     targetLineLength: 385.0,
-    rabiolaMeters: 6,
+    rabiolaMeters: 72,
     region: 'favela_laje',
-    customization: makeBotCustomConfig('peixinho', {
+    customization: makeBotCustomConfig('tradicional', {
       useClassicSilk: false,
       silkBaseColor: '#facc15',
       accentColor: '#dc2626',
@@ -687,10 +712,10 @@ export const BOT_PRESETS: BotPreset[] = [
     homeZ: 234.0,
     baseYaw: 0.08,
     modelId: 'tradicional',
-    kiteName: 'Pipa do Marquinhos',
+    kiteName: 'Pipão do Marquinhos',
     lineId: 'linha-encerada',
     targetLineLength: 260.0,
-    rabiolaMeters: 12,
+    rabiolaMeters: 60,
     region: 'bairro',
     customization: makeBotCustomConfig('tradicional', {
       useClassicSilk: false,
@@ -709,15 +734,17 @@ export const BOT_PRESETS: BotPreset[] = [
     homeX: 196.0,
     homeZ: 82.0,
     baseYaw: -0.1,
-    modelId: 'raia',
-    kiteName: 'Raia do Netinho',
+    modelId: 'tradicional',
+    kiteName: 'Pipão do Netinho',
     lineId: 'linha-chilena',
     targetLineLength: 295.0,
-    rabiolaMeters: 0,
+    rabiolaMeters: 66,
     region: 'bairro',
-    customization: makeBotCustomConfig('raia', {
-      useClassicSilk: true,
-      silkBaseColor: '#59c800',
+    customization: makeBotCustomConfig('tradicional', {
+      useClassicSilk: false,
+      silkBaseColor: '#15803d',
+      accentColor: '#f8fafc',
+      secondaryColor: '#111827',
     }),
   },
   {
@@ -730,15 +757,17 @@ export const BOT_PRESETS: BotPreset[] = [
     homeX: -188.0,
     homeZ: -12.0,
     baseYaw: 0.11,
-    modelId: 'flechinha',
-    kiteName: 'Flechinha do Fabinho',
+    modelId: 'tradicional',
+    kiteName: 'Pipão do Fabinho',
     lineId: 'linha-pura-55',
     targetLineLength: 245.0,
-    rabiolaMeters: 6,
+    rabiolaMeters: 54,
     region: 'bairro',
-    customization: makeBotCustomConfig('flechinha', {
-      useClassicSilk: true,
-      silkBaseColor: '#e64005',
+    customization: makeBotCustomConfig('tradicional', {
+      useClassicSilk: false,
+      silkBaseColor: '#dc2626',
+      accentColor: '#38bdf8',
+      secondaryColor: '#ffffff',
     }),
   },
 ];
@@ -759,7 +788,7 @@ const BOT_MODEL_DISPLAY_NAMES: Record<KiteModelId, string> = {
   raia: 'Raia',
   peixinho: 'Peixinho',
   flechinha: 'Flechinha',
-  tradicional: 'Pipa',
+  tradicional: 'Pipão',
 };
 
 export function pickNextBotKiteSpec(
@@ -770,19 +799,13 @@ export function pickNextBotKiteSpec(
   placementSpec?: BotPlacementSpec,
   usedSignatures?: Set<string>,
 ): BotKiteVariantSpec {
+  void prevModelId;
+  void activeOtherModels;
   const pipaoLatao = isPipaoLataoBot(placementSpec);
   const allowRandomModel = !pipaoLatao && (placementSpec ? placementSpec.randomModel === true : true);
-  let forcedModelId: KiteModelId | undefined;
-  if (pipaoLatao) {
-    forcedModelId = 'tradicional';
-  } else if (!allowRandomModel && placementSpec) {
+  let forcedModelId: KiteModelId = 'tradicional';
+  if (!pipaoLatao && !allowRandomModel && placementSpec?.modelId) {
     forcedModelId = placementSpec.modelId;
-  } else {
-    const nonPrev = ALL_BOT_MODELS.filter((m) => m !== prevModelId);
-    const underrepresented = nonPrev.filter((m) => !activeOtherModels.includes(m));
-    const pool = underrepresented.length > 0 ? underrepresented : nonPrev;
-    const r1 = Math.max(0, Math.min(0.999999, rng()));
-    forcedModelId = pool[Math.floor(r1 * pool.length)];
   }
 
   const bundle = generateBotKiteBundle({
@@ -993,7 +1016,7 @@ export function createInitialBotSims(rng: () => number = Math.random): BotSimSta
     kite.vz = 1.8;
 
     const bundle = generateBotKiteBundle({
-      forcedModelId: preset.modelId,
+      forcedModelId: 'tradicional',
       usedSignatures,
       rng,
     });
@@ -1009,10 +1032,10 @@ export function createInitialBotSims(rng: () => number = Math.random): BotSimSta
       homeZ: preset.homeZ,
       player,
       kite,
-      modelId: preset.modelId,
+      modelId: bundle.modelId,
       kiteName: preset.kiteName,
       kiteScale: bundle.kiteScale,
-      lineId: preset.lineId || bundle.lineId,
+      lineId: bundle.lineId || preset.lineId,
       rabiolaMeters: bundle.rabiolaMeters,
       rabiolaPalette: [...bundle.rabiolaPalette],
       customization: bundle.customization,
@@ -1301,7 +1324,20 @@ export function stepBotSim(
     advanceBotPatrolManeuver(sim, elapsedTime);
   }
 
-  const groundBelowKite = groundHeightFn(sim.kite.x, sim.kite.z);
+  let groundBelowKite: number;
+  if (
+    sim.lastGroundBelowKite !== undefined &&
+    sim.kite.y > sim.lastGroundBelowKite + 16 &&
+    Math.abs(sim.kite.x - (sim.lastGroundKiteX ?? 0)) < 1.2 &&
+    Math.abs(sim.kite.z - (sim.lastGroundKiteZ ?? 0)) < 1.2
+  ) {
+    groundBelowKite = sim.lastGroundBelowKite;
+  } else {
+    groundBelowKite = groundHeightFn(sim.kite.x, sim.kite.z);
+    sim.lastGroundBelowKite = groundBelowKite;
+    sim.lastGroundKiteX = sim.kite.x;
+    sim.lastGroundKiteZ = sim.kite.z;
+  }
   const clearanceAboveGround = sim.kite.y - groundBelowKite;
   const horizDistFromBot = Math.max(4, Math.hypot(sim.kite.x - sim.player.x, sim.kite.z - sim.player.z));
   const altAboveBot = sim.kite.y - sim.player.y;
@@ -2442,6 +2478,13 @@ interface BotVisualEntry {
   cabrestoMat: THREE.ShaderMaterial;
   cabrestoMesh: THREE.Line;
   pendingLaunchReset?: boolean;
+  accumVisualDt: number;
+  lineMinX: number;
+  lineMaxX: number;
+  lineMinY: number;
+  lineMaxY: number;
+  lineMinZ: number;
+  lineMaxZ: number;
 }
 
 interface CutKiteVisualEntry {
@@ -2488,6 +2531,46 @@ export class KiteBotWorldManager {
     { x: 0, y: 0, z: 0 },
     { x: 0, y: 0, z: 0 },
   ];
+  private readonly _cruzoBotAScratch: BotVsBotCruzoParticipant = {
+    botId: '',
+    lineId: 'linha-comum',
+    kite: null as unknown as KitePhysicsState,
+    linePositions: EMPTY_FLOAT32,
+    startNode: 0,
+    nodeCount: 0,
+  };
+  private readonly _cruzoBotBScratch: BotVsBotCruzoParticipant = {
+    botId: '',
+    lineId: 'linha-comum',
+    kite: null as unknown as KitePhysicsState,
+    linePositions: EMPTY_FLOAT32,
+    startNode: 0,
+    nodeCount: 0,
+  };
+  private readonly _obsPosScratch = { x: 0, y: 0, z: 0 };
+  private readonly _rabCenterScratch = { x: 0, y: 0, z: 0 };
+  private readonly _rabTopScratch = { x: 0, y: 0, z: 0 };
+  private readonly _rabFaceScratch = { x: 0, y: 0, z: 1 };
+  private readonly _rabWindScratch: RabiolaWindState = {
+    windX: 0,
+    windY: 0,
+    windZ: 0,
+    kiteVx: 0,
+    kiteVy: 0,
+    kiteVz: 0,
+    desbiquePulse: 0,
+    isPulling: false,
+    desbiqueActive: false,
+    kiteBicoAngVel: 0,
+    tension: 0,
+    kiteCenterWorld: { x: 0, y: 0, z: 0 },
+    kiteTopWorld: { x: 0, y: 0, z: 0 },
+    kiteFaceNormal: { x: 0, y: 0, z: 1 },
+    kiteClearanceRadius: 0.58,
+    cameraPos: undefined,
+  };
+  private readonly _cutKiteStatesScratch: CutKiteEntityState[] = [];
+  private _visualTick = 0;
   private worldTrees: readonly TreeSpec[] = [];
   private cutCounter = 0;
 
@@ -2529,6 +2612,7 @@ export class KiteBotWorldManager {
             totalLengthMeters: sim.rabiolaMeters,
             randomSeed: botSeed,
             colorPalette: sim.rabiolaPalette,
+            performanceProfile: 'bot',
           })
         : null;
       if (rabiola) {
@@ -2568,6 +2652,13 @@ export class KiteBotWorldManager {
         cabrestoPos,
         cabrestoMat,
         cabrestoMesh,
+        accumVisualDt: 0,
+        lineMinX: 0,
+        lineMaxX: 0,
+        lineMinY: 0,
+        lineMaxY: 0,
+        lineMinZ: 0,
+        lineMaxZ: 0,
       };
       this.bots.push(entry);
       this.syncBotVisuals(entry, 0, 0.016, true, null, null);
@@ -2598,6 +2689,7 @@ export class KiteBotWorldManager {
         totalLengthMeters: entry.sim.rabiolaMeters,
         randomSeed: 1901 + botIdx * 257,
         colorPalette: entry.sim.rabiolaPalette,
+        performanceProfile: 'bot',
       });
       this.scene.add(entry.rabiola.group);
     }
@@ -3133,70 +3225,112 @@ export class KiteBotWorldManager {
     }
 
     if (dt > 0) {
+      // Precompute 3D line AABBs once per flying bot to reject disjoint Bot-vs-Bot pairs in O(1)
+      for (let i = 0; i < this.bots.length; i++) {
+        const b = this.bots[i];
+        if (b.sim.kite.mode !== 'flying' || !b.line.sim.initialized) continue;
+        const pos = b.line.sim.positions;
+        const startN = b.lineStartNode;
+        const count = b.line.sim.nodeCount;
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        for (let n = startN; n < count; n++) {
+          const idx = n * 3;
+          const x = pos[idx];
+          const y = pos[idx + 1];
+          const z = pos[idx + 2];
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+          if (z < minZ) minZ = z;
+          if (z > maxZ) maxZ = z;
+        }
+        b.lineMinX = minX;
+        b.lineMaxX = maxX;
+        b.lineMinY = minY;
+        b.lineMaxY = maxY;
+        b.lineMinZ = minZ;
+        b.lineMaxZ = maxZ;
+      }
+
+      const aabbPad = CRUZO_CONSTANTS.breakDistanceM + 0.35;
+      const partA = this._cruzoBotAScratch;
+      const partB = this._cruzoBotBScratch;
+
       for (let i = 0; i < this.bots.length; i++) {
         const bA = this.bots[i];
         if (bA.sim.kite.mode !== 'flying' || !bA.line.sim.initialized) continue;
-        if (this.cruzo.active && this.cruzo.botId === bA.sim.id) continue;
 
         for (let j = i + 1; j < this.bots.length; j++) {
           const bB = this.bots[j];
           if (bB.sim.kite.mode !== 'flying' || !bB.line.sim.initialized) continue;
-          if (this.cruzo.active && this.cruzo.botId === bB.sim.id) continue;
 
-          // Spatial quick reject for performance across large arenas (Bairro, Festival & Pipão Rabioludo)
-          const hdx = bA.sim.player.x - bB.sim.player.x;
-          const hdz = bA.sim.player.z - bB.sim.player.z;
-          if (hdx * hdx + hdz * hdz > 165 * 165) continue;
+          // Exact 3D line AABB rejection (cannot cross within breakDistance if boxes do not overlap)
+          const disjoint =
+            bA.lineMaxX + aabbPad < bB.lineMinX ||
+            bB.lineMaxX + aabbPad < bA.lineMinX ||
+            bA.lineMaxZ + aabbPad < bB.lineMinZ ||
+            bB.lineMaxZ + aabbPad < bA.lineMinZ ||
+            bA.lineMaxY + aabbPad < bB.lineMinY ||
+            bB.lineMaxY + aabbPad < bA.lineMinY;
+
           const kdx = bA.sim.kite.x - bB.sim.kite.x;
           const kdz = bA.sim.kite.z - bB.sim.kite.z;
           const kiteDistSq = kdx * kdx + kdz * kdz;
-          if (kiteDistSq > 125 * 125) continue;
 
-          const key = makeBotPairKey(bA.sim.id, bB.sim.id);
-          if ((this.botPairCooldowns.get(key) ?? 0) > 0) continue;
+          if (!disjoint) {
+            const key = makeBotPairKey(bA.sim.id, bB.sim.id);
+            if ((this.botPairCooldowns.get(key) ?? 0) <= 0) {
+              let pair = this.botCruzoPairs.get(key);
+              if (!pair) {
+                pair = createBotVsBotPairState(bA.sim.id, bB.sim.id);
+                this.botCruzoPairs.set(key, pair);
+              }
 
-          let pair = this.botCruzoPairs.get(key);
-          if (!pair) {
-            pair = createBotVsBotPairState(bA.sim.id, bB.sim.id);
-            this.botCruzoPairs.set(key, pair);
-          }
+              partA.botId = bA.sim.id;
+              partA.lineId = bA.sim.lineId;
+              partA.kite = bA.sim.kite;
+              partA.linePositions = bA.line.sim.positions;
+              partA.startNode = bA.lineStartNode;
+              partA.nodeCount = bA.line.sim.nodeCount;
 
-          const res = stepBotVsBotCruzoPair(
-            pair,
-            {
-              botId: bA.sim.id,
-              lineId: bA.sim.lineId,
-              kite: bA.sim.kite,
-              linePositions: bA.line.sim.positions,
-              startNode: bA.lineStartNode,
-              nodeCount: bA.line.sim.nodeCount,
-            },
-            {
-              botId: bB.sim.id,
-              lineId: bB.sim.lineId,
-              kite: bB.sim.kite,
-              linePositions: bB.line.sim.positions,
-              startNode: bB.lineStartNode,
-              nodeCount: bB.line.sim.nodeCount,
-            },
-            dt,
-          );
+              partB.botId = bB.sim.id;
+              partB.lineId = bB.sim.lineId;
+              partB.kite = bB.sim.kite;
+              partB.linePositions = bB.line.sim.positions;
+              partB.startNode = bB.lineStartNode;
+              partB.nodeCount = bB.line.sim.nodeCount;
 
-          if (res.loserBotId) {
-            const loserEntry = res.loserBotId === bA.sim.id ? bA : bB;
-            if (loserEntry.sim.kite.mode === 'flying') {
-              this.spawnCutKiteFromBot(loserEntry, res.cutParamLoser);
+              const res = stepBotVsBotCruzoPair(pair, partA, partB, dt);
+
+              if (res.loserBotId) {
+                const loserEntry = res.loserBotId === bA.sim.id ? bA : bB;
+                if (this.cruzo.active && this.cruzo.botId === loserEntry.sim.id) {
+                  resetCruzoState(this.cruzo);
+                }
+                if (loserEntry.sim.kite.mode === 'flying') {
+                  this.spawnCutKiteFromBot(loserEntry, res.cutParamLoser);
+                }
+                this.botCruzoPairs.delete(key);
+                this.botPairCooldowns.set(key, 3.0);
+              } else if (res.active) {
+                if (res.pinA && !botPinsById.has(bA.sim.id)) {
+                  botPinsById.set(bA.sim.id, res.pinA);
+                }
+                if (res.pinB && !botPinsById.has(bB.sim.id)) {
+                  botPinsById.set(bB.sim.id, res.pinB);
+                }
+              } else {
+                this.botCruzoPairs.delete(key);
+              }
             }
-            this.botCruzoPairs.delete(key);
-            this.botPairCooldowns.set(key, 3.0);
-          } else if (res.active) {
-            if (res.pinA && !botPinsById.has(bA.sim.id)) {
-              botPinsById.set(bA.sim.id, res.pinA);
-            }
-            if (res.pinB && !botPinsById.has(bB.sim.id)) {
-              botPinsById.set(bB.sim.id, res.pinB);
-            }
-          } else {
+          } else if (this.botCruzoPairs.size > 0) {
+            const key = makeBotPairKey(bA.sim.id, bB.sim.id);
             this.botCruzoPairs.delete(key);
           }
 
@@ -3472,9 +3606,13 @@ export class KiteBotWorldManager {
     }
 
     // 3b. Step independent falling severed rabiola pieces
-    const obsPos = playerPos
-      ? { x: playerPos.x, y: playerPos.y + 1.6, z: playerPos.z }
-      : undefined;
+    let obsPos: { x: number; y: number; z: number } | undefined;
+    if (playerPos) {
+      this._obsPosScratch.x = playerPos.x;
+      this._obsPosScratch.y = playerPos.y + 1.6;
+      this._obsPosScratch.z = playerPos.z;
+      obsPos = this._obsPosScratch;
+    }
     for (let i = this.detachedRabiolas.length - 1; i >= 0; i--) {
       const dr = this.detachedRabiolas[i];
       const drHead = dr.rabiola.getSpinePositions();
@@ -3499,6 +3637,13 @@ export class KiteBotWorldManager {
     }
 
     // 4. Sync bot characters, bot kites, bot rabiolas, and bot physical lines
+    // Distant bots (>115m from observer and not zoomed or in active cruzo) update heavy secondary
+    // line/rabiola meshes at half-rate with accumulated dt so distant vistas stay fluid without lag.
+    this._visualTick = (this._visualTick + 1) & 1023;
+    const allowDistThrottle = !skipVisualUploads && playerPos != null && getSharedTailCameraZoom() < 2.2;
+    const obsX = playerPos ? playerPos.x : 0;
+    const obsZ = playerPos ? playerPos.z : 0;
+
     for (let i = 0; i < this.bots.length; i++) {
       const b = this.bots[i];
       const botPin = botPinsById.get(b.sim.id) ?? botRabiolaAparoPins.get(b.sim.id) ?? null;
@@ -3510,10 +3655,41 @@ export class KiteBotWorldManager {
           : botPicotadaPinsById.get(b.sim.id) ?? null;
       const needsLaunchReset = Boolean(b.pendingLaunchReset);
       b.pendingLaunchReset = false;
+
+      let stepDt = dt;
+      if (
+        allowDistThrottle &&
+        !needsLaunchReset &&
+        !botPin &&
+        !botRabiolaPin &&
+        b.sim.kite.mode === 'flying'
+      ) {
+        const pdx = b.sim.player.x - obsX;
+        const pdz = b.sim.player.z - obsZ;
+        const kdx = b.sim.kite.x - obsX;
+        const kdz = b.sim.kite.z - obsZ;
+        if (pdx * pdx + pdz * pdz > 115 * 115 && kdx * kdx + kdz * kdz > 115 * 115) {
+          b.accumVisualDt += dt;
+          if (((i + this._visualTick) & 1) !== 0) {
+            // Update kite transform every frame so position stays sharp, skip heavy rope/rabiola pass
+            b.kite.group.position.set(b.sim.kite.x, b.sim.kite.y, b.sim.kite.z);
+            b.kite.group.rotation.order = 'YXZ';
+            b.kite.group.rotation.set(b.sim.kite.pitch, b.sim.kite.yaw, b.sim.kite.roll, 'YXZ');
+            continue;
+          }
+          stepDt = Math.min(0.05, b.accumVisualDt);
+          b.accumVisualDt = 0;
+        } else {
+          b.accumVisualDt = 0;
+        }
+      } else {
+        b.accumVisualDt = 0;
+      }
+
       this.syncBotVisuals(
         b,
         elapsedTime,
-        dt,
+        stepDt,
         needsLaunchReset,
         botPin,
         botRabiolaPin,
@@ -3595,7 +3771,7 @@ export class KiteBotWorldManager {
       thickness: lineProfile.thickness,
       fiberScale: lineProfile.fiberScale,
       ...(cutState.fromPlayer
-        ? { opacity: 1.0, nearAlpha: 0.24, farAlpha: 0.10, attenRate: 0.088 }
+        ? { opacity: 1.0, nearAlpha: 0.21, farAlpha: 0.08, attenRate: 0.095 }
         : BOT_LINE_THREAD_VISUAL_OPTS),
     });
     const knotWorld = { x: _tmpV3.x, y: _tmpV3.y, z: _tmpV3.z };
@@ -3669,6 +3845,7 @@ export class KiteBotWorldManager {
         totalLengthMeters: cutState.rabiolaMeters,
         randomSeed: prevRabiola?.tail.config.randomSeed,
         colorPalette: cutState.rabiolaPalette,
+        performanceProfile: 'bot',
       });
       if (prevRabiola && prevRabiola.isInitialized()) {
         rabiola.copyStateFrom(prevRabiola);
@@ -3836,6 +4013,7 @@ export class KiteBotWorldManager {
   }
 
   public findNearestCollectibleCutKite(player: PlayerState): CutKiteEntityState | null {
+    if (this.cutKites.length === 0) return null;
     let best: CutKiteEntityState | null = null;
     let bestDist = Infinity;
     for (let i = 0; i < this.cutKites.length; i++) {
@@ -3861,6 +4039,7 @@ export class KiteBotWorldManager {
   public findNearestGrabbableTrailingLine(
     player: PlayerState,
   ): GrabbableTrailingLineMatch | null {
+    if (this.cutKites.length === 0) return null;
     const candidates: GrabbableTrailingLineCandidate[] = [];
     for (let i = 0; i < this.cutKites.length; i++) {
       const c = this.cutKites[i];
@@ -3872,6 +4051,7 @@ export class KiteBotWorldManager {
         trailingLengthMeters: c.state.trailingLineMeters ?? c.trailingLine.sim.totalLengthMeters,
       });
     }
+    if (candidates.length === 0) return null;
     return findNearestGrabbableTrailingLine(player, candidates);
   }
 
@@ -3966,6 +4146,7 @@ export class KiteBotWorldManager {
     player: PlayerState,
     maxRadius = 6.5,
   ): CutKiteEntityState | null {
+    if (this.cutKites.length === 0) return null;
     let best: CutKiteEntityState | null = null;
     let bestDist = maxRadius;
     for (let i = 0; i < this.cutKites.length; i++) {
@@ -4035,11 +4216,19 @@ export class KiteBotWorldManager {
   }
 
   public getFlyingBotsCount(): number {
-    return this.bots.filter((b) => b.sim.kite.mode === 'flying').length;
+    let count = 0;
+    for (let i = 0; i < this.bots.length; i++) {
+      if (this.bots[i].sim.kite.mode === 'flying') count++;
+    }
+    return count;
   }
 
   public getCutKiteStates(): CutKiteEntityState[] {
-    return this.cutKites.map((c) => c.state);
+    this._cutKiteStatesScratch.length = 0;
+    for (let i = 0; i < this.cutKites.length; i++) {
+      this._cutKiteStatesScratch.push(this.cutKites[i].state);
+    }
+    return this._cutKiteStatesScratch;
   }
 
   public getBotMaxLineRange(): { min: number; max: number } {
@@ -4359,29 +4548,36 @@ export class KiteBotWorldManager {
         rabiola.resetAt(_tmpV1, _tmpV2);
       } else {
         _tmpV3.copy(kite.anchors.topTip).applyMatrix4(kite.group.matrixWorld);
-        const faceNx = Math.sin(kp.yaw) * Math.cos(kp.pitch);
-        const faceNy = -Math.sin(kp.pitch);
-        const faceNz = Math.cos(kp.yaw) * Math.cos(kp.pitch);
+        const rw = this._rabWindScratch;
+        rw.windX = kp.windX;
+        rw.windY = kp.windY;
+        rw.windZ = kp.windZ;
+        rw.kiteVx = kp.vx;
+        rw.kiteVy = kp.vy;
+        rw.kiteVz = kp.vz;
+        rw.desbiquePulse = kp.desbiquePulse;
+        rw.isPulling = kp.isPulling || Boolean(rabiolaPin);
+        rw.desbiqueActive = kp.desbiqueActive;
+        rw.kiteBicoAngVel = kp.bicoAngVel;
+        rw.tension = kp.tension;
+        this._rabCenterScratch.x = kp.x;
+        this._rabCenterScratch.y = kp.y;
+        this._rabCenterScratch.z = kp.z;
+        this._rabTopScratch.x = _tmpV3.x;
+        this._rabTopScratch.y = _tmpV3.y;
+        this._rabTopScratch.z = _tmpV3.z;
+        const cosPitch = Math.cos(kp.pitch);
+        this._rabFaceScratch.x = Math.sin(kp.yaw) * cosPitch;
+        this._rabFaceScratch.y = -Math.sin(kp.pitch);
+        this._rabFaceScratch.z = Math.cos(kp.yaw) * cosPitch;
+        rw.kiteCenterWorld = this._rabCenterScratch;
+        rw.kiteTopWorld = this._rabTopScratch;
+        rw.kiteFaceNormal = this._rabFaceScratch;
+        rw.kiteClearanceRadius = 0.58 * (kite.scale / 2.2);
+        rw.cameraPos = observerPos;
         rabiola.update(
           _tmpV1,
-          {
-            windX: kp.windX,
-            windY: kp.windY,
-            windZ: kp.windZ,
-            kiteVx: kp.vx,
-            kiteVy: kp.vy,
-            kiteVz: kp.vz,
-            desbiquePulse: kp.desbiquePulse,
-            isPulling: kp.isPulling || Boolean(rabiolaPin),
-            desbiqueActive: kp.desbiqueActive,
-            kiteBicoAngVel: kp.bicoAngVel,
-            tension: kp.tension,
-            kiteCenterWorld: { x: kp.x, y: kp.y, z: kp.z },
-            kiteTopWorld: { x: _tmpV3.x, y: _tmpV3.y, z: _tmpV3.z },
-            kiteFaceNormal: { x: faceNx, y: faceNy, z: faceNz },
-            kiteClearanceRadius: 0.58 * (kite.scale / 2.2),
-            cameraPos: observerPos,
-          },
+          rw,
           elapsedTime,
           dt,
           surfaceHeightAt,

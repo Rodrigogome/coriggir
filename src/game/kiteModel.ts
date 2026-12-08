@@ -92,8 +92,8 @@ export function createCustomKiteFramePoints(
     lowerCenter: new THREE.Vector3(lx, layout.yLower * scale, -0.002 * scale + sCurve * 0.55),
     spineMid: new THREE.Vector3(
       sx,
-      ((layout.yUpper + 0.168 + layout.yBot) * 0.5) * scale,
-      -0.0055 * scale + sCurve,
+      ((layout.yTop + layout.yBot) * 0.5) * scale,
+      -0.004 * scale + sCurve,
     ),
     bridleTop: new THREE.Vector3(ux, layout.yUpper * scale, 0.004 * scale),
     bridleBottom: new THREE.Vector3(lx, (layout.yLower - 0.05) * scale, 0.004 * scale),
@@ -1754,12 +1754,15 @@ export function buildBrazilianKite(options: BuildKiteOptions = {}): BrazilianKit
   // === 1. EXACTLY 3 BAMBOO STICKS (Armação) ===
   const stickMeshes: THREE.Mesh[] = [];
 
-  // Stick 1: Central Vertical Spine (continuous through uncovered top bico, supports curvature)
-  const spineCurve = new THREE.QuadraticBezierCurve3(
-    anchors.topTip,
-    anchors.spineMid,
-    anchors.bottomTip,
-  );
+  // Stick 1: Central Vertical Spine (strictly straight | at default/zero curvature through uncovered top bico)
+  const spineCurve =
+    Math.abs(layout.spineCurvature) < 1e-5
+      ? new THREE.LineCurve3(anchors.topTip, anchors.bottomTip)
+      : new THREE.QuadraticBezierCurve3(
+          anchors.topTip,
+          anchors.spineMid,
+          anchors.bottomTip,
+        );
   const spineGeo = new THREE.TubeGeometry(spineCurve, 16, layout.spineRadius * scale, 10, false);
   const spineMesh = new THREE.Mesh(spineGeo, makeStickMat('spine'));
   spineMesh.name = 'stick_spine_vertical';

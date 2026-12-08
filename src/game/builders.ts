@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   applyBoxWorldUvAndWeathering,
   naturalizeArchitecturalColor,
@@ -2114,8 +2115,8 @@ export function buildRoadSegmentsLayer(
     roughnessMap: res.textures.dirtRoadRoughness,
     metalness: 0.0,
     polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
   });
   const sidewalkMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -2126,15 +2127,15 @@ export function buildRoadSegmentsLayer(
     roughnessMap: res.textures.sidewalkRoughness,
     metalness: 0.02,
     polygonOffset: true,
-    polygonOffsetFactor: -3,
-    polygonOffsetUnits: -3,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
   });
   const dashMat = new THREE.MeshStandardMaterial({
     color: 0xd9b348,
     roughness: 0.80,
     polygonOffset: true,
-    polygonOffsetFactor: -4,
-    polygonOffsetUnits: -4,
+    polygonOffsetFactor: -5,
+    polygonOffsetUnits: -5,
   });
   const dashGeo = new THREE.PlaneGeometry(2.2, 0.22);
   dashGeo.rotateX(-Math.PI / 2);
@@ -2145,15 +2146,25 @@ export function buildRoadSegmentsLayer(
   const dPos = new THREE.Vector3();
   const dQuat = new THREE.Quaternion();
   const dScale = new THREE.Vector3(1, 1, 1);
+  const yAxis = new THREE.Vector3(0, 1, 0);
 
-  const buildSegMesh = (
+  const asphaltGeos: THREE.BufferGeometry[] = [];
+  const dirtGeos: THREE.BufferGeometry[] = [];
+  const alleyGeos: THREE.BufferGeometry[] = [];
+  const sidewalkGeos: THREE.BufferGeometry[] = [];
+  const boxMatrix = new THREE.Matrix4();
+  const boxPos = new THREE.Vector3();
+  const boxQuat = new THREE.Quaternion();
+  const boxScale = new THREE.Vector3(1, 1, 1);
+
+  const buildSegGeo = (
     seg: RoadSegmentSpec,
-    mat: THREE.Material,
+    bucket: THREE.BufferGeometry[],
     thickness: number,
     yLift: number,
   ) => {
     if (seg.followTerrain) {
-      const segCount = Math.max(4, Math.min(48, Math.round(seg.length / 4)));
+      const segCount = Math.max(6, Math.min(64, Math.round(seg.length / 3)));
       const hw = seg.width * 0.5;
       const hl = seg.length * 0.5;
       const cos = Math.cos(seg.rotationY);
@@ -2191,31 +2202,27 @@ export function buildRoadSegmentsLayer(
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
       geo.setIndex(indices);
       geo.computeVertexNormals();
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.receiveShadow = true;
-      group.add(mesh);
-      disposables.push(geo);
+      bucket.push(geo);
       return;
     }
 
     const baseY = seg.baseY ?? terrainHeightAt(seg.x, seg.z);
     const geo = new THREE.BoxGeometry(seg.width, thickness, seg.length);
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(seg.x, baseY + yLift - thickness * 0.5, seg.z);
-    mesh.rotation.y = seg.rotationY;
-    mesh.receiveShadow = true;
-    group.add(mesh);
-    disposables.push(geo);
+    boxPos.set(seg.x, baseY + yLift - thickness * 0.5, seg.z);
+    boxQuat.setFromAxisAngle(yAxis, seg.rotationY);
+    boxMatrix.compose(boxPos, boxQuat, boxScale);
+    geo.applyMatrix4(boxMatrix);
+    bucket.push(geo);
   };
 
   for (const r of asphaltRoads) {
-    buildSegMesh(r, roadMat, 0.08, 0.14);
+    buildSegGeo(r, asphaltGeos, 0.08, 0.14);
     if (r.followTerrain && r.width >= 8.0 && r.length >= 10) {
       const cos = Math.cos(r.rotationY);
       const sin = Math.sin(r.rotationY);
       const dashY = terrainHeightAt(r.x, r.z) + 0.165;
       dPos.set(r.x, dashY, r.z);
-      dQuat.setFromAxisAngle(new THREE.Vector3(0, 1, 0), r.rotationY + Math.PI * 0.5);
+      dQuat.setFromAxisAngle(yAxis, r.rotationY + Math.PI * 0.5);
       dashMatrices.push(new THREE.Matrix4().compose(dPos, dQuat, dScale));
       if (r.length >= 16) {
         for (const dz of [-r.length * 0.3, r.length * 0.3]) {
@@ -2226,6 +2233,7 @@ export function buildRoadSegmentsLayer(
         }
       }
     } else if (r.length >= 40 && Math.abs(r.rotationY) < 0.01 && r.width > r.length) {
+      dQuat.identity();
       for (let dx = -r.width * 0.5 + 5; dx <= r.width * 0.5 - 5; dx += 6.0) {
         dPos.set(r.x + dx, (r.baseY ?? 0) + 0.155, r.z);
         dashMatrices.push(new THREE.Matrix4().compose(dPos, dQuat, dScale));
@@ -2233,7 +2241,7 @@ export function buildRoadSegmentsLayer(
     } else if (r.width >= 40 && r.length < r.width) {
       const cos = Math.cos(r.rotationY);
       const sin = Math.sin(r.rotationY);
-      dQuat.setFromAxisAngle(new THREE.Vector3(0, 1, 0), r.rotationY);
+      dQuat.setFromAxisAngle(yAxis, r.rotationY);
       for (let dx = -r.width * 0.5 + 5; dx <= r.width * 0.5 - 5; dx += 6.0) {
         dPos.set(r.x + dx * cos, (r.baseY ?? 0) + 0.155, r.z - dx * sin);
         dashMatrices.push(new THREE.Matrix4().compose(dPos, dQuat, dScale));
@@ -2242,12 +2250,32 @@ export function buildRoadSegmentsLayer(
   }
 
   for (const dr of dirtRoads) {
-    buildSegMesh(dr, dr.kind === 'alley' ? res.concreteMat : dirtMat, 0.06, 0.10);
+    if (dr.kind === 'alley') {
+      buildSegGeo(dr, alleyGeos, 0.06, 0.12);
+    } else {
+      buildSegGeo(dr, dirtGeos, 0.06, 0.15);
+    }
   }
 
   for (const sw of sidewalks) {
-    buildSegMesh(sw, sidewalkMat, 0.18, 0.24);
+    buildSegGeo(sw, sidewalkGeos, 0.18, 0.24);
   }
+
+  const addMergedBucket = (geos: THREE.BufferGeometry[], mat: THREE.Material) => {
+    if (geos.length === 0) return;
+    const merged = mergeGeometries(geos, false);
+    for (const g of geos) g.dispose();
+    if (!merged) return;
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    disposables.push(merged);
+  };
+
+  addMergedBucket(asphaltGeos, roadMat);
+  addMergedBucket(dirtGeos, dirtMat);
+  addMergedBucket(alleyGeos, res.concreteMat);
+  addMergedBucket(sidewalkGeos, sidewalkMat);
 
   if (dashMatrices.length > 0) {
     const dashes = new THREE.InstancedMesh(dashGeo, dashMat, dashMatrices.length);

@@ -69,6 +69,8 @@ export function createTail(options: TailConfigOptions = {}): TailInstance {
  * Atualiza a simulação física da rabiola (usando estado de voo e vento já calculados da pipa)
  * e sincroniza a geometria 3D com LOD por distância.
  */
+const _sharedWindVecScratch: Vec3Like = { x: 0, y: 0, z: 0 };
+
 export function updateTail(
   tail: TailInstance,
   dt: number,
@@ -79,14 +81,15 @@ export function updateTail(
   cameraPos?: Vec3Like | null,
   skipVisualUpload = false,
 ): number {
-  const windVec: Vec3Like =
-    'x' in wind
-      ? wind
-      : {
-          x: wind.windX,
-          y: wind.windY,
-          z: wind.windZ,
-        };
+  let windVec: Vec3Like;
+  if ('x' in wind) {
+    windVec = wind;
+  } else {
+    _sharedWindVecScratch.x = wind.windX;
+    _sharedWindVecScratch.y = wind.windY;
+    _sharedWindVecScratch.z = wind.windZ;
+    windVec = _sharedWindVecScratch;
+  }
   const clearance = tail.physics.step(dt, kiteState, windVec, groundHeightFn, snagPin);
   if (!skipVisualUpload) {
     tail.renderer.sync(tail.physics, cameraPos);
@@ -138,6 +141,19 @@ export class KiteRabiola {
   public readonly tail: TailInstance;
   public readonly group: THREE.Group;
   private baseOptions: TailConfigOptions;
+  private readonly _kiteVelScratch: Vec3Like = { x: 0, y: 0, z: 0 };
+  private readonly _windVecScratch: Vec3Like = { x: 0, y: 0, z: 0 };
+  private readonly _freeFallAnchorScratch: Vec3Like = { x: 0, y: 0, z: 0 };
+  private readonly _kiteStateScratch: TailKiteState = {
+    tailAnchorWorld: { x: 0, y: 0, z: 0 },
+    kiteVelocity: { x: 0, y: 0, z: 0 },
+    elapsedTime: 0,
+  };
+  private readonly _freeFallStateScratch: TailKiteState = {
+    tailAnchorWorld: { x: 0, y: 0, z: 0 },
+    kiteVelocity: { x: 0, y: 0, z: 0 },
+    elapsedTime: 0,
+  };
 
   constructor(config: RabiolaConfig = {}) {
     const resolvedOpts: TailConfigOptions = { ...config };
@@ -259,26 +275,34 @@ export class KiteRabiola {
     skipVisualUpload = false,
   ): void {
     this.tail.physics.setFreeFallMode(false);
+    this._kiteVelScratch.x = wind.kiteVx;
+    this._kiteVelScratch.y = wind.kiteVy;
+    this._kiteVelScratch.z = wind.kiteVz;
+    const ks = this._kiteStateScratch;
+    ks.tailAnchorWorld = anchorWorld;
+    ks.kiteVelocity = this._kiteVelScratch;
+    ks.kiteCenterWorld = wind.kiteCenterWorld;
+    ks.kiteTopWorld = wind.kiteTopWorld;
+    ks.kiteFaceNormal = wind.kiteFaceNormal;
+    ks.kiteClearanceRadius = wind.kiteClearanceRadius;
+    ks.kiteBicoAngVel = wind.kiteBicoAngVel;
+    ks.tension = wind.tension;
+    ks.isPulling = wind.isPulling;
+    ks.desbiqueActive = wind.desbiqueActive;
+    ks.desbiquePulse = wind.desbiquePulse;
+    ks.voadaEmboloIntensity = wind.voadaEmboloIntensity;
+    ks.voadaSpinDir = wind.voadaSpinDir;
+    ks.elapsedTime = elapsedTime;
+
+    this._windVecScratch.x = wind.windX;
+    this._windVecScratch.y = wind.windY;
+    this._windVecScratch.z = wind.windZ;
+
     updateTail(
       this.tail,
       rawDt,
-      {
-        tailAnchorWorld: anchorWorld,
-        kiteVelocity: { x: wind.kiteVx, y: wind.kiteVy, z: wind.kiteVz },
-        kiteCenterWorld: wind.kiteCenterWorld,
-        kiteTopWorld: wind.kiteTopWorld,
-        kiteFaceNormal: wind.kiteFaceNormal,
-        kiteClearanceRadius: wind.kiteClearanceRadius,
-        kiteBicoAngVel: wind.kiteBicoAngVel,
-        tension: wind.tension,
-        isPulling: wind.isPulling,
-        desbiqueActive: wind.desbiqueActive,
-        desbiquePulse: wind.desbiquePulse,
-        voadaEmboloIntensity: wind.voadaEmboloIntensity,
-        voadaSpinDir: wind.voadaSpinDir,
-        elapsedTime,
-      },
-      { x: wind.windX, y: wind.windY, z: wind.windZ },
+      ks,
+      this._windVecScratch,
       groundHeightFn,
       snagPin,
       wind.cameraPos,
@@ -295,18 +319,17 @@ export class KiteRabiola {
     skipVisualUpload = false,
   ): boolean {
     this.tail.physics.setFreeFallMode(true);
+    const anchor = this._freeFallAnchorScratch;
+    anchor.x = this.tail.physics.spinePos[0] ?? 0;
+    anchor.y = this.tail.physics.spinePos[1] ?? 0;
+    anchor.z = this.tail.physics.spinePos[2] ?? 0;
+    const ks = this._freeFallStateScratch;
+    ks.tailAnchorWorld = anchor;
+    ks.elapsedTime = elapsedTime;
     const maxHeightAboveGround = updateTail(
       this.tail,
       rawDt,
-      {
-        tailAnchorWorld: {
-          x: this.tail.physics.spinePos[0] ?? 0,
-          y: this.tail.physics.spinePos[1] ?? 0,
-          z: this.tail.physics.spinePos[2] ?? 0,
-        },
-        kiteVelocity: { x: 0, y: 0, z: 0 },
-        elapsedTime,
-      },
+      ks,
       wind,
       groundHeightFn,
       null,
@@ -341,6 +364,7 @@ export class DetachedRabiolaEntity {
       totalLengthMeters: severedMeters,
       randomSeed,
       colorPalette,
+      performanceProfile: 'bot',
     });
     this.rabiola.resetFromWorldSlice(severedSpineSlice, severedNodeCount);
   }

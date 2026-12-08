@@ -197,6 +197,7 @@ import {
   type CameraZoomState,
 } from './cameraZoom';
 import { KiteRabiola, type RabiolaSnagPin } from './kiteRabiola';
+import { setSharedTailCameraZoom } from './TailRenderer';
 import { buildWireKiteDecorationsLayer } from './wireDecorations';
 import {
   applyTerrainTriplanarRockDetail,
@@ -856,6 +857,7 @@ export class ThreeEngine {
 
     this.terrainChunks = [];
     const chunkSize = 280;
+    const uniformSegs = this.isSoftwareGl ? 20 : 35; // Exact divisors of 280m (14m / 8m) -> zero T-junctions & bit-identical seam edges
     const addTerrainChunk = (cx: number, cz: number, segs: number) => {
       const chunkGeo = new THREE.PlaneGeometry(chunkSize, chunkSize, segs, segs);
       chunkGeo.rotateX(-Math.PI / 2);
@@ -867,29 +869,12 @@ export class ThreeEngine {
       disposables.push(chunkGeo);
     };
 
+    // Complete 16x14 rectangular terrain grid (X: -560..3360, Z: -520..3960) with unified segs
     for (let row = 0; row < 16; row++) {
       const cz = -380 + row * chunkSize;
-      for (let col = 0; col < 4; col++) {
+      for (let col = 0; col <= 13; col++) {
         const cx = -420 + col * chunkSize;
-        const segs =
-          col === 1 || col === 2 || col === 3
-            ? this.isSoftwareGl
-              ? 28
-              : 48
-            : this.isSoftwareGl
-              ? 18
-              : 28;
-        addTerrainChunk(cx, cz, segs);
-      }
-    }
-
-    // Eastern corridor & Pipão Rabioludo plateau + outer horizon chunks (same 280m grid & matched segs for zero T-junction cracks)
-    for (let row = 4; row <= 14; row++) {
-      const cz = -380 + row * chunkSize; // 740 .. 3540
-      for (let col = 4; col <= 13; col++) {
-        const cx = -420 + col * chunkSize; // 700 .. 3220
-        const segs = this.isSoftwareGl ? 18 : 28;
-        addTerrainChunk(cx, cz, segs);
+        addTerrainChunk(cx, cz, uniformSegs);
       }
     }
     this.updateTerrainGeometryVerticesAndColors();
@@ -1490,20 +1475,60 @@ export class ThreeEngine {
     const cPipaoCaneCanopyTint = new THREE.Color('#4d7426');
     const cWork = new THREE.Color();
 
+    const halfChunk = 140;
+    const normalEps = 1.0;
     for (const chunk of this.terrainChunks) {
       const terrainGeo = chunk.geo;
-      const posAttr = terrainGeo.attributes.position;
+      const posAttr = terrainGeo.attributes.position as THREE.BufferAttribute;
+      const minEdgeX = chunk.cx - halfChunk;
+      const maxEdgeX = chunk.cx + halfChunk;
+      const minEdgeZ = chunk.cz - halfChunk;
+      const maxEdgeZ = chunk.cz + halfChunk;
+
       for (let i = 0; i < posAttr.count; i++) {
-        const x = posAttr.getX(i);
-        const z = posAttr.getZ(i);
-        posAttr.setY(i, terrainHeightAt(x, z));
+        const rx = posAttr.getX(i);
+        const rz = posAttr.getZ(i);
+        const x =
+          Math.abs(rx - minEdgeX) < 0.02
+            ? minEdgeX
+            : Math.abs(rx - maxEdgeX) < 0.02
+              ? maxEdgeX
+              : Math.round(rx * 16) / 16;
+        const z =
+          Math.abs(rz - minEdgeZ) < 0.02
+            ? minEdgeZ
+            : Math.abs(rz - maxEdgeZ) < 0.02
+              ? maxEdgeZ
+              : Math.round(rz * 16) / 16;
+        posAttr.setXYZ(i, x, terrainHeightAt(x, z), z);
       }
       posAttr.needsUpdate = true;
       terrainGeo.computeVertexNormals();
+
+      const normAttr = terrainGeo.attributes.normal as THREE.BufferAttribute;
+      // Match chunk border normals continuously via central-difference heightfield gradient
+      for (let i = 0; i < posAttr.count; i++) {
+        const x = posAttr.getX(i);
+        const z = posAttr.getZ(i);
+        if (
+          Math.abs(x - minEdgeX) < 0.01 ||
+          Math.abs(x - maxEdgeX) < 0.01 ||
+          Math.abs(z - minEdgeZ) < 0.01 ||
+          Math.abs(z - maxEdgeZ) < 0.01
+        ) {
+          const dHx =
+            (terrainHeightAt(x + normalEps, z) - terrainHeightAt(x - normalEps, z)) /
+            (2 * normalEps);
+          const dHz =
+            (terrainHeightAt(x, z + normalEps) - terrainHeightAt(x, z - normalEps)) /
+            (2 * normalEps);
+          const invLen = 1 / Math.hypot(-dHx, 1, -dHz);
+          normAttr.setXYZ(i, -dHx * invLen, invLen, -dHz * invLen);
+        }
+      }
+      normAttr.needsUpdate = true;
       terrainGeo.computeBoundingBox();
       terrainGeo.computeBoundingSphere();
-
-      const normAttr = terrainGeo.attributes.normal;
       let colorAttr = terrainGeo.getAttribute('color') as THREE.BufferAttribute | undefined;
       const colorArr = colorAttr
         ? (colorAttr.array as Float32Array)
@@ -3008,8 +3033,18 @@ export class ThreeEngine {
         }
         this.recoveredVoada = null;
         this.kiteVisualScale = 2.2;
-      } else if (cutState) {
-        trimOuterLineFromChain(this.carretilhaLineChain, lostOuterMeters);
+      } else {
+        if (cutState) {
+          trimOuterLineFromChain(this.carretilhaLineChain, lostOuterMeters);
+        }
+        if (equipped) {
+          this.inventoryState = detachLostKiteFromInventory(
+            this.inventoryState,
+            equipped.instanceId,
+          );
+          saveInventoryToStorage(this.inventoryState);
+          this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+        }
       }
 
       this.lmbDown = false;
@@ -3040,6 +3075,9 @@ export class ThreeEngine {
   }
 
   private handleLoseKite(reason: 'wire' | 'manual'): void {
+    if (reason === 'wire') {
+      this.audio.playLineCut();
+    }
     this.detachPlayerKiteToVoada(
       reason === 'wire' ? 0.65 : 0.08,
       reason === 'wire'
@@ -4718,7 +4756,9 @@ export class ThreeEngine {
     const equipped = getEquippedKite(this.inventoryState);
     const inMenuTour = this.isMenuTourPhase(this.phase);
     const hasEquippedOrTitle = inMenuTour || Boolean(equipped) || Boolean(this.recoveredVoada);
-    const showLine = hasEquippedOrTitle && (kp.mode === 'flying' || kp.mode === 'lost');
+    const showLine =
+      (hasEquippedOrTitle && (kp.mode === 'flying' || kp.mode === 'lost')) ||
+      (kp.mode === 'lost' && this.playerCutDetached);
     const showKite =
       hasEquippedOrTitle &&
       (kp.mode === 'flying' || (kp.mode === 'lost' && !this.playerCutDetached));
@@ -4967,13 +5007,6 @@ export class ThreeEngine {
           this.pushHudSnapshot(true);
         }
       }
-
-      const lineSpec = getLineTypeSpec(this.inventoryState.equippedLinhaId);
-      const knotPulse =
-        this.capturedVoada && this.capturedVoada.knotTieAnimDuration > 0
-          ? this.capturedVoada.knotTieAnimTimer / this.capturedVoada.knotTieAnimDuration
-          : 0;
-      this.physicalLine.setLineSegmentsLayout(airborneLayout, knotPulse, lineSpec.colorHex);
     }
   }
 
@@ -4987,11 +5020,13 @@ export class ThreeEngine {
     this.latestPlayerRabiolaPin = botRes.playerRabiolaPin;
 
     if (botRes.cruzoResult.playerCut && this.kitePhysics.mode === 'flying') {
+      this.audio.playLineCut();
       this.detachPlayerKiteToVoada(
         botRes.cruzoResult.cutParamPlayer ?? 0.5,
         'Linha cortada no cruzo! Recolhendo linha...',
       );
     } else if (botRes.justCutBotName) {
+      this.audio.playLineCut();
       const reward = processValidCutReward(
         this.cutRewardLedger,
         this.inventoryState.coins,
@@ -5145,6 +5180,10 @@ export class ThreeEngine {
             Math.hypot(chunk.cx - camX, chunk.cz - camZ) < 2450;
         }
       }
+    }
+
+    if (this.phase !== 'playing') {
+      setSharedTailCameraZoom(1.0);
     }
 
     if (this.isLobbyShowcasePhase(this.phase)) {
@@ -5412,9 +5451,39 @@ export class ThreeEngine {
       this.reelInAccum = 0;
       this.letOutAccum = 0;
 
+      if (kiteRes.enteredPuxao) {
+        this.audio.playKitePuxao(this.kitePhysics.tension);
+      }
       if (kiteRes.enteredDesbique) {
         this.audio.playDesbique();
       }
+
+      const nearestCar = this.trafficManager?.getNearestCarTo(this.player.x, this.player.z) ?? null;
+      this.audio.updateCarAudio({
+        playerInCar: this.isDrivingCar,
+        playerCarSpeedMps: this.isDrivingCar ? this.playerCarState.speed : 0,
+        playerCarThrottle: this.isDrivingCar ? fwd : 0,
+        nearestTrafficDistM: nearestCar ? nearestCar.dist : Infinity,
+        nearestTrafficSpeedMps: nearestCar ? nearestCar.speedMps : 0,
+      });
+      this.audio.updateBikeAudio(
+        {
+          riding: this.bikeRideState.isRiding && Boolean(equippedBikeSpec),
+          speedMps: this.bikeRideState.speedMps,
+          pedaling: Math.abs(fwd) > 0.05,
+        },
+        dt,
+      );
+      const kiteSpeedNow =
+        this.kitePhysics.mode === 'flying'
+          ? Math.hypot(this.kitePhysics.vx, this.kitePhysics.vy, this.kitePhysics.vz)
+          : 0;
+      this.audio.updateKitePullAudio({
+        active: this.kitePhysics.mode === 'flying',
+        pulling: this.kitePhysics.isPulling,
+        tension: this.kitePhysics.tension,
+        kiteSpeedMps: kiteSpeedNow,
+      });
 
       // Check overhead power-wire contact while flying fast or pulling
       if (this.kitePhysics.mode === 'flying') {
@@ -5437,6 +5506,7 @@ export class ThreeEngine {
         }
       }
 
+      setSharedTailCameraZoom(this.cameraZoom.currentZoom);
       const npcExtraSubsteps = this.isSoftwareGl ? 5 : 0;
 
       if (this.botManager) {
@@ -5690,7 +5760,9 @@ export class ThreeEngine {
         dt,
       );
 
-      // Smooth Zoom camera FOV transition (1x = 72° up to 3x = ~27.1°)
+      setSharedTailCameraZoom(this.cameraZoom.currentZoom);
+
+      // Smooth Zoom camera FOV transition (1x = 72° up to 20x = ~4.16°)
       const targetFov = zoomMultiplierToFovDeg(
         this.cameraZoom.currentZoom,
         BASE_CAMERA_FOV_DEG,

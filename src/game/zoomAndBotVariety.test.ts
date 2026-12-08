@@ -31,43 +31,45 @@ function makeSeededRng(seed = 12345): () => number {
   };
 }
 
-test('Q/X zoom smoothly increases up to 3x max, decreases back to 1x min, and computes optical FOV', () => {
+test('Q/X zoom smoothly increases up to 20x max, decreases back to 1x min, and computes optical FOV', () => {
+  assert.equal(MAX_CAMERA_ZOOM, 20.0);
   const z = createInitialCameraZoomState();
   assert.equal(z.currentZoom, MIN_CAMERA_ZOOM);
   assert.equal(z.targetZoom, MIN_CAMERA_ZOOM);
   assert.ok(Math.abs(zoomMultiplierToFovDeg(1.0) - BASE_CAMERA_FOV_DEG) < 1e-5);
 
-  // Hold Q for 0.4s -> smoothly between 1x and 3x (not an instant snap)
+  // Hold Q for 0.4s -> smoothly climbs without an instant snap
   for (let i = 0; i < 12; i++) {
     stepCameraZoom(z, { zoomInHeld: true, zoomOutHeld: false }, 1 / 30);
   }
   assert.ok(z.currentZoom > 1.2 && z.currentZoom < 2.2, `Expected smooth intermediate zoom, got ${z.currentZoom}`);
 
-  // Hold Q for 5 more seconds -> saturates strictly at MAX_CAMERA_ZOOM (3x), never exceeds 3x
-  for (let i = 0; i < 150; i++) {
+  // Hold Q long enough -> saturates strictly at MAX_CAMERA_ZOOM (20x), never exceeds 20x
+  for (let i = 0; i < 180; i++) {
     stepCameraZoom(z, { zoomInHeld: true, zoomOutHeld: false }, 1 / 30);
   }
   assert.equal(z.targetZoom, MAX_CAMERA_ZOOM);
   assert.equal(z.currentZoom, MAX_CAMERA_ZOOM);
-  const fov3x = zoomMultiplierToFovDeg(z.currentZoom);
-  assert.ok(fov3x > 26 && fov3x < 28.5, `Expected ~27.1 deg FOV at 3x zoom, got ${fov3x}`);
-  assert.ok(Math.abs(computeZoomSensitivityMultiplier(3.0) - 1 / 3) < 1e-6);
+  const fov20x = zoomMultiplierToFovDeg(z.currentZoom);
+  assert.ok(fov20x > 3.8 && fov20x < 4.5, `Expected ~4.16 deg FOV at 20x zoom, got ${fov20x}`);
+  assert.ok(Math.abs(computeZoomSensitivityMultiplier(20.0) - 1 / 20) < 1e-6);
 
   // Tap X -> starts returning smoothly, and holding X returns strictly to 1x min
   nudgeCameraZoom(z, -0.14);
   stepCameraZoom(z, { zoomInHeld: false, zoomOutHeld: true }, 0.35);
-  assert.ok(z.currentZoom < 2.95 && z.currentZoom > 1.5, `Expected gradual zoom out, got ${z.currentZoom}`);
+  assert.ok(z.currentZoom < 19.8 && z.currentZoom > 5.0, `Expected gradual zoom out, got ${z.currentZoom}`);
 
-  for (let i = 0; i < 150; i++) {
+  for (let i = 0; i < 180; i++) {
     stepCameraZoom(z, { zoomInHeld: false, zoomOutHeld: true }, 1 / 30);
   }
   assert.equal(z.targetZoom, MIN_CAMERA_ZOOM);
   assert.equal(z.currentZoom, MIN_CAMERA_ZOOM);
   assert.equal(zoomMultiplierToNormalizedLevel(1.0), 0);
-  assert.equal(zoomMultiplierToNormalizedLevel(3.0), 1);
+  assert.equal(zoomMultiplierToNormalizedLevel(4.5), 1);
+  assert.equal(zoomMultiplierToNormalizedLevel(20.0), 1);
 });
 
-test('FirstPersonRig smoothly lowers hands proportional to continuous zoomLevel (1x..3x)', () => {
+test('FirstPersonRig smoothly lowers hands proportional to continuous zoomLevel (1x..20x)', () => {
   const rig = createInitialRigState();
   for (let i = 0; i < 20; i++) {
     stepFirstPersonRigState(rig, {
@@ -86,7 +88,7 @@ test('FirstPersonRig smoothly lowers hands proportional to continuous zoomLevel 
       windingPhase: 0,
       windingSpeed: 0,
       isZooming: true,
-      zoomLevel: 0.5, // ~2x intermediate zoom
+      zoomLevel: 0.5, // ~2.1x intermediate zoom
       elapsedTime: i * 0.03,
       dt: 0.03,
     });
@@ -125,13 +127,15 @@ test('Bot kite generator creates genuinely varied patterns, palettes, modified r
   assert.ok(uniqueShapeKinds.size >= 5, `Expected rich geometric pattern variety, got ${uniqueShapeKinds.size}`);
 
   for (const s of sims) {
+    assert.equal(s.modelId, 'tradicional');
     assert.equal(s.customization.useClassicSilk, false);
     assert.ok(s.customization.shapes.length >= 2);
-    if (s.modelId === 'raia') {
-      assert.equal(s.rabiolaMeters, 0, 'Raia bot must never spawn with rabiola');
-    } else {
-      assert.ok(s.rabiolaMeters >= 4, `${s.modelId} bot should have varied rabiola length`);
-    }
+    assert.ok(s.kiteScale >= 2.55, `Expected large combat pipão scale >= 2.55, got ${s.kiteScale}`);
+    assert.ok(s.rabiolaMeters >= 44, `Expected long rabiolão >= 44m, got ${s.rabiolaMeters}`);
+    assert.ok(
+      s.customization.frame.bicoSizeCm <= 14.0,
+      `Expected small pointed bico <= 14cm, got ${s.customization.frame.bicoSizeCm}`,
+    );
   }
 });
 

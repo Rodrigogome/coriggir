@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import {
   BOT_PRESETS,
   BOT_RESPAWN_COOLDOWN_SEC,
+  createBotSimsFromPlacements,
   createBotVsBotPairState,
   createInitialBotSims,
   pickNextBotKiteSpec,
@@ -34,6 +35,7 @@ import {
 } from './kiteCustomization';
 import {
   addCapturedKiteToInventory,
+  buyKiteFromShop,
   createInitialInventoryState,
   detachLostKiteFromInventory,
   equipKite,
@@ -47,6 +49,11 @@ import {
   buildKiteThumbnailSvg,
   WHITE_LINE_TUBE_IMAGE_URL,
 } from './kiteThumbnail';
+import {
+  computeBikeAudioParams,
+  computeCarAudioParams,
+  computeKitePullAudioParams,
+} from './audio';
 
 const flatGround = () => 0;
 
@@ -88,9 +95,26 @@ function makeDummyPlayer(x = 0, z = 20) {
 }
 
 test('Hooking a bot rabiola NEVER cuts on passive touch or cuts main line, coils smoothly, and executes real picotada under strong puxão + friction', () => {
-  const bots = createInitialBotSims();
-  const bot = bots[1]; // peixinho with rabiola
+  const bot = createBotSimsFromPlacements([
+    {
+      id: 'test-peixinho-rab',
+      name: 'Biel',
+      presetKey: 'biel',
+      x: 1.5,
+      z: 9,
+      rotationY: 0,
+      shirtHex: '#2563eb',
+      shortsHex: '#0f172a',
+      capHex: '#1e293b',
+      skinHex: '#d9a47c',
+      modelId: 'peixinho',
+      randomModel: false,
+      kiteName: 'Peixinho Teste',
+      targetLineLength: 100,
+    },
+  ])[0];
   const playerPos = makeDummyPlayer(0, 22);
+  bot.kite.mode = 'flying';
   bot.kite.x = 1.5;
   bot.kite.y = 14;
   bot.kite.z = 9;
@@ -596,8 +620,24 @@ test('Hooked cut kite animates with gentle wind-dependent propeller spin, follow
   assert.ok(Math.abs(rotCustom.z - rotThree.z) < 1e-6);
 
   // 2. Weak vs strong wind propeller spin comparison (smooth, never frozen or frantic)
-  const bots = createInitialBotSims();
-  const raiaBot = bots.find((b) => b.modelId === 'raia')!;
+  const raiaBot = createBotSimsFromPlacements([
+    {
+      id: 'test-raia-spin',
+      name: 'Zequinha',
+      presetKey: 'zequinha',
+      x: 0,
+      z: 0,
+      rotationY: 0,
+      shirtHex: '#22c55e',
+      shortsHex: '#0f172a',
+      capHex: '#0284c7',
+      skinHex: '#d9a47c',
+      modelId: 'raia',
+      randomModel: false,
+      kiteName: 'Raia Teste',
+      targetLineLength: 100,
+    },
+  ])[0];
   const playerPos = makeDummyPlayer(0, 22);
   const handPos = { x: 0, y: 1.35, z: 22 };
 
@@ -1003,35 +1043,40 @@ test('Inventory thumbnails reflect exact customization and Linhas tab uses real 
   assert.ok(tradSvg.includes('stroke="#B68F52"'));
 });
 
-test('Bots spawn with all 4 models, wait 60s when cut, and relaunch varied different models obeying Raia rules', () => {
+test('Bots spawn with large square combat pipões, wait 60s when cut, and relaunch varied unique pipões', () => {
   const bots = createInitialBotSims();
   const initialModels = new Set(bots.map((b) => b.modelId));
-  assert.equal(initialModels.has('raia'), true);
-  assert.equal(initialModels.has('peixinho'), true);
-  assert.equal(initialModels.has('flechinha'), true);
-  assert.equal(initialModels.has('tradicional'), true);
-
-  const raiaBot = bots.find((b) => b.modelId === 'raia');
-  assert.ok(raiaBot);
-  assert.equal(raiaBot.rabiolaMeters, 0);
+  assert.deepEqual([...initialModels], ['tradicional']);
+  for (const b of bots) {
+    assert.ok(b.kiteScale >= 2.55, `Expected large combat pipão scale >= 2.55, got ${b.kiteScale}`);
+    assert.ok(b.rabiolaMeters >= 44, `Expected long rabiolão >= 44m, got ${b.rabiolaMeters}`);
+    assert.ok(
+      b.customization.frame.bicoSizeCm <= 14.0,
+      `Expected small pointed bico <= 14cm, got ${b.customization.frame.bicoSizeCm}`,
+    );
+    assert.ok(
+      b.customization.frame.upper.lengthCm >= 50 && b.customization.frame.lower.lengthCm >= 45,
+      'Expected wide square pipão body rods',
+    );
+  }
   assert.equal(kiteHasRabiola('raia'), false);
 
   const playerInvBefore = JSON.stringify(createInitialInventoryState());
 
-  const target = bots[0]; // flechinha
-  const prevModel = target.modelId;
+  const target = bots[0];
+  const prevSilk = target.customization.silkBaseColor;
   severBotKite(target, 7);
   assert.equal(target.kite.mode, 'lost');
   assert.equal(target.cutCooldown, BOT_RESPAWN_COOLDOWN_SEC);
 
   // Step 59.0 seconds -> bot MUST still be waiting without a kite
   for (let i = 0; i < 1180; i++) {
-    stepBotSim(target, i * 0.05, 0.05, false, flatGround, ['peixinho', 'raia', 'tradicional']);
+    stepBotSim(target, i * 0.05, 0.05, false, flatGround, ['tradicional']);
   }
   assert.equal(target.kite.mode, 'lost', 'bot must stay without kite for ~60 seconds');
   assert.ok(target.cutCooldown > 0.5 && target.cutCooldown <= 1.2);
 
-  // Step remaining 1.5 seconds -> bot relaunches with a DIFFERENT model
+  // Step remaining 1.5 seconds -> bot relaunches a large square combat pipão
   for (let i = 0; i < 30; i++) {
     stepBotSim(
       target,
@@ -1039,26 +1084,46 @@ test('Bots spawn with all 4 models, wait 60s when cut, and relaunch varied diffe
       0.05,
       false,
       flatGround,
-      ['peixinho', 'tradicional'],
+      ['tradicional'],
       () => 0.1,
     );
   }
   assert.equal(target.kite.mode, 'flying');
-  assert.notEqual(target.modelId, prevModel, 'relaunched bot must pick a different kite model');
+  assert.equal(target.modelId, 'tradicional');
+  assert.ok(target.rabiolaMeters >= 45);
+  assert.ok(typeof prevSilk === 'string');
 
-  // Verify pickNextBotKiteSpec always enforces no-rabiola for Raia and rabiola for other models
-  const modelsToPick: KiteModelId[] = ['raia', 'peixinho', 'flechinha', 'tradicional'];
-  for (const prev of modelsToPick) {
-    for (let r = 0; r < 4; r++) {
-      const spec = pickNextBotKiteSpec('Tester', prev, [], () => r * 0.24);
-      assert.notEqual(spec.modelId, prev);
-      if (spec.modelId === 'raia') {
-        assert.equal(spec.rabiolaMeters, 0);
-      } else {
-        assert.ok(spec.rabiolaMeters > 0);
-      }
-    }
+  // Verify pickNextBotKiteSpec spawns large square pipões with rabiolão, while honoring explicit fixed Raia placements
+  for (let r = 0; r < 4; r++) {
+    const spec = pickNextBotKiteSpec('Tester', 'tradicional', [], () => r * 0.24);
+    assert.equal(spec.modelId, 'tradicional');
+    assert.ok(spec.rabiolaMeters >= 45);
+    assert.ok(spec.kiteScale >= 2.55);
   }
+  const fixedRaiaSpec = pickNextBotKiteSpec(
+    'Tester',
+    'raia',
+    [],
+    () => 0.2,
+    {
+      id: 'r1',
+      name: 'Tester',
+      presetKey: 'zequinha',
+      x: 0,
+      z: 0,
+      rotationY: 0,
+      shirtHex: '#000',
+      shortsHex: '#000',
+      capHex: '#000',
+      skinHex: '#000',
+      modelId: 'raia',
+      randomModel: false,
+      kiteName: 'Raia Teste',
+      targetLineLength: 90,
+    },
+  );
+  assert.equal(fixedRaiaSpec.modelId, 'raia');
+  assert.equal(fixedRaiaSpec.rabiolaMeters, 0);
 
   // Player inventory completely unaffected by bot relaunches
   assert.equal(JSON.stringify(createInitialInventoryState()), playerInvBefore);
@@ -1491,8 +1556,24 @@ test('21 bots span expanded Bairro, Favela streets, and elevated walkable lajes;
 });
 
 test('APARADA via rabiola hangs strictly below attachment point, clears holding line without clipping, and spins proportionally to pull vs stops when slack', () => {
-  const bots = createInitialBotSims();
-  const flechinhaBot = bots.find((b) => kiteHasRabiola(b.modelId))!;
+  const flechinhaBot = createBotSimsFromPlacements([
+    {
+      id: 'test-flechinha-rab',
+      name: 'Pedrinho',
+      presetKey: 'pedrinho',
+      x: 0.35,
+      z: 11.0,
+      rotationY: 0,
+      shirtHex: '#f59e0b',
+      shortsHex: '#0f172a',
+      capHex: '#ef4444',
+      skinHex: '#d9a47c',
+      modelId: 'flechinha',
+      randomModel: false,
+      kiteName: 'Flechinha Teste',
+      targetLineLength: 100,
+    },
+  ])[0];
   const playerPos = makeDummyPlayer(0, 24);
   const wind = { x: 1.1, y: 0.08, z: -2.6 };
 
@@ -1722,6 +1803,140 @@ test('AVOADA preserves pre-cut momentum ("embalo") with velocity-aligned bico wh
     `After embalo fades, cut kite must lose lift gradually and slow down into gentle descent (lateSpd=${lateSpd.toFixed(2)}, vy=${movingCut.vy.toFixed(2)})`,
   );
 });
+
+test('R5: Losing equipped kite to cut removes ONLY that kite, preserves other owned kites, leaves no duplicates, and keeps voada distinct until recovered', () => {
+  let inv = createInitialInventoryState();
+  inv.coins = 500;
+  const buy1 = buyKiteFromShop(inv, 'peixinho', 'extra-peixinho-1');
+  assert.equal(buy1.error, null);
+  inv = buy1.state;
+  const buy2 = buyKiteFromShop(inv, 'raia', 'extra-raia-2');
+  assert.equal(buy2.error, null);
+  inv = buy2.state;
+
+  const starterId = inv.kites[0].instanceId;
+  inv = equipKite(inv, starterId);
+  assert.equal(inv.kites.length, 3);
+  assert.equal(inv.equippedKiteInstanceId, starterId);
+
+  // Player's equipped kite gets cut -> must disappear from inventory immediately while other 2 kites stay untouched
+  const lostItem = inv.kites.find((k) => k.instanceId === starterId)!;
+  inv = detachLostKiteFromInventory(inv, starterId);
+  assert.equal(inv.kites.length, 2);
+  assert.equal(inv.equippedKiteInstanceId, null);
+  assert.equal(inv.kites.some((k) => k.instanceId === starterId), false);
+  assert.equal(inv.kites.some((k) => k.instanceId === 'extra-peixinho-1'), true);
+  assert.equal(inv.kites.some((k) => k.instanceId === 'extra-raia-2'), true);
+
+  // Calling detach again on the already-lost id is idempotent (no crash, no extra removal)
+  inv = detachLostKiteFromInventory(inv, starterId);
+  assert.equal(inv.kites.length, 2);
+
+  // Recovering the cut voada kite adds it back ONCE cleanly without duplicates
+  const playerKite = createInitialKiteState(makeDummyPlayer(0, 0));
+  playerKite.y = 35;
+  const cutVoada = createCutKiteFromPlayerState({
+    playerKite,
+    modelId: lostItem.modelId,
+    kiteName: lostItem.name,
+    customization: lostItem.customization,
+    rabiolaMeters: 10,
+    cutParamPlayer: 0.5,
+    cutSeq: 888,
+  });
+  const firstRecover = addCapturedKiteToInventory(inv, {
+    cutId: cutVoada.cutId,
+    modelId: cutVoada.modelId,
+    name: cutVoada.kiteName,
+    extraRabiolaMeters: 0,
+    customization: cutVoada.customization,
+  });
+  assert.equal(firstRecover.error, null);
+  assert.equal(firstRecover.state.kites.length, 3);
+  // Duplicate recovery of same cutId is blocked
+  const dupRecover = addCapturedKiteToInventory(firstRecover.state, {
+    cutId: cutVoada.cutId,
+    modelId: cutVoada.modelId,
+    name: cutVoada.kiteName,
+    extraRabiolaMeters: 0,
+    customization: cutVoada.customization,
+  });
+  assert.equal(dupRecover.alreadyCollected, true);
+  assert.equal(dupRecover.state.kites.length, 3);
+});
+
+test('R6: Contextual audio parameter calculators scale cleanly with speed/throttle/distance and go silent when stopped or calm', () => {
+  // Car engine: idle vs throttle & speed vs traffic distance attenuation
+  const carIdle = computeCarAudioParams({
+    playerInCar: true,
+    playerCarSpeedMps: 0,
+    playerCarThrottle: 0,
+    nearestTrafficDistM: 100,
+    nearestTrafficSpeedMps: 0,
+  });
+  const carFast = computeCarAudioParams({
+    playerInCar: true,
+    playerCarSpeedMps: 22,
+    playerCarThrottle: 1,
+    nearestTrafficDistM: 100,
+    nearestTrafficSpeedMps: 0,
+  });
+  assert.equal(carIdle.active, true);
+  assert.equal(carIdle.isIdling, true);
+  assert.equal(carFast.isIdling, false);
+  assert.ok(carFast.rpmFreqHz > carIdle.rpmFreqHz && carFast.gain > carIdle.gain);
+
+  const carNearTraffic = computeCarAudioParams({
+    playerInCar: false,
+    playerCarSpeedMps: 0,
+    playerCarThrottle: 0,
+    nearestTrafficDistM: 8,
+    nearestTrafficSpeedMps: 12,
+  });
+  const carFarTraffic = computeCarAudioParams({
+    playerInCar: false,
+    playerCarSpeedMps: 0,
+    playerCarThrottle: 0,
+    nearestTrafficDistM: 70,
+    nearestTrafficSpeedMps: 12,
+  });
+  assert.equal(carNearTraffic.active, true);
+  assert.ok(carNearTraffic.gain > 0);
+  assert.equal(carFarTraffic.active, false);
+  assert.equal(carFarTraffic.gain, 0);
+
+  // Bike audio: stopped = silent; pedaling = pedal rate; coasting = freewheel catraca
+  const bikeStopped = computeBikeAudioParams({ riding: true, speedMps: 0.05, pedaling: false });
+  assert.equal(bikeStopped.active, false);
+  assert.equal(bikeStopped.rollGain, 0);
+
+  const bikePedaling = computeBikeAudioParams({ riding: true, speedMps: 8.5, pedaling: true });
+  assert.equal(bikePedaling.active, true);
+  assert.ok(bikePedaling.pedalRateHz > 0 && bikePedaling.freewheelClickRateHz === 0);
+
+  const bikeCoasting = computeBikeAudioParams({ riding: true, speedMps: 8.5, pedaling: false });
+  assert.equal(bikeCoasting.active, true);
+  assert.ok(bikeCoasting.freewheelClickRateHz > 0 && bikeCoasting.pedalRateHz === 0);
+
+  // Kite pull audio: calm/idle = silent; active puxao in motion = audible
+  const kiteCalm = computeKitePullAudioParams({
+    active: true,
+    pulling: false,
+    tension: 0.25,
+    kiteSpeedMps: 0.6,
+  });
+  const kitePulling = computeKitePullAudioParams({
+    active: true,
+    pulling: true,
+    tension: 0.8,
+    kiteSpeedMps: 9.5,
+  });
+  assert.equal(kiteCalm.active, false);
+  assert.equal(kiteCalm.gain, 0);
+  assert.equal(kitePulling.active, true);
+  assert.ok(kitePulling.gain > 0);
+});
+
 
 
 

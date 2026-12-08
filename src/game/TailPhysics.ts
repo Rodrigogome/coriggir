@@ -142,6 +142,9 @@ export class TailPhysics {
   private readonly tmpTop = { x: 0, y: 0, z: 0 };
   private readonly tmpRadial = { nx: 0, ny: 0, nz: 0 };
   private spineGroundCache = new Float32Array(0);
+  private spineGroundX = new Float32Array(0);
+  private spineGroundZ = new Float32Array(0);
+  private spineGroundValid = new Uint8Array(0);
 
   // Constantes de vento pré-computadas uma vez por passo fixo
   private frameWindWx = 0;
@@ -186,6 +189,9 @@ export class TailPhysics {
     this.spinePos = new Float32Array(this.spineNodeCount * 3);
     this.spinePrev = new Float32Array(this.spineNodeCount * 3);
     this.spineGroundCache = new Float32Array(this.spineNodeCount);
+    this.spineGroundX = new Float32Array(this.spineNodeCount);
+    this.spineGroundZ = new Float32Array(this.spineNodeCount);
+    this.spineGroundValid = new Uint8Array(this.spineNodeCount);
     this.ribbons = [];
 
     const rng = createSeededRng(config.randomSeed);
@@ -275,6 +281,7 @@ export class TailPhysics {
     this.prevAnchor.z = anchorWorld.z;
     this.hasPrevAnchor = true;
     this.hasSmoothPin = false;
+    this.spineGroundValid.fill(0);
     this.accumulator = 0;
     this.initialized = true;
   }
@@ -351,6 +358,7 @@ export class TailPhysics {
     this.prevAnchor.y = this.spinePos[1];
     this.prevAnchor.z = this.spinePos[2];
     this.hasPrevAnchor = true;
+    this.spineGroundValid.fill(0);
     this.initialized = true;
   }
 
@@ -409,6 +417,7 @@ export class TailPhysics {
     this.prevAnchor.z = this.spinePos[2];
     this.hasPrevAnchor = true;
     this.hasSmoothPin = false;
+    this.spineGroundValid.fill(0);
     this.initialized = true;
 
     return {
@@ -654,11 +663,37 @@ export class TailPhysics {
     return maxGroundClearance;
   }
 
+  private sampleSpineGround(
+    i: number,
+    x: number,
+    z: number,
+    y: number,
+    groundHeightFn: (x: number, z: number) => number,
+  ): number {
+    if (this.spineGroundValid[i] === 1) {
+      const thresh = y > this.spineGroundCache[i] + 10.0 ? 2.5 : 0.75;
+      if (
+        Math.abs(x - this.spineGroundX[i]) <= thresh &&
+        Math.abs(z - this.spineGroundZ[i]) <= thresh
+      ) {
+        return this.spineGroundCache[i];
+      }
+    }
+    const gy = groundHeightFn(x, z);
+    this.spineGroundCache[i] = gy;
+    this.spineGroundX[i] = x;
+    this.spineGroundZ[i] = z;
+    this.spineGroundValid[i] = 1;
+    return gy;
+  }
+
   private computeMaxHeightAboveGround(groundHeightFn: (x: number, z: number) => number): number {
     let maxH = 0;
     for (let i = 0; i < this.spineNodeCount; i++) {
       const idx = i * 3;
-      const h = this.spinePos[idx + 1] - groundHeightFn(this.spinePos[idx], this.spinePos[idx + 2]);
+      const sy = this.spinePos[idx + 1];
+      const gy = this.sampleSpineGround(i, this.spinePos[idx], this.spinePos[idx + 2], sy, groundHeightFn);
+      const h = sy - gy;
       if (h > maxH) maxH = h;
     }
     return maxH;
@@ -697,7 +732,7 @@ export class TailPhysics {
       this.spinePrev[0] = anchorX;
       this.spinePrev[1] = anchorY;
       this.spinePrev[2] = anchorZ;
-      this.spineGroundCache[0] = groundHeightFn(anchorX, anchorZ);
+      this.sampleSpineGround(0, anchorX, anchorZ, anchorY, groundHeightFn);
     }
 
     const startSpineIdx = this.freeFallMode ? 0 : 1;
@@ -711,8 +746,7 @@ export class TailPhysics {
       let vy = (y - this.spinePrev[idx + 1]) * invDt * damping;
       let vz = (z - this.spinePrev[idx + 2]) * invDt * damping;
 
-      const baseGroundY = groundHeightFn(x, z);
-      this.spineGroundCache[i] = baseGroundY;
+      const baseGroundY = this.sampleSpineGround(i, x, z, y, groundHeightFn);
       const floorY = baseGroundY + 0.04;
       const onGround = y <= floorY + 0.03;
 
@@ -1020,13 +1054,15 @@ export class TailPhysics {
         }
       }
 
-      // Colisão com o terreno na última iteração
+      // Colisão com o terreno na última iteração (evita reamostrar quando bem acima do solo)
       if (iter === cfg.constraintIterations - 1) {
         for (let i = startSpineIdx; i < this.spineNodeCount; i++) {
           const idx = i * 3;
-          const gy = groundHeightFn(this.spinePos[idx], this.spinePos[idx + 2]) + 0.035;
-          this.spineGroundCache[i] = gy - 0.035;
-          if (this.spinePos[idx + 1] < gy) this.spinePos[idx + 1] = gy;
+          const sy = this.spinePos[idx + 1];
+          if (sy <= this.spineGroundCache[i] + 3.0) {
+            const gy = this.sampleSpineGround(i, this.spinePos[idx], this.spinePos[idx + 2], sy, groundHeightFn) + 0.035;
+            if (sy < gy) this.spinePos[idx + 1] = gy;
+          }
         }
       }
     }
@@ -1049,8 +1085,14 @@ export class TailPhysics {
           this.spinePos[i1 + 1] = this.spinePos[i0 + 1] + dy * scale;
           this.spinePos[i1 + 2] = this.spinePos[i0 + 2] + dz * scale;
           if (this.spinePos[i1 + 1] < this.spineGroundCache[i + 1] + 2.5) {
-            const gy = groundHeightFn(this.spinePos[i1], this.spinePos[i1 + 2]) + 0.035;
-            this.spineGroundCache[i + 1] = gy - 0.035;
+            const gy =
+              this.sampleSpineGround(
+                i + 1,
+                this.spinePos[i1],
+                this.spinePos[i1 + 2],
+                this.spinePos[i1 + 1],
+                groundHeightFn,
+              ) + 0.035;
             if (this.spinePos[i1 + 1] < gy) this.spinePos[i1 + 1] = gy;
           }
         }
@@ -1087,7 +1129,9 @@ export class TailPhysics {
 
       const subLen = rb.length / (this.ribbonNodeCount - 1);
       const distAlongCord = rb.cordU * cfg.tailLength;
-      const anchorGroundY = groundHeightFn(ax, az);
+      const anchorGroundY =
+        this.spineGroundCache[rb.anchorNode0] * (1 - a) +
+        this.spineGroundCache[rb.anchorNode1] * a;
       const nearGround = ay <= anchorGroundY + rb.length + 2.5;
       const ribbonGravityDt = cfg.gravity * rb.massScale * 1.02 * dt;
       const baseDrag = cfg.airDragRibbon * rb.dragScale;

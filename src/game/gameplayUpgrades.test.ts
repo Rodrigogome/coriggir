@@ -354,7 +354,7 @@ test('Generalized rabiola picotada pair cuts only after friction + strong pull a
 
 test('Direct kite_body aparo contact on a flying bot severs bot kite cleanly with snagBotCutId', () => {
   const bots = createInitialBotSims();
-  const bot = bots.find((b) => b.modelId === 'raia')!;
+  const bot = bots[0];
   bot.kite.mode = 'flying';
   bot.kite.x = 0;
   bot.kite.y = 14;

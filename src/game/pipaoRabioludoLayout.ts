@@ -568,7 +568,7 @@ export function pipaoRabioludoTerrainHeightAt(
     Math.sin(x * 0.017 + z * 0.013) * 3.8 +
     Math.cos(z * 0.021 - x * 0.011) * 2.6 +
     Math.sin((x - z) * 0.032) * 1.1;
-  const flankRise = smoothstep(14, 175, dRoad) * (8.5 + pastureRoll);
+  const flankRise = smoothstep(22, 185, dRoad) * (8.5 + pastureRoll);
   const farBorderHills =
     smoothstep(230, 520, dRoad) * (34.0 + Math.sin(x * 0.012 + z * 0.01) * 11.0);
   const pastureH = highwayY + flankRise + farBorderHills;
@@ -608,12 +608,13 @@ export function pipaoRabioludoTerrainHeightAt(
     pH = pH + (padY - pH) * turnBlend;
   }
 
-  // Flatten Estrada do Canavial roadbed cleanly across its width with slight natural rural crown/rut micro-relief
+  // Flatten Estrada do Canavial roadbed cleanly across a wide margin (11m flat plateau + 24m shoulder)
+  // so 8-10m terrain grid triangles never clip upward through the dirt road edges.
   if (x >= PIPAO_JUNCTION_ROAD_X - 4 && x <= PIPAO_HIGHWAY_END_X + 20) {
     const dRoad = perpDistToHighway(x, z);
-    if (dRoad < 12.5) {
-      const roadBlend = 1 - smoothstep(5.5, 12.5, dRoad);
-      // Tiny realistic dirt road irregularity (±3.5cm)
+    if (dRoad < 24.0) {
+      const roadBlend = 1 - smoothstep(11.0, 24.0, dRoad);
+      // Tiny realistic dirt road irregularity (±3.5cm) confined to road centerline
       const rutMicro = Math.sin(x * 0.16) * 0.035 * (1 - smoothstep(3.5, 6.0, dRoad));
       pH = pH + (highwayY + rutMicro - pH) * roadBlend;
     }

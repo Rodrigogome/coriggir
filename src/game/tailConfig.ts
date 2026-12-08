@@ -155,6 +155,8 @@ export interface TailConfigOptions extends Partial<TailConfig> {
   palettePreset?: TailColorPalettePreset;
   /** Perfil automático ou explícito de qualidade para desktop/mobile. */
   qualityTier?: TailQualityTier;
+  /** Perfil de simulação ('player' mantém detalhe máximo; 'bot' otimiza CPU mantendo aparência). */
+  performanceProfile?: 'player' | 'bot';
 }
 
 /**
@@ -193,10 +195,15 @@ export function resolveTailConfig(options: TailConfigOptions = {}): TailConfig {
 
   // Escala segmentos da linha central preservando 40-60 para rabiolas padrão (>= 4m)
   // e escalando suavemente até ~108 nós para rabiolões longos (50-80m) sem perder fluidez
-  const tierCordMult = tier === 'low' ? 0.72 : tier === 'medium' ? 0.86 : 1.0;
-  const tierRibbonMult = tier === 'low' ? 0.62 : tier === 'medium' ? 0.8 : 1.0;
+  const isBotProfile = options.performanceProfile === 'bot';
+  const tierCordMult =
+    (tier === 'low' ? 0.72 : tier === 'medium' ? 0.86 : 1.0) * (isBotProfile ? 0.72 : 1.0);
+  const tierRibbonMult =
+    (tier === 'low' ? 0.62 : tier === 'medium' ? 0.8 : 1.0) * (isBotProfile ? 0.65 : 1.0);
   const isLongRabiolao = lengthMeters > 26;
-  const tierRibSegs = isLongRabiolao
+  const tierRibSegs = isBotProfile
+    ? 3
+    : isLongRabiolao
     ? tier === 'low'
       ? 4
       : tier === 'medium'
@@ -209,16 +216,25 @@ export function resolveTailConfig(options: TailConfigOptions = {}): TailConfig {
     : base.ribbonSegments;
 
   const defaultCordSegs = isLongRabiolao
-    ? Math.max(64, Math.min(108, Math.round((54 + (lengthMeters - 25) * 0.82) * tierCordMult)))
+    ? Math.max(
+        isBotProfile ? 38 : 64,
+        Math.min(isBotProfile ? 68 : 108, Math.round((54 + (lengthMeters - 25) * 0.82) * tierCordMult)),
+      )
     : lengthMeters >= 4.0
-    ? Math.max(40, Math.min(60, Math.round((32 + lengthMeters * 1.65) * tierCordMult)))
-    : Math.max(10, Math.round(lengthMeters * 7.5));
+    ? Math.max(
+        isBotProfile ? 26 : 40,
+        Math.min(isBotProfile ? 42 : 60, Math.round((32 + lengthMeters * 1.65) * tierCordMult)),
+      )
+    : Math.max(10, Math.round(lengthMeters * (isBotProfile ? 5.5 : 7.5)));
 
   const defaultRibbonCount = isLongRabiolao
-    ? Math.max(58, Math.min(130, Math.round((78 + (lengthMeters - 25) * 0.88) * tierRibbonMult)))
+    ? Math.max(
+        isBotProfile ? 36 : 58,
+        Math.min(isBotProfile ? 62 : 130, Math.round((78 + (lengthMeters - 25) * 0.88) * tierRibbonMult)),
+      )
     : Math.max(
         10,
-        Math.min(84, Math.round(lengthMeters * 8.4 * tierRibbonMult)),
+        Math.min(isBotProfile ? 48 : 84, Math.round(lengthMeters * 8.4 * tierRibbonMult)),
       );
 
   const palette =
@@ -228,6 +244,9 @@ export function resolveTailConfig(options: TailConfigOptions = {}): TailConfig {
   const cordSegments = Math.max(6, Math.min(120, Math.round(options.cordSegments ?? defaultCordSegs)));
   const ribbonCount = Math.max(4, Math.min(140, Math.round(options.ribbonCount ?? defaultRibbonCount)));
   const ribbonSegments = Math.max(3, Math.min(10, Math.round(options.ribbonSegments ?? tierRibSegs)));
+  const defaultFixedStep = isBotProfile ? 1 / 60 : base.fixedTimeStep;
+  const defaultConstraintIters = isBotProfile ? 4 : base.constraintIterations;
+  const defaultMaxSubSteps = isBotProfile ? 4 : base.maxSubStepsPerFrame;
 
   return {
     ...base,
@@ -241,7 +260,11 @@ export function resolveTailConfig(options: TailConfigOptions = {}): TailConfig {
       ...base.lodDistances,
       ...(options.lodDistances ?? {}),
     },
-    fixedTimeStep: Math.max(1 / 240, Math.min(1 / 30, options.fixedTimeStep ?? base.fixedTimeStep)),
-    constraintIterations: Math.max(2, Math.min(14, Math.round(options.constraintIterations ?? base.constraintIterations))),
+    fixedTimeStep: Math.max(1 / 240, Math.min(1 / 30, options.fixedTimeStep ?? defaultFixedStep)),
+    maxSubStepsPerFrame: Math.max(1, Math.min(12, Math.round(options.maxSubStepsPerFrame ?? defaultMaxSubSteps))),
+    constraintIterations: Math.max(
+      2,
+      Math.min(14, Math.round(options.constraintIterations ?? defaultConstraintIters)),
+    ),
   };
 }

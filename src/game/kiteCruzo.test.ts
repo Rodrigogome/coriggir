@@ -55,9 +55,12 @@ test('Bots spawn with varied kites flying naturally under wind and AI phases', (
   assert.equal(ids.size, bots.length);
 
   const seenModels = new Set(bots.map((b) => b.modelId));
-  assert.ok(seenModels.has('flechinha'));
-  assert.ok(seenModels.has('peixinho'));
-  assert.ok(seenModels.has('tradicional'));
+  assert.deepEqual([...seenModels], ['tradicional']);
+  for (const b of bots) {
+    assert.ok(b.kiteScale >= 2.55, `Expected large combat pipão scale >= 2.55, got ${b.kiteScale}`);
+    assert.ok(b.rabiolaMeters >= 44, `Expected long rabiolão >= 44m, got ${b.rabiolaMeters}`);
+    assert.ok(b.customization.frame.bicoSizeCm <= 14.0, `Expected small pointed bico <= 14cm, got ${b.customization.frame.bicoSizeCm}`);
+  }
 
   const target = bots[0];
   const startKiteX = target.kite.x;

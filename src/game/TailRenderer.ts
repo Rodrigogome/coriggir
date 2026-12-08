@@ -136,17 +136,17 @@ export class TailRenderer {
 
     this.cordLineMat = createDelicateThreadMaterial({
       color: new THREE.Color(config.cordColor).getHex(),
-      opacity: 0.62,
-      nearAlpha: 0.22,
-      farAlpha: 0.125,
-      attenRate: 0.06,
+      opacity: 0.68,
+      nearAlpha: 0.24,
+      farAlpha: 0.135,
+      attenRate: 0.048,
     });
 
     this.ribbonMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: this.paperTex,
       alphaMap: this.alphaTex,
-      alphaTest: 0.24,
+      alphaTest: 0.14,
       vertexColors: true,
       roughness: 0.94,
       metalness: 0.0,
@@ -154,8 +154,8 @@ export class TailRenderer {
       side: THREE.DoubleSide,
     });
 
-    // Preserva visibilidade nítida e espaçada das fitinhas à distância (1x) e detalhamento real no zoom (até 20x)
-    this.ribbonMat.customProgramCacheKey = () => 'rabiola_paper_lod_std_v7';
+    // Preserva visibilidade nítida e espaçada das fitinhas à distância (1x) sem engrossar, e detalhamento real no zoom (até 20x)
+    this.ribbonMat.customProgramCacheKey = () => 'rabiola_paper_lod_std_v8';
     this.ribbonMat.onBeforeCompile = (shader) => {
       shader.uniforms.uZoomFactor = this.ribbonUniforms.uZoomFactor;
       shader.vertexShader = shader.vertexShader
@@ -164,20 +164,39 @@ export class TailRenderer {
           `#include <common>
 uniform float uZoomFactor;
 attribute vec3 aSideOffset;
-attribute vec3 aTipOffset;`,
+attribute vec3 aTipOffset;
+varying float vTailEffDist;`,
         )
         .replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
 float rViewDist = length((modelViewMatrix * vec4(transformed, 1.0)).xyz);
 float rEffDist = rViewDist / max(1.0, uZoomFactor);
-float rTargetHalfW = max(0.0, rEffDist - 12.0) * 0.00145;
+vTailEffDist = rEffDist;
+// Reforço sutil apenas contra desaparecimento sub-pixel, mantendo as fitinhas finas e delicadas
+float rTargetHalfW = max(0.0, rEffDist - 18.0) * 0.00050;
 float rBaseHalfW = max(0.004, length(aSideOffset));
-float rMinScale = clamp(rTargetHalfW / rBaseHalfW, 1.0, 8.5);
-float rRampScale = clamp(1.0 + max(0.0, rEffDist - 16.0) * 0.032, 1.0, 2.8);
+float rMinScale = clamp(rTargetHalfW / rBaseHalfW, 1.0, 2.25);
+float rRampScale = clamp(1.0 + max(0.0, rEffDist - 22.0) * 0.015, 1.0, 1.40);
 float rLodScale = max(rRampScale, rMinScale);
-float rTipBoost = smoothstep(32.0, 180.0, rEffDist) * 0.72;
+float rTipBoost = smoothstep(38.0, 220.0, rEffDist) * 0.22;
 transformed += aSideOffset * (rLodScale - 1.0) + aTipOffset * rTipBoost;`,
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+varying float vTailEffDist;`,
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          `#include <opaque_fragment>
+float skySilhouette = smoothstep(18.0, 95.0, vTailEffDist);
+if (skySilhouette > 0.001) {
+  vec3 crispTickColor = gl_FragColor.rgb * vec3(0.20, 0.23, 0.29) + vec3(0.015, 0.02, 0.035);
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, crispTickColor, skySilhouette * 0.76);
+}`,
         );
     };
 
@@ -335,8 +354,8 @@ transformed += aSideOffset * (rLodScale - 1.0) + aTipOffset * rTipBoost;`,
       );
       const ribbonStepMeters =
         (physics.config.tailLength * spanFrac) / Math.max(1, physics.ribbons.length);
-      // Garante separação mínima de ~3px entre fitinhas à distância para nunca virar um bloco sólido
-      const minWorldGap = effDist > 26 ? effDist * 0.0046 : 0;
+      // Garante separação nítida entre fitinhas individuais à distância para nunca virar uma faixa sólida
+      const minWorldGap = effDist > 24 ? effDist * 0.0056 : 0;
       const gapStride =
         minWorldGap > 0
           ? Math.max(1, Math.floor(minWorldGap / Math.max(0.06, ribbonStepMeters)))
