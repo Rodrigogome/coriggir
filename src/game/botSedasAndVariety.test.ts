@@ -69,7 +69,19 @@ test('Multiple simultaneous bots receive diverse reference patterns, solid silks
   const shapeKinds = new Set(patternedBots.flatMap((s) => s.customization.shapes.map((sh) => sh.kind)));
   assert.ok(shapeKinds.size >= 10, `Expected rich variety of reference geometric kinds, got ${shapeKinds.size}`);
 
-  for (const s of sims) {
+  const shopSedaIds = new Set(SEDA_CATALOG.map((sc) => sc.id));
+  const pipaoBots = sims.filter((s) => s.modelId === 'tradicional' && s.kiteScale >= 2.55);
+  const nonPipaoBots = sims.filter((s) => !(s.modelId === 'tradicional' && s.kiteScale >= 2.55));
+  assert.ok(pipaoBots.length >= 2, 'Expected pipao combat scale bots');
+  for (const s of pipaoBots) {
+    assert.equal(s.customization.useClassicSilk, false);
+    const hasShop = Boolean(s.customization.silkPatternId && shopSedaIds.has(s.customization.silkPatternId));
+    const hasGeometric = s.customization.shapes.length >= 1;
+    assert.ok(hasShop || hasGeometric, `Expected pipao bot ${s.name} to use either a shop seda or a geometric pattern`);
+    assert.ok(s.rabiolaMeters > 0, `${s.modelId} bot must carry a proportional rabiola`);
+  }
+
+  for (const s of nonPipaoBots) {
     assert.equal(s.customization.useClassicSilk, false);
     assert.equal(s.customization.silkPatternId ?? null, null);
     if (s.modelId === 'raia') {
@@ -172,6 +184,13 @@ test('All reference silk patterns fit 3D geometry & SVG thumbnails cleanly acros
     'corte_diamante_x',
     'chamas_tribais',
     'meio_a_meio_vertical',
+    'circulos_concentricos',
+    'zig_zag_duplo',
+    'rosa_dos_ventos',
+    'arlequim_losangos',
+    'corte_raio_z',
+    'asas_diamante_central',
+    'leque_topo',
   ];
   const catalogIds = new Set(BOT_SILK_PATTERNS.map((p) => p.id));
   for (const id of expectedIds) {
@@ -270,6 +289,7 @@ test('Bot kite model, seda, shapes, and colors remain 100% stable throughout fli
     modelId: b.modelId,
     kiteScale: b.kiteScale,
     rabiolaMeters: b.rabiolaMeters,
+    silkPatternId: b.customization.silkPatternId ?? null,
     silkBaseColor: b.customization.silkBaseColor,
     shapesJson: JSON.stringify(b.customization.shapes),
     presetId: b.customization.frame.presetId,
@@ -284,6 +304,7 @@ test('Bot kite model, seda, shapes, and colors remain 100% stable throughout fli
       assert.equal(bots[i].modelId, snapshots[i].modelId);
       assert.equal(bots[i].kiteScale, snapshots[i].kiteScale);
       assert.equal(bots[i].rabiolaMeters, snapshots[i].rabiolaMeters);
+      assert.equal(bots[i].customization.silkPatternId ?? null, snapshots[i].silkPatternId);
       assert.equal(bots[i].customization.silkBaseColor, snapshots[i].silkBaseColor);
       assert.equal(JSON.stringify(bots[i].customization.shapes), snapshots[i].shapesJson);
       assert.equal(bots[i].customization.frame.presetId, snapshots[i].presetId);
@@ -295,7 +316,17 @@ test('Bot kite model, seda, shapes, and colors remain 100% stable throughout fli
   const nextKite = pickNextBotKiteSpec('Tester', 'raia', [], rng, randomSpec);
   assert.notEqual(nextKite.modelId, 'raia');
   assert.equal(nextKite.customization.useClassicSilk, false);
-  assert.equal(nextKite.customization.silkPatternId ?? null, null);
+  const isNextPipao = nextKite.modelId === 'tradicional' && nextKite.kiteScale >= 2.55;
+  if (isNextPipao) {
+    const validShop = Boolean(
+      nextKite.customization.silkPatternId &&
+        SEDA_CATALOG.some((sc) => sc.id === nextKite.customization.silkPatternId),
+    );
+    const validGeo = nextKite.customization.shapes.length >= 1;
+    assert.ok(validShop || validGeo, 'Expected next Pipão kite to use shop seda or geometric silk pattern');
+  } else {
+    assert.equal(nextKite.customization.silkPatternId ?? null, null);
+  }
 });
 
 test('Shop SEDA_CATALOG remains cleanly separated from bot sedas while Personalizar color registry feeds bots', () => {
@@ -315,4 +346,49 @@ test('Shop SEDA_CATALOG remains cleanly separated from bot sedas while Personali
   for (const ec of PERSONALIZAR_EXTRA_SILK_COLORS) {
     assert.equal(mergedColors.includes(ec.toLowerCase()), true);
   }
+});
+
+test('Pipão bots mix BOTH SEDA_CATALOG shop sedas and geometric corte-e-recorte patterns with varied colors in 3D', () => {
+  const rng = makeSeededRng(9911);
+  const used = new Set<string>();
+  const pickedShopIds = new Set<string>();
+  const pickedGeoIds = new Set<string>();
+  const pickedBaseColors = new Set<string>();
+  const shopMap = new Map(SEDA_CATALOG.map((s) => [s.id, s]));
+
+  for (let i = 0; i < 36; i++) {
+    const bundle = generateBotKiteBundle({
+      forcedCategory: 'pipao',
+      usedSignatures: used,
+      rng,
+    });
+    assert.equal(bundle.category, 'pipao');
+    assert.equal(bundle.modelId, 'tradicional');
+    assert.ok(bundle.kiteScale >= 2.55);
+    assert.equal(bundle.isSolidSilk, false);
+    pickedBaseColors.add(bundle.customization.silkBaseColor.toLowerCase());
+
+    if (bundle.customization.silkPatternId && shopMap.has(bundle.customization.silkPatternId)) {
+      pickedShopIds.add(bundle.customization.silkPatternId);
+    } else {
+      assert.ok(bundle.customization.shapes.length >= 1, 'Non-shop pipão silk must carry geometric shapes');
+      pickedGeoIds.add(bundle.patternId);
+    }
+
+    const kite3d = buildBrazilianKite({
+      scale: bundle.kiteScale,
+      customization: bundle.customization,
+    });
+    assert.equal(kite3d.silkMesh.visible, true);
+    const uv = kite3d.silkMesh.geometry.attributes.uv;
+    for (let u = 0; u < uv.count; u++) {
+      assert.ok(uv.getX(u) >= -1e-4 && uv.getX(u) <= 1 + 1e-4);
+      assert.ok(uv.getY(u) >= -1e-4 && uv.getY(u) <= 1 + 1e-4);
+    }
+    kite3d.dispose();
+  }
+
+  assert.ok(pickedShopIds.size >= 6, `Expected diverse shop sedas on pipão bots, got ${pickedShopIds.size}`);
+  assert.ok(pickedGeoIds.size >= 8, `Expected diverse geometric patterns on pipão bots, got ${pickedGeoIds.size}`);
+  assert.ok(pickedBaseColors.size >= 8, `Expected varied silk base colors across pipão bots, got ${pickedBaseColors.size}`);
 });

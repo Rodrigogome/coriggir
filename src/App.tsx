@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AdminAuthModal } from './components/AdminAuthModal';
 import { BambooShopModal } from './components/BambooShopModal';
 import { BikeShopModal } from './components/BikeShopModal';
+import { CarSpawnModal } from './components/CarSpawnModal';
 import { CharacterCustomizeModal } from './components/CharacterCustomizeModal';
 import { CreditsModal } from './components/CreditsModal';
 import { HudOverlay } from './components/HudOverlay';
@@ -50,6 +51,7 @@ import {
   type EditorSelection,
 } from './game/mapEditor';
 import { ThreeEngine } from './game/ThreeEngine';
+import { DEFAULT_PLAYER_CAR_COLOR } from './game/trafficCars';
 import type {
   GamePhase,
   GameSettings,
@@ -133,6 +135,13 @@ const INITIAL_HUD: HudSnapshot = {
   nearPlayerCar: false,
   isDrivingCar: false,
   carSpeedKmh: 0,
+  carSeatIndex: 0,
+  carSeatName: 'Motorista',
+  carIsDriver: true,
+  carGear: 0,
+  carRpm: 820,
+  carColorHex: DEFAULT_PLAYER_CAR_COLOR,
+  nearCarSpawner: false,
   equippedBambooId: null,
   equippedBambooName: null,
   equippedBambooReachM: 0,
@@ -1060,6 +1069,10 @@ export default function App() {
     setPhase((prev) => (prev === 'playing' ? 'bamboo_shop' : prev));
   }, []);
 
+  const handleOpenCarSpawner = useCallback(() => {
+    setPhase((prev) => (prev === 'playing' ? 'car_spawner' : prev));
+  }, []);
+
   const handleOpenInventory = useCallback(() => {
     if (engineRef.current) {
       setInventory(engineRef.current.getInventoryState());
@@ -1079,6 +1092,7 @@ export default function App() {
       onOpenShop: () => handleOpenShop(),
       onOpenBikeShop: () => handleOpenBikeShop(),
       onOpenBambooShop: () => handleOpenBambooShop(),
+      onOpenCarSpawner: () => handleOpenCarSpawner(),
       onOpenInventory: () => handleOpenInventory(),
       onInventoryChanged: (nextInv) => setInventory(nextInv),
       onToggleEditorRequested: () => {
@@ -1108,6 +1122,7 @@ export default function App() {
     handleEditorWorldClick,
     handleOpenBambooShop,
     handleOpenBikeShop,
+    handleOpenCarSpawner,
     handleOpenInventory,
     handleOpenShop,
     handlePauseRequested,
@@ -1308,6 +1323,9 @@ export default function App() {
               canCollect={hud.canCollect}
               nearShopCounter={hud.nearShopCounter}
               nearBikeShopCounter={hud.nearBikeShopCounter}
+              nearCarSpawner={hud.nearCarSpawner}
+              nearPlayerCar={hud.nearPlayerCar}
+              isDrivingCar={hud.isDrivingCar}
               hasOwnedBike={hud.ownedBikesCount > 0}
               isRidingBike={hud.isRidingBike}
               isSpinning={hud.isSpinning}
@@ -1325,6 +1343,8 @@ export default function App() {
               onTieRecoveredLine={() => engineRef.current?.triggerTouchTieLine()}
               onBambooPoke={() => engineRef.current?.triggerTouchBambooPoke()}
               onOpenShop={() => engineRef.current?.triggerTouchShopInteract()}
+              onToggleCar={() => engineRef.current?.togglePlayerCar()}
+              onSwitchCarSeat={() => engineRef.current?.switchCarSeat()}
               onToggleBikeMount={() => engineRef.current?.toggleBikeMount()}
               onOpenInventory={() => engineRef.current?.triggerTouchInventory()}
               onToggleSpin={() => engineRef.current?.triggerTouchSpinToggle()}
@@ -1550,6 +1570,21 @@ export default function App() {
             return engineRef.current.buyBamboo(bambooId);
           }}
           onEquipBamboo={(bambooId) => engineRef.current?.equipBambooById(bambooId)}
+          onClose={handleResume}
+        />
+      )}
+
+      {phase === 'car_spawner' && (
+        <CarSpawnModal
+          initialColorHex={
+            engineRef.current?.getCarColorHex() ??
+            hud.carColorHex ??
+            DEFAULT_PLAYER_CAR_COLOR
+          }
+          onConfirm={(colorHex) => {
+            engineRef.current?.spawnPlayerCarWithColor(colorHex);
+            handleResume();
+          }}
           onClose={handleResume}
         />
       )}

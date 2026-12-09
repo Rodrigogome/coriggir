@@ -11,6 +11,9 @@ import {
   isFrameEditableModel,
   type KiteCustomizationConfig,
   type KiteModelId,
+  RAIA_DEFAULT_ARCH_CM,
+  RAIA_DEFAULT_SPINE_CM,
+  RAIA_DEFAULT_UPPER_CM,
   type RodFinishId,
 } from './kiteCustomization';
 import { getLineTypeSpec, LINE_TYPE_CATALOG } from './kiteLineTypes';
@@ -602,17 +605,26 @@ export function updateOwnedKiteCustomization(
   // - Peixinho / Flechinha: fixed frame dimensions, preserve rodStyle when changed
   if (target.modelId === 'raia') {
     const baseRaia = createDefaultCustomizationForModel('raia').frame;
+    const rawSpineLen = Number(cloned.frame.spine?.lengthCm ?? RAIA_DEFAULT_SPINE_CM);
+    const rawUpperLen = Number(cloned.frame.upper?.lengthCm ?? RAIA_DEFAULT_UPPER_CM);
+    const rawArch = cloned.frame.upper?.archDownCm;
     cloned.frame = {
       ...baseRaia,
       spine: {
         ...baseRaia.spine,
+        lengthCm: Math.max(44, Math.min(80, Number.isFinite(rawSpineLen) ? rawSpineLen : RAIA_DEFAULT_SPINE_CM)),
         thicknessMm: Math.max(1.0, Math.min(4.5, Number(cloned.frame.spine?.thicknessMm ?? baseRaia.spine.thicknessMm))),
+        curvature: 0,
       },
       upper: {
         ...baseRaia.upper,
+        lengthCm: Math.max(42, Math.min(78, rawUpperLen === 40 || !Number.isFinite(rawUpperLen) ? RAIA_DEFAULT_UPPER_CM : rawUpperLen)),
         thicknessMm: Math.max(1.0, Math.min(4.5, Number(cloned.frame.upper?.thicknessMm ?? baseRaia.upper.thicknessMm))),
-        curvature: Math.max(-0.04, Math.min(0.09, Number(cloned.frame.upper?.curvature ?? baseRaia.upper.curvature))),
-        archDownCm: Math.max(0, Math.min(8.5, Number(cloned.frame.upper?.archDownCm ?? 0))),
+        curvature: 0,
+        archDownCm: Math.max(
+          0,
+          Math.min(9.5, typeof rawArch === 'number' && Number.isFinite(rawArch) ? rawArch : RAIA_DEFAULT_ARCH_CM),
+        ),
       },
       lower: { ...baseRaia.lower, archDownCm: 0 },
       rodStyle: cloned.frame.rodStyle
@@ -1116,22 +1128,41 @@ export function loadSavedInventory(): InventoryState {
                       ...baseCustom.frame,
                       spine: {
                         ...baseCustom.frame.spine,
+                        lengthCm: Math.max(
+                          44,
+                          Math.min(80, Number(rawCustom.frame.spine?.lengthCm ?? RAIA_DEFAULT_SPINE_CM) || RAIA_DEFAULT_SPINE_CM),
+                        ),
                         thicknessMm: Math.max(
                           1.0,
                           Math.min(4.5, Number(rawCustom.frame.spine?.thicknessMm ?? baseCustom.frame.spine.thicknessMm)),
                         ),
+                        curvature: 0,
                       },
                       upper: {
                         ...baseCustom.frame.upper,
+                        lengthCm: Math.max(
+                          42,
+                          Math.min(
+                            78,
+                            rawCustom.frame.upper?.lengthCm === 40 || !Number.isFinite(rawCustom.frame.upper?.lengthCm)
+                              ? RAIA_DEFAULT_UPPER_CM
+                              : Number(rawCustom.frame.upper?.lengthCm),
+                          ),
+                        ),
                         thicknessMm: Math.max(
                           1.0,
                           Math.min(4.5, Number(rawCustom.frame.upper?.thicknessMm ?? baseCustom.frame.upper.thicknessMm)),
                         ),
-                        curvature: Math.max(
-                          -0.04,
-                          Math.min(0.09, Number(rawCustom.frame.upper?.curvature ?? baseCustom.frame.upper.curvature)),
+                        curvature: 0,
+                        archDownCm: Math.max(
+                          0,
+                          Math.min(
+                            9.5,
+                            typeof rawCustom.frame.upper?.archDownCm === 'number' && Number.isFinite(rawCustom.frame.upper.archDownCm)
+                              ? rawCustom.frame.upper.archDownCm
+                              : RAIA_DEFAULT_ARCH_CM,
+                          ),
                         ),
-                        archDownCm: Math.max(0, Math.min(8.5, Number(rawCustom.frame.upper?.archDownCm ?? 0))),
                       },
                       rodStyle:
                         rawCustom.frame.rodStyle && typeof rawCustom.frame.rodStyle.finish === 'string'

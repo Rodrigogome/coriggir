@@ -55,8 +55,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           data-near-bike-shop={String(hud.nearBikeShopCounter)}
           data-near-bamboo-shop={String(Boolean(hud.nearBambooShopCounter))}
           data-near-car={String(Boolean(hud.nearPlayerCar))}
+          data-near-car-spawner={String(Boolean(hud.nearCarSpawner))}
           data-driving-car={String(Boolean(hud.isDrivingCar))}
           data-car-speed={hud.carSpeedKmh ?? 0}
+          data-car-seat={hud.carSeatIndex ?? 0}
+          data-car-gear={hud.carGear ?? 0}
           data-riding-bike={String(hud.isRidingBike)}
           data-bike-speed={hud.bikeSpeedKmh}
           data-owned-bikes={hud.ownedBikesCount}
@@ -233,9 +236,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <li><strong className="text-white">Tecla {kInv}:</strong> Abrir / Fechar Inventário</li>
             <li><strong className="text-white">{kReel} / {kLaunch}:</strong> Pegar Pipa / Lançar Pipa Equipada</li>
             <li><strong className="text-white">K:</strong> Soltar Pipa (recolher linha)</li>
-            <li><strong className="text-white">G (Loja / Bike / Barraca):</strong> Comprar Pipa, Bike ou Bambu</li>
-            <li><strong className="text-white">Tecla {kCar}:</strong> Entrar / Sair do Carro no Bairro</li>
-            <li><strong className="text-white">Teclas 1 / 2 / 3:</strong> Equipar Bambu · <strong className="text-white">{kBamboo} / Clique:</strong> Cutucar galhos</li>
+            <li><strong className="text-white">G (Loja / Bike / Barraca / Garagem):</strong> Comprar ou Spawnar Carro</li>
+            <li><strong className="text-white">Tecla {kCar}:</strong> Entrar / Sair do Carro · <strong className="text-white">G / 1-4:</strong> Trocar Banco</li>
+            <li><strong className="text-white">Teclas 1 / 2 / 3 (a pé):</strong> Equipar Bambu · <strong className="text-white">{kBamboo} / Clique:</strong> Cutucar galhos</li>
             <li><strong className="text-white">{kPull} (Pipa Voada):</strong> Pegar linha caída</li>
             <li><strong className="text-white">B (com linha pega):</strong> Amarrar na carretilha</li>
             <li><strong className="text-white">Tecla {kBike}:</strong> Subir / Descer da Bicicleta</li>
@@ -496,10 +499,20 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         {hud.isDrivingCar && (
           <div
             data-testid="hud-car-status"
-            className="mt-1.5 flex items-center justify-between text-[11px] font-bold text-[#FACC15] tabular-nums border-t border-white/10 pt-1.5"
+            className="mt-1.5 border-t border-white/10 pt-1.5 space-y-0.5 text-[11px] font-bold text-[#FACC15] tabular-nums"
           >
-            <span>Carro · {Math.round(hud.carSpeedKmh ?? 0)} km/h</span>
-            <span className="shrink-0 ml-2 text-[#FEF08A]">[{kCar}] Sair</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate">
+                Banco {(hud.carSeatIndex ?? 0) + 1}/4 ({hud.carSeatName ?? 'Motorista'})
+              </span>
+              <span className="shrink-0 text-[#4ADE80]">
+                {hud.carGear === -1 ? 'R' : hud.carGear === 0 ? 'N' : `${hud.carGear}ª`} · {Math.round(hud.carSpeedKmh ?? 0)} km/h
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-[10px] text-[#FEF08A]">
+              <span>[G] / [1-4] Banco · [C] Câmera</span>
+              <span>[{kCar}] Sair</span>
+            </div>
           </div>
         )}
 
@@ -552,7 +565,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               : hud.forestKiteHint
               ? hud.forestKiteHint
               : hud.isDrivingCar
-              ? `W/S: Acelerar/Ré · A/D: Virar · Espaço: Freio · [${kCar}] Sair`
+              ? hud.carIsDriver === false
+                ? `Passageiro · Mouse: Olhar 360° / Janela · [G/1]: Dirigir · [${kCar}] Sair`
+                : `W/S: Acelerar/Ré · A/D: Virar · [G/1-4]: Banco · [C]: Câmera · [${kCar}] Sair`
               : hud.isRidingBike
               ? `W/S: Acelerar/Frear · A/D: Virar · [${kBike}] Descer`
               : !hud.equippedKiteName
@@ -607,13 +622,24 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         <div
           data-testid="car-enter-prompt"
           className={`fixed ${
-            hud.nearShopCounter || hud.nearBikeShopCounter || hud.nearBambooShopCounter
+            hud.nearShopCounter || hud.nearBikeShopCounter || hud.nearBambooShopCounter || hud.nearCarSpawner
               ? 'bottom-28'
               : 'bottom-16'
           } left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#162230]/95 border-2 border-[#EAB308] text-[#FFFBEB] text-sm font-black tracking-wide shadow-[0_8px_20px_rgba(0,0,0,0.5)] whitespace-nowrap`}
         >
           Pressione <span className="px-1.5 py-0.5 mx-0.5 rounded bg-[#EAB308] text-[#131E29]">{kCar}</span>{' '}
-          para dirigir o Carro
+          para entrar no Carro
+        </div>
+      )}
+
+      {/* Neighborhood Free Car Spawner Prompt */}
+      {hud.nearCarSpawner && !hud.isDrivingCar && !hud.nearShopCounter && !hud.nearBikeShopCounter && !hud.nearBambooShopCounter && (
+        <div
+          data-testid="car-spawner-prompt"
+          className="fixed bottom-16 left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#162230]/95 border-2 border-[#4ADE80] text-[#FFFBEB] text-sm font-black tracking-wide shadow-[0_8px_20px_rgba(0,0,0,0.5)] whitespace-nowrap"
+        >
+          Pressione <span className="px-1.5 py-0.5 mx-0.5 rounded bg-[#4ADE80] text-[#052E16]">G</span>{' '}
+          para escolher cor e spawnar carro grátis
         </div>
       )}
 
@@ -642,7 +668,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       {!isTouchLayout && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-md bg-[#162230]/80 text-[#FFFBEB] text-xs font-semibold tracking-wide shadow whitespace-nowrap">
           {hud.isDrivingCar
-            ? `W/S: Acelerar/Ré · A/D: Virar · Espaço: Freio · ${kCar}: Sair do Carro · Esc: Pausar`
+            ? `W/S: Acelerar/Ré · A/D: Virar · G/1-4: Trocar Banco · C: Câmera · Mouse: Olhar 360° · ${kCar}: Sair · Esc: Pausar`
             : hud.isRidingBike
             ? `W/S: Pedalar/Frear · A/D: Virar · Shift: Sprint · ${kBike}: Descer da Bike · Esc: Pausar`
             : hud.isHoldingRecoveredLine && !hud.recoveredLineTied

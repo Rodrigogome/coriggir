@@ -147,9 +147,12 @@ test('Raia allows customizing its exact 2 rods (finish, colors, thickness, downw
     upperColor: '#38bdf8',
     lowerColor: '#facc15', // must be ignored/dropped for Raia (only 2 rods)
   };
+  editedRaia.frame.spine.lengthCm = 74;
   editedRaia.frame.spine.thicknessMm = 3.2;
+  editedRaia.frame.upper.lengthCm = 68;
   editedRaia.frame.upper.thicknessMm = 2.8;
   editedRaia.frame.upper.archDownCm = 4.6;
+  editedRaia.frame.upper.curvature = 0.05; // must clamp to 0 (no -Z pullback on Raia)
   editedRaia.frame.bicoSizeCm = 28; // ignored on Raia silhouette
 
   inv = updateOwnedKiteCustomization(inv, 'raia-custom', editedRaia);
@@ -158,9 +161,12 @@ test('Raia allows customizing its exact 2 rods (finish, colors, thickness, downw
   assert.equal(saved.customization.frame.rodStyle?.spineColor, '#ef4444');
   assert.equal(saved.customization.frame.rodStyle?.upperColor, '#38bdf8');
   assert.equal(saved.customization.frame.rodStyle?.lowerColor, undefined);
+  assert.equal(saved.customization.frame.spine.lengthCm, 74);
   assert.equal(saved.customization.frame.spine.thicknessMm, 3.2);
+  assert.equal(saved.customization.frame.upper.lengthCm, 68);
   assert.equal(saved.customization.frame.upper.thicknessMm, 2.8);
   assert.equal(saved.customization.frame.upper.archDownCm, 4.6);
+  assert.equal(saved.customization.frame.upper.curvature, 0);
   assert.notEqual(saved.customization.frame.bicoSizeCm, 28);
 });
 

@@ -362,6 +362,103 @@ export const BOT_SILK_PATTERNS: readonly BotSilkPatternDef[] = [
       mkSilkShape('mm-dia', 'diamond', p.secondary, 0, 0.04, 0.62, 0.62, 0),
     ],
   },
+  {
+    id: 'circulos_concentricos',
+    label: 'Círculos Concêntricos',
+    buildShapes: (p) => [
+      mkSilkShape('cc-rings', 'concentric_circles', p.primary, 0, 0.02, 1.56, 1.56, 0),
+      mkSilkShape('cc-dot', 'circle', p.secondary, 0, 0.02, 0.24, 0.24, 0),
+    ],
+  },
+  {
+    id: 'zig_zag_duplo',
+    label: 'Zigue-Zague Bicolor',
+    buildShapes: (p) => [
+      mkSilkShape('zz-top', 'zigzag_bars', p.primary, 0, 0.34, 2.1, 0.48, 0),
+      mkSilkShape('zz-bot', 'zigzag_bars', p.primary, 0, -0.26, 2.1, 0.48, 0),
+    ],
+  },
+  {
+    id: 'rosa_dos_ventos',
+    label: 'Rosa dos Ventos',
+    buildShapes: (p) => [
+      mkSilkShape('rv-star', 'compass_star', p.primary, 0, 0.04, 1.32, 1.32, 0),
+      mkSilkShape('rv-core', 'compass_star', p.secondary, 0, 0.04, 0.68, 0.68, 22.5),
+    ],
+  },
+  {
+    id: 'arlequim_losangos',
+    label: 'Arlequim Geométrico',
+    buildShapes: (p) => [
+      mkSilkShape('aq-grid', 'harlequin', p.primary, 0, 0.0, 2.0, 2.0, 0),
+      mkSilkShape('aq-sub', 'harlequin', p.secondary, 0.25, 0.33, 2.0, 2.0, 0),
+    ],
+  },
+  {
+    id: 'corte_raio_z',
+    label: 'Corte Divisão em Raio Z',
+    buildShapes: (p) => [
+      mkSilkShape('crz-main', 'lightning_split', p.primary, 0, 0.0, 2.0, 2.0, 0),
+      mkSilkShape('crz-edge', 'bolt', p.secondary, 0.02, 0.0, 0.54, 1.55, 16),
+    ],
+  },
+  {
+    id: 'asas_diamante_central',
+    label: 'Asas com Diamante Central',
+    buildShapes: (p) => [
+      mkSilkShape('adc-wings', 'bracket_wings', p.primary, 0, 0.02, 1.96, 1.94, 0),
+      mkSilkShape('adc-dia', 'diamond', p.secondary, 0, 0.02, 0.64, 0.72, 0),
+    ],
+  },
+  {
+    id: 'leque_topo',
+    label: 'Leque Superior Radial',
+    buildShapes: (p) => [
+      mkSilkShape('lt-fan', 'top_fan', p.primary, 0, 0.0, 2.0, 2.0, 0),
+    ],
+  },
+  {
+    id: 'pilares_diamante',
+    label: 'Pilares e Diamante Central',
+    buildShapes: (p) => [
+      mkSilkShape('pd-l', 'diamond', p.secondary, -0.58, 0.02, 0.56, 1.55, 0),
+      mkSilkShape('pd-r', 'diamond', p.secondary, 0.58, 0.02, 0.56, 1.55, 0),
+      mkSilkShape('pd-c', 'diamond', p.primary, 0, 0.02, 0.68, 1.65, 0),
+    ],
+  },
+  {
+    id: 'faixas_escalonadas',
+    label: 'Faixas Paralelas Duplas',
+    buildShapes: (p) => [
+      mkSilkShape('fe-1', 'band', p.primary, 0, 0.14, 2.5, 0.18, 36),
+      mkSilkShape('fe-2', 'band', p.secondary, 0, -0.14, 2.5, 0.18, 36),
+    ],
+  },
+  {
+    id: 'v_triangulo_invertido',
+    label: 'V com Triângulo Invertido',
+    buildShapes: (p) => [
+      mkSilkShape('vti-chev', 'chevron', p.primary, 0, 0.16, 1.92, 0.66, 0),
+      mkSilkShape('vti-tri', 'triangle', p.secondary, 0, -0.26, 0.78, 0.78, 180),
+    ],
+  },
+  {
+    id: 'cruz_x_chevron',
+    label: 'X Concêntrico Multifaixa',
+    buildShapes: (p) => [
+      mkSilkShape('cxc-bg', 'saltire', p.primary, 0, 0.02, 2.1, 2.1, 0),
+      mkSilkShape('cxc-chev-a', 'chevron', p.secondary, 0, 0.42, 1.85, 0.44, 0),
+      mkSilkShape('cxc-chev-b', 'chevron', p.secondary, 0, -0.38, 1.85, 0.44, 180),
+    ],
+  },
+  {
+    id: 'triangulo_base',
+    label: 'Triângulo Central Bicolor',
+    buildShapes: (p) => [
+      mkSilkShape('tb-bot', 'band', p.secondary, 0, -0.56, 2.0, 0.92, 0),
+      mkSilkShape('tb-tri', 'triangle', p.primary, 0, -0.02, 1.05, 1.18, 0),
+    ],
+  },
 ];
 
 export function drawSilkShapeOnCanvas(
@@ -668,6 +765,109 @@ export function drawSilkShapeOnCanvas(
       ctx.rect(-w * 0.5, h * 0.5 - thick, w, thick);
       ctx.rect(-w * 0.5, -h * 0.5, thick, h);
       ctx.rect(w * 0.5 - thick, -h * 0.5, thick, h);
+      break;
+    }
+    case 'concentric_circles': {
+      useEvenOdd = true;
+      const steps = [0.5, 0.37, 0.25, 0.13];
+      for (const f of steps) {
+        ctx.moveTo(wSym * f, 0);
+        ctx.ellipse(0, 0, wSym * f, h * f, 0, 0, Math.PI * 2);
+      }
+      break;
+    }
+    case 'zigzag_bars': {
+      const teeth = 5;
+      const step = w / teeth;
+      const amp = h * 0.28;
+      const bandHalf = h * 0.36;
+      for (let i = 0; i <= teeth * 2; i++) {
+        const px = -w * 0.5 + i * (step * 0.5);
+        const py = -bandHalf + (i % 2 === 0 ? -amp : amp);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      for (let i = teeth * 2; i >= 0; i--) {
+        const px = -w * 0.5 + i * (step * 0.5);
+        const py = bandHalf + (i % 2 === 0 ? -amp : amp);
+        ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      break;
+    }
+    case 'compass_star': {
+      const spikes = 8;
+      const rxMajor = wSym * 0.52;
+      const ryMajor = h * 0.52;
+      const rxMinor = wSym * 0.34;
+      const ryMinor = h * 0.34;
+      const rxInner = wSym * 0.14;
+      const ryInner = h * 0.14;
+      for (let i = 0; i < spikes * 2; i++) {
+        const ang = (i * Math.PI) / spikes - Math.PI / 2;
+        const isTip = i % 2 === 0;
+        const isMajor = (i >> 1) % 2 === 0;
+        const rx = isTip ? (isMajor ? rxMajor : rxMinor) : rxInner;
+        const ry = isTip ? (isMajor ? ryMajor : ryMinor) : ryInner;
+        const px = Math.cos(ang) * rx;
+        const py = Math.sin(ang) * ry;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      break;
+    }
+    case 'harlequin': {
+      const cols = 4;
+      const rows = 3;
+      const cw = w / cols;
+      const ch = h / rows;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const dcx = -w * 0.5 + (c + 0.5) * cw;
+          const dcy = -h * 0.5 + (r + 0.5) * ch;
+          ctx.moveTo(dcx, dcy - ch * 0.5);
+          ctx.lineTo(dcx + cw * 0.48, dcy);
+          ctx.lineTo(dcx, dcy + ch * 0.5);
+          ctx.lineTo(dcx - cw * 0.48, dcy);
+          ctx.closePath();
+        }
+      }
+      break;
+    }
+    case 'lightning_split': {
+      ctx.moveTo(-w * 0.5, -h * 0.5);
+      ctx.lineTo(w * 0.38, -h * 0.5);
+      ctx.lineTo(-w * 0.06, -h * 0.08);
+      ctx.lineTo(w * 0.24, -h * 0.08);
+      ctx.lineTo(-w * 0.34, h * 0.5);
+      ctx.lineTo(-w * 0.5, h * 0.5);
+      ctx.closePath();
+      break;
+    }
+    case 'bracket_wings': {
+      for (const sx of [-1, 1]) {
+        ctx.moveTo(sx * w * 0.5, -h * 0.5);
+        ctx.lineTo(sx * w * 0.12, -h * 0.16);
+        ctx.lineTo(sx * w * 0.24, 0);
+        ctx.lineTo(sx * w * 0.12, h * 0.16);
+        ctx.lineTo(sx * w * 0.5, h * 0.5);
+        ctx.closePath();
+      }
+      break;
+    }
+    case 'top_fan': {
+      const wedges = 7;
+      const apexY = -h * 0.5;
+      const spanX = w * 0.9;
+      for (let i = 0; i < wedges; i += 2) {
+        const x0 = -spanX + (i * spanX * 2) / wedges;
+        const x1 = -spanX + ((i + 1) * spanX * 2) / wedges;
+        ctx.moveTo(0, apexY);
+        ctx.lineTo(x0, h * 0.68);
+        ctx.lineTo(x1, h * 0.68);
+        ctx.closePath();
+      }
       break;
     }
   }

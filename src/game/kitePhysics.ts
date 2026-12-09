@@ -448,6 +448,8 @@ export interface KiteStepResult {
   enteredDesbique: boolean;
   enteredPuxao: boolean;
   retractedToGround: boolean;
+  tenteioIntensity: number;
+  tensionRate: number;
 }
 
 export function stepKitePhysics(
@@ -459,6 +461,7 @@ export function stepKitePhysics(
   groundHeightFn: (x: number, z: number) => number,
 ): KiteStepResult {
   const dt = Math.min(rawDt, 0.05);
+  const prevTension = kite.tension;
   let enteredDesbique = false;
   let enteredPuxao = false;
 
@@ -476,7 +479,13 @@ export function stepKitePhysics(
     kite.z = hand.z;
     kite.reelVelocity = 0;
     kite.letOutSlack = 0;
-    return { enteredDesbique: false, enteredPuxao: false, retractedToGround: false };
+    return {
+      enteredDesbique: false,
+      enteredPuxao: false,
+      retractedToGround: false,
+      tenteioIntensity: 0,
+      tensionRate: 0,
+    };
   }
 
   if (kite.mode === 'lost') {
@@ -528,7 +537,13 @@ export function stepKitePhysics(
       kite.bicoAngVel *= 0.85;
     }
 
-    return { enteredDesbique: false, enteredPuxao: false, retractedToGround: false };
+    return {
+      enteredDesbique: false,
+      enteredPuxao: false,
+      retractedToGround: false,
+      tenteioIntensity: 0,
+      tensionRate: 0,
+    };
   }
 
   const hand = getPlayerHandPosition(player);
@@ -1038,5 +1053,19 @@ export function stepKitePhysics(
     if (kite.vy < 0) kite.vy = 0;
   }
 
-  return { enteredDesbique, enteredPuxao, retractedToGround: false };
+  const tensionRate = dt > 1e-5 ? (kite.tension - prevTension) / dt : 0;
+  const spinMag = Math.min(1, Math.abs(kite.bicoAngVel) / 6.2);
+  const pulseMag = clamp(kite.desbiquePulse, 0, 1);
+  const speedCarveFactor = clamp((speed - 2.4) / 11.0, 0, 1);
+  const tenteioIntensity = kite.isPulling
+    ? clamp(Math.max(0, tensionRate) * 0.14, 0, 0.45)
+    : clamp((pulseMag * 0.72 + spinMag * 0.56) * (0.35 + 0.65 * speedCarveFactor), 0, 1);
+
+  return {
+    enteredDesbique,
+    enteredPuxao,
+    retractedToGround: false,
+    tenteioIntensity,
+    tensionRate,
+  };
 }

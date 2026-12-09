@@ -1088,7 +1088,22 @@ export function paintSedaPatternOnCanvas(
   if (spec.imageUrl) {
     const loadedImg = requestSedaImage(spec.imageUrl, onImageReady);
     if (loadedImg && loadedImg.naturalWidth > 0) {
-      ctx.drawImage(loadedImg, 0, 0, size, size);
+      const imgW = loadedImg.naturalWidth;
+      const imgH = loadedImg.naturalHeight;
+      const imgAspect = imgW / Math.max(1, imgH);
+      const targetAspect = uvAspect > 0.25 && uvAspect < 4 ? uvAspect : 1;
+      let sx = 0;
+      let sy = 0;
+      let sw = imgW;
+      let sh = imgH;
+      if (imgAspect > targetAspect) {
+        sw = imgH * targetAspect;
+        sx = (imgW - sw) * 0.5;
+      } else if (imgAspect < targetAspect) {
+        sh = imgW / targetAspect;
+        sy = (imgH - sh) * 0.5;
+      }
+      ctx.drawImage(loadedImg, sx, sy, sw, sh, 0, 0, size, size);
       ctx.restore();
       return true;
     }

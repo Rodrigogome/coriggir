@@ -324,10 +324,12 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   const updateStickField = (
     field: 'lengthCm' | 'thicknessMm' | 'curvature' | 'archDownCm',
     value: number,
+    stickOverride?: StickId,
   ) => {
+    const targetStick = stickOverride ?? effectiveSelectedStick;
     commitChange((next) => {
-      next.frame[effectiveSelectedStick] = {
-        ...next.frame[effectiveSelectedStick],
+      next.frame[targetStick] = {
+        ...next.frame[targetStick],
         [field]: value,
       };
       return next;
@@ -615,6 +617,13 @@ export const ShopModal: React.FC<ShopModalProps> = ({
       pinwheel: '#f97316',
       corner_tri: '#1d4ed8',
       radial_flame: '#111827',
+      concentric_circles: '#111827',
+      zigzag_bars: '#111827',
+      compass_star: '#facc15',
+      harlequin: '#111827',
+      lightning_split: '#dc2626',
+      bracket_wings: '#111827',
+      top_fan: '#facc15',
     };
     const shape = createSilkShape(kind, defaultColors[kind]);
     commitChange((next) => {
@@ -1763,7 +1772,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                             Armação da Raia · 2 Varetas
                           </div>
                           <p className="text-[11px] text-[#CBD5E1]">
-                            Personalize material, cor, espessura e curvatura das duas varetas da Raia mantendo o voo original.
+                            Ajuste altura da vareta reta, comprimento da envergada, curvatura no plano, espessura e cor das duas varetas.
                           </p>
                         </div>
                         <button
@@ -1785,8 +1794,8 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {(
                           [
-                            { id: 'spine', label: '1ª Vareta · Central (Espinha)' },
-                            { id: 'upper', label: '2ª Vareta · Envergada (Superior)' },
+                            { id: 'spine', label: '1ª Vareta · Central (Reta)' },
+                            { id: 'upper', label: '2ª Vareta · Envergada (Arco)' },
                           ] as const
                         ).map((st) => (
                           <button
@@ -1808,7 +1817,45 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                         <label className="block p-2.5 rounded-lg bg-[#0F1926] border border-[#334155]">
                           <div className="flex justify-between text-xs font-bold mb-1">
-                            <span>Espessura da Vareta</span>
+                            <span>Altura · Vareta Reta (Central)</span>
+                            <span className="text-[#FACC15] tabular-nums">
+                              {Math.max(44, Math.min(80, config.frame.spine.lengthCm)).toFixed(1)} cm
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            data-testid="slider-raia-spine-length"
+                            min={44}
+                            max={80}
+                            step={0.5}
+                            value={Math.max(44, Math.min(80, config.frame.spine.lengthCm))}
+                            onChange={(e) => updateStickField('lengthCm', Number(e.target.value), 'spine')}
+                            className="w-full accent-[#EAB308]"
+                          />
+                        </label>
+
+                        <label className="block p-2.5 rounded-lg bg-[#0F1926] border border-[#334155]">
+                          <div className="flex justify-between text-xs font-bold mb-1">
+                            <span>Comprimento · Vareta Envergada</span>
+                            <span className="text-[#FACC15] tabular-nums">
+                              {Math.max(42, Math.min(78, config.frame.upper.lengthCm === 40 ? 58 : config.frame.upper.lengthCm)).toFixed(1)} cm
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            data-testid="slider-raia-upper-length"
+                            min={42}
+                            max={78}
+                            step={0.5}
+                            value={Math.max(42, Math.min(78, config.frame.upper.lengthCm === 40 ? 58 : config.frame.upper.lengthCm))}
+                            onChange={(e) => updateStickField('lengthCm', Number(e.target.value), 'upper')}
+                            className="w-full accent-[#EAB308]"
+                          />
+                        </label>
+
+                        <label className="block p-2.5 rounded-lg bg-[#0F1926] border border-[#334155]">
+                          <div className="flex justify-between text-xs font-bold mb-1">
+                            <span>Espessura ({effectiveSelectedStick === 'spine' ? 'Vareta Reta' : 'Envergada'})</span>
                             <span className="text-[#FACC15] tabular-nums">
                               {activeStickData.thicknessMm.toFixed(1)} mm
                             </span>
@@ -1828,7 +1875,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                         {(inventory.ownedRodFinishes ?? ['bambu_natural']).includes('fibra_colorida') ? (
                           <div className="p-2.5 rounded-lg bg-[#0F1926] border border-[#334155] space-y-1.5">
                             <div className="flex items-center justify-between text-xs font-bold">
-                              <span>Cor da Vareta ({effectiveSelectedStick === 'spine' ? 'Central' : 'Superior'})</span>
+                              <span>Cor da Vareta ({effectiveSelectedStick === 'spine' ? 'Central' : 'Envergada'})</span>
                               <span className="text-[10px] text-[#38BDF8] font-black">Fibra Colorida</span>
                             </div>
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -1862,37 +1909,45 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                         )}
                       </div>
 
-                      {effectiveSelectedStick === 'upper' && (
-                        <div className="p-2.5 rounded-lg bg-[#0F1926] border border-[#334155] space-y-2">
-                          <div className="flex items-center justify-between text-xs font-bold">
-                            <span>Curvatura da Vareta Envergada (Arco para Baixo)</span>
-                            <span className="text-[#FACC15] tabular-nums">
-                              {(activeStickData.archDownCm ?? 0).toFixed(1)} cm
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                            {DOWNWARD_ARCH_PRESETS.map((preset) => {
-                              const activeLevel = getDownwardArchLevelForCm(activeStickData.archDownCm);
-                              const isSel = activeLevel === preset.id;
-                              return (
-                                <button
-                                  key={preset.id}
-                                  type="button"
-                                  data-testid={`raia-arch-${preset.id}`}
-                                  onClick={() => updateStickField('archDownCm', preset.archDownCm)}
-                                  className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer transition ${
-                                    isSel
-                                      ? 'bg-[#EAB308] text-[#0B131E] border-[#FDE047]'
-                                      : 'bg-[#0B131E] text-[#CBD5E1] border-[#334155] hover:border-[#38BDF8]'
-                                  }`}
-                                >
-                                  {preset.label}
-                                </button>
-                              );
-                            })}
-                          </div>
+                      <div className="p-2.5 rounded-lg bg-[#0F1926] border border-[#334155] space-y-2">
+                        <div className="flex items-center justify-between text-xs font-bold">
+                          <span>Curvatura da Vareta Envergada (Arco no Plano)</span>
+                          <span className="text-[#FACC15] tabular-nums">
+                            {(config.frame.upper.archDownCm ?? 7.2).toFixed(1)} cm
+                          </span>
                         </div>
-                      )}
+                        <input
+                          type="range"
+                          data-testid="slider-raia-upper-arch"
+                          min={0}
+                          max={9.5}
+                          step={0.1}
+                          value={Math.max(0, Math.min(9.5, config.frame.upper.archDownCm ?? 7.2))}
+                          onChange={(e) => updateStickField('archDownCm', Number(e.target.value), 'upper')}
+                          className="w-full accent-[#EAB308]"
+                        />
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                          {DOWNWARD_ARCH_PRESETS.map((preset) => {
+                            const activeLevel = getDownwardArchLevelForCm(config.frame.upper.archDownCm ?? 7.2);
+                            const isSel = activeLevel === preset.id;
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                data-testid={`raia-arch-${preset.id}`}
+                                onClick={() => updateStickField('archDownCm', preset.archDownCm, 'upper')}
+                                className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer transition ${
+                                  isSel
+                                    ? 'bg-[#EAB308] text-[#0B131E] border-[#FDE047]'
+                                    : 'bg-[#0B131E] text-[#CBD5E1] border-[#334155] hover:border-[#38BDF8]'
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     </div>
                   </div>
                 ) : !canEditFrame ? (

@@ -1918,7 +1918,7 @@ test('R6: Contextual audio parameter calculators scale cleanly with speed/thrott
   assert.equal(bikeCoasting.active, true);
   assert.ok(bikeCoasting.freewheelClickRateHz > 0 && bikeCoasting.pedalRateHz === 0);
 
-  // Kite pull audio: calm/idle = silent; active puxao in motion = audible
+  // Kite pull audio disabled per user request
   const kiteCalm = computeKitePullAudioParams({
     active: true,
     pulling: false,
@@ -1933,8 +1933,8 @@ test('R6: Contextual audio parameter calculators scale cleanly with speed/thrott
   });
   assert.equal(kiteCalm.active, false);
   assert.equal(kiteCalm.gain, 0);
-  assert.equal(kitePulling.active, true);
-  assert.ok(kitePulling.gain > 0);
+  assert.equal(kitePulling.active, false);
+  assert.equal(kitePulling.gain, 0);
 });
 
 

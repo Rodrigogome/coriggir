@@ -20,6 +20,7 @@ import { createInitialKiteState, evaluateWindFieldAt, launchKite } from './kiteP
 import { createBotFromPreset } from './mapEditor';
 import { createInitialPlayerState } from './physics';
 import { ARENA_PIPAO_BOUNDS, CANAVIAL_BOUNDS } from './pipaoRabioludoLayout';
+import { SEDA_CATALOG } from './shopCatalog';
 import { resolveTailConfig } from './tailConfig';
 import { TailPhysics } from './TailPhysics';
 import { buildWireKiteDecorationsLayer } from './wireDecorations';
@@ -59,7 +60,15 @@ test('pipao_latao F10 preset strictly builds personalized large Brazilian Pipão
   assert.ok(BOT_COLOR_LINE_IDS.includes(bot.lineId), `Unexpected bot lineId: ${bot.lineId}`);
   assert.ok(bot.rabiolaPalette.length >= 2, 'Expected non-empty rabiola color palette');
   assert.equal(bot.customization.useClassicSilk, false);
-  assert.equal(bot.customization.silkPatternId ?? null, null);
+  const hasShop = Boolean(
+    bot.customization.silkPatternId &&
+      SEDA_CATALOG.some((s) => s.id === bot.customization.silkPatternId),
+  );
+  const hasGeoShapes = bot.customization.shapes.length >= 1;
+  assert.ok(
+    hasShop || hasGeoShapes,
+    `Expected Pipão Latão bot to draw either a SEDA_CATALOG silk or geometric silk shapes`,
+  );
   assert.ok(bot.customization.silkBaseColor.startsWith('#'), 'Expected valid silk color on Pipão Latão');
   assert.ok(bot.customization.frame.rodStyle?.finish, 'Expected realistic rod style finish');
 
@@ -89,14 +98,23 @@ test('different Pipão Latão bots roll distinct rabiolão colors, frame variati
   const rabiolaColors = new Set(sims.map((b) => b.rabiolaPalette.join('|')));
   const rodFinishes = new Set(sims.map((b) => b.customization.frame.rodStyle?.finish ?? 'default'));
   const silkColors = new Set(sims.map((b) => b.customization.silkBaseColor));
-  const patternedSims = sims.filter((b) => b.customization.shapes.length >= 1);
+  const sedaIds = new Set(sims.map((b) => b.customization.silkPatternId).filter(Boolean));
+  const geoShapeKeys = new Set(
+    sims
+      .filter((b) => b.customization.shapes.length >= 1)
+      .map((b) => b.customization.shapes.map((s) => s.kind).join('+')),
+  );
+  const patternedSims = sims.filter(
+    (b) => b.customization.shapes.length >= 1 || Boolean(b.customization.silkPatternId),
+  );
 
   assert.ok(lineIds.size >= 3, `Expected varied bot line colors, got ${lineIds.size}`);
   assert.ok(rabiolaLengths.size >= 4, `Expected varied 50-80m lengths, got ${rabiolaLengths.size}`);
   assert.ok(rabiolaColors.size >= 4, `Expected varied rabiolão palettes, got ${rabiolaColors.size}`);
   assert.ok(rodFinishes.size >= 3, `Expected varied rod finishes, got ${rodFinishes.size}`);
   assert.ok(silkColors.size >= 4, `Expected varied silk base colors, got ${silkColors.size}`);
-  assert.ok(patternedSims.length >= 4, `Expected multiple patterned Pipão Latão silks, got ${patternedSims.length}`);
+  assert.ok(sedaIds.size + geoShapeKeys.size >= 5, `Expected varied silks across Pipão Latão bots, got shop=${sedaIds.size}, geo=${geoShapeKeys.size}`);
+  assert.ok(patternedSims.length >= 8, `Expected patterned Pipão Latão silks, got ${patternedSims.length}`);
   assert.ok(BOT_RABIOLA_PALETTES.length >= 5);
 });
 

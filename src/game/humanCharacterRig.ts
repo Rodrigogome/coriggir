@@ -51,9 +51,13 @@ export interface HumanCharacterAnimationInput {
   launchProgress?: number;
   collectProgress?: number;
   pickupProgress?: number;
-  /** Bike details */
+  /** Bike / Car steering details */
   pedalPhase?: number;
   steerAngle?: number;
+  isCarDriver?: boolean;
+  headOffsetX?: number;
+  headOffsetY?: number;
+  headOffsetZ?: number;
   /** Bamboo poke alpha 0..1 */
   bambooSwingAlpha?: number;
 }
@@ -2427,6 +2431,7 @@ export function applyHumanCharacterAnimation(
   rig.pelvisGroup.rotation.set(0, 0, 0, 'YXZ');
   rig.torsoPivot.position.set(0, 0.93, 0);
   rig.torsoPivot.rotation.set(0, 0, 0, 'YXZ');
+  rig.headGroup.position.set(0, 0.56, -0.008);
   rig.leftHand.rotation.set(0, 0, 0, 'YXZ');
   rig.rightHand.rotation.set(0, 0, 0, 'YXZ');
   rig.leftFoot.rotation.set(0, 0, 0, 'YXZ');
@@ -2467,17 +2472,35 @@ export function applyHumanCharacterAnimation(
   }
 
   if (input.mode === 'car') {
-    rig.bodyGroup.position.set(0, -0.34, 0.08);
-    rig.torsoPivot.rotation.set(-0.12, 0, 0, 'YXZ');
-    rig.headGroup.rotation.set(headPitch * 0.5, headYaw * 0.7, 0, 'YXZ');
-    rig.leftArm.rotation.set(0.75, -0.18, 0.1, 'YXZ');
-    rig.leftForearm.rotation.set(0.45, 0, 0, 'YXZ');
-    rig.rightArm.rotation.set(0.75, 0.18, -0.1, 'YXZ');
-    rig.rightForearm.rotation.set(0.45, 0, 0, 'YXZ');
-    rig.leftLeg.rotation.set(1.25, 0, 0, 'YXZ');
-    rig.leftShin.rotation.set(-1.15, 0, 0, 'YXZ');
-    rig.rightLeg.rotation.set(1.25, 0, 0, 'YXZ');
-    rig.rightShin.rotation.set(-1.15, 0, 0, 'YXZ');
+    const isDriver = input.isCarDriver !== false;
+    const steer = input.steerAngle ?? 0;
+    const hx = input.headOffsetX ?? 0;
+    const hy = input.headOffsetY ?? 0;
+    const hz = input.headOffsetZ ?? 0;
+    rig.bodyGroup.position.set(0, -0.49, 0.04);
+    rig.torsoPivot.rotation.set(-0.16, 0, Math.max(-0.14, Math.min(0.14, hx * 0.28)), 'YXZ');
+    rig.headGroup.position.set(hx * 0.72, 0.56 + hy, -0.008 + hz);
+    rig.headGroup.rotation.set(
+      headPitch * 0.72,
+      headYaw,
+      Math.max(-0.18, Math.min(0.18, -hx * 0.45)),
+      'YXZ',
+    );
+    if (isDriver) {
+      rig.leftArm.rotation.set(0.76 - steer * 0.22, -0.16, 0.08, 'YXZ');
+      rig.leftForearm.rotation.set(0.46, 0, 0, 'YXZ');
+      rig.rightArm.rotation.set(0.76 + steer * 0.22, 0.16, -0.08, 'YXZ');
+      rig.rightForearm.rotation.set(0.46, 0, 0, 'YXZ');
+    } else {
+      rig.leftArm.rotation.set(0.42, -0.1, 0.08, 'YXZ');
+      rig.leftForearm.rotation.set(0.64, 0, 0, 'YXZ');
+      rig.rightArm.rotation.set(0.42, 0.1, -0.08, 'YXZ');
+      rig.rightForearm.rotation.set(0.64, 0, 0, 'YXZ');
+    }
+    rig.leftLeg.rotation.set(1.26, 0, 0.05, 'YXZ');
+    rig.leftShin.rotation.set(-1.18, 0, 0, 'YXZ');
+    rig.rightLeg.rotation.set(1.26, 0, -0.05, 'YXZ');
+    rig.rightShin.rotation.set(-1.18, 0, 0, 'YXZ');
     return;
   }
 

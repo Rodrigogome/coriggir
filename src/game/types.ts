@@ -11,6 +11,7 @@ export type GamePhase =
   | 'shop'
   | 'bike_shop'
   | 'bamboo_shop'
+  | 'car_spawner'
   | 'inventory'
   | 'editor';
 
@@ -358,6 +359,13 @@ export interface HudSnapshot {
   nearPlayerCar?: boolean;
   isDrivingCar?: boolean;
   carSpeedKmh?: number;
+  carSeatIndex?: number;
+  carSeatName?: string;
+  carIsDriver?: boolean;
+  carGear?: number;
+  carRpm?: number;
+  carColorHex?: string;
+  nearCarSpawner?: boolean;
   equippedBambooId?: string | null;
   equippedBambooName?: string | null;
   equippedBambooReachM?: number;

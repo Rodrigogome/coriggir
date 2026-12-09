@@ -41,20 +41,178 @@ export function computeReelAudioParams(
   };
 }
 
+export interface CarGearboxState {
+  gear: number; // -1 = Reverse, 0 = Neutral, 1..5 = Forward gears
+  rpm: number; // 780..6500
+  shiftDipTimer: number; // Brief torque cut during upshift / blip on downshift
+  lastShiftDirection: -1 | 0 | 1;
+}
+
+export function createInitialCarGearboxState(): CarGearboxState {
+  return {
+    gear: 0,
+    rpm: 820,
+    shiftDipTimer: 0,
+    lastShiftDirection: 0,
+  };
+}
+
+export const ENGINE_AUDIO_URL = '/assets/aistudio/engine_cruise_loop_e56ac463.wav';
+
+export function createSeamlessLoopBuffer(
+  ctx: BaseAudioContext,
+  raw: AudioBuffer,
+  crossfadeSec = 0.036,
+): AudioBuffer {
+  const channels = Math.max(1, raw.numberOfChannels);
+  const xfade = Math.min(Math.floor(raw.sampleRate * crossfadeSec), Math.floor(raw.length / 4));
+  if (xfade <= 4 || raw.length <= xfade * 2) {
+    return raw;
+  }
+  const outLength = raw.length - xfade;
+  const out = ctx.createBuffer(channels, outLength, raw.sampleRate);
+  for (let ch = 0; ch < channels; ch++) {
+    const src = raw.getChannelData(ch);
+    const dst = out.getChannelData(ch);
+    dst.set(src.subarray(0, outLength));
+    for (let i = 0; i < xfade; i++) {
+      const t = i / xfade;
+      const fadeIn = Math.sin(t * Math.PI * 0.5);
+      const fadeOut = Math.cos(t * Math.PI * 0.5);
+      const headSample = src[i];
+      const tailSample = src[outLength + i];
+      dst[i] = headSample * fadeIn + tailSample * fadeOut;
+    }
+  }
+  return out;
+}
+
+// Forward gear max-speed anchors (m/s) tuned to VW Gol G2 AP 5-speed gearbox (maxForwardSpeedMps = 24.5)
+const GEAR_RATIOS: readonly number[] = [0, 3.60, 2.10, 1.42, 1.04, 0.80];
+
+export function stepCarGearbox(
+  state: CarGearboxState,
+  speedMps: number,
+  throttle: number,
+  dt: number,
+  isDriving = true,
+): CarGearboxState {
+  if (!isDriving) {
+    state.gear = 0;
+    state.rpm = 820;
+    state.shiftDipTimer = 0;
+    state.lastShiftDirection = 0;
+    return state;
+  }
+
+  const clampedDt = Math.max(0.001, Math.min(0.06, dt));
+  const throttleMag = Math.max(0, Math.min(1, Math.abs(throttle)));
+  const absSpeed = Math.abs(speedMps);
+
+  if (state.shiftDipTimer > 0) {
+    state.shiftDipTimer = Math.max(0, state.shiftDipTimer - clampedDt);
+  }
+
+  // Reverse vs Neutral vs Forward gear selection with realistic speed + throttle hysteresis
+  let targetGear = state.gear;
+  if (speedMps < -0.45 || (absSpeed < 0.8 && throttle < -0.1)) {
+    targetGear = -1;
+  } else if (absSpeed < 0.45 && throttleMag < 0.08) {
+    targetGear = 0;
+  } else {
+    if (targetGear <= 0) targetGear = 1;
+    // Upshift thresholds scale smoothly with throttle demand
+    const upOffset = throttleMag * 1.15;
+    const upshiftSpeeds = [0, 5.2 + upOffset, 10.0 + upOffset, 14.8 + upOffset, 19.6 + upOffset, 99];
+    const downshiftSpeeds = [0, 0, 4.0, 8.2, 12.8, 17.4];
+
+    if (targetGear < 5 && absSpeed > upshiftSpeeds[targetGear] && throttle > 0.05) {
+      targetGear += 1;
+    } else if (targetGear > 1 && absSpeed < downshiftSpeeds[targetGear]) {
+      targetGear -= 1;
+    }
+  }
+
+  if (targetGear !== state.gear) {
+    const prevGear = state.gear;
+    state.gear = targetGear;
+    if (prevGear >= 1 && targetGear > prevGear) {
+      // Upshift: pronounced clutch-cut & RPM drop into taller gear
+      state.shiftDipTimer = 0.16;
+      state.lastShiftDirection = 1;
+      state.rpm = Math.max(1850, state.rpm * 0.56);
+    } else if (prevGear >= 2 && targetGear >= 1 && targetGear < prevGear) {
+      // Downshift: crisp rev-match blip
+      state.shiftDipTimer = 0.12;
+      state.lastShiftDirection = -1;
+      state.rpm = Math.min(5500, state.rpm * 1.28 + 520);
+    } else {
+      state.shiftDipTimer = 0.09;
+      state.lastShiftDirection = 0;
+    }
+  }
+
+  // Compute wheel-driven target RPM from current gear ratio
+  let targetRpm = 810;
+  if (state.gear === 0) {
+    targetRpm = 810 + throttleMag * 2250;
+  } else if (state.gear === -1) {
+    targetRpm = 940 + Math.min(4600, absSpeed * 425) + throttleMag * 560;
+  } else {
+    const ratio = GEAR_RATIOS[state.gear] ?? 1.0;
+    const wheelRpmFactor = absSpeed * 165 * ratio;
+    const isUpshiftCut = state.shiftDipTimer > 0.025 && state.lastShiftDirection === 1;
+    const loadSlip = isUpshiftCut ? -180 : throttle > 0.08 ? throttle * 560 : -throttleMag * 220;
+    targetRpm = Math.max(880, Math.min(6450, 820 + wheelRpmFactor + loadSlip));
+  }
+
+  // Rapid drop on upshift clutch engagement; responsive build under load; smooth engine braking off throttle
+  const isUpshiftSettling = state.shiftDipTimer > 0.02 && state.lastShiftDirection === 1;
+  const rate = isUpshiftSettling
+    ? 16.0
+    : targetRpm > state.rpm
+    ? throttleMag > 0.15
+      ? 10.5
+      : 5.5
+    : 4.5;
+  state.rpm += (targetRpm - state.rpm) * (1 - Math.exp(-rate * clampedDt));
+  return state;
+}
+
 export interface CarAudioInput {
   playerInCar: boolean;
   playerCarSpeedMps: number;
   playerCarThrottle: number;
   nearestTrafficDistM: number;
   nearestTrafficSpeedMps: number;
+  gear?: number;
+  rpm?: number;
+  inFirstPerson?: boolean;
+  shiftDipActive?: boolean;
+  isBraking?: boolean;
 }
 
 export interface CarAudioParams {
   active: boolean;
   gain: number;
   rpmFreqHz: number;
+  harmonicGain: number;
   filterFreqHz: number;
+  filterQ: number;
+  bodyResonanceHz: number;
+  bodyResonanceGain: number;
   isIdling: boolean;
+  transmissionFreqHz: number;
+  transmissionGain: number;
+  tireNoiseFreqHz: number;
+  tireNoiseGain: number;
+  brakeFreqHz: number;
+  brakeGain: number;
+  interiorMuffle: boolean;
+  wavPlaybackRate: number;
+  wavGain: number;
+  wavFilterFreqHz: number;
+  wavFilterQ: number;
 }
 
 export function computeCarAudioParams(input: CarAudioInput): CarAudioParams {
@@ -62,15 +220,87 @@ export function computeCarAudioParams(input: CarAudioInput): CarAudioParams {
     const absSpeed = Math.abs(input.playerCarSpeedMps);
     const speedNorm = Math.max(0, Math.min(1, absSpeed / 24.5));
     const throttleMag = Math.max(0, Math.min(1, Math.abs(input.playerCarThrottle)));
+    const rpmVal =
+      typeof input.rpm === 'number' && Number.isFinite(input.rpm)
+        ? Math.max(750, Math.min(6800, input.rpm))
+        : 820 + speedNorm * 4100 + throttleMag * 1050;
+    const rpmNorm = Math.max(0, Math.min(1.15, (rpmVal - 780) / 5600));
     const isIdling = absSpeed < 0.35 && throttleMag < 0.08;
-    const revBoost = throttleMag * 0.24;
-    const rpmNorm = Math.min(1.15, speedNorm * 0.92 + revBoost);
+    const inInterior = Boolean(input.inFirstPerson);
+    const shiftDipScale = input.shiftDipActive ? 0.60 : 1.0;
+
+    // 4-cylinder AP/AT engine firing fundamental (~26.5 Hz idle -> ~134 Hz high rev)
+    const baseHz = 26.5 + rpmNorm * 107.5;
+    const gearNum = Math.abs(input.gear ?? 1);
+    const revFactor = input.gear === -1 ? 1.22 : 1.0;
+
+    // Distinct tonal evolution across idle, mid-range torque, and high-RPM roar
+    const highBandBoost = Math.max(0, (rpmNorm - 0.45) * 1.4);
+    const cutoffHz = (inInterior
+      ? 145 + rpmNorm * 390 + throttleMag * 145 + highBandBoost * 120
+      : 215 + rpmNorm * 680 + throttleMag * 240 + highBandBoost * 220) * shiftDipScale;
+
+    const engineGain =
+      (isIdling ? 0.030 : 0.036 + rpmNorm * 0.040 + throttleMag * 0.022) *
+      (inInterior ? 0.82 : 1.0) *
+      shiftDipScale;
+
+    // Intake & exhaust body resonance shifts dramatically with RPM band
+    const bodyResonanceHz = inInterior ? 115 + rpmNorm * 195 : 140 + rpmNorm * 260;
+    const bodyResonanceGain = (0.20 + rpmNorm * 0.38 + throttleMag * 0.16) * shiftDipScale;
+
+    // Mechanical transmission & gearbox hum (stronger in lower gears & reverse, subtle at cruise)
+    const gearWhineLoad = input.gear === -1 ? 0.0085 : 0.002 + speedNorm * 0.0085;
+    const transFreqHz = 230 + absSpeed * 25 * revFactor + rpmNorm * 115 + gearNum * 22;
+    const transGain =
+      absSpeed > 0.6 ? gearWhineLoad * (inInterior ? 1.18 : 0.68) : 0;
+
+    // Tire/asphalt contact noise scaling smoothly with road speed
+    const roadNorm = Math.max(0, Math.min(1, (absSpeed - 1.0) / 23.5));
+    const tireNoiseFreqHz = inInterior ? 250 + roadNorm * 310 : 430 + roadNorm * 660;
+    const tireNoiseGain =
+      absSpeed > 1.0 ? roadNorm * (inInterior ? 0.021 : 0.034) : 0;
+
+    // Brake pad / disc friction sound when braking at speed
+    const brakeActive = Boolean(input.isBraking) && absSpeed > 0.8;
+    const brakeNorm = brakeActive ? Math.max(0, Math.min(1, absSpeed / 18.0)) : 0;
+    const brakeFreqHz = (inInterior ? 620 : 940) + brakeNorm * 580;
+    const brakeGain = brakeActive
+      ? (0.011 + brakeNorm * 0.025) * (inInterior ? 0.72 : 1.0)
+      : 0;
+
+    // WAV playback rate mapped around the ~2580 RPM cruise reference recording
+    const wavPlaybackRate = Math.max(0.36, Math.min(2.35, 0.36 + (rpmVal - 780) / 2850));
+    const wavGain =
+      (isIdling ? 0.14 : 0.17 + rpmNorm * 0.16 + throttleMag * 0.09) *
+      (inInterior ? 0.78 : 1.0) *
+      shiftDipScale;
+    const wavFilterFreqHz = (inInterior
+      ? 340 + rpmNorm * 820 + throttleMag * 320
+      : 660 + rpmNorm * 2100 + throttleMag * 640) * shiftDipScale;
+    const wavFilterQ = 0.75 + throttleMag * 0.65;
+
     return {
       active: true,
-      gain: isIdling ? 0.026 : 0.036 + speedNorm * 0.044 + throttleMag * 0.02,
-      rpmFreqHz: 40 + rpmNorm * 88,
-      filterFreqHz: 190 + rpmNorm * 680 + throttleMag * 160,
+      gain: engineGain,
+      rpmFreqHz: baseHz,
+      harmonicGain: 0.22 + throttleMag * 0.32 + rpmNorm * 0.30,
+      filterFreqHz: cutoffHz,
+      filterQ: 1.05 + throttleMag * 1.25 + highBandBoost * 0.5,
+      bodyResonanceHz,
+      bodyResonanceGain,
       isIdling,
+      transmissionFreqHz: transFreqHz,
+      transmissionGain: transGain,
+      tireNoiseFreqHz,
+      tireNoiseGain,
+      brakeFreqHz,
+      brakeGain,
+      interiorMuffle: inInterior,
+      wavPlaybackRate,
+      wavGain,
+      wavFilterFreqHz,
+      wavFilterQ,
     };
   }
 
@@ -84,8 +314,23 @@ export function computeCarAudioParams(input: CarAudioInput): CarAudioParams {
       active: false,
       gain: 0,
       rpmFreqHz: 42,
+      harmonicGain: 0.2,
       filterFreqHz: 200,
+      filterQ: 1.0,
+      bodyResonanceHz: 140,
+      bodyResonanceGain: 0.2,
       isIdling: false,
+      transmissionFreqHz: 260,
+      transmissionGain: 0,
+      tireNoiseFreqHz: 420,
+      tireNoiseGain: 0,
+      brakeFreqHz: 850,
+      brakeGain: 0,
+      interiorMuffle: false,
+      wavPlaybackRate: 0.37,
+      wavGain: 0,
+      wavFilterFreqHz: 420,
+      wavFilterQ: 0.75,
     };
   }
 
@@ -94,10 +339,25 @@ export function computeCarAudioParams(input: CarAudioInput): CarAudioParams {
   const tNorm = Math.max(0, Math.min(1, input.nearestTrafficSpeedMps / 16.0));
   return {
     active: atten > 0.015,
-    gain: atten * (0.02 + tNorm * 0.036),
-    rpmFreqHz: 44 + tNorm * 58,
-    filterFreqHz: 180 + tNorm * 380 * prox,
+    gain: atten * (0.022 + tNorm * 0.036),
+    rpmFreqHz: 42 + tNorm * 56,
+    harmonicGain: 0.22,
+    filterFreqHz: 190 + tNorm * 380 * prox,
+    filterQ: 1.0,
+    bodyResonanceHz: 145 + tNorm * 140,
+    bodyResonanceGain: 0.2,
     isIdling: false,
+    transmissionFreqHz: 260 + tNorm * 140,
+    transmissionGain: 0,
+    tireNoiseFreqHz: 420 + tNorm * 380,
+    tireNoiseGain: atten * tNorm * 0.014,
+    brakeFreqHz: 850,
+    brakeGain: 0,
+    interiorMuffle: false,
+    wavPlaybackRate: 0.56 + tNorm * 0.78,
+    wavGain: atten * (0.09 + tNorm * 0.14),
+    wavFilterFreqHz: 420 + tNorm * 950 * prox,
+    wavFilterQ: 0.75,
   };
 }
 
@@ -149,29 +409,41 @@ export interface KitePullAudioInput {
   pulling: boolean;
   tension: number;
   kiteSpeedMps: number;
+  tenteioIntensity?: number;
+  desbiqueActive?: boolean;
+  tensionRate?: number;
 }
 
 export interface KitePullAudioParams {
   active: boolean;
+  mode: 'idle' | 'puxao' | 'tenteio';
   gain: number;
   centerFreqHz: number;
+  membraneBodyHz: number;
+  crackleHz: number;
+  flutterRateHz: number;
+  flutterDepth: number;
+  tenteioGain: number;
 }
 
-export function computeKitePullAudioParams(input: KitePullAudioInput): KitePullAudioParams {
-  if (!input.active || !input.pulling || input.kiteSpeedMps <= 1.2) {
-    return {
-      active: false,
-      gain: 0,
-      centerFreqHz: 750,
-    };
-  }
-  const tensionNorm = Math.max(0, Math.min(1, input.tension));
-  const speedNorm = Math.max(0, Math.min(1, (input.kiteSpeedMps - 1.2) / 14.0));
-  const intensity = Math.min(1, tensionNorm * 0.65 + speedNorm * 0.45);
+export interface CustomKiteAudioBuffers {
+  puxao?: AudioBuffer | null;
+  tenteio?: AudioBuffer | null;
+  flutterLoop?: AudioBuffer | null;
+}
+
+export function computeKitePullAudioParams(_input: KitePullAudioInput): KitePullAudioParams {
+  // Kite pulling / tenteio / flutter audio disabled per user request
   return {
-    active: intensity > 0.05,
-    gain: 0.008 + intensity * 0.032,
-    centerFreqHz: 820 + intensity * 1180,
+    active: false,
+    mode: 'idle',
+    gain: 0,
+    centerFreqHz: 750,
+    membraneBodyHz: 320,
+    crackleHz: 2100,
+    flutterRateHz: 18,
+    flutterDepth: 0,
+    tenteioGain: 0,
   };
 }
 
@@ -203,22 +475,51 @@ export class ProceduralAudio {
   private bikeFreewheelAccum = 0;
   private noiseBuffer: AudioBuffer | null = null;
   private crispNoiseBuffer: AudioBuffer | null = null;
+  private plasticFlutterBuffer: AudioBuffer | null = null;
+  private plasticEnvModBuffer: AudioBuffer | null = null;
+  private plasticShaperCurve: Float32Array<ArrayBuffer> | null = null;
+  private customKiteBuffers: CustomKiteAudioBuffers = {};
 
-  // Continuous car engine synth nodes
+  // Real recorded engine WAV buffer + continuous seamless loop nodes
+  private carEngineBuffer: AudioBuffer | null = null;
+  private engineAudioLoadStarted = false;
+  private carWavSource: AudioBufferSourceNode | null = null;
+  private carWavFilter: BiquadFilterNode | null = null;
+  private carWavGain: GainNode | null = null;
+
+  // Fallback procedural automotive engine (automatically muted once WAV is active), plus transmission, tire & brake nodes
   private carOscMain: OscillatorNode | null = null;
   private carOscSub: OscillatorNode | null = null;
+  private carOscHarmonic: OscillatorNode | null = null;
+  private carHarmonicGain: GainNode | null = null;
+  private carBodyFilter: BiquadFilterNode | null = null;
+  private carBodyGain: GainNode | null = null;
   private carFilter: BiquadFilterNode | null = null;
   private carGain: GainNode | null = null;
+  private carTransOsc: OscillatorNode | null = null;
+  private carTransFilter: BiquadFilterNode | null = null;
+  private carTransGain: GainNode | null = null;
+  private carRoadNoiseSrc: AudioBufferSourceNode | null = null;
+  private carRoadFilter: BiquadFilterNode | null = null;
+  private carRoadGain: GainNode | null = null;
+  private carBrakeNoiseSrc: AudioBufferSourceNode | null = null;
+  private carBrakeFilter: BiquadFilterNode | null = null;
+  private carBrakeGain: GainNode | null = null;
 
   // Continuous bicycle tire/road synth nodes
   private bikeNoiseSrc: AudioBufferSourceNode | null = null;
   private bikeFilter: BiquadFilterNode | null = null;
   private bikeGain: GainNode | null = null;
 
-  // Continuous taut kite-pull air shear synth nodes
+  // Continuous vibrating plastic kite-silk synth nodes (stochastic noise-envelope driven, zero oscillator tones)
   private kitePullSrc: AudioBufferSourceNode | null = null;
+  private kitePullBodyFilter: BiquadFilterNode | null = null;
   private kitePullFilter: BiquadFilterNode | null = null;
+  private kitePullEnvModSrc: AudioBufferSourceNode | null = null;
+  private kitePullEnvModLp: BiquadFilterNode | null = null;
+  private kitePullFlutterDepthGain: GainNode | null = null;
   private kitePullGain: GainNode | null = null;
+  private kiteLastTenteioPopTime = 0;
 
   public applySettings(settings: GameSettings): void {
     this.audioSettings = settings;
@@ -285,6 +586,10 @@ export class ProceduralAudio {
       this.createNoiseBuffer();
       this.startAmbientBreeze();
       this.syncGainNodes();
+      if (!this.engineAudioLoadStarted && typeof fetch === 'function') {
+        this.engineAudioLoadStarted = true;
+        void this.loadEngineAudioUrl(ENGINE_AUDIO_URL);
+      }
     }
     if (autoResume && this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {
@@ -311,8 +616,20 @@ export class ProceduralAudio {
     this.bikeFreewheelAccum = 0;
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
+    if (this.carWavGain) {
+      this.carWavGain.gain.setTargetAtTime(0, now, 0.04);
+    }
     if (this.carGain) {
       this.carGain.gain.setTargetAtTime(0, now, 0.04);
+    }
+    if (this.carTransGain) {
+      this.carTransGain.gain.setTargetAtTime(0, now, 0.04);
+    }
+    if (this.carRoadGain) {
+      this.carRoadGain.gain.setTargetAtTime(0, now, 0.04);
+    }
+    if (this.carBrakeGain) {
+      this.carBrakeGain.gain.setTargetAtTime(0, now, 0.04);
     }
     if (this.bikeGain) {
       this.bikeGain.gain.setTargetAtTime(0, now, 0.04);
@@ -322,42 +639,214 @@ export class ProceduralAudio {
     }
   }
 
+  public setCarEngineBuffer(rawBuffer: AudioBuffer | null): void {
+    if (!rawBuffer || !this.ctx) {
+      this.carEngineBuffer = rawBuffer;
+      return;
+    }
+    this.carEngineBuffer = createSeamlessLoopBuffer(this.ctx, rawBuffer);
+    if (this.carWavSource) {
+      try {
+        this.carWavSource.stop();
+      } catch {
+        // Ignore already-stopped loop source
+      }
+      this.carWavSource = null;
+      this.carWavFilter = null;
+      this.carWavGain = null;
+    }
+  }
+
+  public async loadEngineAudioUrl(url = ENGINE_AUDIO_URL): Promise<boolean> {
+    this.tryInitContext(false);
+    if (!this.ctx || typeof fetch !== 'function') return false;
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) return false;
+      const arr = await resp.arrayBuffer();
+      if (!this.ctx) return false;
+      const decoded = await this.ctx.decodeAudioData(arr);
+      this.setCarEngineBuffer(decoded);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private ensureCarWavNodes(): boolean {
+    if (!this.ctx || !this.sfxMasterGain || !this.carEngineBuffer) return false;
+    if (this.carWavSource && this.carWavFilter && this.carWavGain) {
+      return true;
+    }
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.carEngineBuffer;
+    src.loop = true;
+    src.playbackRate.setValueAtTime(0.37, now);
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(520, now);
+    filter.Q.setValueAtTime(0.8, now);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0, now);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxMasterGain);
+    src.start(now);
+
+    this.carWavSource = src;
+    this.carWavFilter = filter;
+    this.carWavGain = gain;
+    return true;
+  }
+
   private ensureCarAudioNodes(): boolean {
     if (!this.ctx || !this.sfxMasterGain) return false;
-    if (this.carOscMain && this.carOscSub && this.carFilter && this.carGain) return true;
+    if (
+      this.carOscMain &&
+      this.carOscSub &&
+      this.carOscHarmonic &&
+      this.carHarmonicGain &&
+      this.carBodyFilter &&
+      this.carBodyGain &&
+      this.carFilter &&
+      this.carGain &&
+      this.carTransOsc &&
+      this.carTransFilter &&
+      this.carTransGain &&
+      this.carRoadGain &&
+      this.carBrakeGain
+    ) {
+      return true;
+    }
     const now = this.ctx.currentTime;
 
+    // 1. Multi-harmonic 4-cylinder engine synthesizer (combustion pulse + fundamental + intake/exhaust resonance)
     const oscMain = this.ctx.createOscillator();
     oscMain.type = 'sawtooth';
-    oscMain.frequency.setValueAtTime(42, now);
+    oscMain.frequency.setValueAtTime(34, now);
 
     const oscSub = this.ctx.createOscillator();
     oscSub.type = 'triangle';
-    oscSub.frequency.setValueAtTime(21, now);
+    oscSub.frequency.setValueAtTime(17, now);
+
+    const oscHarmonic = this.ctx.createOscillator();
+    oscHarmonic.type = 'sawtooth';
+    oscHarmonic.frequency.setValueAtTime(51, now);
 
     const subGain = this.ctx.createGain();
-    subGain.gain.setValueAtTime(0.65, now);
+    subGain.gain.setValueAtTime(0.76, now);
+
+    const harmGain = this.ctx.createGain();
+    harmGain.gain.setValueAtTime(0.26, now);
+
+    const bodyFilter = this.ctx.createBiquadFilter();
+    bodyFilter.type = 'bandpass';
+    bodyFilter.frequency.setValueAtTime(160, now);
+    bodyFilter.Q.setValueAtTime(1.65, now);
+
+    const bodyGain = this.ctx.createGain();
+    bodyGain.gain.setValueAtTime(0.24, now);
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'lowpass';
     filter.frequency.setValueAtTime(200, now);
-    filter.Q.setValueAtTime(1.1, now);
+    filter.Q.setValueAtTime(1.15, now);
 
     const gain = this.ctx.createGain();
     gain.gain.setValueAtTime(0, now);
 
     oscMain.connect(filter);
+    oscMain.connect(bodyFilter);
     oscSub.connect(subGain);
     subGain.connect(filter);
+    oscHarmonic.connect(harmGain);
+    harmGain.connect(filter);
+    harmGain.connect(bodyFilter);
+    bodyFilter.connect(bodyGain);
+    bodyGain.connect(gain);
     filter.connect(gain);
     gain.connect(this.sfxMasterGain);
 
+    // 2. Mechanical gearbox / drivetrain resonance
+    const transOsc = this.ctx.createOscillator();
+    transOsc.type = 'triangle';
+    transOsc.frequency.setValueAtTime(280, now);
+
+    const transFilter = this.ctx.createBiquadFilter();
+    transFilter.type = 'bandpass';
+    transFilter.frequency.setValueAtTime(360, now);
+    transFilter.Q.setValueAtTime(2.4, now);
+
+    const transGain = this.ctx.createGain();
+    transGain.gain.setValueAtTime(0, now);
+
+    transOsc.connect(transFilter);
+    transFilter.connect(transGain);
+    transGain.connect(this.sfxMasterGain);
+
+    // 3. Filtered tire / asphalt road contact noise
+    const roadGain = this.ctx.createGain();
+    roadGain.gain.setValueAtTime(0, now);
+    if (this.noiseBuffer) {
+      const rSrc = this.ctx.createBufferSource();
+      rSrc.buffer = this.noiseBuffer;
+      rSrc.loop = true;
+
+      const rFilt = this.ctx.createBiquadFilter();
+      rFilt.type = 'bandpass';
+      rFilt.frequency.setValueAtTime(420, now);
+      rFilt.Q.setValueAtTime(0.75, now);
+
+      rSrc.connect(rFilt);
+      rFilt.connect(roadGain);
+      roadGain.connect(this.sfxMasterGain);
+      rSrc.start(now);
+      this.carRoadNoiseSrc = rSrc;
+      this.carRoadFilter = rFilt;
+    }
+
+    // 4. Filtered brake disc / pad friction noise
+    const brakeGain = this.ctx.createGain();
+    brakeGain.gain.setValueAtTime(0, now);
+    if (this.crispNoiseBuffer) {
+      const bSrc = this.ctx.createBufferSource();
+      bSrc.buffer = this.crispNoiseBuffer;
+      bSrc.loop = true;
+
+      const bFilt = this.ctx.createBiquadFilter();
+      bFilt.type = 'bandpass';
+      bFilt.frequency.setValueAtTime(880, now);
+      bFilt.Q.setValueAtTime(1.8, now);
+
+      bSrc.connect(bFilt);
+      bFilt.connect(brakeGain);
+      brakeGain.connect(this.sfxMasterGain);
+      bSrc.start(now);
+      this.carBrakeNoiseSrc = bSrc;
+      this.carBrakeFilter = bFilt;
+    }
+
     oscMain.start(now);
     oscSub.start(now);
+    oscHarmonic.start(now);
+    transOsc.start(now);
     this.carOscMain = oscMain;
     this.carOscSub = oscSub;
+    this.carOscHarmonic = oscHarmonic;
+    this.carHarmonicGain = harmGain;
+    this.carBodyFilter = bodyFilter;
+    this.carBodyGain = bodyGain;
     this.carFilter = filter;
     this.carGain = gain;
+    this.carTransOsc = transOsc;
+    this.carTransFilter = transFilter;
+    this.carTransGain = transGain;
+    this.carRoadGain = roadGain;
+    this.carBrakeGain = brakeGain;
     return true;
   }
 
@@ -389,32 +878,185 @@ export class ProceduralAudio {
     return true;
   }
 
+  public setCustomKiteAudioBuffers(buffers: CustomKiteAudioBuffers): void {
+    this.customKiteBuffers = { ...this.customKiteBuffers, ...buffers };
+    // Restart continuous kite flutter source if a custom loop buffer is installed
+    if (buffers.flutterLoop !== undefined && this.kitePullSrc) {
+      try {
+        this.kitePullSrc.stop();
+        this.kitePullEnvModSrc?.stop();
+      } catch {
+        // Ignore stop errors
+      }
+      this.kitePullSrc = null;
+      this.kitePullBodyFilter = null;
+      this.kitePullFilter = null;
+      this.kitePullEnvModSrc = null;
+      this.kitePullEnvModLp = null;
+      this.kitePullFlutterDepthGain = null;
+      this.kitePullGain = null;
+    }
+  }
+
+  public async loadCustomKiteAudioUrls(urls: {
+    puxaoUrl?: string;
+    tenteioUrl?: string;
+    flutterLoopUrl?: string;
+  }): Promise<void> {
+    this.tryInitContext(false);
+    if (!this.ctx) return;
+    const decodeUrl = async (url?: string): Promise<AudioBuffer | null> => {
+      if (!url || !this.ctx) return null;
+      try {
+        const resp = await fetch(url);
+        if (!resp.ok) return null;
+        const arr = await resp.arrayBuffer();
+        return await this.ctx.decodeAudioData(arr);
+      } catch {
+        return null;
+      }
+    };
+    const [puxao, tenteio, flutterLoop] = await Promise.all([
+      decodeUrl(urls.puxaoUrl),
+      decodeUrl(urls.tenteioUrl),
+      decodeUrl(urls.flutterLoopUrl),
+    ]);
+    this.setCustomKiteAudioBuffers({
+      ...(puxao ? { puxao } : {}),
+      ...(tenteio ? { tenteio } : {}),
+      ...(flutterLoop ? { flutterLoop } : {}),
+    });
+  }
+
   private ensureKitePullAudioNodes(): boolean {
-    if (!this.ctx || !this.sfxMasterGain || !this.crispNoiseBuffer) return false;
-    if (this.kitePullSrc && this.kitePullFilter && this.kitePullGain) return true;
+    const srcBuffer = this.customKiteBuffers.flutterLoop ?? this.plasticFlutterBuffer ?? this.crispNoiseBuffer;
+    const modBuffer = this.plasticEnvModBuffer ?? this.noiseBuffer;
+    if (!this.ctx || !this.sfxMasterGain || !srcBuffer || !modBuffer) return false;
+    if (
+      this.kitePullSrc &&
+      this.kitePullBodyFilter &&
+      this.kitePullFilter &&
+      this.kitePullEnvModSrc &&
+      this.kitePullEnvModLp &&
+      this.kitePullFlutterDepthGain &&
+      this.kitePullGain
+    ) {
+      return true;
+    }
     const now = this.ctx.currentTime;
 
     const src = this.ctx.createBufferSource();
-    src.buffer = this.crispNoiseBuffer;
+    src.buffer = srcBuffer;
     src.loop = true;
 
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(900, now);
-    filter.Q.setValueAtTime(1.8, now);
+    // Taut thin plastic sheet body resonance (300-520 Hz soft paper/cellophane drum)
+    const bodyFilter = this.ctx.createBiquadFilter();
+    bodyFilter.type = 'bandpass';
+    bodyFilter.frequency.setValueAtTime(340, now);
+    bodyFilter.Q.setValueAtTime(1.1, now);
 
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0, now);
+    // Crisp crinkle & fluttering edge (1.8-3.8 kHz cellophane rustle)
+    const crackleFilter = this.ctx.createBiquadFilter();
+    crackleFilter.type = 'bandpass';
+    crackleFilter.frequency.setValueAtTime(2200, now);
+    crackleFilter.Q.setValueAtTime(0.85, now);
 
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.sfxMasterGain);
-    src.start(now);
+    const bodyMix = this.ctx.createGain();
+    bodyMix.gain.setValueAtTime(0.58, now);
+    const crackleMix = this.ctx.createGain();
+    crackleMix.gain.setValueAtTime(0.92, now);
+
+    const shaper = this.ctx.createWaveShaper();
+    if (this.plasticShaperCurve) {
+      shaper.curve = this.plasticShaperCurve;
+    }
+
+    // Stochastic aperiodic flutter modulator (replaces robotic triangle LFO!)
+    const flutterModGain = this.ctx.createGain();
+    flutterModGain.gain.setValueAtTime(0.72, now);
+
+    const envModSrc = this.ctx.createBufferSource();
+    envModSrc.buffer = modBuffer;
+    envModSrc.loop = true;
+
+    const envModLp = this.ctx.createBiquadFilter();
+    envModLp.type = 'lowpass';
+    envModLp.frequency.setValueAtTime(26, now);
+    envModLp.Q.setValueAtTime(0.7, now);
+
+    const envDepth = this.ctx.createGain();
+    envDepth.gain.setValueAtTime(0.38, now);
+
+    envModSrc.connect(envModLp);
+    envModLp.connect(envDepth);
+    envDepth.connect(flutterModGain.gain);
+
+    const outGain = this.ctx.createGain();
+    outGain.gain.setValueAtTime(0, now);
+
+    src.connect(bodyFilter);
+    bodyFilter.connect(bodyMix);
+    bodyMix.connect(shaper);
+
+    src.connect(crackleFilter);
+    crackleFilter.connect(crackleMix);
+    crackleMix.connect(shaper);
+
+    shaper.connect(flutterModGain);
+    flutterModGain.connect(outGain);
+    outGain.connect(this.sfxMasterGain);
+
+    src.start(now, Math.random() * 0.9);
+    envModSrc.start(now, Math.random() * 0.7);
 
     this.kitePullSrc = src;
-    this.kitePullFilter = filter;
-    this.kitePullGain = gain;
+    this.kitePullBodyFilter = bodyFilter;
+    this.kitePullFilter = crackleFilter;
+    this.kitePullEnvModSrc = envModSrc;
+    this.kitePullEnvModLp = envModLp;
+    this.kitePullFlutterDepthGain = envDepth;
+    this.kitePullGain = outGain;
     return true;
+  }
+
+  public playCarGearShift(fromGear: number, toGear: number): void {
+    if (this.muted || !this.ambienceActive || !this.ctx || this.ctx.state !== 'running') return;
+    const target = this.getSfxTarget();
+    if (!target) return;
+    const now = this.ctx.currentTime;
+    const isUpshift = toGear > fromGear && fromGear >= 1;
+
+    // 1) Crisp mechanical gear-lever & synchro engagement click
+    if (this.crispNoiseBuffer) {
+      const nSrc = this.ctx.createBufferSource();
+      nSrc.buffer = this.crispNoiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(isUpshift ? 1150 : 880, now);
+      bp.Q.value = 2.0;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.036, now + 0.004);
+      ng.gain.exponentialRampToValueAtTime(0.0004, now + 0.048);
+      nSrc.connect(bp);
+      bp.connect(ng);
+      ng.connect(target);
+      nSrc.start(now, Math.random() * 0.4, 0.055);
+    }
+
+    // 2) Subtle muffled drivetrain engagement thud
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(isUpshift ? 132 : 165, now);
+    osc.frequency.exponentialRampToValueAtTime(64, now + 0.06);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.042, now + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0004, now + 0.068);
+    osc.connect(g);
+    g.connect(target);
+    osc.start(now);
+    osc.stop(now + 0.072);
   }
 
   public updateCarAudio(input: CarAudioInput): void {
@@ -422,18 +1064,71 @@ export class ProceduralAudio {
     const now = this.ctx.currentTime;
     const params = computeCarAudioParams(input);
     if (this.muted || !this.ambienceActive || !params.active) {
-      if (this.carGain) {
-        this.carGain.gain.setTargetAtTime(0, now, 0.06);
-      }
+      if (this.carWavGain) this.carWavGain.gain.setTargetAtTime(0, now, 0.06);
+      if (this.carGain) this.carGain.gain.setTargetAtTime(0, now, 0.06);
+      if (this.carTransGain) this.carTransGain.gain.setTargetAtTime(0, now, 0.06);
+      if (this.carRoadGain) this.carRoadGain.gain.setTargetAtTime(0, now, 0.06);
+      if (this.carBrakeGain) this.carBrakeGain.gain.setTargetAtTime(0, now, 0.05);
       return;
     }
-    if (!this.ensureCarAudioNodes() || !this.carOscMain || !this.carOscSub || !this.carFilter || !this.carGain) {
+    if (
+      !this.ensureCarAudioNodes() ||
+      !this.carOscMain ||
+      !this.carOscSub ||
+      !this.carOscHarmonic ||
+      !this.carHarmonicGain ||
+      !this.carBodyFilter ||
+      !this.carBodyGain ||
+      !this.carFilter ||
+      !this.carGain ||
+      !this.carTransOsc ||
+      !this.carTransFilter ||
+      !this.carTransGain ||
+      !this.carRoadGain ||
+      !this.carBrakeGain
+    ) {
       return;
     }
-    this.carOscMain.frequency.setTargetAtTime(params.rpmFreqHz, now, 0.07);
-    this.carOscSub.frequency.setTargetAtTime(params.rpmFreqHz * 0.5, now, 0.07);
-    this.carFilter.frequency.setTargetAtTime(params.filterFreqHz, now, 0.07);
-    this.carGain.gain.setTargetAtTime(params.gain, now, 0.07);
+
+    const hasWavEngine =
+      this.ensureCarWavNodes() &&
+      Boolean(this.carWavSource) &&
+      Boolean(this.carWavFilter) &&
+      Boolean(this.carWavGain);
+
+    if (hasWavEngine && this.carWavSource && this.carWavFilter && this.carWavGain) {
+      // Real recorded engine loop active: silence procedural engine oscillators so they never play simultaneously
+      this.carWavSource.playbackRate.setTargetAtTime(params.wavPlaybackRate, now, 0.045);
+      this.carWavFilter.frequency.setTargetAtTime(params.wavFilterFreqHz, now, 0.05);
+      this.carWavFilter.Q.setTargetAtTime(params.wavFilterQ, now, 0.05);
+      this.carWavGain.gain.setTargetAtTime(params.wavGain, now, 0.048);
+      this.carGain.gain.setTargetAtTime(0, now, 0.03);
+    } else {
+      // Fallback only before WAV buffer finishes decoding
+      this.carOscMain.frequency.setTargetAtTime(params.rpmFreqHz, now, 0.045);
+      this.carOscSub.frequency.setTargetAtTime(params.rpmFreqHz * 0.5, now, 0.045);
+      this.carOscHarmonic.frequency.setTargetAtTime(params.rpmFreqHz * 1.5, now, 0.045);
+      this.carHarmonicGain.gain.setTargetAtTime(params.harmonicGain, now, 0.05);
+      this.carBodyFilter.frequency.setTargetAtTime(params.bodyResonanceHz, now, 0.055);
+      this.carBodyGain.gain.setTargetAtTime(params.bodyResonanceGain, now, 0.055);
+      this.carFilter.frequency.setTargetAtTime(params.filterFreqHz, now, 0.05);
+      this.carFilter.Q.setTargetAtTime(params.filterQ, now, 0.05);
+      this.carGain.gain.setTargetAtTime(params.gain, now, 0.048);
+    }
+
+    this.carTransOsc.frequency.setTargetAtTime(params.transmissionFreqHz, now, 0.065);
+    this.carTransFilter.frequency.setTargetAtTime(params.transmissionFreqHz * 1.15, now, 0.065);
+    this.carTransGain.gain.setTargetAtTime(params.transmissionGain, now, 0.055);
+
+    if (this.carRoadFilter) {
+      this.carRoadFilter.frequency.setTargetAtTime(params.tireNoiseFreqHz, now, 0.075);
+    }
+    this.carRoadGain.gain.setTargetAtTime(params.tireNoiseGain, now, 0.075);
+
+    if (this.carBrakeFilter) {
+      this.carBrakeFilter.frequency.setTargetAtTime(params.brakeFreqHz, now, 0.05);
+    }
+    this.carBrakeGain.gain.setTargetAtTime(params.brakeGain, now, 0.045);
   }
 
   private triggerBikePedalStroke(atTime: number, gainAmp: number): void {
@@ -500,62 +1195,99 @@ export class ProceduralAudio {
     }
   }
 
-  public playKitePuxao(tension = 0.6): void {
-    if (this.muted || !this.ambienceActive || !this.ctx || this.ctx.state !== 'running') return;
+  private triggerPlasticMembraneBurst(
+    atTime: number,
+    durationSec: number,
+    bodyHz: number,
+    crackleHz: number,
+    peakGain: number,
+    crinkleFlutterHz: number,
+  ): void {
+    if (!this.ctx) return;
     const target = this.getSfxTarget();
-    if (!target) return;
-    const now = this.ctx.currentTime;
-    const tNorm = Math.max(0.2, Math.min(1, tension));
+    const buf = this.plasticFlutterBuffer ?? this.crispNoiseBuffer;
+    const modBuf = this.plasticEnvModBuffer ?? this.noiseBuffer;
+    if (!target || !buf) return;
 
-    // Sharp taut-line air whip (puxão de pipa de combate)
-    if (this.crispNoiseBuffer) {
-      const nSrc = this.ctx.createBufferSource();
-      nSrc.buffer = this.crispNoiseBuffer;
-      const bp = this.ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(980 + tNorm * 450, now);
-      bp.frequency.exponentialRampToValueAtTime(2250 + tNorm * 650, now + 0.095);
-      bp.Q.value = 1.9;
-      const nGain = this.ctx.createGain();
-      nGain.gain.setValueAtTime(0.0001, now);
-      nGain.gain.linearRampToValueAtTime(0.058 + tNorm * 0.036, now + 0.012);
-      nGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.14);
-      nSrc.connect(bp);
-      bp.connect(nGain);
-      nGain.connect(target);
-      nSrc.start(now, Math.random() * 0.4, 0.15);
+    const startOffset = Math.random() * Math.max(0.1, buf.duration - durationSec - 0.05);
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    // Slight natural speed variation so every pull / tenteio has distinct organic texture
+    src.playbackRate.setValueAtTime(0.88 + Math.random() * 0.26, atTime);
+
+    const bodyBp = this.ctx.createBiquadFilter();
+    bodyBp.type = 'bandpass';
+    bodyBp.frequency.setValueAtTime(bodyHz * (0.91 + Math.random() * 0.18), atTime);
+    bodyBp.Q.setValueAtTime(1.15, atTime);
+
+    const crackleBp = this.ctx.createBiquadFilter();
+    crackleBp.type = 'bandpass';
+    crackleBp.frequency.setValueAtTime(crackleHz * (0.88 + Math.random() * 0.24), atTime);
+    crackleBp.frequency.exponentialRampToValueAtTime(crackleHz * 1.24, atTime + durationSec * 0.55);
+    crackleBp.Q.setValueAtTime(0.9, atTime);
+
+    const bodyGain = this.ctx.createGain();
+    bodyGain.gain.setValueAtTime(0.58, atTime);
+    const crackleGain = this.ctx.createGain();
+    crackleGain.gain.setValueAtTime(0.95, atTime);
+
+    const shaper = this.ctx.createWaveShaper();
+    if (this.plasticShaperCurve) shaper.curve = this.plasticShaperCurve;
+
+    const flutterMod = this.ctx.createGain();
+    flutterMod.gain.setValueAtTime(0.72, atTime);
+
+    let modSrc: AudioBufferSourceNode | null = null;
+    if (modBuf) {
+      modSrc = this.ctx.createBufferSource();
+      modSrc.buffer = modBuf;
+      modSrc.loop = true;
+      const modLp = this.ctx.createBiquadFilter();
+      modLp.type = 'lowpass';
+      modLp.frequency.setValueAtTime(crinkleFlutterHz * (0.9 + Math.random() * 0.22), atTime);
+      const modDepth = this.ctx.createGain();
+      modDepth.gain.setValueAtTime(0.42, atTime);
+      modSrc.connect(modLp);
+      modLp.connect(modDepth);
+      modDepth.connect(flutterMod.gain);
     }
 
-    // Tight string tension twang
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(250 + tNorm * 80, now);
-    osc.frequency.exponentialRampToValueAtTime(490 + tNorm * 140, now + 0.075);
-    g.gain.setValueAtTime(0.0001, now);
-    g.gain.linearRampToValueAtTime(0.036 + tNorm * 0.018, now + 0.008);
-    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.095);
-    osc.connect(g);
-    g.connect(target);
-    osc.start(now);
-    osc.stop(now + 0.1);
+    const env = this.ctx.createGain();
+    env.gain.setValueAtTime(0.0001, atTime);
+    env.gain.linearRampToValueAtTime(peakGain, atTime + Math.min(0.011, durationSec * 0.14));
+    env.gain.exponentialRampToValueAtTime(0.0005, atTime + durationSec);
+
+    src.connect(bodyBp);
+    bodyBp.connect(bodyGain);
+    bodyGain.connect(shaper);
+
+    src.connect(crackleBp);
+    crackleBp.connect(crackleGain);
+    crackleGain.connect(shaper);
+
+    shaper.connect(flutterMod);
+    flutterMod.connect(env);
+    env.connect(target);
+
+    src.start(atTime, startOffset, durationSec + 0.02);
+    if (modSrc) {
+      modSrc.start(atTime, Math.random() * 0.8, durationSec + 0.02);
+    }
   }
 
-  public updateKitePullAudio(input: KitePullAudioInput): void {
+  public playKitePuxao(_tension = 0.6, _kiteSpeedMps = 6.0): void {
+    // Kite pull sound removed per user request
+  }
+
+  public playKiteTenteio(_intensity = 0.55): void {
+    // Kite tenteio sound removed per user request
+  }
+
+  public updateKitePullAudio(_input: KitePullAudioInput): void {
     if (!this.ctx || this.ctx.state !== 'running') return;
-    const now = this.ctx.currentTime;
-    const params = computeKitePullAudioParams(input);
-    if (this.muted || !this.ambienceActive || !params.active) {
-      if (this.kitePullGain) {
-        this.kitePullGain.gain.setTargetAtTime(0, now, 0.05);
-      }
-      return;
+    if (this.kitePullGain) {
+      this.kitePullGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.03);
     }
-    if (!this.ensureKitePullAudioNodes() || !this.kitePullFilter || !this.kitePullGain) {
-      return;
-    }
-    this.kitePullFilter.frequency.setTargetAtTime(params.centerFreqHz, now, 0.06);
-    this.kitePullGain.gain.setTargetAtTime(params.gain, now, 0.06);
   }
 
   private startMusicLoop(): void {
@@ -693,7 +1425,17 @@ export class ProceduralAudio {
     const data = buf.getChannelData(0);
     const crispBuf = this.ctx.createBuffer(1, sampleRate, sampleRate);
     const crispData = crispBuf.getChannelData(0);
+    const plasticBuf = this.ctx.createBuffer(1, sampleRate * 4, sampleRate);
+    const plasticData = plasticBuf.getChannelData(0);
+    const plasticEnvBuf = this.ctx.createBuffer(1, sampleRate * 3, sampleRate);
+    const plasticEnvData = plasticEnvBuf.getChannelData(0);
+
     let lastOut = 0;
+    let pHp = 0;
+    let pPrev = 0;
+    let burstEnv = 0.25;
+    let holdSamples = 0;
+    let envWalk = 0;
     for (let i = 0; i < len; i++) {
       const white = Math.random() * 2 - 1;
       data[i] = (lastOut + 0.03 * white) / 1.03;
@@ -703,8 +1445,45 @@ export class ProceduralAudio {
         crispData[i] = white;
       }
     }
+
+    // Stochastic Brazilian combat-kite cellophane/plastic sheet noise (irregular ripple packets + crisp snaps)
+    for (let i = 0; i < plasticData.length; i++) {
+      const white = Math.random() * 2 - 1;
+      pHp = 0.76 * (pHp + white - pPrev);
+      pPrev = white;
+      if (holdSamples <= 0 && Math.random() < 0.0045) {
+        burstEnv = 0.72 + Math.random() * 0.52;
+        holdSamples = Math.floor(sampleRate * (0.008 + Math.random() * 0.022));
+      } else if (holdSamples > 0) {
+        holdSamples--;
+      } else {
+        burstEnv = Math.max(0.18, burstEnv * 0.9935);
+      }
+      const impulse = Math.random() < 0.0055 ? (Math.random() * 2 - 1) * 0.95 : 0;
+      const sample = (pHp * 0.70 + white * 0.30) * burstEnv + impulse;
+      plasticData[i] = Math.max(-1, Math.min(1, sample));
+    }
+
+    // Aperiodic signed modulation signal so flutter never exhibits a constant tonal pitch
+    for (let i = 0; i < plasticEnvData.length; i++) {
+      const rnd = Math.random() * 2 - 1;
+      envWalk = envWalk * 0.92 + rnd * 0.35;
+      plasticEnvData[i] = Math.max(-1, Math.min(1, envWalk));
+    }
+
+    // Asymmetric membrane waveshaper curve (natural taut cellophane snap response)
+    const curveLen = 256;
+    const curve = new Float32Array(curveLen);
+    for (let i = 0; i < curveLen; i++) {
+      const x = (i * 2) / (curveLen - 1) - 1;
+      curve[i] = Math.tanh(x * 2.3 + 0.25 * x * x);
+    }
+
     this.noiseBuffer = buf;
     this.crispNoiseBuffer = crispBuf;
+    this.plasticFlutterBuffer = plasticBuf;
+    this.plasticEnvModBuffer = plasticEnvBuf;
+    this.plasticShaperCurve = curve;
   }
 
   private startAmbientBreeze(): void {
@@ -884,38 +1663,7 @@ export class ProceduralAudio {
   }
 
   public playDesbique(): void {
-    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
-    const target = this.getSfxTarget();
-    if (!target) return;
-    const now = this.ctx.currentTime;
-    if (this.noiseBuffer) {
-      const nSrc = this.ctx.createBufferSource();
-      nSrc.buffer = this.noiseBuffer;
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(920, now);
-      filter.frequency.exponentialRampToValueAtTime(420, now + 0.11);
-      filter.Q.value = 1.6;
-      const nGain = this.ctx.createGain();
-      nGain.gain.setValueAtTime(0.08, now);
-      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-      nSrc.connect(filter);
-      filter.connect(nGain);
-      nGain.connect(target);
-      nSrc.start(now, Math.random(), 0.15);
-    }
-
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(320, now);
-    osc.frequency.exponentialRampToValueAtTime(165, now + 0.085);
-    gain.gain.setValueAtTime(0.045, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
-    osc.connect(gain);
-    gain.connect(target);
-    osc.start(now);
-    osc.stop(now + 0.1);
+    // Kite desbique sound removed per user request
   }
 
   public playKiteLaunch(): void {
@@ -1068,22 +1816,50 @@ export class ProceduralAudio {
   public dispose(): void {
     this.stopMusicLoop();
     try {
+      this.carWavSource?.stop();
       this.carOscMain?.stop();
       this.carOscSub?.stop();
+      this.carOscHarmonic?.stop();
+      this.carTransOsc?.stop();
+      this.carRoadNoiseSrc?.stop();
+      this.carBrakeNoiseSrc?.stop();
       this.bikeNoiseSrc?.stop();
       this.kitePullSrc?.stop();
+      this.kitePullEnvModSrc?.stop();
     } catch {
       // Ignore already-stopped source nodes during teardown
     }
+    this.carWavSource = null;
+    this.carWavFilter = null;
+    this.carWavGain = null;
+    this.carEngineBuffer = null;
+    this.engineAudioLoadStarted = false;
     this.carOscMain = null;
     this.carOscSub = null;
+    this.carOscHarmonic = null;
+    this.carHarmonicGain = null;
+    this.carBodyFilter = null;
+    this.carBodyGain = null;
     this.carFilter = null;
     this.carGain = null;
+    this.carTransOsc = null;
+    this.carTransFilter = null;
+    this.carTransGain = null;
+    this.carRoadNoiseSrc = null;
+    this.carRoadFilter = null;
+    this.carRoadGain = null;
+    this.carBrakeNoiseSrc = null;
+    this.carBrakeFilter = null;
+    this.carBrakeGain = null;
     this.bikeNoiseSrc = null;
     this.bikeFilter = null;
     this.bikeGain = null;
     this.kitePullSrc = null;
+    this.kitePullBodyFilter = null;
     this.kitePullFilter = null;
+    this.kitePullEnvModSrc = null;
+    this.kitePullEnvModLp = null;
+    this.kitePullFlutterDepthGain = null;
     this.kitePullGain = null;
     if (this.ctx) {
       void this.ctx.close();
@@ -1092,6 +1868,8 @@ export class ProceduralAudio {
       this.musicMasterGain = null;
       this.windGain = null;
       this.crispNoiseBuffer = null;
+      this.plasticFlutterBuffer = null;
+      this.plasticEnvModBuffer = null;
       this.reelClickAccum = 0;
       this.bikePedalAccum = 0;
       this.bikeFreewheelAccum = 0;

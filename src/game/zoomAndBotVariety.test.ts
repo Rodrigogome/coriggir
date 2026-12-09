@@ -20,6 +20,7 @@ import {
 import { buildBrazilianKite, VARIANT_KITE_SPECS, variantHalfWidthAtY } from './kiteModel';
 import { createBotSimsFromPlacements, pickNextBotKiteSpec } from './kiteBots';
 import { createBotFromPreset } from './mapEditor';
+import { SEDA_CATALOG } from './shopCatalog';
 import { cloneWorldMapDocument, validateWorldMapDocument } from './worldMapData';
 import type { BotPlacementSpec, WorldMapDocument } from './types';
 
@@ -115,7 +116,7 @@ test('Bot kite generator creates genuinely varied patterns, solid silks, palette
     sims.map((s) => {
       const shapesSig = s.customization.shapes.map((sh) => `${sh.kind}:${sh.color}`).join(',');
       const rodSig = `${s.customization.frame.rodStyle?.finish ?? 'def'}:${s.customization.frame.spine.thicknessMm}`;
-      return `${s.modelId}|${s.customization.silkBaseColor}|${shapesSig}|${rodSig}`;
+      return `${s.modelId}|${s.customization.silkPatternId ?? 'none'}|${s.customization.silkBaseColor}|${shapesSig}|${rodSig}`;
     }),
   );
   assert.equal(uniqueVisualSigs.size, 12, 'Every bot should receive a genuinely distinct customization & rod combo');
@@ -124,11 +125,23 @@ test('Bot kite generator creates genuinely varied patterns, solid silks, palette
   assert.ok(uniqueFinishes.size >= 3, `Expected varied rod finishes across bots, got ${uniqueFinishes.size}`);
 
   const uniqueShapeKinds = new Set(sims.flatMap((s) => s.customization.shapes.map((sh) => sh.kind)));
-  assert.ok(uniqueShapeKinds.size >= 5, `Expected rich geometric pattern variety, got ${uniqueShapeKinds.size}`);
+  const uniqueShopSedas = new Set(sims.map((s) => s.customization.silkPatternId).filter(Boolean));
+  assert.ok(
+    uniqueShapeKinds.size >= 5 || uniqueShopSedas.size >= 6,
+    `Expected rich silk pattern/seda variety, got shapes=${uniqueShapeKinds.size}, sedas=${uniqueShopSedas.size}`,
+  );
 
+  const shopIds = new Set(SEDA_CATALOG.map((sc) => sc.id));
   for (const s of sims) {
     assert.equal(s.customization.useClassicSilk, false);
-    assert.equal(s.customization.silkPatternId ?? null, null);
+    const isPipao = s.modelId === 'tradicional' && s.kiteScale >= 2.55;
+    if (isPipao) {
+      const hasShop = Boolean(s.customization.silkPatternId && shopIds.has(s.customization.silkPatternId));
+      const hasGeo = s.customization.shapes.length >= 1;
+      assert.ok(hasShop || hasGeo, 'Expected Pipão bot to have shop seda or geometric silk shapes');
+    } else {
+      assert.equal(s.customization.silkPatternId ?? null, null);
+    }
     if (s.placementSpec?.presetKey !== 'aleatorio') {
       assert.equal(s.modelId, 'tradicional');
       assert.ok(s.kiteScale >= 2.55, `Expected large combat pipão scale >= 2.55, got ${s.kiteScale}`);

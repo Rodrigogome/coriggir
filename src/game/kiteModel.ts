@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import {
   computeFrameLayout,
+  computeRaiaLayout,
   createDefaultCustomization,
   getModelId,
   type ComputedFrameLayout,
   type KiteCustomizationConfig,
   type KiteModelId,
+  type RaiaLayout,
+  raiaHalfWidthAtY,
   type RodFinishId,
   type RodStyleConfig,
   type SilkShape,
@@ -977,24 +980,24 @@ export const VARIANT_KITE_SPECS: Record<VariantModelId, VariantKiteDimensions> =
     hasCenterSpliceTape: false,
     hasRabiola: true,
   },
-  // Raia (Reference Image 1): thin black fiberglass spine tip-to-tip & broad smooth black fiberglass upper bow (~18% down, ~65% upper edges), NO rabiola
+  // Raia (Reference Image 1): thin dark fiberglass spine tip-to-tip & deeply curved in-plane fiberglass bow (zero -Z pullback), NO rabiola
   raia: {
     yTop: 0.30,
     yBot: -0.30,
     yWaist: 0.02,
     halfW: 0.29,
-    bowDepth: 0.026,
+    bowDepth: 0,
     archHeight: 0.165,
-    upperConvex: 0.008,
+    upperConvex: 0.028,
     lowerTaperPow: 1.03,
     spineRadius: 0.0022,
     archRadius: 0.0018,
     spineColor: 0x1b222a,
     archColor: 0x1b222a,
-    archCrossTopFrac: 0.18,
-    archEdgeEndFrac: 0.65,
-    archCrossHandleFrac: 0.47,
-    archEdgeApproachFrac: 0.35,
+    archCrossTopFrac: 0.266,
+    archEdgeEndFrac: 0.77,
+    archCrossHandleFrac: 0.50,
+    archEdgeApproachFrac: 0.27,
     archOverSpine: true,
     hasCenterSpliceTape: false,
     hasRabiola: false,
@@ -1023,7 +1026,14 @@ export const VARIANT_KITE_SPECS: Record<VariantModelId, VariantKiteDimensions> =
   },
 };
 
-export function variantHalfWidthAtY(modelId: VariantModelId, yNorm: number): number {
+export function variantHalfWidthAtY(
+  modelId: VariantModelId,
+  yNorm: number,
+  raiaLayout?: RaiaLayout | null,
+): number {
+  if (modelId === 'raia' && raiaLayout) {
+    return raiaHalfWidthAtY(raiaLayout, yNorm);
+  }
   const spec = VARIANT_KITE_SPECS[modelId];
   if (yNorm >= spec.yWaist) {
     const t = clamp01((spec.yTop - yNorm) / Math.max(0.001, spec.yTop - spec.yWaist));
@@ -1037,8 +1047,14 @@ export function variantHalfWidthAtY(modelId: VariantModelId, yNorm: number): num
 export function buildVariantSilkGeometry(
   modelId: VariantModelId,
   scale: number,
+  raiaLayout?: RaiaLayout | null,
 ): THREE.BufferGeometry {
   const spec = VARIANT_KITE_SPECS[modelId];
+  const yTop = raiaLayout && modelId === 'raia' ? raiaLayout.yTop : spec.yTop;
+  const yBot = raiaLayout && modelId === 'raia' ? raiaLayout.yBot : spec.yBot;
+  const halfW = raiaLayout && modelId === 'raia' ? raiaLayout.halfW : spec.halfW;
+  const bowDepth = modelId === 'raia' ? 0 : spec.bowDepth;
+
   const cols = 22;
   const rows = 26;
   const positions: number[] = [];
@@ -1047,18 +1063,18 @@ export function buildVariantSilkGeometry(
 
   for (let r = 0; r <= rows; r++) {
     const vFrac = r / rows;
-    const yNorm = spec.yBot + (spec.yTop - spec.yBot) * vFrac;
-    const hw = variantHalfWidthAtY(modelId, yNorm);
-    const vTex = (yNorm - spec.yBot) / Math.max(0.001, spec.yTop - spec.yBot);
+    const yNorm = yBot + (yTop - yBot) * vFrac;
+    const hw = variantHalfWidthAtY(modelId, yNorm, raiaLayout);
+    const vTex = (yNorm - yBot) / Math.max(0.001, yTop - yBot);
     const bowEnvelope = Math.sin(vFrac * Math.PI);
 
     for (let c = 0; c <= cols; c++) {
       const s = (c / cols) * 2 - 1;
       const xNorm = s * hw;
-      const zNorm = -spec.bowDepth * bowEnvelope * s * s;
+      const zNorm = -bowDepth * bowEnvelope * s * s;
 
       positions.push(xNorm * scale, yNorm * scale, zNorm * scale);
-      const uTex = clamp01(0.5 + xNorm / (spec.halfW * 2));
+      const uTex = clamp01(0.5 + xNorm / (halfW * 2));
       uvs.push(uTex, clamp01(vTex));
     }
   }
@@ -1336,34 +1352,40 @@ function buildVariantKite(
   const frameOnly = options.frameOnly ?? false;
   const whiteSilkPreview = options.whiteSilkPreview ?? false;
   const spec = VARIANT_KITE_SPECS[modelId];
+  const raiaLayout = modelId === 'raia' ? computeRaiaLayout(config.frame) : null;
+  const yTop = raiaLayout ? raiaLayout.yTop : spec.yTop;
+  const yBot = raiaLayout ? raiaLayout.yBot : spec.yBot;
+  const yWaist = raiaLayout ? raiaLayout.yWaist : spec.yWaist;
+  const halfW = raiaLayout ? raiaLayout.halfW : spec.halfW;
+  const bowDepth = raiaLayout ? 0 : spec.bowDepth;
 
   const group = new THREE.Group();
   group.name = `brazilian_kite_${modelId}`;
   const disposables: Array<{ dispose: () => void }> = [];
   let disposed = false;
 
-  const spineSpan = spec.yTop - spec.yBot;
-  const archCrossYNorm = spec.yTop - spec.archCrossTopFrac * spineSpan;
+  const spineSpan = yTop - yBot;
+  const archCrossYNorm = raiaLayout ? raiaLayout.archCrossY : yTop - spec.archCrossTopFrac * spineSpan;
   const anchors: KiteFramePoints = {
-    topTip: new THREE.Vector3(0, spec.yTop * scale, 0),
-    bottomTip: new THREE.Vector3(0, spec.yBot * scale, 0),
-    upperLeft: new THREE.Vector3(-spec.halfW * scale, spec.yWaist * scale, -spec.bowDepth * scale),
-    upperRight: new THREE.Vector3(spec.halfW * scale, spec.yWaist * scale, -spec.bowDepth * scale),
-    lowerLeft: new THREE.Vector3(-spec.halfW * 0.72 * scale, (spec.yBot * 0.5) * scale, -spec.bowDepth * 0.5 * scale),
-    lowerRight: new THREE.Vector3(spec.halfW * 0.72 * scale, (spec.yBot * 0.5) * scale, -spec.bowDepth * 0.5 * scale),
-    upperCenter: new THREE.Vector3(0, archCrossYNorm * scale, -(spec.spineRadius + 0.003) * scale),
-    lowerCenter: new THREE.Vector3(0, (spec.yWaist - 0.05) * scale, -(spec.spineRadius + 0.003) * scale),
-    spineMid: new THREE.Vector3(0, 0, -(spec.spineRadius + 0.003) * scale),
+    topTip: new THREE.Vector3(0, yTop * scale, 0),
+    bottomTip: new THREE.Vector3(0, yBot * scale, 0),
+    upperLeft: new THREE.Vector3(-halfW * scale, yWaist * scale, -bowDepth * scale),
+    upperRight: new THREE.Vector3(halfW * scale, yWaist * scale, -bowDepth * scale),
+    lowerLeft: new THREE.Vector3(-halfW * 0.72 * scale, (yBot * 0.5) * scale, -bowDepth * 0.5 * scale),
+    lowerRight: new THREE.Vector3(halfW * 0.72 * scale, (yBot * 0.5) * scale, -bowDepth * 0.5 * scale),
+    upperCenter: new THREE.Vector3(0, archCrossYNorm * scale, -((raiaLayout ? raiaLayout.spineRadius : spec.spineRadius) + 0.003) * scale),
+    lowerCenter: new THREE.Vector3(0, (yWaist - 0.05) * scale, -((raiaLayout ? raiaLayout.spineRadius : spec.spineRadius) + 0.003) * scale),
+    spineMid: new THREE.Vector3(0, 0, -((raiaLayout ? raiaLayout.spineRadius : spec.spineRadius) + 0.003) * scale),
     bridleTop: new THREE.Vector3(0, archCrossYNorm * scale, 0.004 * scale),
-    bridleBottom: new THREE.Vector3(0, (spec.yBot * 0.34) * scale, 0.004 * scale),
-    tailAnchor: new THREE.Vector3(0, spec.yBot * scale, -0.004 * scale),
+    bridleBottom: new THREE.Vector3(0, (yBot * 0.34) * scale, 0.004 * scale),
+    tailAnchor: new THREE.Vector3(0, yBot * scale, -0.004 * scale),
   };
 
   // Textures & cached materials (opaque paper, zero stick shadows painted on front)
   const defaultBase =
     modelId === 'raia' ? '#59c800' : modelId === 'flechinha' ? '#e64005' : '#669ec2';
 
-  const uvAspect = (spec.halfW * 2) / Math.max(0.01, spec.yTop - spec.yBot);
+  const uvAspect = (halfW * 2) / Math.max(0.01, yTop - yBot);
   let silkTex: THREE.CanvasTexture | null = null;
   let silkTexShared = false;
   if (!frameOnly) {
@@ -1445,7 +1467,7 @@ function buildVariantKite(
   if (!archMatRes.isShared) disposables.push(archMat);
 
   // === 1. PAPER / PLASTIC SILK SURFACE (Front +Z completely clean) ===
-  const silkGeo = buildVariantSilkGeometry(modelId, scale);
+  const silkGeo = buildVariantSilkGeometry(modelId, scale, raiaLayout);
   const silkMesh = new THREE.Mesh(silkGeo, silkMat);
   silkMesh.name = 'kite_silk_surface';
   silkMesh.visible = !frameOnly;
@@ -1465,8 +1487,8 @@ function buildVariantKite(
 
   const spineThickScale = clamp01((config.frame.spine.thicknessMm - 1.0) / 3.5);
   const archThickScale = clamp01((config.frame.upper.thicknessMm - 1.0) / 3.5);
-  const effSpineRadius = spec.spineRadius * (0.78 + spineThickScale * 0.46);
-  const effArchRadius = spec.archRadius * (0.78 + archThickScale * 0.46);
+  const effSpineRadius = raiaLayout ? raiaLayout.spineRadius : spec.spineRadius * (0.78 + spineThickScale * 0.46);
+  const effArchRadius = raiaLayout ? raiaLayout.archRadius : spec.archRadius * (0.78 + archThickScale * 0.46);
 
   // Back Stick 1: Straight central axis tip-to-tip on the -Z side
   const spineBackZNorm = spec.archOverSpine
@@ -1474,8 +1496,8 @@ function buildVariantKite(
     : -(effSpineRadius + effArchRadius * 2.0 + 0.0030);
   const spineBackZ = spineBackZNorm * scale;
   const spineCurve = new THREE.LineCurve3(
-    new THREE.Vector3(0, (spec.yTop - 0.004) * scale, spineBackZ),
-    new THREE.Vector3(0, (spec.yBot + 0.004) * scale, spineBackZ),
+    new THREE.Vector3(0, (yTop - 0.004) * scale, spineBackZ),
+    new THREE.Vector3(0, (yBot + 0.004) * scale, spineBackZ),
   );
   const spineGeo = new THREE.TubeGeometry(spineCurve, 18, effSpineRadius * scale, 8, false);
   const spineMesh = new THREE.Mesh(spineGeo, spineMat);
@@ -1485,32 +1507,33 @@ function buildVariantKite(
   stickMeshes.push(spineMesh);
   disposables.push(spineGeo);
 
-  // Back Stick 2: Smooth per-model transverse bow anchored along the upper lateral edges on -Z
-  const archOffsetDelta = (config.frame.upper.curvature - 0.022) * 0.22;
-  const raiaArchDownNorm =
-    modelId === 'raia'
-      ? clampVal((config.frame.upper.archDownCm ?? 0) * 0.0085, 0, 0.068)
-      : 0;
-  const yCross = clampVal(
-    archCrossYNorm + archOffsetDelta,
-    spec.yWaist + 0.04,
-    spec.yTop - 0.024,
-  );
-  const yEnd = clampVal(
-    spec.yTop - spec.archEdgeEndFrac * (spec.yTop - spec.yWaist) - raiaArchDownNorm,
-    spec.yWaist + 0.008,
-    yCross - 0.025,
-  );
+  // Back Stick 2: Smooth per-model transverse bow anchored along the upper lateral edges on -Z (pure X-Y arch on Raia, zero -Z pullback)
+  const yCross = raiaLayout
+    ? raiaLayout.archCrossY
+    : clampVal(
+        archCrossYNorm + (config.frame.upper.curvature - 0.022) * 0.22,
+        yWaist + 0.04,
+        yTop - 0.024,
+      );
+  const yEnd = raiaLayout
+    ? raiaLayout.archEndY
+    : clampVal(
+        yTop - spec.archEdgeEndFrac * (yTop - yWaist),
+        yWaist + 0.008,
+        yCross - 0.025,
+      );
   const edgeMargin = effArchRadius + 0.0045;
-  const xEnd = Math.max(0.02, variantHalfWidthAtY(modelId, yEnd) - edgeMargin);
-  const hwAtCross = Math.max(0.015, variantHalfWidthAtY(modelId, yCross) - edgeMargin);
-  const xB1 = Math.min(xEnd * spec.archCrossHandleFrac, hwAtCross);
-  const effectiveApproachFrac = Math.max(
-    0.16,
-    spec.archEdgeApproachFrac - raiaArchDownNorm * 1.4,
+  const xEnd = Math.max(0.02, variantHalfWidthAtY(modelId, yEnd, raiaLayout) - edgeMargin);
+  const hwAtCross = Math.max(0.015, variantHalfWidthAtY(modelId, yCross, raiaLayout) - edgeMargin);
+  const xB1 = Math.min(
+    xEnd * (raiaLayout ? raiaLayout.archCrossHandleFrac : spec.archCrossHandleFrac),
+    hwAtCross,
   );
+  const effectiveApproachFrac = raiaLayout
+    ? raiaLayout.archApproachFrac
+    : Math.max(0.16, spec.archEdgeApproachFrac);
   const yB2 = yEnd + (yCross - yEnd) * effectiveApproachFrac;
-  const hwAtB2 = Math.max(0.015, variantHalfWidthAtY(modelId, yB2) - edgeMargin);
+  const hwAtB2 = Math.max(0.015, variantHalfWidthAtY(modelId, yB2, raiaLayout) - edgeMargin);
   const xB2 = Math.min(xEnd * 0.84, hwAtB2);
 
   const archPoints: THREE.Vector3[] = [];
@@ -1529,14 +1552,14 @@ function buildVariantKite(
       3 * inv * s * s * yB2 +
       s * s * s * yEnd;
 
-    const maxAllowedX = Math.max(0.005, variantHalfWidthAtY(modelId, yNorm) - edgeMargin);
+    const maxAllowedX = Math.max(0.005, variantHalfWidthAtY(modelId, yNorm, raiaLayout) - edgeMargin);
     const xAbs = Math.min(xHalf, maxAllowedX);
     const xNorm = (u < 0 ? -1 : 1) * xAbs;
 
-    const hwPaper = Math.max(0.01, variantHalfWidthAtY(modelId, yNorm));
+    const hwPaper = Math.max(0.01, variantHalfWidthAtY(modelId, yNorm, raiaLayout));
     const sPaper = xNorm / hwPaper;
-    const vFrac = clamp01((yNorm - spec.yBot) / Math.max(0.001, spec.yTop - spec.yBot));
-    const zPaper = -spec.bowDepth * Math.sin(vFrac * Math.PI) * sPaper * sPaper;
+    const vFrac = clamp01((yNorm - yBot) / Math.max(0.001, yTop - yBot));
+    const zPaper = bowDepth > 0 ? -bowDepth * Math.sin(vFrac * Math.PI) * sPaper * sPaper : 0;
     const crossClear = spec.archOverSpine
       ? Math.exp(-Math.pow(xNorm / 0.024, 2)) * (effSpineRadius * 1.9 + 0.001)
       : 0;
@@ -1562,7 +1585,7 @@ function buildVariantKite(
     group.add(spliceMesh);
   }
 
-  const maxHalfW = spec.halfW * scale;
+  const maxHalfW = halfW * scale;
   let lastFlex = 0;
   const setWingFlex = (flexAmount: number) => {
     const clamped = Math.max(0, Math.min(1, flexAmount));

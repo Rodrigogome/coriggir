@@ -216,3 +216,54 @@ test('Raia, Flechinha, and Peixinho have distinct back-frame stick geometry, edg
   assert.notEqual(VARIANT_KITE_SPECS.flechinha.archCrossTopFrac, VARIANT_KITE_SPECS.peixinho.archCrossTopFrac);
 });
 
+test('Raia starts strongly curved in X-Y with zero -Z pullback and scales spine height & upper bow separately', () => {
+  const scale = 2.0;
+  const defRaia = createDefaultCustomizationForModel('raia');
+  assert.ok((defRaia.frame.upper.archDownCm ?? 0) >= 7.0, 'Default Raia must start strongly curved');
+  assert.equal(defRaia.frame.upper.curvature, 0, 'Raia must have zero -Z curvature pullback');
+  assert.equal(VARIANT_KITE_SPECS.raia.bowDepth, 0, 'Raia bowDepth must be 0 so silk/sticks are not pulled to -Z');
+
+  const kiteDef = buildBrazilianKite({ scale, customization: defRaia });
+  assert.equal(kiteDef.stickMeshes.length, 2);
+
+  // Check default Raia silk stays flat at Z=0 (no -Z backward bow)
+  const silkPos = kiteDef.silkMesh.geometry.attributes.position;
+  for (let i = 0; i < silkPos.count; i++) {
+    assert.ok(Math.abs(silkPos.getZ(i)) < 1e-5, `Raia silk Z must stay flat (0), got ${silkPos.getZ(i)}`);
+  }
+
+  // Check default Raia arch stick drops substantially in Y from apex to tips while remaining flat in Z
+  const archPosDef = kiteDef.stickMeshes[1].geometry.attributes.position;
+  let minYDef = Infinity;
+  let maxYDef = -Infinity;
+  for (let i = 0; i < archPosDef.count; i++) {
+    const y = archPosDef.getY(i) / scale;
+    if (y < minYDef) minYDef = y;
+    if (y > maxYDef) maxYDef = y;
+  }
+  assert.ok(maxYDef - minYDef > 0.11, `Default Raia bow should curve deeply in Y, got ${(maxYDef - minYDef).toFixed(3)}m`);
+
+  // Check taller spine increases height independently without widening upper bow
+  const tallRaia = createDefaultCustomizationForModel('raia');
+  tallRaia.frame.spine.lengthCm = 76;
+  const kiteTall = buildBrazilianKite({ scale, customization: tallRaia });
+  const tallHeight = (kiteTall.anchors.topTip.y - kiteTall.anchors.bottomTip.y) / scale;
+  const tallSpan = (kiteTall.anchors.upperRight.x - kiteTall.anchors.upperLeft.x) / scale;
+  assert.ok(Math.abs(tallHeight - 0.76) < 0.005);
+  assert.ok(Math.abs(tallSpan - 0.58) < 0.005);
+
+  // Check wider upper stick increases wingspan independently without changing spine height
+  const wideRaia = createDefaultCustomizationForModel('raia');
+  wideRaia.frame.upper.lengthCm = 72;
+  const kiteWide = buildBrazilianKite({ scale, customization: wideRaia });
+  const wideHeight = (kiteWide.anchors.topTip.y - kiteWide.anchors.bottomTip.y) / scale;
+  const wideSpan = (kiteWide.anchors.upperRight.x - kiteWide.anchors.upperLeft.x) / scale;
+  assert.ok(Math.abs(wideHeight - 0.60) < 0.005);
+  assert.ok(Math.abs(wideSpan - 0.72) < 0.005);
+
+  kiteDef.dispose();
+  kiteTall.dispose();
+  kiteWide.dispose();
+});
+
+

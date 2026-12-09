@@ -4,7 +4,13 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { ProceduralAudio, type SurfaceType } from './audio';
+import {
+  createInitialCarGearboxState,
+  ProceduralAudio,
+  stepCarGearbox,
+  type CarGearboxState,
+  type SurfaceType,
+} from './audio';
 import {
   createInitialBambooRigPhysicsState,
   resetBambooRigPhysicsState,
@@ -134,7 +140,16 @@ import {
 } from './bambooShopWorld';
 import {
   BairroTrafficManager,
+  buildCarSpawnerMarker,
+  CAR_SEAT_COUNT,
+  CAR_SEATS,
+  carLocalToWorld,
+  clampThirdPersonCameraOutsideCar,
+  computeGtaCarWindowHeadOffset,
   createInitialPlayerCarState,
+  DEFAULT_PLAYER_CAR_COLOR,
+  findSafeCarSpawnPose,
+  getCarSeatSpec,
   PLAYER_CAR_CONSTANTS,
   PlayerCarVisual,
   stepPlayerCarPhysics,
@@ -157,6 +172,7 @@ import {
   FESTIVAL_Z_START,
   getPlantationPlotAt,
   MATA_Z_START,
+  PLAYER_CAR_SPAWN,
   ROAD_Z_END,
   scenicRoadCenterX,
   scenicRoadHeightY,
@@ -345,6 +361,7 @@ export interface ThreeEngineCallbacks {
   onOpenShop: () => void;
   onOpenBikeShop: () => void;
   onOpenBambooShop: () => void;
+  onOpenCarSpawner?: () => void;
   onOpenInventory: () => void;
   onInventoryChanged?: (inv: InventoryState) => void;
   onToggleEditorRequested?: () => void;
@@ -444,7 +461,18 @@ export class ThreeEngine {
   private trafficManager: BairroTrafficManager | null = null;
   private playerCarState: PlayerCarState = createInitialPlayerCarState(surfaceHeightAt);
   private playerCarVisual: PlayerCarVisual | null = null;
+  private carSpawnerMarker: { group: THREE.Group; dispose: () => void } | null = null;
   private isDrivingCar = false;
+  private activeCarSeatIndex = 0;
+  private carCamLookYaw = 0;
+  private carCamLookPitch = -0.04;
+  private carOrbitYaw = 0;
+  private carOrbitPitch = -0.20;
+  private carHeadLeanX = 0;
+  private carHeadLeanY = 0;
+  private carHeadLeanZ = 0;
+  private carGearboxState: CarGearboxState = createInitialCarGearboxState();
+  private playerCarColorHex = DEFAULT_PLAYER_CAR_COLOR;
   private festivalWorld: FestivalWorldManager | null = null;
   private forestKiteManager: ForestKiteManager | null = null;
   private pipaoWorld: PipaoRabioludoWorldManager | null = null;
@@ -1113,9 +1141,11 @@ export class ThreeEngine {
     this.scene.add(this.trafficManager.root);
 
     this.playerCarState = createInitialPlayerCarState(surfaceHeightAt);
-    this.playerCarVisual = new PlayerCarVisual();
+    this.playerCarVisual = new PlayerCarVisual(this.playerCarColorHex);
     this.playerCarVisual.sync(this.playerCarState, this.isDrivingCar);
     this.scene.add(this.playerCarVisual.group);
+    this.carSpawnerMarker = buildCarSpawnerMarker(surfaceHeightAt, PLAYER_CAR_SPAWN);
+    this.scene.add(this.carSpawnerMarker.group);
 
     // Festival de Pipas + Mata Undergrowth & Forest Lost/Snagged Kites
     this.festivalWorld = new FestivalWorldManager(terrainHeightAt);
@@ -1395,6 +1425,8 @@ export class ThreeEngine {
       this.trafficManager = null;
       this.playerCarVisual?.dispose();
       this.playerCarVisual = null;
+      this.carSpawnerMarker?.dispose();
+      this.carSpawnerMarker = null;
       this.festivalWorld?.dispose();
       this.festivalWorld = null;
       this.forestKiteManager?.dispose();
@@ -3281,7 +3313,9 @@ export class ThreeEngine {
         return;
       }
       if (e.code === 'KeyG' && !e.repeat) {
-        if (isNearBikeShopCounter(this.player)) {
+        if (this.isDrivingCar) {
+          this.switchCarSeat();
+        } else if (isNearBikeShopCounter(this.player)) {
           this.bikeRideState.isRiding = false;
           this.bikeRideState.speedMps = 0;
           this.exitPointerLock();
@@ -3298,6 +3332,11 @@ export class ThreeEngine {
           this.bikeRideState.speedMps = 0;
           this.exitPointerLock();
           this.callbacks.onOpenShop();
+        } else if (this.isNearCarSpawner()) {
+          this.bikeRideState.isRiding = false;
+          this.bikeRideState.speedMps = 0;
+          this.exitPointerLock();
+          this.callbacks.onOpenCarSpawner?.();
         }
         return;
       }
@@ -3335,9 +3374,19 @@ export class ThreeEngine {
         return;
       }
       if (
-        (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') &&
+        (e.code === 'Digit1' ||
+          e.code === 'Digit2' ||
+          e.code === 'Digit3' ||
+          e.code === 'Digit4') &&
         !e.repeat
       ) {
+        if (this.isDrivingCar) {
+          const seatIdx =
+            e.code === 'Digit1' ? 0 : e.code === 'Digit2' ? 1 : e.code === 'Digit3' ? 2 : 3;
+          this.switchCarSeat(seatIdx);
+          return;
+        }
+        if (e.code === 'Digit4') return;
         const idx = e.code === 'Digit1' ? 0 : e.code === 'Digit2' ? 1 : 2;
         const spec = BAMBOO_CATALOG[idx];
         if (spec) {
@@ -3557,13 +3606,13 @@ export class ThreeEngine {
       }
       const mx = Math.max(-55, Math.min(55, e.movementX));
       const my = Math.max(-55, Math.min(55, e.movementY)) * ySign;
-      applyLookDelta(this.player, mx, my, this.settings.sensitivity * zoomSens);
+      this.applyPlayingLookDelta(mx, my, this.settings.sensitivity * zoomSens);
     } else if (this.isMiddleDragging) {
       const dx = Math.max(-55, Math.min(55, e.clientX - this.lastMouseX));
       const dy = Math.max(-55, Math.min(55, e.clientY - this.lastMouseY)) * ySign;
       this.lastMouseX = e.clientX;
       this.lastMouseY = e.clientY;
-      applyLookDelta(this.player, dx * 1.4, dy * 1.4, this.settings.sensitivity * zoomSens);
+      this.applyPlayingLookDelta(dx * 1.4, dy * 1.4, this.settings.sensitivity * zoomSens);
     }
   };
 
@@ -3665,6 +3714,7 @@ export class ThreeEngine {
     if (this.bambooShopGroup && inShowcase) this.bambooShopGroup.visible = false;
     if (this.trafficManager) this.trafficManager.root.visible = !inShowcase;
     if (this.playerCarVisual) this.playerCarVisual.group.visible = !inShowcase;
+    if (this.carSpawnerMarker) this.carSpawnerMarker.group.visible = !inShowcase;
     if (this.festivalWorld) this.festivalWorld.root.visible = !inShowcase;
     if (this.forestKiteManager) this.forestKiteManager.root.visible = !inShowcase;
     if (this.pipaoWorld) this.pipaoWorld.root.visible = !inShowcase;
@@ -4051,17 +4101,59 @@ export class ThreeEngine {
     this.playerCharacterRig.setBackKiteVisible(shouldShow);
   }
 
+  private applyPlayingLookDelta(deltaX: number, deltaY: number, sensitivity: number): void {
+    if (this.isDrivingCar) {
+      const sens = 0.0022 * sensitivity;
+      const twoPi = Math.PI * 2;
+      if (this.cameraMode === 'first_person') {
+        // Free 360-degree interior inspection (look forward, sides, rear window, dash, roof)
+        let nextYaw = this.carCamLookYaw - deltaX * sens;
+        nextYaw = ((nextYaw + Math.PI) % twoPi + twoPi) % twoPi - Math.PI;
+        this.carCamLookYaw = nextYaw;
+        this.carCamLookPitch = Math.max(
+          -1.22,
+          Math.min(1.28, this.carCamLookPitch - deltaY * sens),
+        );
+      } else {
+        // Free GTA 5 360-degree orbit around the car
+        let nextOrbitYaw = this.carOrbitYaw - deltaX * sens;
+        nextOrbitYaw = ((nextOrbitYaw % twoPi) + twoPi) % twoPi;
+        this.carOrbitYaw = nextOrbitYaw;
+        this.carOrbitPitch = Math.max(
+          -1.08,
+          Math.min(0.42, this.carOrbitPitch - deltaY * sens),
+        );
+      }
+      return;
+    }
+    applyLookDelta(this.player, deltaX, deltaY, sensitivity);
+  }
+
   private updatePlayingCamera(dt: number, bobX: number, bobY: number): void {
+    const blend = 1 - Math.exp(-10.5 * Math.max(0.001, dt));
     if (this.cameraMode === 'first_person') {
       if (this.isDrivingCar) {
-        this.camera.position.set(
-          this.playerCarState.x,
-          this.playerCarState.y + 1.24,
-          this.playerCarState.z,
+        const seat = getCarSeatSpec(this.activeCarSeatIndex);
+        const targetHead = computeGtaCarWindowHeadOffset(
+          seat,
+          this.carCamLookYaw,
+          this.carCamLookPitch,
         );
+        this.carHeadLeanX += (targetHead.localX - this.carHeadLeanX) * blend;
+        this.carHeadLeanY += (targetHead.localY - this.carHeadLeanY) * blend;
+        this.carHeadLeanZ += (targetHead.localZ - this.carHeadLeanZ) * blend;
+
+        carLocalToWorld(
+          this.playerCarState,
+          seat.localX + this.carHeadLeanX,
+          seat.eyeY + this.carHeadLeanY,
+          seat.localZ + this.carHeadLeanZ,
+          _vecA,
+        );
+        this.camera.position.copy(_vecA);
         this.camera.rotation.set(
-          Math.max(-0.28, Math.min(0.32, this.player.pitch)),
-          this.playerCarState.yaw,
+          this.carCamLookPitch,
+          this.playerCarState.yaw + this.carCamLookYaw,
           0,
           'YXZ',
         );
@@ -4088,20 +4180,29 @@ export class ThreeEngine {
       return;
     }
 
+    if (this.isDrivingCar) {
+      const seat = getCarSeatSpec(this.activeCarSeatIndex);
+      let relOrbitYaw = (this.carOrbitYaw - this.playerCarState.yaw) % (Math.PI * 2);
+      if (relOrbitYaw > Math.PI) relOrbitYaw -= Math.PI * 2;
+      if (relOrbitYaw < -Math.PI) relOrbitYaw += Math.PI * 2;
+      const targetHead = computeGtaCarWindowHeadOffset(seat, relOrbitYaw, 0);
+      this.carHeadLeanX += (targetHead.localX * 0.65 - this.carHeadLeanX) * blend;
+      this.carHeadLeanY += (targetHead.localY * 0.65 - this.carHeadLeanY) * blend;
+      this.carHeadLeanZ += (targetHead.localZ * 0.65 - this.carHeadLeanZ) * blend;
+    }
+
     const desiredDist = this.isDrivingCar
-      ? 4.35
+      ? 4.65
       : this.bikeRideState.isRiding
         ? 3.15
         : 2.75;
     const pivotX = this.isDrivingCar ? this.playerCarState.x : this.player.x;
     const pivotY = this.isDrivingCar
-      ? this.playerCarState.y + 1.26
+      ? this.playerCarState.y + 1.18
       : this.player.y + 1.44 + this.cameraCrouchOffsetY * 0.65;
     const pivotZ = this.isDrivingCar ? this.playerCarState.z : this.player.z;
-    const viewYaw = this.isDrivingCar ? this.playerCarState.yaw : this.player.yaw;
-    const viewPitch = this.isDrivingCar
-      ? Math.max(-0.35, Math.min(0.45, this.player.pitch))
-      : this.player.pitch;
+    const viewYaw = this.isDrivingCar ? this.carOrbitYaw : this.player.yaw;
+    const viewPitch = this.isDrivingCar ? this.carOrbitPitch : this.player.pitch;
 
     const placement = computeThirdPersonCameraPlacement({
       pivotX,
@@ -4110,6 +4211,7 @@ export class ThreeEngine {
       yaw: viewYaw,
       pitch: viewPitch,
       desiredDistance: desiredDist,
+      minDistance: this.isDrivingCar ? 2.55 : 0.55,
       shoulderOffsetX: this.isDrivingCar ? 0 : 0.24,
       boxColliders: this.worldData.boxColliders,
       cylinderColliders: this.worldData.cylinderColliders,
@@ -4144,6 +4246,21 @@ export class ThreeEngine {
       if (camY < minY) camY = minY;
     }
 
+    if (this.isDrivingCar) {
+      const guarded = clampThirdPersonCameraOutsideCar(
+        this.playerCarState,
+        camX,
+        camY,
+        camZ,
+      );
+      camX = guarded.x;
+      camY = guarded.y;
+      camZ = guarded.z;
+      this.camera.position.set(camX, camY, camZ);
+      this.camera.lookAt(pivotX, pivotY + 0.05, pivotZ);
+      return;
+    }
+
     this.camera.position.set(camX, camY, camZ);
     this.camera.lookAt(placement.lookAtX, placement.lookAtY, placement.lookAtZ);
   }
@@ -4157,15 +4274,15 @@ export class ThreeEngine {
       this.cameraMode === 'first_person' ? 'third_person' : 'first_person';
     if (this.cameraMode === 'third_person') {
       this.thirdPersonDistSmooth = this.isDrivingCar
-        ? 4.35
+        ? 4.65
         : this.bikeRideState.isRiding
           ? 3.15
           : 2.75;
+      if (this.isDrivingCar) {
+        this.carOrbitYaw = this.playerCarState.yaw + this.carCamLookYaw;
+      }
     }
-    this.playerCarVisual?.sync(
-      this.playerCarState,
-      this.isDrivingCar && this.cameraMode === 'first_person',
-    );
+    this.playerCarVisual?.sync(this.playerCarState, false);
     this.updatePlayingCamera(0.016, 0, 0);
     this.syncKiteVisuals(0.016, false);
     this.renderFrame();
@@ -4187,6 +4304,11 @@ export class ThreeEngine {
     const targetMap = mapId ?? this.activeMapId;
     this.activeMapId = targetMap;
     this.isDrivingCar = false;
+    this.activeCarSeatIndex = 0;
+    this.carHeadLeanX = 0;
+    this.carHeadLeanY = 0;
+    this.carHeadLeanZ = 0;
+    this.carGearboxState = createInitialCarGearboxState();
     this.bikeRideState = createInitialBikeRideState();
     this.playerCarState = createInitialPlayerCarState(surfaceHeightAt);
     if (targetMap === 'pipao_rabioludo') {
@@ -4304,7 +4426,7 @@ export class ThreeEngine {
 
   public applyTouchLook(dx: number, dy: number): void {
     if (this.phase !== 'playing') return;
-    applyLookDelta(this.player, dx * 1.5, dy * 1.5, this.settings.sensitivity);
+    this.applyPlayingLookDelta(dx * 1.5, dy * 1.5, this.settings.sensitivity);
   }
 
   public setTouchPull(held: boolean): void {
@@ -4830,16 +4952,94 @@ export class ThreeEngine {
     this.pushHudSnapshot(true);
   }
 
-  public togglePlayerCar(): void {
-    if (this.phase !== 'playing') return;
+  private getCarSpawnerAnchor(): { x: number; z: number; yaw: number } {
+    return this.activeMapId === 'pipao_rabioludo'
+      ? { x: 816, z: 1948, yaw: -Math.PI / 2 }
+      : PLAYER_CAR_SPAWN;
+  }
+
+  private isNearCarSpawner(): boolean {
+    if (this.isDrivingCar) return false;
+    const anchor = this.getCarSpawnerAnchor();
+    return Math.hypot(this.player.x - anchor.x, this.player.z - anchor.z) <= 8.0;
+  }
+
+  public getCarColorHex(): string {
+    return this.playerCarColorHex;
+  }
+
+  public spawnPlayerCarWithColor(colorHex: string): void {
     if (this.isDrivingCar) {
       this.isDrivingCar = false;
       this.playerCarState.speed = 0;
-      const exitX = this.playerCarState.x - Math.cos(this.playerCarState.yaw) * 2.15;
-      const exitZ = this.playerCarState.z + Math.sin(this.playerCarState.yaw) * 2.15;
+    }
+    this.carGearboxState = createInitialCarGearboxState();
+    const anchor = this.getCarSpawnerAnchor();
+    const trafficPositions = this.trafficManager?.getCarPositions() ?? [];
+    const safePose = findSafeCarSpawnPose(
+      anchor,
+      surfaceHeightAt,
+      this.worldData.boxColliders,
+      this.worldData.cylinderColliders,
+      trafficPositions,
+      this.player.x,
+      this.player.z,
+    );
+
+    this.playerCarColorHex = colorHex;
+    this.playerCarState = {
+      x: safePose.x,
+      y: safePose.y,
+      z: safePose.z,
+      yaw: safePose.yaw,
+      speed: 0,
+      steerAngle: 0,
+      wheelSpin: 0,
+    };
+    this.playerCarVisual?.setBodyColor(colorHex);
+    this.playerCarVisual?.sync(this.playerCarState, false);
+    this.setKiteHint('Novo VW Gol G2 spawnado grátis na área! [V] Entrar · 4 lugares.', 3.2);
+    this.renderFrame();
+    this.pushHudSnapshot(true);
+  }
+
+  public switchCarSeat(targetIndex?: number): void {
+    if (!this.isDrivingCar || this.phase !== 'playing') return;
+    if (typeof targetIndex === 'number' && Number.isFinite(targetIndex)) {
+      this.activeCarSeatIndex = ((Math.trunc(targetIndex) % CAR_SEAT_COUNT) + CAR_SEAT_COUNT) % CAR_SEAT_COUNT;
+    } else {
+      this.activeCarSeatIndex = (this.activeCarSeatIndex + 1) % CAR_SEAT_COUNT;
+    }
+    const seat = getCarSeatSpec(this.activeCarSeatIndex);
+    this.carHeadLeanX = 0;
+    this.carHeadLeanY = 0;
+    this.carHeadLeanZ = 0;
+    this.setKiteHint(
+      `Banco ${seat.id + 1}/4: ${seat.name}${seat.isDriver ? ' (Controle ativo)' : ' (Passageiro · [G] ou [1-4] troca)'}`,
+      2.8,
+    );
+    this.updatePlayingCamera(0.016, 0, 0);
+    this.syncKiteVisuals(0.016, false);
+    this.renderFrame();
+    this.pushHudSnapshot(true);
+  }
+
+  public togglePlayerCar(): void {
+    if (this.phase !== 'playing') return;
+    if (this.isDrivingCar) {
+      const seat = getCarSeatSpec(this.activeCarSeatIndex);
+      this.isDrivingCar = false;
+      this.playerCarState.speed = 0;
+      this.carGearboxState = createInitialCarGearboxState();
+      this.carHeadLeanX = 0;
+      this.carHeadLeanY = 0;
+      this.carHeadLeanZ = 0;
+      // Exit directly outside the current seat's side door (+localX = left/+1, -localX = right/-1)
+      const exitLocalX = seat.outwardSignX * 1.48;
+      carLocalToWorld(this.playerCarState, exitLocalX, 0, seat.localZ, _vecA);
       const resolved = resolveHorizontalCollisions(
-        exitX,
-        exitZ,
+        _vecA.x,
+        _vecA.z,
         this.playerCarState.y,
         this.worldData.boxColliders,
         this.worldData.cylinderColliders,
@@ -4853,6 +5053,9 @@ export class ThreeEngine {
       this.player.vy = 0;
       this.player.vz = 0;
       this.player.isGrounded = true;
+      if (this.playerCharacterRig) {
+        this.playerCharacterRig.headGroup.visible = true;
+      }
       this.playerCarVisual?.sync(this.playerCarState, false);
       this.setKiteHint('Saiu do carro.', 2.0);
       this.syncKiteVisuals(0.016, false);
@@ -4866,7 +5069,7 @@ export class ThreeEngine {
       this.player.z - this.playerCarState.z,
     );
     if (dist > PLAYER_CAR_CONSTANTS.mountDistanceM) {
-      this.setKiteHint('Aproxime-se do carro amarelo na entrada do Bairro para dirigir [V].', 2.6);
+      this.setKiteHint('Aproxime-se do carro para entrar [V] ou vá ao ponto [G] para spawnar.', 2.6);
       this.pushHudSnapshot(true);
       return;
     }
@@ -4876,19 +5079,48 @@ export class ThreeEngine {
       return;
     }
 
+    // Choose nearest of the 4 seats naturally based on which side/door the player approached from
+    let bestSeat = 0;
+    let bestSeatDist = Infinity;
+    for (let i = 0; i < CAR_SEATS.length; i++) {
+      carLocalToWorld(
+        this.playerCarState,
+        CAR_SEATS[i].localX + CAR_SEATS[i].outwardSignX * 0.75,
+        0,
+        CAR_SEATS[i].localZ,
+        _vecA,
+      );
+      const d = Math.hypot(this.player.x - _vecA.x, this.player.z - _vecA.z);
+      if (d < bestSeatDist) {
+        bestSeatDist = d;
+        bestSeat = i;
+      }
+    }
+
     this.bikeRideState.isRiding = false;
     this.bikeRideState.speedMps = 0;
+    this.activeCarSeatIndex = bestSeat;
     this.isDrivingCar = true;
+    this.carCamLookYaw = 0;
+    this.carCamLookPitch = -0.04;
+    this.carOrbitYaw = this.playerCarState.yaw;
+    this.carOrbitPitch = -0.20;
+    this.carHeadLeanX = 0;
+    this.carHeadLeanY = 0;
+    this.carHeadLeanZ = 0;
+    this.carGearboxState = createInitialCarGearboxState();
+    this.thirdPersonDistSmooth = 4.65;
     this.player.x = this.playerCarState.x;
     this.player.y = this.playerCarState.y;
     this.player.z = this.playerCarState.z;
     this.player.yaw = this.playerCarState.yaw;
-    this.player.pitch = Math.max(-0.22, Math.min(0.28, this.player.pitch));
-    this.playerCarVisual?.sync(
-      this.playerCarState,
-      this.cameraMode === 'first_person',
+    this.player.pitch = 0;
+    this.playerCarVisual?.sync(this.playerCarState, false);
+    const enteredSeat = getCarSeatSpec(this.activeCarSeatIndex);
+    this.setKiteHint(
+      `Banco ${enteredSeat.id + 1}/4 (${enteredSeat.shortName}) · [G] ou [1-4] Trocar Banco · [C] Câmera · [V] Sair`,
+      3.8,
     );
-    this.setKiteHint('Dirigindo! W/S: Acelerar/Ré · A/D: Virar · Espaço: Freio · [V] Sair', 3.4);
     this.updatePlayingCamera(0.016, 0, 0);
     this.syncKiteVisuals(0.016, false);
     this.renderFrame();
@@ -4943,6 +5175,13 @@ export class ThreeEngine {
       this.bikeRideState.speedMps = 0;
       this.exitPointerLock();
       this.callbacks.onOpenShop();
+      return;
+    }
+    if (this.isNearCarSpawner()) {
+      this.bikeRideState.isRiding = false;
+      this.bikeRideState.speedMps = 0;
+      this.exitPointerLock();
+      this.callbacks.onOpenCarSpawner?.();
     }
   }
 
@@ -5080,6 +5319,14 @@ export class ThreeEngine {
     const carSpeedKmh = isDrivingCar
       ? Math.round(Math.abs(this.playerCarState.speed) * 3.6 * 10) / 10
       : 0;
+    const activeSeat = getCarSeatSpec(this.activeCarSeatIndex);
+    const carSeatIndex = activeSeat.id;
+    const carSeatName = activeSeat.shortName;
+    const carIsDriver = activeSeat.isDriver;
+    const carGear = isDrivingCar ? this.carGearboxState.gear : 0;
+    const carRpm = isDrivingCar ? Math.round(this.carGearboxState.rpm) : 820;
+    const carColorHex = this.playerCarColorHex;
+    const nearCarSpawner = this.isNearCarSpawner();
     const equippedBamboo = getEquippedBambooSpec(this.inventoryState);
     const equippedBambooId = equippedBamboo?.id ?? null;
     const equippedBambooName = equippedBamboo?.name ?? null;
@@ -5095,7 +5342,7 @@ export class ThreeEngine {
 
     const lineSegSig = lineSegments.map((s) => `${s.label}:${s.colorHex}:${s.lengthMeters}`).join(',');
     const fpsVal = this.settings.showFps ? this.currentFps : undefined;
-    const key = `${zone}|${compass.deg}|${alt}|${this.player.isGrounded}|${this.player.isSprinting}|${this.pointerLocked}|${this.cameraMode}|${this.kitePhysics.mode}|${lineLen}|${maxLineLength}|${tensionPct}|${this.kitePhysics.windSpeedKmh}|${kiteAlt}|${canCollect}|${hint}|${this.kitePhysics.isPulling}|${this.spinToggled}|${this.kitePhysics.desbiqueActive}|${bicoAngleDeg}|${lineSlackM}|${nearShopCounter}|${nearBikeShopCounter}|${nearBambooShopCounter}|${nearPlayerCar}|${isDrivingCar}|${carSpeedKmh}|${equippedBambooId}|${bambooSwingActive}|${bambooTouchingKiteName}|${bambooUntanglePct}|${bambooLineTautInBranches}|${bambooBlockedKind}|${bambooInFoliage}|${forestKiteHint}|${recoveredForestKitesCount}|${isZooming}|${zoomMultiplier}|${rigPalmRollDeg}|${rigCupped}|${rigZoomDropY}|${rigReelBlend}|${equippedKiteName}|${equippedKiteModelId}|${isHoldingRecoveredLine}|${recoveredKiteName}|${recoveredLineTied}|${isTyingKnot}|${lineSegSig}|${equippedHasRabiola}|${equippedRabiolaMeters}|${coins}|${ownedBikesCount}|${equippedBikeName}|${isRidingBike}|${bikeSpeedKmh}|${activeBairroHunters}|${activeFavelaHunters}|${cutRewardCoins}|${cutRewardMessage}|${carretilhaSpec?.id ?? 'none'}|${manivelaSpec?.id ?? 'none'}|${lineSpec.id}|${fpsVal ?? ''}`;
+    const key = `${zone}|${compass.deg}|${alt}|${this.player.isGrounded}|${this.player.isSprinting}|${this.pointerLocked}|${this.cameraMode}|${this.kitePhysics.mode}|${lineLen}|${maxLineLength}|${tensionPct}|${this.kitePhysics.windSpeedKmh}|${kiteAlt}|${canCollect}|${hint}|${this.kitePhysics.isPulling}|${this.spinToggled}|${this.kitePhysics.desbiqueActive}|${bicoAngleDeg}|${lineSlackM}|${nearShopCounter}|${nearBikeShopCounter}|${nearBambooShopCounter}|${nearCarSpawner}|${nearPlayerCar}|${isDrivingCar}|${carSpeedKmh}|${carSeatIndex}|${carGear}|${Math.round(carRpm / 100)}|${carColorHex}|${equippedBambooId}|${bambooSwingActive}|${bambooTouchingKiteName}|${bambooUntanglePct}|${bambooLineTautInBranches}|${bambooBlockedKind}|${bambooInFoliage}|${forestKiteHint}|${recoveredForestKitesCount}|${isZooming}|${zoomMultiplier}|${rigPalmRollDeg}|${rigCupped}|${rigZoomDropY}|${rigReelBlend}|${equippedKiteName}|${equippedKiteModelId}|${isHoldingRecoveredLine}|${recoveredKiteName}|${recoveredLineTied}|${isTyingKnot}|${lineSegSig}|${equippedHasRabiola}|${equippedRabiolaMeters}|${coins}|${ownedBikesCount}|${equippedBikeName}|${isRidingBike}|${bikeSpeedKmh}|${activeBairroHunters}|${activeFavelaHunters}|${cutRewardCoins}|${cutRewardMessage}|${carretilhaSpec?.id ?? 'none'}|${manivelaSpec?.id ?? 'none'}|${lineSpec.id}|${fpsVal ?? ''}`;
     if (!force && key === this.lastHudKey) return;
     this.lastHudKey = key;
 
@@ -5169,6 +5416,13 @@ export class ThreeEngine {
       nearPlayerCar,
       isDrivingCar,
       carSpeedKmh,
+      carSeatIndex,
+      carSeatName,
+      carIsDriver,
+      carGear,
+      carRpm,
+      carColorHex,
+      nearCarSpawner,
       equippedBambooId,
       equippedBambooName,
       equippedBambooReachM,
@@ -5305,7 +5559,7 @@ export class ThreeEngine {
       this.kitePhysics,
       prevAnchor,
       isZooming,
-      isPlaying && this.cameraMode === 'first_person',
+      isPlaying && this.cameraMode === 'first_person' && !this.isDrivingCar,
       this.tourTime,
       dt,
       bareHandLineMode,
@@ -5322,106 +5576,153 @@ export class ThreeEngine {
         collectProgress: collectProg,
         groundPickupProgress: pickupProg,
         heldKiteConfig: activeAnimHeldConfig,
-        carDrive: this.isDrivingCar
-          ? {
-              isDriving: true,
-              steerAngle: this.playerCarState.steerAngle,
-              speedMps: this.playerCarState.speed,
-            }
-          : null,
+        carDrive: null,
       },
     );
 
+    const showSeatedCarOccupant = isPlaying && this.isDrivingCar;
     const showThirdPersonPlayer =
-      isPlaying && this.cameraMode === 'third_person' && !this.isDrivingCar;
+      (isPlaying && this.cameraMode === 'third_person') || showSeatedCarOccupant;
     const equippedBambooSpec = suppressBambooForAnim
       ? null
       : getEquippedBambooSpec(this.inventoryState);
     if (this.playerCharacterRig) {
       this.playerCharacterRig.group.visible = showThirdPersonPlayer;
       if (showThirdPersonPlayer) {
-        this.playerCharacterRig.group.position.set(
-          this.player.x,
-          this.player.y,
-          this.player.z,
-        );
-        this.playerCharacterRig.group.rotation.set(
-          0,
-          this.player.yaw,
-          activeBikeSpec ? this.bikeRideState.leanRoll * 0.45 : 0,
-          'YXZ',
-        );
-
-        const speedMag = Math.hypot(this.player.vx, this.player.vz);
-        const animMode = activeBikeSpec
-          ? 'bike'
-          : pickupProg > 0
-            ? 'kite_pickup_ground'
-            : launchProg > 0
-              ? 'kite_launching'
-              : collectProg > 0
-                ? 'kite_collecting'
-                : !this.player.isGrounded
-                  ? 'airborne'
-                  : equippedBambooSpec && kp.mode !== 'flying'
-                    ? 'bamboo'
-                    : kp.mode === 'lost'
-                      ? 'kite_reeling_broken'
-                      : kp.mode === 'flying'
-                        ? 'kite_flying'
-                        : speedMag > 0.25
-                          ? this.player.isSprinting
-                            ? 'run'
-                            : 'walk'
-                          : 'idle';
-
-        applyHumanCharacterAnimation(this.playerCharacterRig, {
-          mode: animMode,
-          elapsedTime: this.tourTime,
-          speedMps: speedMag,
-          walkDistance: this.player.walkDistance,
-          isPulling: kp.isPulling,
-          isReelingIn: this.reelInHoldTimer > 0 || kp.reelVelocity > 0.12 || this.autoCollectingKite,
-          isLettingOut: kp.reelVelocity < -0.12,
-          windingPhase: rigSnap?.spoolAngle ?? this.tourTime * 6,
-          launchProgress: launchProg,
-          collectProgress: collectProg,
-          pickupProgress: pickupProg,
-          headPitch: Math.max(-0.55, Math.min(0.68, this.player.pitch * 0.55)),
-          headYaw: 0,
-          pedalPhase: this.bikeRideState.pedalPhase,
-          steerAngle: this.bikeRideState.steerAngle,
-          bambooSwingAlpha:
-            this.bambooSwingTimer > 0 ? 1 - this.bambooSwingTimer / 0.38 : 0,
-        });
-
-        const show3pHeldLaunch = launchProg > 0 && launchProg < 0.44;
-        const show3pHeldCollect = collectProg >= 0.5 && collectProg < 0.94;
-        const show3pHeldPickup = pickupProg >= 0.54 && pickupProg < 0.94;
-        if (show3pHeldLaunch && this.kiteLaunchAnim) {
-          this.playerCharacterRig.setHeldHandKite(this.kiteLaunchAnim.customization, true, 'launch');
-        } else if (show3pHeldCollect && this.kiteCollectAnim) {
-          this.playerCharacterRig.setHeldHandKite(this.kiteCollectAnim.customization, true, 'collect');
-        } else if (show3pHeldPickup && this.groundPickupAnim) {
-          this.playerCharacterRig.setHeldHandKite(this.groundPickupAnim.customization, true, 'pickup');
-        } else {
+        if (showSeatedCarOccupant) {
+          const seat = getCarSeatSpec(this.activeCarSeatIndex);
+          carLocalToWorld(
+            this.playerCarState,
+            seat.localX,
+            0.05 + (seat.seatY - 0.42),
+            seat.localZ,
+            _vecB,
+          );
+          this.playerCharacterRig.group.position.copy(_vecB);
+          this.playerCharacterRig.group.rotation.set(
+            0,
+            this.playerCarState.yaw,
+            0,
+            'YXZ',
+          );
+          // Hide own head ONLY in 1st-person inside car so arms/torso/dash/wheel remain visible without skull clipping
+          this.playerCharacterRig.headGroup.visible = this.cameraMode === 'third_person';
+          const clampedBodyHeadYaw =
+            this.cameraMode === 'third_person'
+              ? Math.max(
+                  -1.25,
+                  Math.min(
+                    1.25,
+                    (() => {
+                      let d = (this.carOrbitYaw - this.playerCarState.yaw) % (Math.PI * 2);
+                      if (d > Math.PI) d -= Math.PI * 2;
+                      if (d < -Math.PI) d += Math.PI * 2;
+                      return d * 0.48;
+                    })(),
+                  ),
+                )
+              : 0;
+          applyHumanCharacterAnimation(this.playerCharacterRig, {
+            mode: 'car',
+            elapsedTime: this.tourTime,
+            speedMps: Math.abs(this.playerCarState.speed),
+            walkDistance: 0,
+            headPitch: this.cameraMode === 'third_person' ? this.carOrbitPitch * 0.35 : 0,
+            headYaw: clampedBodyHeadYaw,
+            steerAngle: this.playerCarState.steerAngle,
+            isCarDriver: seat.isDriver,
+            headOffsetX: -this.carHeadLeanX,
+            headOffsetY: this.carHeadLeanY,
+            headOffsetZ: -this.carHeadLeanZ,
+          });
           this.playerCharacterRig.setHeldHandKite(null, false);
-        }
+          this.playerCharacterRig.carretilha.group.visible = false;
+          this.playerCharacterRig.setBackKiteVisible(false);
+        } else {
+          this.playerCharacterRig.headGroup.visible = true;
+          this.playerCharacterRig.group.position.set(
+            this.player.x,
+            this.player.y,
+            this.player.z,
+          );
+          this.playerCharacterRig.group.rotation.set(
+            0,
+            this.player.yaw,
+            activeBikeSpec ? this.bikeRideState.leanRoll * 0.45 : 0,
+            'YXZ',
+          );
 
-        this.playerCharacterRig.carretilha.group.visible =
-          (kp.mode === 'flying' || kp.mode === 'lost' || launchProg > 0) &&
-          !bareHandLineMode &&
-          !activeBikeSpec &&
-          !(equippedBambooSpec && kp.mode !== 'flying') &&
-          pickupProg === 0;
-        if (this.playerCharacterRig.carretilha.group.visible) {
-          this.playerCharacterRig.carretilha.setWoundFillRatio(playerWoundFill);
-          this.playerCharacterRig.carretilha.spoolGroup.rotation.z =
-            rigSnap?.spoolAngle ?? 0;
-        }
-        this.syncPlayerBackKiteVisual();
-        if (kp.mode === 'flying' || kp.mode === 'lost') {
-          this.playerCharacterRig.updateAnchorMatrices(false);
+          const speedMag = Math.hypot(this.player.vx, this.player.vz);
+          const animMode = activeBikeSpec
+            ? 'bike'
+            : pickupProg > 0
+              ? 'kite_pickup_ground'
+              : launchProg > 0
+                ? 'kite_launching'
+                : collectProg > 0
+                  ? 'kite_collecting'
+                  : !this.player.isGrounded
+                    ? 'airborne'
+                    : equippedBambooSpec && kp.mode !== 'flying'
+                      ? 'bamboo'
+                      : kp.mode === 'lost'
+                        ? 'kite_reeling_broken'
+                        : kp.mode === 'flying'
+                          ? 'kite_flying'
+                          : speedMag > 0.25
+                            ? this.player.isSprinting
+                              ? 'run'
+                              : 'walk'
+                            : 'idle';
+
+          applyHumanCharacterAnimation(this.playerCharacterRig, {
+            mode: animMode,
+            elapsedTime: this.tourTime,
+            speedMps: speedMag,
+            walkDistance: this.player.walkDistance,
+            isPulling: kp.isPulling,
+            isReelingIn: this.reelInHoldTimer > 0 || kp.reelVelocity > 0.12 || this.autoCollectingKite,
+            isLettingOut: kp.reelVelocity < -0.12,
+            windingPhase: rigSnap?.spoolAngle ?? this.tourTime * 6,
+            launchProgress: launchProg,
+            collectProgress: collectProg,
+            pickupProgress: pickupProg,
+            headPitch: Math.max(-0.55, Math.min(0.68, this.player.pitch * 0.55)),
+            headYaw: 0,
+            pedalPhase: this.bikeRideState.pedalPhase,
+            steerAngle: this.bikeRideState.steerAngle,
+            bambooSwingAlpha:
+              this.bambooSwingTimer > 0 ? 1 - this.bambooSwingTimer / 0.38 : 0,
+          });
+
+          const show3pHeldLaunch = launchProg > 0 && launchProg < 0.44;
+          const show3pHeldCollect = collectProg >= 0.5 && collectProg < 0.94;
+          const show3pHeldPickup = pickupProg >= 0.54 && pickupProg < 0.94;
+          if (show3pHeldLaunch && this.kiteLaunchAnim) {
+            this.playerCharacterRig.setHeldHandKite(this.kiteLaunchAnim.customization, true, 'launch');
+          } else if (show3pHeldCollect && this.kiteCollectAnim) {
+            this.playerCharacterRig.setHeldHandKite(this.kiteCollectAnim.customization, true, 'collect');
+          } else if (show3pHeldPickup && this.groundPickupAnim) {
+            this.playerCharacterRig.setHeldHandKite(this.groundPickupAnim.customization, true, 'pickup');
+          } else {
+            this.playerCharacterRig.setHeldHandKite(null, false);
+          }
+
+          this.playerCharacterRig.carretilha.group.visible =
+            (kp.mode === 'flying' || kp.mode === 'lost' || launchProg > 0) &&
+            !bareHandLineMode &&
+            !activeBikeSpec &&
+            !(equippedBambooSpec && kp.mode !== 'flying') &&
+            pickupProg === 0;
+          if (this.playerCharacterRig.carretilha.group.visible) {
+            this.playerCharacterRig.carretilha.setWoundFillRatio(playerWoundFill);
+            this.playerCharacterRig.carretilha.spoolGroup.rotation.z =
+              rigSnap?.spoolAngle ?? 0;
+          }
+          this.syncPlayerBackKiteVisual();
+          if (kp.mode === 'flying' || kp.mode === 'lost') {
+            this.playerCharacterRig.updateAnchorMatrices(false);
+          }
         }
       }
     }
@@ -6137,14 +6438,30 @@ export class ThreeEngine {
         this.playerCarVisual?.sync(this.playerCarState, false);
         this.updatePlayingCamera(dt, 0, 0);
       } else if (this.isDrivingCar) {
+        const seat = getCarSeatSpec(this.activeCarSeatIndex);
+        const carThrottle = seat.isDriver ? fwd : 0;
+        const prevGear = this.carGearboxState.gear;
         stepPlayerCarPhysics(
           this.playerCarState,
-          { throttle: fwd, steer: -str, brake: jumpHeld },
+          seat.isDriver
+            ? { throttle: fwd, steer: -str, brake: jumpHeld }
+            : { throttle: 0, steer: 0, brake: false },
           dt,
           surfaceHeightAt,
           this.worldData.boxColliders,
           this.worldData.cylinderColliders,
+          this.carGearboxState,
         );
+        stepCarGearbox(
+          this.carGearboxState,
+          this.playerCarState.speed,
+          carThrottle,
+          dt,
+          true,
+        );
+        if (this.carGearboxState.gear !== prevGear && this.carGearboxState.gear !== 0) {
+          this.audio.playCarGearShift(prevGear, this.carGearboxState.gear);
+        }
         this.player.x = this.playerCarState.x;
         this.player.y = this.playerCarState.y;
         this.player.z = this.playerCarState.z;
@@ -6154,10 +6471,7 @@ export class ThreeEngine {
         this.player.vy = 0;
         this.player.isGrounded = true;
         this.player.isSprinting = false;
-        this.playerCarVisual?.sync(
-          this.playerCarState,
-          this.cameraMode === 'first_person',
-        );
+        this.playerCarVisual?.sync(this.playerCarState, false);
         this.updatePlayingCamera(dt, 0, 0);
       } else if (this.bikeRideState.isRiding && equippedBikeSpec) {
         this.playerCarVisual?.sync(this.playerCarState, false);
@@ -6275,20 +6589,29 @@ export class ThreeEngine {
       this.reelInAccum = 0;
       this.letOutAccum = 0;
 
-      if (kiteRes.enteredPuxao) {
-        this.audio.playKitePuxao(this.kitePhysics.tension);
-      }
-      if (kiteRes.enteredDesbique) {
-        this.audio.playDesbique();
-      }
+      // Kite pull/tenteio audio removed per user request
 
+      if (!this.isDrivingCar) {
+        stepCarGearbox(this.carGearboxState, 0, 0, dt, false);
+      }
       const nearestCar = this.trafficManager?.getNearestCarTo(this.player.x, this.player.z) ?? null;
+      const activeSeatAudio = getCarSeatSpec(this.activeCarSeatIndex);
+      const isBrakingNow =
+        this.isDrivingCar &&
+        activeSeatAudio.isDriver &&
+        (jumpHeld || fwd * this.playerCarState.speed < -0.5) &&
+        Math.abs(this.playerCarState.speed) > 0.8;
       this.audio.updateCarAudio({
         playerInCar: this.isDrivingCar,
         playerCarSpeedMps: this.isDrivingCar ? this.playerCarState.speed : 0,
-        playerCarThrottle: this.isDrivingCar ? fwd : 0,
+        playerCarThrottle: this.isDrivingCar && activeSeatAudio.isDriver ? fwd : 0,
         nearestTrafficDistM: nearestCar ? nearestCar.dist : Infinity,
         nearestTrafficSpeedMps: nearestCar ? nearestCar.speedMps : 0,
+        gear: this.carGearboxState.gear,
+        rpm: this.carGearboxState.rpm,
+        inFirstPerson: this.isDrivingCar && this.cameraMode === 'first_person',
+        shiftDipActive: this.carGearboxState.shiftDipTimer > 0,
+        isBraking: isBrakingNow,
       });
       this.audio.updateBikeAudio(
         {
@@ -6298,16 +6621,6 @@ export class ThreeEngine {
         },
         dt,
       );
-      const kiteSpeedNow =
-        this.kitePhysics.mode === 'flying'
-          ? Math.hypot(this.kitePhysics.vx, this.kitePhysics.vy, this.kitePhysics.vz)
-          : 0;
-      this.audio.updateKitePullAudio({
-        active: this.kitePhysics.mode === 'flying',
-        pulling: this.kitePhysics.isPulling,
-        tension: this.kitePhysics.tension,
-        kiteSpeedMps: kiteSpeedNow,
-      });
 
       // Check overhead power-wire contact while flying fast or pulling
       if (this.kitePhysics.mode === 'flying') {

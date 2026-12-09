@@ -1,8 +1,10 @@
 import {
   computeFrameLayout,
+  computeRaiaLayout,
   getModelId,
   type KiteCustomizationConfig,
   type KiteModelId,
+  raiaHalfWidthAtY,
   type SilkShape,
 } from './kiteCustomization';
 import {
@@ -328,6 +330,103 @@ function renderShapeSvg(
       const stroke = Math.max(2, Math.min(w, h) * 0.14);
       return `<rect x="${(-w * 0.5 + stroke * 0.5).toFixed(2)}" y="${(-h * 0.5 + stroke * 0.5).toFixed(2)}" width="${Math.max(1, w - stroke).toFixed(2)}" height="${Math.max(1, h - stroke).toFixed(2)}" fill="none" stroke="${color}" stroke-width="${stroke.toFixed(2)}" transform="${transform}"/>`;
     }
+    case 'concentric_circles': {
+      const d = [0.5, 0.37, 0.25, 0.13]
+        .map((f) => {
+          const rx = (w * f).toFixed(2);
+          const ry = (h * f).toFixed(2);
+          return `M ${rx} 0 A ${rx} ${ry} 0 1 0 -${rx} 0 A ${rx} ${ry} 0 1 0 ${rx} 0 Z`;
+        })
+        .join(' ');
+      return `<path d="${d}" fill="${color}" fill-rule="evenodd" transform="${transform}"/>`;
+    }
+    case 'zigzag_bars': {
+      const teeth = 5;
+      const step = w / teeth;
+      const amp = h * 0.28;
+      const bandHalf = h * 0.36;
+      const topPts: string[] = [];
+      const botPts: string[] = [];
+      for (let i = 0; i <= teeth * 2; i++) {
+        const px = (-w * 0.5 + i * (step * 0.5)).toFixed(2);
+        const zig = i % 2 === 0 ? -amp : amp;
+        topPts.push(`${px},${(-bandHalf + zig).toFixed(2)}`);
+        botPts.unshift(`${px},${(bandHalf + zig).toFixed(2)}`);
+      }
+      return `<polygon points="${[...topPts, ...botPts].join(' ')}" fill="${color}" transform="${transform}"/>`;
+    }
+    case 'compass_star': {
+      const spikes = 8;
+      const rxMajor = w * 0.52;
+      const ryMajor = h * 0.52;
+      const rxMinor = w * 0.34;
+      const ryMinor = h * 0.34;
+      const rxInner = w * 0.14;
+      const ryInner = h * 0.14;
+      const pts: string[] = [];
+      for (let i = 0; i < spikes * 2; i++) {
+        const ang = (i * Math.PI) / spikes - Math.PI / 2;
+        const isTip = i % 2 === 0;
+        const isMajor = (i >> 1) % 2 === 0;
+        const rx = isTip ? (isMajor ? rxMajor : rxMinor) : rxInner;
+        const ry = isTip ? (isMajor ? ryMajor : ryMinor) : ryInner;
+        pts.push(`${(Math.cos(ang) * rx).toFixed(2)},${(Math.sin(ang) * ry).toFixed(2)}`);
+      }
+      return `<polygon points="${pts.join(' ')}" fill="${color}" transform="${transform}"/>`;
+    }
+    case 'harlequin': {
+      const cols = 4;
+      const rows = 3;
+      const cw = w / cols;
+      const ch = h / rows;
+      let dias = '';
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const cx = -w * 0.5 + (c + 0.5) * cw;
+          const cy = -h * 0.5 + (r + 0.5) * ch;
+          const pts = `${cx.toFixed(2)},${(cy - ch * 0.5).toFixed(2)} ${(cx + cw * 0.48).toFixed(2)},${cy.toFixed(2)} ${cx.toFixed(2)},${(cy + ch * 0.5).toFixed(2)} ${(cx - cw * 0.48).toFixed(2)},${cy.toFixed(2)}`;
+          dias += `<polygon points="${pts}" fill="${color}"/>`;
+        }
+      }
+      return `<g transform="${transform}">${dias}</g>`;
+    }
+    case 'lightning_split': {
+      const pts = [
+        `${(-w * 0.5).toFixed(2)},${(-h * 0.5).toFixed(2)}`,
+        `${(w * 0.38).toFixed(2)},${(-h * 0.5).toFixed(2)}`,
+        `${(-w * 0.06).toFixed(2)},${(-h * 0.08).toFixed(2)}`,
+        `${(w * 0.24).toFixed(2)},${(-h * 0.08).toFixed(2)}`,
+        `${(-w * 0.34).toFixed(2)},${(h * 0.5).toFixed(2)}`,
+        `${(-w * 0.5).toFixed(2)},${(h * 0.5).toFixed(2)}`,
+      ].join(' ');
+      return `<polygon points="${pts}" fill="${color}" transform="${transform}"/>`;
+    }
+    case 'bracket_wings': {
+      let wings = '';
+      for (const sx of [-1, 1]) {
+        const pts = [
+          `${(sx * w * 0.5).toFixed(2)},${(-h * 0.5).toFixed(2)}`,
+          `${(sx * w * 0.12).toFixed(2)},${(-h * 0.16).toFixed(2)}`,
+          `${(sx * w * 0.24).toFixed(2)},0`,
+          `${(sx * w * 0.12).toFixed(2)},${(h * 0.16).toFixed(2)}`,
+          `${(sx * w * 0.5).toFixed(2)},${(h * 0.5).toFixed(2)}`,
+        ].join(' ');
+        wings += `<polygon points="${pts}" fill="${color}"/>`;
+      }
+      return `<g transform="${transform}">${wings}</g>`;
+    }
+    case 'top_fan': {
+      const wedges = 7;
+      const apexY = -h * 0.5;
+      const spanX = w * 0.9;
+      let tris = '';
+      for (let i = 0; i < wedges; i += 2) {
+        const x0 = -spanX + (i * spanX * 2) / wedges;
+        const x1 = -spanX + ((i + 1) * spanX * 2) / wedges;
+        tris += `<polygon points="0,${apexY.toFixed(2)} ${x0.toFixed(2)},${(h * 0.68).toFixed(2)} ${x1.toFixed(2)},${(h * 0.68).toFixed(2)}" fill="${color}"/>`;
+      }
+      return `<g transform="${transform}">${tris}</g>`;
+    }
   }
 }
 
@@ -503,7 +602,12 @@ export function buildKiteThumbnailSvg(
 
   // Variant models: peixinho, raia, flechinha (NO sticks on front!)
   const spec = VARIANT_KITE_SPECS[modelId];
-  const scale = 132;
+  const raiaLayout = modelId === 'raia' ? computeRaiaLayout(customization.frame) : null;
+  const vYTop = raiaLayout ? raiaLayout.yTop : spec.yTop;
+  const vYBot = raiaLayout ? raiaLayout.yBot : spec.yBot;
+  const vHalfW = raiaLayout ? raiaLayout.halfW : spec.halfW;
+  const maxDim = Math.max(vHalfW, Math.abs(vYTop), Math.abs(vYBot), 0.25);
+  const scale = Math.min(132, 41 / maxDim);
   const cx = size * 0.5;
   const cy = size * 0.49;
 
@@ -512,8 +616,8 @@ export function buildKiteThumbnailSvg(
   const leftPts: string[] = [];
   for (let i = 0; i <= sampleCount; i++) {
     const frac = i / sampleCount;
-    const yNorm = spec.yTop + (spec.yBot - spec.yTop) * frac;
-    const hw = variantHalfWidthAtY(modelId, yNorm);
+    const yNorm = vYTop + (vYBot - vYTop) * frac;
+    const hw = raiaLayout ? raiaHalfWidthAtY(raiaLayout, yNorm) : variantHalfWidthAtY(modelId, yNorm);
     const sxR = cx + hw * scale;
     const sxL = cx - hw * scale;
     const sy = cy - yNorm * scale;
@@ -521,10 +625,10 @@ export function buildKiteThumbnailSvg(
     leftPts.unshift(`${sxL.toFixed(1)},${sy.toFixed(1)}`);
   }
   const polyPts = [...rightPts, ...leftPts].join(' ');
-  const minX = cx - spec.halfW * scale;
-  const maxX = cx + spec.halfW * scale;
-  const minY = cy - spec.yTop * scale;
-  const maxY = cy - spec.yBot * scale;
+  const minX = cx - vHalfW * scale;
+  const maxX = cx + vHalfW * scale;
+  const minY = cy - vYTop * scale;
+  const maxY = cy - vYBot * scale;
 
   let silkContent = '';
   if (customization.useClassicSilk) {
@@ -691,7 +795,12 @@ export function getKiteThumbnailRealSedaLayers(
   }
 
   const spec = VARIANT_KITE_SPECS[modelId];
-  const scale = 132;
+  const raiaLayout = modelId === 'raia' ? computeRaiaLayout(customization.frame) : null;
+  const vYTop = raiaLayout ? raiaLayout.yTop : spec.yTop;
+  const vYBot = raiaLayout ? raiaLayout.yBot : spec.yBot;
+  const vHalfW = raiaLayout ? raiaLayout.halfW : spec.halfW;
+  const maxDim = Math.max(vHalfW, Math.abs(vYTop), Math.abs(vYBot), 0.25);
+  const scale = Math.min(132, 41 / maxDim);
   const cx = size * 0.5;
   const cy = size * 0.49;
 
@@ -700,8 +809,8 @@ export function getKiteThumbnailRealSedaLayers(
   const leftPts: string[] = [];
   for (let i = 0; i <= sampleCount; i++) {
     const frac = i / sampleCount;
-    const yNorm = spec.yTop + (spec.yBot - spec.yTop) * frac;
-    const hw = variantHalfWidthAtY(modelId, yNorm);
+    const yNorm = vYTop + (vYBot - vYTop) * frac;
+    const hw = raiaLayout ? raiaHalfWidthAtY(raiaLayout, yNorm) : variantHalfWidthAtY(modelId, yNorm);
     const sxR = cx + hw * scale;
     const sxL = cx - hw * scale;
     const sy = cy - yNorm * scale;
@@ -709,10 +818,10 @@ export function getKiteThumbnailRealSedaLayers(
     leftPts.unshift(`${sxL.toFixed(1)},${sy.toFixed(1)}`);
   }
   const clipPoints = [...rightPts, ...leftPts].join(' ');
-  const minX = cx - spec.halfW * scale;
-  const maxX = cx + spec.halfW * scale;
-  const minY = cy - spec.yTop * scale;
-  const maxY = cy - spec.yBot * scale;
+  const minX = cx - vHalfW * scale;
+  const maxX = cx + vHalfW * scale;
+  const minY = cy - vYTop * scale;
+  const maxY = cy - vYBot * scale;
   const spanW = maxX - minX;
   const spanH = maxY - minY;
 

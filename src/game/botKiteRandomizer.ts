@@ -24,6 +24,7 @@ import {
   type BotSilkPalette,
   type BotSilkPatternDef,
 } from './silkPatternCatalog';
+import { SEDA_CATALOG } from './shopCatalog';
 
 export {
   BOT_SILK_PALETTES,
@@ -180,6 +181,13 @@ const CORE_PATTERN_SHAPE_KINDS = new Set<SilkShapeKind>([
   'pinwheel',
   'corner_tri',
   'radial_flame',
+  'concentric_circles',
+  'zigzag_bars',
+  'compass_star',
+  'harlequin',
+  'lightning_split',
+  'bracket_wings',
+  'top_fan',
 ]);
 
 /**
@@ -494,6 +502,84 @@ export function generateBotKiteBundle(options: {
   const solidColorsPool = getPersonalizarSilkColors();
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    // Pipão bots mix BOTH shop SEDA_CATALOG (~42%) AND geometric/stripe corte-e-recorte sedas (~58%)
+    const useShopPipaoSeda =
+      isPipaoCat &&
+      !spec?.fixedPatternId &&
+      (allowRandomPattern || allowRandomCustom) &&
+      rng() < 0.42;
+
+    const rodFinish =
+      !allowRandomRods && spec?.fixedRodFinish
+        ? spec.fixedRodFinish
+        : allowRandomRods
+        ? pickFrom(ALL_ROD_FINISHES, rng)
+        : 'bambu_natural';
+
+    const rabiolaMeters = resolveBotRabiolaMeters(
+      chosenModel,
+      allowRandomRabiola,
+      spec?.fixedRabiolaMeters,
+      rng,
+      pipaoLatao,
+      chosenCategory,
+    );
+
+    if (useShopPipaoSeda && SEDA_CATALOG.length > 0) {
+      const shopSeda = pickFrom(SEDA_CATALOG, rng);
+      const shopPalette: BotSilkPalette = {
+        id: shopSeda.id,
+        label: shopSeda.name,
+        base: shopSeda.baseColor,
+        primary: shopSeda.accentColor,
+        secondary: shopSeda.secondaryColor,
+        highlight: shopSeda.glowColor || shopSeda.accentColor,
+        rodAccent: shopSeda.accentColor,
+      };
+      const frame = allowRandomRods
+        ? buildBotFrameWithRodStyle(chosenModel, shopPalette, rodFinish, rng, pipaoLatao, isPipaoCat)
+        : (() => {
+            const def = createDefaultCustomizationForModel(chosenModel).frame;
+            if (spec?.fixedRodFinish) {
+              def.rodStyle = { finish: spec.fixedRodFinish };
+            }
+            return def;
+          })();
+      const customization: KiteCustomizationConfig = {
+        modelId: chosenModel,
+        useClassicSilk: false,
+        silkPatternId: shopSeda.id,
+        silkBaseColor: shopSeda.baseColor,
+        frame,
+        shapes: shopSeda.shapes ? shopSeda.shapes.map((s) => ({ ...s })) : [],
+      };
+      const sedaKey = `${chosenCategory}|shop:${shopSeda.id}`;
+      const signature = `${sedaKey}|${rodFinish}`;
+      const bundle: GeneratedBotKiteBundle = {
+        modelId: chosenModel,
+        category: chosenCategory,
+        patternId: shopSeda.id,
+        isSolidSilk: shopSeda.kind === 'solida',
+        paletteId: shopSeda.id,
+        rodFinish,
+        rabiolaMeters,
+        rabiolaPalette: resolvedRabPalette,
+        kiteScale: resolvedScale,
+        lineId: resolvedLineId,
+        customization,
+        signature,
+      };
+      bestBundle = bundle;
+
+      const allowReuseSeda = attempt >= 18;
+      if (!used || ((!used.has(sedaKey) || allowReuseSeda) && !used.has(signature))) {
+        used?.add(sedaKey);
+        used?.add(signature);
+        return bundle;
+      }
+      continue;
+    }
+
     let pattern: BotSilkPatternDef;
     if (!allowRandomPattern && spec?.fixedPatternId) {
       pattern =
@@ -501,8 +587,8 @@ export function generateBotKiteBundle(options: {
         patternPool.find((pt) => pt.id === spec.fixedPatternId) ??
         patternPool[0];
     } else if (allowRandomPattern) {
-      // Allow solid single-color sedas cleanly across all 5 kite categories
-      const wantSolid = rng() < SOLID_SILK_ROLL_CHANCE;
+      // Allow solid single-color sedas across regular categories; Pipão bots always rock patterned/shop sedas
+      const wantSolid = !isPipaoCat && rng() < SOLID_SILK_ROLL_CHANCE;
       pattern = wantSolid ? BOT_SILK_PATTERNS[0] : pickFrom(patternPool, rng);
     } else {
       pattern = patternPool[0];
@@ -533,13 +619,6 @@ export function generateBotKiteBundle(options: {
       palette = buildBotPaletteFromPersonalizar(rng);
     }
 
-    const rodFinish =
-      !allowRandomRods && spec?.fixedRodFinish
-        ? spec.fixedRodFinish
-        : allowRandomRods
-        ? pickFrom(ALL_ROD_FINISHES, rng)
-        : 'bambu_natural';
-
     const frame = allowRandomRods
       ? buildBotFrameWithRodStyle(chosenModel, palette, rodFinish, rng, pipaoLatao, isPipaoCat)
       : (() => {
@@ -568,15 +647,6 @@ export function generateBotKiteBundle(options: {
       frame,
       shapes,
     };
-
-    const rabiolaMeters = resolveBotRabiolaMeters(
-      chosenModel,
-      allowRandomRabiola,
-      spec?.fixedRabiolaMeters,
-      rng,
-      pipaoLatao,
-      chosenCategory,
-    );
 
     const signature = `${chosenCategory}|${pattern.id}|${palette.id}|${rodFinish}|${rabiolaMeters}|${resolvedRabPalette.join(',')}`;
     const bundle: GeneratedBotKiteBundle = {

@@ -6,6 +6,9 @@ interface MobileControlsProps {
   canCollect: boolean;
   nearShopCounter: boolean;
   nearBikeShopCounter?: boolean;
+  nearCarSpawner?: boolean;
+  nearPlayerCar?: boolean;
+  isDrivingCar?: boolean;
   hasOwnedBike?: boolean;
   isRidingBike?: boolean;
   isSpinning?: boolean;
@@ -23,6 +26,8 @@ interface MobileControlsProps {
   onTieRecoveredLine?: () => void;
   onBambooPoke?: () => void;
   onOpenShop: () => void;
+  onToggleCar?: () => void;
+  onSwitchCarSeat?: () => void;
   onToggleBikeMount?: () => void;
   onOpenInventory?: () => void;
   onToggleSpin?: () => void;
@@ -35,6 +40,9 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   canCollect,
   nearShopCounter,
   nearBikeShopCounter = false,
+  nearCarSpawner = false,
+  nearPlayerCar = false,
+  isDrivingCar = false,
   hasOwnedBike = false,
   isRidingBike = false,
   isSpinning = false,
@@ -52,6 +60,8 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onTieRecoveredLine,
   onBambooPoke,
   onOpenShop,
+  onToggleCar,
+  onSwitchCarSeat,
   onToggleBikeMount,
   onOpenInventory,
   onToggleSpin,
@@ -206,14 +216,42 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               AMARRAR LINHA (B)
             </button>
           )}
-          {(nearShopCounter || nearBikeShopCounter) && (
+          {(nearShopCounter || nearBikeShopCounter || nearCarSpawner) && (
             <button
               type="button"
               data-testid="mobile-shop-interact"
               onClick={onOpenShop}
               className="w-full h-9 rounded-lg bg-[#EAB308] active:bg-[#FACC15] border-2 border-[#131E29] text-[#131E29] font-black text-[11px] tracking-wide shadow-md touch-none"
             >
-              {nearBikeShopCounter ? 'BICICLETARIA (G)' : 'LOJA (G)'}
+              {nearBikeShopCounter
+                ? 'BICICLETARIA (G)'
+                : nearShopCounter
+                ? 'LOJA (G)'
+                : 'GARAGEM CARRO (G)'}
+            </button>
+          )}
+          {(nearPlayerCar || isDrivingCar) && onToggleCar && (
+            <button
+              type="button"
+              data-testid="mobile-car-toggle-btn"
+              onClick={onToggleCar}
+              className={`w-full h-8 rounded-lg border-2 border-[#131E29] font-black text-[10px] tracking-wide shadow-md touch-none ${
+                isDrivingCar
+                  ? 'bg-[#EF4444] text-white'
+                  : 'bg-[#FACC15] text-[#131E29]'
+              }`}
+            >
+              {isDrivingCar ? 'SAIR DO CARRO (V)' : 'ENTRAR NO CARRO (V)'}
+            </button>
+          )}
+          {isDrivingCar && onSwitchCarSeat && (
+            <button
+              type="button"
+              data-testid="mobile-car-seat-btn"
+              onClick={onSwitchCarSeat}
+              className="w-full h-8 rounded-lg bg-[#38BDF8] active:bg-[#7DD3FC] border-2 border-[#131E29] text-[#082F49] font-black text-[10px] tracking-wide shadow-md touch-none"
+            >
+              TROCAR BANCO (G)
             </button>
           )}
           {hasOwnedBike && onToggleBikeMount && (

@@ -95,7 +95,14 @@ export type SilkShapeKind =
   | 'tri_lattice'
   | 'pinwheel'
   | 'corner_tri'
-  | 'radial_flame';
+  | 'radial_flame'
+  | 'concentric_circles'
+  | 'zigzag_bars'
+  | 'compass_star'
+  | 'harlequin'
+  | 'lightning_split'
+  | 'bracket_wings'
+  | 'top_fan';
 
 export const PERSONALIZAR_QUICK_COLORS: readonly string[] = [
   '#f8fafc',
@@ -302,6 +309,10 @@ export function createDefaultCustomization(): KiteCustomizationConfig {
   };
 }
 
+export const RAIA_DEFAULT_SPINE_CM = 60;
+export const RAIA_DEFAULT_UPPER_CM = 58;
+export const RAIA_DEFAULT_ARCH_CM = 7.2;
+
 export function createDefaultCustomizationForModel(modelId: KiteModelId): KiteCustomizationConfig {
   const base = createDefaultCustomization();
   base.modelId = modelId;
@@ -311,6 +322,20 @@ export function createDefaultCustomizationForModel(modelId: KiteModelId): KiteCu
   } else if (modelId === 'raia') {
     base.silkBaseColor = '#59c800';
     base.frame.presetId = 'raia';
+    base.frame.spine = {
+      ...base.frame.spine,
+      lengthCm: RAIA_DEFAULT_SPINE_CM,
+      thicknessMm: 2.2,
+      curvature: 0,
+      archDownCm: 0,
+    };
+    base.frame.upper = {
+      ...base.frame.upper,
+      lengthCm: RAIA_DEFAULT_UPPER_CM,
+      thicknessMm: 1.8,
+      curvature: 0,
+      archDownCm: RAIA_DEFAULT_ARCH_CM,
+    };
   } else if (modelId === 'flechinha') {
     base.silkBaseColor = '#e64005';
     base.frame.presetId = 'flechinha';
@@ -455,6 +480,103 @@ export function computeFrameLayout(frame: KiteFrameConfig): ComputedFrameLayout 
   };
 }
 
+export interface RaiaLayout {
+  spineLength: number;
+  upperSpan: number;
+  yTop: number;
+  yBot: number;
+  yWaist: number;
+  halfW: number;
+  archDownCm: number;
+  archCrossY: number;
+  archEndY: number;
+  archApproachFrac: number;
+  archCrossHandleFrac: number;
+  upperConvex: number;
+  lowerTaperPow: number;
+  spineRadius: number;
+  archRadius: number;
+}
+
+/**
+ * Computes exact normalized 3D coordinates for Raia (2 sticks only: central straight spine + curved upper bow).
+ * Keeps zero -Z pullback and scales spine height & upper bow span independently without distorting joints.
+ */
+export function computeRaiaLayout(frame?: Partial<KiteFrameConfig> | null): RaiaLayout {
+  const rawSpine = Number(frame?.spine?.lengthCm ?? RAIA_DEFAULT_SPINE_CM);
+  const spineLenCm = clamp(
+    Number.isFinite(rawSpine) && rawSpine > 0 ? rawSpine : RAIA_DEFAULT_SPINE_CM,
+    44,
+    80,
+  );
+  const rawUpper = Number(frame?.upper?.lengthCm ?? RAIA_DEFAULT_UPPER_CM);
+  const upperSpanCm = clamp(
+    Number.isFinite(rawUpper) && rawUpper > 0 ? rawUpper : RAIA_DEFAULT_UPPER_CM,
+    42,
+    78,
+  );
+  const rawArch = frame?.upper?.archDownCm;
+  const archDownCm = clamp(
+    typeof rawArch === 'number' && Number.isFinite(rawArch) ? rawArch : RAIA_DEFAULT_ARCH_CM,
+    0,
+    9.5,
+  );
+
+  const spineLength = spineLenCm / 100;
+  const upperSpan = upperSpanCm / 100;
+  const yTop = spineLength * 0.5;
+  const yBot = -spineLength * 0.5;
+  const halfW = upperSpan * 0.5;
+  const yWaist = 0.02 * (spineLength / 0.60);
+  const upperRange = Math.max(0.06, yTop - yWaist);
+  const archNorm = archDownCm / 9.5; // 0..1 (default 7.2/9.5 ≈ 0.758)
+
+  const archCrossY = clamp(
+    yTop - (0.165 - 0.042 * archNorm) * spineLength,
+    yWaist + 0.095 * (spineLength / 0.60),
+    yTop - 0.032,
+  );
+  const archEndY = clamp(
+    yWaist + Math.max(0.052 * (spineLength / 0.60), (0.42 - 0.25 * archNorm) * upperRange),
+    yWaist + 0.048 * (spineLength / 0.60),
+    archCrossY - 0.035,
+  );
+  const archApproachFrac = Math.max(0.18, 0.44 - archNorm * 0.22);
+  const archCrossHandleFrac = 0.44 + archNorm * 0.08;
+  const upperConvex = 0.008 + archNorm * 0.026;
+
+  const spineThick = clamp(Number(frame?.spine?.thicknessMm ?? 2.2) || 2.2, 1.0, 4.5);
+  const archThick = clamp(Number(frame?.upper?.thicknessMm ?? 1.8) || 1.8, 1.0, 4.5);
+
+  return {
+    spineLength,
+    upperSpan,
+    yTop,
+    yBot,
+    yWaist,
+    halfW,
+    archDownCm,
+    archCrossY,
+    archEndY,
+    archApproachFrac,
+    archCrossHandleFrac,
+    upperConvex,
+    lowerTaperPow: 1.03,
+    spineRadius: 0.0022 * (0.78 + ((spineThick - 1.0) / 3.5) * 0.46),
+    archRadius: 0.0018 * (0.78 + ((archThick - 1.0) / 3.5) * 0.46),
+  };
+}
+
+export function raiaHalfWidthAtY(layout: RaiaLayout, yNorm: number): number {
+  if (yNorm >= layout.yWaist) {
+    const t = clamp((layout.yTop - yNorm) / Math.max(0.001, layout.yTop - layout.yWaist), 0, 1);
+    const curve = Math.sin(t * Math.PI) * layout.upperConvex;
+    return Math.max(0.002, layout.halfW * t + curve);
+  }
+  const t = clamp((yNorm - layout.yBot) / Math.max(0.001, layout.yWaist - layout.yBot), 0, 1);
+  return Math.max(0.002, layout.halfW * Math.pow(t, layout.lowerTaperPow));
+}
+
 let shapeIdSeq = 1;
 
 export function createSilkShape(kind: SilkShapeKind, color = '#ef4444'): SilkShape {
@@ -486,6 +608,13 @@ export function createSilkShape(kind: SilkShapeKind, color = '#ef4444'): SilkSha
     pinwheel: { x: 0, y: 0.06, width: 1.96, height: 1.96, rotationDeg: 0 },
     corner_tri: { x: -0.5, y: 0.5, width: 1.0, height: 1.0, rotationDeg: 0 },
     radial_flame: { x: 0, y: 0.04, width: 1.85, height: 1.85, rotationDeg: 0 },
+    concentric_circles: { x: 0, y: 0.04, width: 1.56, height: 1.56, rotationDeg: 0 },
+    zigzag_bars: { x: 0, y: 0.04, width: 2.0, height: 0.44, rotationDeg: 0 },
+    compass_star: { x: 0, y: 0.04, width: 1.24, height: 1.24, rotationDeg: 0 },
+    harlequin: { x: 0, y: 0.0, width: 2.0, height: 2.0, rotationDeg: 0 },
+    lightning_split: { x: 0, y: 0.0, width: 2.0, height: 2.0, rotationDeg: 0 },
+    bracket_wings: { x: 0, y: 0.02, width: 1.92, height: 1.88, rotationDeg: 0 },
+    top_fan: { x: 0, y: 0.0, width: 2.0, height: 2.0, rotationDeg: 0 },
   };
   const d = defaults[kind];
   return {
@@ -543,6 +672,13 @@ export const SHAPE_LABELS: Record<SilkShapeKind, string> = {
   pinwheel: 'Catavento / Leque',
   corner_tri: 'Triângulo de Canto',
   radial_flame: 'Chamas Tribais',
+  concentric_circles: 'Círculos Concêntricos',
+  zigzag_bars: 'Zigue-Zague Serrilhado',
+  compass_star: 'Rosa dos Ventos',
+  harlequin: 'Losangos Arlequim',
+  lightning_split: 'Divisão em Raio Z',
+  bracket_wings: 'Asas Laterais',
+  top_fan: 'Leque Superior',
 };
 
 export interface UndoRedoHistory<T> {
