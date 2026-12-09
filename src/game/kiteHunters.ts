@@ -1,8 +1,15 @@
 import * as THREE from 'three';
 import { buildCompositeBicycleMesh } from './bikeShopWorld';
 import { computeReelWoundFillRatio } from './botCarretilha';
+import { generateBotAppearanceFromSeed } from './characterAppearance';
+import {
+  applyHumanCharacterAnimation,
+  buildHumanCharacterRig,
+  type HumanCharacterRig,
+} from './humanCharacterRig';
 import { createBotSimsFromPlacements, stepBotSim, type BotSimState } from './kiteBots';
 import type { CutKiteEntityState } from './kiteCruzo';
+import type { KiteCustomizationConfig, KiteModelId } from './kiteCustomization';
 import { KITE_CATALOG, kiteHasRabiola } from './kiteInventory';
 import {
   computeLocalBridleKnot,
@@ -72,6 +79,11 @@ export interface HunterBotSim {
   stuckTimer: number;
   lastProgressX: number;
   lastProgressZ: number;
+  carriedKite?: {
+    customization: KiteCustomizationConfig;
+    hasRabiola: boolean;
+    rabiolaPalette?: string[];
+  } | null;
 }
 
 export interface HunterRegionWaveState {
@@ -101,6 +113,9 @@ export interface CutKiteHunterCandidate {
   trailingLineMeters: number;
   hooked: boolean;
   collected: boolean;
+  customization?: KiteCustomizationConfig;
+  modelId?: KiteModelId;
+  rabiolaPalette?: string[];
 }
 
 export function rollRandomHunterCount(rng: () => number = Math.random): number {
@@ -213,6 +228,7 @@ function applyRegionTargetsToSlots(state: HunterSimulationState): void {
         h.active = false;
         h.speed = 0;
         h.targetCutId = null;
+        h.carriedKite = null;
       }
     }
 
@@ -233,11 +249,13 @@ function applyRegionTargetsToSlots(state: HunterSimulationState): void {
         h.active = false;
         h.state = 'patrol';
         h.targetCutId = null;
+        h.carriedKite = null;
         bExcess--;
       } else if (h.region === 'favela' && fExcess > 0) {
         h.active = false;
         h.state = 'patrol';
         h.targetCutId = null;
+        h.carriedKite = null;
         fExcess--;
       }
     }
@@ -403,6 +421,13 @@ export function stepHunterSimulation(
 
       if (h.recoveryTimer >= h.recoveryDuration) {
         collectedIds.push(cut.cutId);
+        if (cut.customization) {
+          h.carriedKite = {
+            customization: cut.customization,
+            hasRabiola: cut.modelId ? kiteHasRabiola(cut.modelId) : false,
+            rabiolaPalette: cut.rabiolaPalette,
+          };
+        }
         opts.onCutKiteCollected?.(cut.cutId, h);
         h.state = 'patrol';
         h.targetCutId = null;
@@ -619,6 +644,11 @@ export interface ManualXepeiroSim {
   lastProgressZ: number;
   kiteSim: BotSimState | null;
   relaunchWait: number;
+  carriedKite?: {
+    customization: KiteCustomizationConfig;
+    hasRabiola: boolean;
+    rabiolaPalette?: string[];
+  } | null;
 }
 
 export function resolveXepeiroRole(spec: XepeiroPlacementSpec): XepeiroRole {
@@ -794,6 +824,13 @@ export function stepManualHunterSimulation(
 
       if (s.recoveryTimer >= s.recoveryDuration) {
         collectedIds.push(cut.cutId);
+        if (cut.customization) {
+          s.carriedKite = {
+            customization: cut.customization,
+            hasRabiola: cut.modelId ? kiteHasRabiola(cut.modelId) : false,
+            rabiolaPalette: cut.rabiolaPalette,
+          };
+        }
         opts.onCutKiteCollected?.(cut.cutId, s);
         s.targetCutId = null;
         s.recoveryTimer = 0;
@@ -1002,6 +1039,7 @@ export function stepManualHunterSimulation(
 interface HunterVisualSlot {
   sim: HunterBotSim;
   root: THREE.Group;
+  humanRig: HumanCharacterRig;
   bodyGroup: THREE.Group;
   headGroup: THREE.Group;
   leftArm: THREE.Group;
@@ -1152,82 +1190,42 @@ export class KiteHunterWorldManager {
 
     this.simState = createInitialHunterSimulationState();
 
-    // Shared geometries across all 20 hunter slots for lightweight WebGL
-    const torsoGeo = new THREE.BoxGeometry(0.46, 0.56, 0.25);
-    const headGeo = new THREE.SphereGeometry(0.16, 10, 10);
-    const capGeo = new THREE.CylinderGeometry(0.17, 0.17, 0.08, 10);
-    const visorGeo = new THREE.BoxGeometry(0.24, 0.028, 0.15);
-    const armGeo = new THREE.BoxGeometry(0.13, 0.44, 0.13);
-    const legGeo = new THREE.BoxGeometry(0.16, 0.46, 0.16);
-
     for (const sim of this.simState.hunters) {
-      const root = new THREE.Group();
-      root.visible = sim.active;
+      const isBike = sim.transport === 'bike';
+      const appearance = generateBotAppearanceFromSeed(
+        `${sim.id}:${sim.name}:${sim.region}:${sim.slotIndex}`,
+        {
+          skinHex: sim.skinHex,
+          shirtHex: sim.shirtHex,
+          shortsHex: sim.shortsHex,
+          capHex: sim.capHex,
+          preferBikeShoe: isBike,
+        },
+      );
 
-      const shirtMat = new THREE.MeshStandardMaterial({ color: sim.shirtHex, roughness: 0.78 });
-      const shortsMat = new THREE.MeshStandardMaterial({ color: sim.shortsHex, roughness: 0.85 });
-      const skinMat = new THREE.MeshStandardMaterial({ color: sim.skinHex, roughness: 0.7 });
-      const capMat = new THREE.MeshStandardMaterial({ color: sim.capHex, roughness: 0.7 });
-
-      const bodyGroup = new THREE.Group();
-
-      const torso = new THREE.Mesh(torsoGeo, shirtMat);
-      torso.position.y = sim.transport === 'bike' ? 1.15 : 1.02;
-      torso.castShadow = castShadows;
-      bodyGroup.add(torso);
-
-      const headGroup = new THREE.Group();
-      headGroup.position.set(0, sim.transport === 'bike' ? 1.54 : 1.44, sim.transport === 'bike' ? -0.05 : 0);
-      const head = new THREE.Mesh(headGeo, skinMat);
-      headGroup.add(head);
-      const cap = new THREE.Mesh(capGeo, capMat);
-      cap.position.y = 0.12;
-      headGroup.add(cap);
-      const visor = new THREE.Mesh(visorGeo, capMat);
-      visor.position.set(0, 0.095, -0.17);
-      visor.rotation.x = 0.08;
-      headGroup.add(visor);
-      bodyGroup.add(headGroup);
-
-      const armShoulderY = sim.transport === 'bike' ? 1.34 : 1.22;
-      const leftArm = new THREE.Group();
-      leftArm.position.set(-0.30, armShoulderY, 0);
-      const lArmMesh = new THREE.Mesh(armGeo, skinMat);
-      lArmMesh.position.y = -0.18;
-      leftArm.add(lArmMesh);
-      bodyGroup.add(leftArm);
-
-      const rightArm = new THREE.Group();
-      rightArm.position.set(0.30, armShoulderY, 0);
-      const rArmMesh = new THREE.Mesh(armGeo, skinMat);
-      rArmMesh.position.y = -0.18;
-      rightArm.add(rArmMesh);
-      bodyGroup.add(rightArm);
-
-      const hipY = sim.transport === 'bike' ? 0.86 : 0.72;
-      const leftLeg = new THREE.Group();
-      leftLeg.position.set(-0.12, hipY, 0);
-      const lLegMesh = new THREE.Mesh(legGeo, shortsMat);
-      lLegMesh.position.y = -0.22;
-      leftLeg.add(lLegMesh);
-      bodyGroup.add(leftLeg);
-
-      const rightLeg = new THREE.Group();
-      rightLeg.position.set(0.12, hipY, 0);
-      const rLegMesh = new THREE.Mesh(legGeo, shortsMat);
-      rLegMesh.position.y = -0.22;
-      rightLeg.add(rLegMesh);
-      bodyGroup.add(rightLeg);
+      const humanRig = buildHumanCharacterRig({
+        appearance,
+        castShadow: castShadows,
+      });
+      humanRig.group.name = `hunter_${sim.id}`;
+      humanRig.group.visible = sim.active;
+      humanRig.carretilha.group.visible = false;
+      humanRig.setBackKiteVisible(false);
 
       let bikeVisual: HunterVisualSlot['bikeVisual'];
-      if (sim.transport === 'bike') {
+      if (isBike) {
         bikeVisual = buildCompositeBicycleMesh(sim.bikeColor, sim.bikeAccent, true);
-        root.add(bikeVisual.group);
-        bodyGroup.position.set(0, 0.10, 0.20);
-        torso.rotation.x = -0.26;
+        humanRig.group.add(bikeVisual.group);
       }
 
-      root.add(bodyGroup);
+      applyHumanCharacterAnimation(humanRig, {
+        mode: isBike ? 'bike' : 'idle',
+        elapsedTime: 0,
+        walkDistance: 0,
+        speedMps: 0,
+        pedalPhase: 0,
+        steerAngle: 0,
+      });
 
       const reelLinePos = new Float32Array(6);
       const reelLineGeo = new THREE.BufferGeometry();
@@ -1236,18 +1234,19 @@ export class KiteHunterWorldManager {
       reelLineMesh.frustumCulled = false;
       reelLineMesh.visible = false;
 
-      this.scene.add(root);
+      this.scene.add(humanRig.group);
       this.scene.add(reelLineMesh);
 
       this.visuals.push({
         sim,
-        root,
-        bodyGroup,
-        headGroup,
-        leftArm,
-        rightArm,
-        leftLeg,
-        rightLeg,
+        root: humanRig.group,
+        humanRig,
+        bodyGroup: humanRig.bodyGroup,
+        headGroup: humanRig.headGroup,
+        leftArm: humanRig.leftArm,
+        rightArm: humanRig.rightArm,
+        leftLeg: humanRig.leftLeg,
+        rightLeg: humanRig.rightLeg,
         bikeVisual,
         reelLineGeo,
         reelLinePos,
@@ -1282,6 +1281,9 @@ export class KiteHunterWorldManager {
           trailingLineMeters: c.trailingLineMeters ?? 4,
           hooked: Boolean(c.hookedToPlayer || c.hookedToBotId),
           collected: c.collected,
+          customization: c.customization,
+          modelId: c.modelId,
+          rabiolaPalette: c.rabiolaPalette,
         };
         (this._hunterCandidatePool ?? (this._hunterCandidatePool = [])).push(slot);
       } else {
@@ -1293,6 +1295,9 @@ export class KiteHunterWorldManager {
         slot.trailingLineMeters = c.trailingLineMeters ?? 4;
         slot.hooked = Boolean(c.hookedToPlayer || c.hookedToBotId);
         slot.collected = c.collected;
+        slot.customization = c.customization;
+        slot.modelId = c.modelId;
+        slot.rabiolaPalette = c.rabiolaPalette;
       }
       candidates.push(slot);
     }
@@ -1336,24 +1341,38 @@ export class KiteHunterWorldManager {
       onCutKiteCollected: opts.onCutKiteCollected,
     });
 
+    const elapsedTime = opts.elapsedTime ?? 0;
     for (const v of this.visuals) {
       const s = v.sim;
       v.root.visible = s.active;
       if (!s.active) {
         v.reelLineMesh.visible = false;
+        v.humanRig.setBackKiteVisible(false);
         continue;
       }
 
       v.root.position.set(s.x, s.y, s.z);
       v.root.rotation.y = s.yaw;
 
+      if (s.carriedKite) {
+        v.humanRig.setBackKite(
+          s.carriedKite.customization,
+          s.carriedKite.hasRabiola,
+          s.carriedKite.rabiolaPalette,
+        );
+        v.humanRig.setBackKiteVisible(s.state !== 'recovering');
+      } else {
+        v.humanRig.setBackKiteVisible(false);
+      }
+
       if (s.state === 'recovering') {
-        const pullWave = Math.sin(s.animPhase * 1.4);
-        v.leftArm.rotation.x = 1.05 + pullWave * 0.42;
-        v.rightArm.rotation.x = 1.05 - pullWave * 0.42;
-        v.leftLeg.rotation.x = 0.08;
-        v.rightLeg.rotation.x = -0.08;
-        v.headGroup.rotation.x = -0.15;
+        applyHumanCharacterAnimation(v.humanRig, {
+          mode: 'recovering',
+          elapsedTime: elapsedTime > 0 ? elapsedTime : s.animPhase * 0.25,
+          walkDistance: s.animPhase,
+          speedMps: s.speed,
+          aiSeed: s.slotIndex * 1.7,
+        });
 
         const t = Math.min(1, s.recoveryTimer / Math.max(0.2, s.recoveryDuration));
         const handX = s.x - Math.sin(s.yaw) * 0.35;
@@ -1373,13 +1392,16 @@ export class KiteHunterWorldManager {
         v.reelLineMesh.visible = true;
       } else if (v.bikeVisual) {
         v.reelLineMesh.visible = false;
-        v.leftArm.rotation.x = 1.02;
-        v.rightArm.rotation.x = 1.02;
-        v.leftArm.rotation.z = 0.06;
-        v.rightArm.rotation.z = -0.06;
-        v.leftLeg.rotation.x = Math.sin(s.animPhase) * 0.48 + 0.35;
-        v.rightLeg.rotation.x = Math.sin(s.animPhase + Math.PI) * 0.48 + 0.35;
-        v.headGroup.rotation.x = -0.05;
+        applyHumanCharacterAnimation(v.humanRig, {
+          mode: 'bike',
+          elapsedTime,
+          walkDistance: s.animPhase,
+          speedMps: s.speed,
+          pedalPhase: s.animPhase,
+          steerAngle: s.steerAngle,
+          headPitch: -0.04,
+          headYaw: Math.sin(elapsedTime * 0.9 + s.slotIndex) * 0.22,
+        });
 
         const wheelRot = s.animPhase * 1.15;
         v.bikeVisual.frontWheel.rotation.x = -wheelRot;
@@ -1388,12 +1410,15 @@ export class KiteHunterWorldManager {
         v.bikeVisual.crankGroup.rotation.x = -s.animPhase;
       } else {
         v.reelLineMesh.visible = false;
-        const stride = Math.sin(s.animPhase) * (s.state === 'chasing' ? 0.72 : 0.45);
-        v.leftLeg.rotation.x = stride;
-        v.rightLeg.rotation.x = -stride;
-        v.leftArm.rotation.x = -stride * 0.85;
-        v.rightArm.rotation.x = stride * 0.85;
-        v.headGroup.rotation.x = 0.05;
+        applyHumanCharacterAnimation(v.humanRig, {
+          mode: s.state === 'chasing' ? 'run' : s.speed > 0.2 ? 'walk' : 'idle',
+          elapsedTime,
+          walkDistance: s.animPhase * 0.48,
+          speedMps: s.speed,
+          aiSeed: s.slotIndex * 1.3,
+          headPitch: 0.04,
+          headYaw: Math.sin(elapsedTime * 0.85 + s.slotIndex) * 0.24,
+        });
       }
     }
 
@@ -1429,12 +1454,14 @@ export class KiteHunterWorldManager {
     if (s.state === 'recovering') {
       v.wasFlyingKite = false;
       this.hideSlotKiteVisuals(v);
-      const pullWave = Math.sin(s.animPhase * 1.4);
-      a.leftArm.rotation.set(1.05 + pullWave * 0.42, 0, 0, 'YXZ');
-      a.rightArm.rotation.set(1.05 - pullWave * 0.42, 0, 0, 'YXZ');
-      a.leftLeg.rotation.x = 0.08;
-      a.rightLeg.rotation.x = -0.08;
-      a.headGroup.rotation.set(-0.15, 0, 0, 'YXZ');
+      a.humanRig.setBackKiteVisible(false);
+      applyHumanCharacterAnimation(a.humanRig, {
+        mode: 'recovering',
+        elapsedTime,
+        walkDistance: s.animPhase,
+        speedMps: s.speed,
+        aiSeed: s.patrolAngle,
+      });
 
       const t = Math.min(1, s.recoveryTimer / Math.max(0.2, s.recoveryDuration));
       const handX = s.x - Math.sin(s.yaw) * 0.35;
@@ -1454,6 +1481,13 @@ export class KiteHunterWorldManager {
     v.reelLineMesh.visible = false;
 
     if (kiteSim && kp && (s.state === 'launching' || s.state === 'flying')) {
+      a.humanRig.setBackKite(
+        kiteSim.customization,
+        kiteHasRabiola(kiteSim.modelId),
+        kiteSim.rabiolaPalette,
+      );
+      a.humanRig.setBackKiteVisible(kp.mode === 'stowed' && !isLaunchingKite);
+
       if (a.bikeVisual) {
         a.carretilha.group.visible = true;
       }
@@ -1475,54 +1509,36 @@ export class KiteHunterWorldManager {
         );
       }
 
-      if (isLaunchingKite) {
-        const p = kiteSim.launchProgress ?? 0;
-        a.leftArm.rotation.set(0.88, 0.24, 0, 'YXZ');
-        if (p < 0.48) {
-          const t = p / 0.48;
-          a.rightArm.rotation.set(0.45 + t * 0.78, 0.12 * t, -0.15 * t, 'YXZ');
-          a.headGroup.rotation.set(0.2 + t * 0.14, 0, 0, 'YXZ');
-        } else {
-          const t = (p - 0.48) / 0.52;
-          a.rightArm.rotation.set(1.23 - t * 1.45, 0.12 * (1 - t), 0, 'YXZ');
-          a.headGroup.rotation.set(0.34, 0, 0, 'YXZ');
-        }
-      } else if (isFlyingKite) {
+      let headPitch = 0.14;
+      let headYaw = Math.sin(elapsedTime * 0.8 + s.animPhase) * 0.18;
+      if (isFlyingKite) {
         const dxK = kp.x - s.x;
         const dyK = kp.y - (s.y + 1.45);
         const dzK = kp.z - s.z;
         const horizK = Math.max(0.5, Math.hypot(dxK, dzK));
-        let headLocalYaw = Math.atan2(-dxK, -dzK) - s.yaw;
-        while (headLocalYaw > Math.PI) headLocalYaw -= Math.PI * 2;
-        while (headLocalYaw < -Math.PI) headLocalYaw += Math.PI * 2;
-        headLocalYaw = Math.max(-0.55, Math.min(0.55, headLocalYaw));
-        const headPitchK = Math.max(0.08, Math.min(0.75, Math.atan2(dyK, horizK) * 0.65));
-        a.headGroup.rotation.set(headPitchK, headLocalYaw, 0, 'YXZ');
-
-        a.leftArm.rotation.set(0.88, 0.2, 0, 'YXZ');
-        if (kp.isPulling) {
-          const stroke = Math.sin(elapsedTime * 10.5 + kiteSim.aiSeed);
-          a.rightArm.rotation.set(1.18 + stroke * 0.26, 0.08, stroke * 0.08, 'YXZ');
-        } else {
-          const flick = Math.sin(elapsedTime * 4.6 + kiteSim.aiSeed);
-          a.rightArm.rotation.set(1.28 + Math.sin(elapsedTime * 2.8) * 0.14, flick * 0.16, flick * 0.12, 'YXZ');
-        }
-      } else {
-        a.leftArm.rotation.set(0.68, 0.15, 0, 'YXZ');
-        a.rightArm.rotation.set(0.45 + Math.sin(elapsedTime * 1.8) * 0.06, 0, 0, 'YXZ');
-        a.headGroup.rotation.set(0.14, Math.sin(elapsedTime * 0.8 + s.animPhase) * 0.18, 0, 'YXZ');
+        let localYaw = Math.atan2(-dxK, -dzK) - s.yaw;
+        while (localYaw > Math.PI) localYaw -= Math.PI * 2;
+        while (localYaw < -Math.PI) localYaw += Math.PI * 2;
+        headYaw = Math.max(-0.55, Math.min(0.55, localYaw));
+        headPitch = Math.max(0.08, Math.min(0.75, Math.atan2(dyK, horizK) * 0.65));
       }
 
-      if (!a.bikeVisual) {
-        const stride = Math.sin(kiteSim.player.walkDistance * 5.0 + kiteSim.aiSeed) * 0.22;
-        a.leftLeg.rotation.x = stride;
-        a.rightLeg.rotation.x = -stride;
-      }
+      applyHumanCharacterAnimation(a.humanRig, {
+        mode: isLaunchingKite ? 'kite_launching' : isFlyingKite ? 'kite_flying' : 'idle',
+        elapsedTime,
+        walkDistance: kiteSim.player.walkDistance,
+        speedMps: Math.hypot(kiteSim.player.vx, kiteSim.player.vz),
+        aiSeed: kiteSim.aiSeed,
+        headPitch,
+        headYaw,
+        isPulling: kp.isPulling,
+        isReelingIn: kp.reelVelocity > 0.35,
+        isLettingOut: kp.reelVelocity < -0.35,
+        windingPhase: v.line?.sim.windingPhase ?? 0,
+        launchProgress: kiteSim.launchProgress ?? 0,
+      });
 
-      a.group.updateMatrixWorld(true);
-      a.handLineWorld.copy(a.handLineLocal).applyMatrix4(a.rightArm.matrixWorld);
-      a.carretilha.spoolExitAnchor.getWorldPosition(a.spoolWorld);
-      a.carretilha.cupLipAnchor.getWorldPosition(a.cupLipWorld);
+      a.humanRig.updateAnchorMatrices(false);
       const guides = [
         { x: a.spoolWorld.x, y: a.spoolWorld.y, z: a.spoolWorld.z },
         { x: a.cupLipWorld.x, y: a.cupLipWorld.y, z: a.cupLipWorld.z },
@@ -1685,18 +1701,35 @@ export class KiteHunterWorldManager {
     v.wasFlyingKite = false;
     this.hideSlotKiteVisuals(v);
 
-    if (a.bikeVisual) {
-      a.leftArm.rotation.set(1.02, 0, 0.06, 'YXZ');
-      a.rightArm.rotation.set(1.02, 0, -0.06, 'YXZ');
-      const movingFactor = Math.min(1, s.speed / 1.5);
-      a.leftLeg.rotation.x = Math.sin(s.animPhase) * 0.48 * movingFactor + 0.35;
-      a.rightLeg.rotation.x = Math.sin(s.animPhase + Math.PI) * 0.48 * movingFactor + 0.35;
-      a.headGroup.rotation.set(
-        -0.04 + Math.sin(s.animPhase * 0.4) * 0.06,
-        Math.sin(elapsedTime * 0.9 + s.patrolAngle) * 0.25,
-        0,
-        'YXZ',
+    if (kiteSim) {
+      a.humanRig.setBackKite(
+        kiteSim.customization,
+        kiteHasRabiola(kiteSim.modelId),
+        kiteSim.rabiolaPalette,
       );
+      a.humanRig.setBackKiteVisible(true);
+    } else if (s.carriedKite) {
+      a.humanRig.setBackKite(
+        s.carriedKite.customization,
+        s.carriedKite.hasRabiola,
+        s.carriedKite.rabiolaPalette,
+      );
+      a.humanRig.setBackKiteVisible(true);
+    } else {
+      a.humanRig.setBackKiteVisible(false);
+    }
+
+    if (a.bikeVisual) {
+      applyHumanCharacterAnimation(a.humanRig, {
+        mode: 'bike',
+        elapsedTime,
+        walkDistance: s.animPhase,
+        speedMps: s.speed,
+        pedalPhase: s.animPhase,
+        steerAngle: s.steerAngle,
+        headPitch: -0.04,
+        headYaw: Math.sin(elapsedTime * 0.9 + s.patrolAngle) * 0.25,
+      });
 
       const wheelRot = s.animPhase * 1.15;
       a.bikeVisual.frontWheel.rotation.x = -wheelRot;
@@ -1704,18 +1737,15 @@ export class KiteHunterWorldManager {
       a.bikeVisual.forkGroup.rotation.y = s.steerAngle;
       a.bikeVisual.crankGroup.rotation.x = -s.animPhase;
     } else {
-      const moveScale = Math.min(1, s.speed / 1.4);
-      const stride = Math.sin(s.animPhase) * (s.state === 'chasing' ? 0.72 : 0.45) * moveScale;
-      a.leftLeg.rotation.x = stride;
-      a.rightLeg.rotation.x = -stride;
-      a.leftArm.rotation.set(-stride * 0.85, 0, 0, 'YXZ');
-      a.rightArm.rotation.set(stride * 0.85, 0, 0, 'YXZ');
-      a.headGroup.rotation.set(
-        0.08 + Math.sin(elapsedTime * 1.2) * 0.06,
-        Math.sin(elapsedTime * 1.0 + s.patrolAngle) * 0.34,
-        0,
-        'YXZ',
-      );
+      applyHumanCharacterAnimation(a.humanRig, {
+        mode: s.state === 'chasing' && s.speed > 2.2 ? 'run' : s.speed > 0.2 ? 'walk' : 'idle',
+        elapsedTime,
+        walkDistance: s.animPhase * 0.48,
+        speedMps: s.speed,
+        aiSeed: s.patrolAngle,
+        headPitch: 0.06,
+        headYaw: Math.sin(elapsedTime * 1.0 + s.patrolAngle) * 0.34,
+      });
     }
   }
 
@@ -1769,6 +1799,7 @@ export class KiteHunterWorldManager {
   public dispose(): void {
     for (const v of this.visuals) {
       this.scene.remove(v.root);
+      v.humanRig.dispose();
       this.scene.remove(v.reelLineMesh);
       v.reelLineGeo.dispose();
     }

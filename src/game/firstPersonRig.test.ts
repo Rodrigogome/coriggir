@@ -503,15 +503,32 @@ test('9. carretilha stands upright in first person (never meio deitada), clears 
       `${variantId} spool axis must point horizontally right & toward camera (axis=${worldAxis.x.toFixed(2)},${worldAxis.y.toFixed(2)},${worldAxis.z.toFixed(2)})`,
     );
 
-    // Verify rear wooden handle peg clears the rear wooden disc comfortably so left hand never clips wood
-    const rearDiscBackLocal = new THREE.Box3()
-      .setFromObject(rig.carretilha.spoolGroup)
-      .min.x;
-    const pegClearanceWorld =
-      (rearDiscBackLocal - rig.carretilha.manoplaLocalCenter.x) * rig.carretilha.group.scale.x;
+    // Verify internal wooden grip peg sits completely recessed inside the hollow drum cavity (never protruding past rear rim)
+    const invCarretilha = rig.carretilha.group.matrixWorld.clone().invert();
+    const minLocalXOf = (obj: THREE.Object3D): number => {
+      let minX = Infinity;
+      const m = new THREE.Matrix4();
+      const v = new THREE.Vector3();
+      obj.traverse((child) => {
+        if (child instanceof THREE.Mesh && child.geometry?.attributes?.position) {
+          m.multiplyMatrices(invCarretilha, child.matrixWorld);
+          const pos = child.geometry.attributes.position;
+          for (let i = 0; i < pos.count; i++) {
+            v.fromBufferAttribute(pos, i).applyMatrix4(m);
+            if (v.x < minX) minX = v.x;
+          }
+        }
+      });
+      return minX;
+    };
+    const rearRimBackLocal = minLocalXOf(rig.carretilha.spoolGroup);
+    const handleMesh = rig.carretilha.group.children[0] as THREE.Mesh;
+    const handleMinLocalX = minLocalXOf(handleMesh);
+    const recessDepthWorld =
+      (rig.carretilha.manoplaLocalCenter.x - rearRimBackLocal) * rig.carretilha.group.scale.x;
     assert.ok(
-      pegClearanceWorld > 0.025,
-      `${variantId} left-hand peg must clear rear flange cleanly, got ${pegClearanceWorld.toFixed(4)}m`,
+      recessDepthWorld > 0.020 && handleMinLocalX >= rearRimBackLocal - 0.001,
+      `${variantId} internal peg must sit recessed inside hollow cavity (recess=${recessDepthWorld.toFixed(4)}m, handleMinX=${handleMinLocalX.toFixed(4)}, rearMinX=${rearRimBackLocal.toFixed(4)})`,
     );
   }
 

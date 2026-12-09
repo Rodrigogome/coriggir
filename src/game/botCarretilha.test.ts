@@ -408,25 +408,35 @@ test('Carretilha artwork stays strictly on front face, rear/drum/peg are wood, a
   disposables.forEach((d) => d.dispose());
 });
 
-test('Chilean wood carretilha features thicker ergonomic manopla, stationary central bearing, and rotating dedeira crank pin', () => {
+test('Chilean wood carretilha features hollow wooden drum, open rear ring cavity, recessed internal peg, and rotating dedeira crank pin', () => {
   const disposables: Array<{ dispose: () => void }> = [];
   const variant = getBotCarretilhaVariantById('carretilha-sorriso-ouro');
   const inst = buildCustomCarretilha(variant, disposables, 1.0);
   inst.group.updateMatrixWorld(true);
 
   const wheelMesh = inst.spoolGroup.children[1] as THREE.Mesh;
+  const hollowDrum = wheelMesh.getObjectByName('carretilha_hollow_drum') as THREE.Mesh | undefined;
+  const openRearRing = wheelMesh.getObjectByName('carretilha_rear_open_ring') as THREE.Mesh | undefined;
+  assert.ok(hollowDrum, 'Expected hollow wooden drum attached to wheelMesh');
+  assert.ok(openRearRing, 'Expected open rear wooden ring attached to wheelMesh');
+
   const dedeira = wheelMesh.getObjectByName('carretilha_dedeira_pin') as THREE.Mesh | undefined;
   assert.ok(dedeira, 'Expected rotating carretilha_dedeira_pin attached to wheelMesh');
   const dedeiraMat = dedeira.material as THREE.MeshStandardMaterial;
   assert.ok(dedeiraMat.roughness >= 0.6 && dedeiraMat.metalness <= 0.05, 'Dedeira pin must use wood finish');
 
-  // Verify thicker ergonomic wooden handle radius (>= 0.020m, >4cm diameter)
+  // Verify recessed internal wooden handle radius (0.020..0.026m) & that it does NOT protrude past rear flange
   const handleMesh = inst.group.children[0] as THREE.Mesh;
   const handleBox = new THREE.Box3().setFromObject(handleMesh);
+  const rearRingBox = new THREE.Box3().setFromObject(openRearRing);
   const handleRadius = (handleBox.max.y - handleBox.min.y) * 0.5;
   assert.ok(
     handleRadius >= 0.020 && handleRadius <= 0.026,
-    `Expected thicker ergonomic wooden grip radius 0.020..0.026m, got ${handleRadius.toFixed(4)}m`,
+    `Expected recessed wooden grip radius 0.020..0.026m, got ${handleRadius.toFixed(4)}m`,
+  );
+  assert.ok(
+    handleBox.min.x >= rearRingBox.min.x,
+    `Recessed internal peg (min.x=${handleBox.min.x.toFixed(4)}) must NOT protrude beyond rear rim edge (min.x=${rearRingBox.min.x.toFixed(4)})`,
   );
 
   // Verify crankHoleAnchor rotates 1:1 with spoolGroup at the dedeira pin on outer rear disc edge

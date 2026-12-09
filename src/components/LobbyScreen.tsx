@@ -1,10 +1,11 @@
 import React, { useEffect } from 'react';
-import { LogOut, Play, Settings, Trophy } from 'lucide-react';
+import { LogOut, Play, Settings, Trophy, User } from 'lucide-react';
 import { LOBBY_BACKGROUND_IMAGE } from '../game/gameSettings';
 import { ReiDaPipaLogo } from './ReiDaPipaLogo';
 
 interface LobbyScreenProps {
   onPlay: () => void;
+  onCustomizeCharacter: () => void;
   onOpenSettings: () => void;
   onOpenCredits: () => void;
   onExit: () => void;
@@ -13,6 +14,7 @@ interface LobbyScreenProps {
 
 export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   onPlay,
+  onCustomizeCharacter,
   onOpenSettings,
   onOpenCredits,
   onExit,
@@ -80,6 +82,21 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           >
             <Play className="w-5 h-5 sm:w-6 sm:h-6 fill-[#0E1218] text-[#0E1218] transition-transform duration-150 group-hover:scale-110" />
             <span>Jogar</span>
+          </button>
+
+          {/* PERSONALIZAR PERSONAGEM */}
+          <button
+            type="button"
+            data-testid="lobby-customize-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onUserGesture();
+              onCustomizeCharacter();
+            }}
+            className="group w-full flex items-center gap-3 sm:gap-3.5 px-4 sm:px-5 py-2.5 sm:py-3 rounded-lg bg-[#161B24]/95 hover:bg-[#1F2633] active:translate-y-0.5 text-white font-extrabold text-sm sm:text-lg border border-white/20 hover:border-[#38BDF8]/85 shadow-[0_8px_18px_rgba(0,0,0,0.45)] transition-all duration-150 hover:translate-x-1 cursor-pointer"
+          >
+            <User className="w-4 h-4 sm:w-5 sm:h-5 text-[#38BDF8] group-hover:text-[#7DD3FC] transition-colors shrink-0" />
+            <span className="truncate">Personalizar Personagem</span>
           </button>
 
           {/* CONFIGURAÇÕES */}

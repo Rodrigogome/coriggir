@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { buildCompositeBicycleMesh } from './bikeShopWorld';
+import type { CustomCarretilhaInstance } from './botCarretilha';
+import { generateBotAppearanceFromSeed } from './characterAppearance';
 import {
-  buildCustomCarretilha,
-  getBotCarretilhaVariantById,
-  type CustomCarretilhaInstance,
-} from './botCarretilha';
-import { naturalizeFabricColor } from './materialShaders';
+  applyHumanCharacterAnimation,
+  buildHumanCharacterRig,
+  type HumanCharacterRig,
+} from './humanCharacterRig';
+import { createDefaultCustomizationForModel } from './kiteCustomization';
+import { kiteHasRabiola } from './kiteInventory';
 import type { BotPlacementSpec, XepeiroPlacementSpec } from './types';
 
 export interface ManualBotActor {
@@ -19,6 +22,7 @@ export interface ManualBotActor {
   rightLeg: THREE.Group;
   carretilha: CustomCarretilhaInstance;
   spoolGroup: THREE.Group;
+  humanRig: HumanCharacterRig;
   handLineLocal: THREE.Vector3;
   handLineWorld: THREE.Vector3;
   spoolWorld: THREE.Vector3;
@@ -38,6 +42,7 @@ export interface ManualXepeiroActor {
   leftLeg: THREE.Group;
   rightLeg: THREE.Group;
   carretilha: CustomCarretilhaInstance;
+  humanRig: HumanCharacterRig;
   handLineLocal: THREE.Vector3;
   handLineWorld: THREE.Vector3;
   spoolWorld: THREE.Vector3;
@@ -56,8 +61,42 @@ export interface ManualXepeiroActor {
   dispose: () => void;
 }
 
+function applyPreviewTint(root: THREE.Object3D, emissiveHex: number): void {
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      const mat = obj.material;
+      if (mat instanceof THREE.MeshStandardMaterial) {
+        mat.transparent = true;
+        mat.opacity = 0.88;
+        mat.emissive.setHex(emissiveHex);
+        mat.emissiveIntensity = 0.26;
+      }
+    }
+  });
+}
+
+function disposeObjectTree(root: THREE.Object3D): void {
+  const seenGeos = new Set<THREE.BufferGeometry>();
+  const seenMats = new Set<THREE.Material>();
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      if (obj.geometry && !seenGeos.has(obj.geometry)) {
+        seenGeos.add(obj.geometry);
+        obj.geometry.dispose();
+      }
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (m && !seenMats.has(m)) {
+          seenMats.add(m);
+          m.dispose();
+        }
+      }
+    }
+  });
+}
+
 /**
- * Builds the 3D visual rig for a manually placed Bot (pipeiro with carretilha).
+ * Builds the 3D realistic human rig for a manually placed Bot (pipeiro with carretilha).
  * Used for world placement, live kite-flying animation, and the F10 Editor hover preview.
  */
 export function buildManualBotActor(
@@ -66,172 +105,67 @@ export function buildManualBotActor(
 ): ManualBotActor {
   const isPreview = Boolean(opts?.isPreview);
   const castShadow = Boolean(opts?.castShadow) && !isPreview;
-  const group = new THREE.Group();
-  group.name = isPreview ? `preview_bot_${spec.id}` : `manual_bot_${spec.id}`;
   const disposables: Array<{ dispose: () => void }> = [];
 
-  const mkMat = (color: string | number, roughness: number) => {
-    const mat = new THREE.MeshStandardMaterial({
-      color,
-      roughness,
-      transparent: isPreview,
-      opacity: isPreview ? 0.9 : 1.0,
-      depthWrite: true,
-      emissive: isPreview ? new THREE.Color(0x0ea5e9) : new THREE.Color(0x000000),
-      emissiveIntensity: isPreview ? 0.28 : 0,
-    });
-    disposables.push(mat);
-    return mat;
-  };
+  const appearance = generateBotAppearanceFromSeed(`${spec.id}:${spec.name}:${spec.presetKey}`, {
+    skinHex: spec.skinHex,
+    shirtHex: spec.shirtHex,
+    shortsHex: spec.shortsHex,
+    capHex: spec.capHex,
+  });
 
-  const skinMat = mkMat(spec.skinHex, 0.72);
-  const shirtMat = mkMat(naturalizeFabricColor(spec.shirtHex, 0.72), 0.85);
-  const shortsMat = mkMat(naturalizeFabricColor(spec.shortsHex, 0.72), 0.88);
-  const capMat = mkMat(naturalizeFabricColor(spec.capHex, 0.72), 0.80);
-  const shoeMat = mkMat(0xdedad2, 0.85);
+  const humanRig = buildHumanCharacterRig({
+    appearance,
+    castShadow,
+    carretilhaVariantId: spec.carretilhaVariantId ?? 'madeira-ouro',
+  });
+  humanRig.group.name = isPreview ? `preview_bot_${spec.id}` : `manual_bot_${spec.id}`;
 
-  const bodyGroup = new THREE.Group();
-  group.add(bodyGroup);
+  const defaultConfig = createDefaultCustomizationForModel(spec.modelId);
+  humanRig.setBackKite(defaultConfig, kiteHasRabiola(spec.modelId));
+  humanRig.setBackKiteVisible(true);
 
-  const legGeo = new THREE.CylinderGeometry(0.068, 0.056, 0.44, 10);
-  const shortLegGeo = new THREE.CylinderGeometry(0.088, 0.082, 0.28, 10);
-  const shoeGeo = new THREE.BoxGeometry(0.11, 0.07, 0.2);
-  disposables.push(legGeo, shortLegGeo, shoeGeo);
-
-  const buildLeg = (side: -1 | 1): THREE.Group => {
-    const legPivot = new THREE.Group();
-    legPivot.position.set(side * 0.11, 0.76, 0);
-
-    const thigh = new THREE.Mesh(shortLegGeo, shortsMat);
-    thigh.position.set(0, -0.14, 0);
-    thigh.castShadow = castShadow;
-    legPivot.add(thigh);
-
-    const shin = new THREE.Mesh(legGeo, skinMat);
-    shin.position.set(0, -0.48, 0);
-    shin.castShadow = castShadow;
-    legPivot.add(shin);
-
-    const shoe = new THREE.Mesh(shoeGeo, shoeMat);
-    shoe.position.set(0, -0.72, -0.03);
-    shoe.castShadow = castShadow;
-    legPivot.add(shoe);
-
-    bodyGroup.add(legPivot);
-    return legPivot;
-  };
-
-  const leftLeg = buildLeg(-1);
-  const rightLeg = buildLeg(1);
-
-  const pelvisGeo = new THREE.BoxGeometry(0.32, 0.16, 0.2);
-  const torsoGeo = new THREE.BoxGeometry(0.38, 0.48, 0.22);
-  disposables.push(pelvisGeo, torsoGeo);
-  const pelvis = new THREE.Mesh(pelvisGeo, shortsMat);
-  pelvis.position.set(0, 0.8, 0);
-  pelvis.castShadow = castShadow;
-  bodyGroup.add(pelvis);
-
-  const torso = new THREE.Mesh(torsoGeo, shirtMat);
-  torso.position.set(0, 1.12, 0);
-  torso.castShadow = castShadow;
-  bodyGroup.add(torso);
-
-  const headGroup = new THREE.Group();
-  headGroup.rotation.order = 'YXZ';
-  headGroup.position.set(0, 1.44, 0);
-  const headGeo = new THREE.SphereGeometry(0.14, 12, 10);
-  const capCrownGeo = new THREE.SphereGeometry(0.148, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52);
-  const capBrimGeo = new THREE.BoxGeometry(0.22, 0.025, 0.16);
-  disposables.push(headGeo, capCrownGeo, capBrimGeo);
-
-  const head = new THREE.Mesh(headGeo, skinMat);
-  head.position.y = 0.08;
-  head.castShadow = castShadow;
-  headGroup.add(head);
-
-  const crown = new THREE.Mesh(capCrownGeo, capMat);
-  crown.position.y = 0.095;
-  headGroup.add(crown);
-
-  const brim = new THREE.Mesh(capBrimGeo, capMat);
-  brim.position.set(0, 0.12, -0.13);
-  brim.rotation.x = -0.15;
-  headGroup.add(brim);
-  bodyGroup.add(headGroup);
-
-  const armGeo = new THREE.CylinderGeometry(0.048, 0.042, 0.46, 10);
-  const handGeo = new THREE.SphereGeometry(0.048, 10, 8);
-  disposables.push(armGeo, handGeo);
-
-  const leftArm = new THREE.Group();
-  leftArm.rotation.order = 'YXZ';
-  leftArm.position.set(-0.25, 1.32, 0);
-  const leftLimb = new THREE.Mesh(armGeo, skinMat);
-  leftLimb.position.set(0, -0.18, -0.14);
-  leftLimb.rotation.x = 0.72;
-  leftLimb.castShadow = castShadow;
-  leftArm.add(leftLimb);
-
-  const leftHand = new THREE.Mesh(handGeo, skinMat);
-  leftHand.position.set(0.0, -0.34, -0.3);
-  leftArm.add(leftHand);
-
-  const carretilha = buildCustomCarretilha(
-    getBotCarretilhaVariantById(spec.carretilhaVariantId ?? 'madeira-ouro'),
-    disposables,
-    1.22,
-  );
-  carretilha.group.position.set(0.055, -0.32, -0.34);
-  carretilha.group.rotation.set(-0.22, 0.34, 0.06, 'YXZ');
-  leftArm.add(carretilha.group);
-  bodyGroup.add(leftArm);
-
-  const rightArm = new THREE.Group();
-  rightArm.rotation.order = 'YXZ';
-  rightArm.position.set(0.25, 1.32, 0);
-  const rightLimb = new THREE.Mesh(armGeo, skinMat);
-  rightLimb.position.set(0, 0.08, -0.2);
-  rightLimb.rotation.x = -1.1;
-  rightLimb.castShadow = castShadow;
-  rightArm.add(rightLimb);
-
-  const rightHand = new THREE.Mesh(handGeo, skinMat);
-  rightHand.position.set(0.0, 0.18, -0.38);
-  rightArm.add(rightHand);
-  bodyGroup.add(rightArm);
+  applyHumanCharacterAnimation(humanRig, {
+    mode: 'idle',
+    elapsedTime: 0,
+    walkDistance: 0,
+    speedMps: 0,
+  });
+  humanRig.updateAnchorMatrices(false);
 
   if (isPreview) {
-    addPreviewGroundIndicator(group, 0x38bdf8, 0.82, disposables);
+    applyPreviewTint(humanRig.group, 0x0ea5e9);
+    addPreviewGroundIndicator(humanRig.group, 0x38bdf8, 0.82, disposables);
   }
 
   return {
     spec,
-    group,
-    bodyGroup,
-    headGroup,
-    leftArm,
-    rightArm,
-    leftLeg,
-    rightLeg,
-    carretilha,
-    spoolGroup: carretilha.spoolGroup,
-    handLineLocal: new THREE.Vector3(0.0, 0.18, -0.38),
-    handLineWorld: new THREE.Vector3(),
-    spoolWorld: new THREE.Vector3(),
-    cupLipWorld: new THREE.Vector3(),
+    group: humanRig.group,
+    bodyGroup: humanRig.bodyGroup,
+    headGroup: humanRig.headGroup,
+    leftArm: humanRig.leftArm,
+    rightArm: humanRig.rightArm,
+    leftLeg: humanRig.leftLeg,
+    rightLeg: humanRig.rightLeg,
+    carretilha: humanRig.carretilha,
+    spoolGroup: humanRig.carretilha.spoolGroup,
+    humanRig,
+    handLineLocal: humanRig.handLineLocal,
+    handLineWorld: humanRig.handLineWorld,
+    spoolWorld: humanRig.spoolWorld,
+    cupLipWorld: humanRig.cupLipWorld,
     aiState: 'idle',
     animPhase: 0,
     dispose: () => {
-      carretilha.dispose();
+      humanRig.dispose();
       disposables.forEach((d) => d.dispose());
     },
   };
 }
 
 /**
- * Builds the 3D visual rig for a manually placed Xepeiro (foot runner or cyclist).
- * Includes articulated limbs, optional bicycle, and toggleable carretilha for kite-flying roles.
+ * Builds the 3D realistic human rig for a manually placed Xepeiro (foot runner or cyclist).
+ * Includes articulated limbs, optional bicycle, stowed back kite when applicable, and toggleable carretilha.
  */
 export function buildManualXepeiroActor(
   spec: XepeiroPlacementSpec,
@@ -239,133 +173,34 @@ export function buildManualXepeiroActor(
 ): ManualXepeiroActor {
   const isPreview = Boolean(opts?.isPreview);
   const castShadow = Boolean(opts?.castShadow) && !isPreview;
-  const group = new THREE.Group();
-  group.name = isPreview ? `preview_xepeiro_${spec.id}` : `manual_xepeiro_${spec.id}`;
+  const isBike = spec.transport === 'bike';
   const disposables: Array<{ dispose: () => void }> = [];
 
-  const mkMat = (color: string | number, roughness: number) => {
-    const mat = new THREE.MeshStandardMaterial({
-      color,
-      roughness,
-      transparent: isPreview,
-      opacity: isPreview ? 0.9 : 1.0,
-      depthWrite: true,
-      emissive: isPreview ? new THREE.Color(0x16a34a) : new THREE.Color(0x000000),
-      emissiveIntensity: isPreview ? 0.28 : 0,
-    });
-    disposables.push(mat);
-    return mat;
-  };
+  const appearance = generateBotAppearanceFromSeed(`${spec.id}:${spec.name}:${spec.presetKey}`, {
+    skinHex: spec.skinHex,
+    shirtHex: spec.shirtHex,
+    shortsHex: spec.shortsHex,
+    capHex: spec.capHex,
+    preferBikeShoe: isBike,
+  });
 
-  const shirtMat = mkMat(naturalizeFabricColor(spec.shirtHex, 0.72), 0.85);
-  const shortsMat = mkMat(naturalizeFabricColor(spec.shortsHex, 0.72), 0.88);
-  const skinMat = mkMat(spec.skinHex, 0.72);
-  const capMat = mkMat(naturalizeFabricColor(spec.capHex, 0.72), 0.80);
-  const shoeMat = mkMat(0xdedad2, 0.85);
+  const humanRig = buildHumanCharacterRig({
+    appearance,
+    castShadow,
+    carretilhaVariantId: spec.carretilhaVariantId ?? 'metal-azul',
+  });
+  humanRig.group.name = isPreview ? `preview_xepeiro_${spec.id}` : `manual_xepeiro_${spec.id}`;
+  humanRig.carretilha.group.visible = false;
 
-  const torsoGeo = new THREE.BoxGeometry(0.44, 0.52, 0.24);
-  const headGeo = new THREE.SphereGeometry(0.15, 12, 10);
-  const capGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.08, 12);
-  const visorGeo = new THREE.BoxGeometry(0.22, 0.025, 0.14);
-  const armGeo = new THREE.CylinderGeometry(0.048, 0.042, 0.44, 10);
-  const handGeo = new THREE.SphereGeometry(0.046, 8, 8);
-  const thighGeo = new THREE.BoxGeometry(0.16, 0.24, 0.16);
-  const shinGeo = new THREE.CylinderGeometry(0.06, 0.05, 0.34, 8);
-  const shoeGeo = new THREE.BoxGeometry(0.11, 0.07, 0.21);
-  disposables.push(
-    torsoGeo,
-    headGeo,
-    capGeo,
-    visorGeo,
-    armGeo,
-    handGeo,
-    thighGeo,
-    shinGeo,
-    shoeGeo,
-  );
-
-  const bodyGroup = new THREE.Group();
-  const isBike = spec.transport === 'bike';
-
-  const torso = new THREE.Mesh(torsoGeo, shirtMat);
-  torso.position.y = isBike ? 1.15 : 1.02;
-  torso.castShadow = castShadow;
-  bodyGroup.add(torso);
-
-  const headGroup = new THREE.Group();
-  headGroup.rotation.order = 'YXZ';
-  headGroup.position.set(0, isBike ? 1.52 : 1.41, isBike ? -0.05 : 0);
-  const head = new THREE.Mesh(headGeo, skinMat);
-  head.castShadow = castShadow;
-  headGroup.add(head);
-
-  const cap = new THREE.Mesh(capGeo, capMat);
-  cap.position.y = 0.11;
-  headGroup.add(cap);
-
-  const visor = new THREE.Mesh(visorGeo, capMat);
-  visor.position.set(0, 0.088, -0.16);
-  visor.rotation.x = 0.08;
-  headGroup.add(visor);
-  bodyGroup.add(headGroup);
-
-  const armShoulderY = isBike ? 1.33 : 1.21;
-  const leftArm = new THREE.Group();
-  leftArm.rotation.order = 'YXZ';
-  leftArm.position.set(-0.28, armShoulderY, 0);
-  const lArmMesh = new THREE.Mesh(armGeo, skinMat);
-  lArmMesh.position.y = -0.18;
-  lArmMesh.castShadow = castShadow;
-  leftArm.add(lArmMesh);
-
-  const lHandMesh = new THREE.Mesh(handGeo, skinMat);
-  lHandMesh.position.set(0, -0.39, -0.02);
-  leftArm.add(lHandMesh);
-
-  const carretilha = buildCustomCarretilha(
-    getBotCarretilhaVariantById(spec.carretilhaVariantId ?? 'metal-azul'),
-    disposables,
-    1.16,
-  );
-  // Placed at forearm/hand grip (oriented smoothly when leftArm raises forward to fly a kite)
-  carretilha.group.position.set(0.055, -0.4, -0.08);
-  carretilha.group.rotation.set(-0.75, 0.25, 0.06, 'YXZ');
-  carretilha.group.visible = false;
-  leftArm.add(carretilha.group);
-  bodyGroup.add(leftArm);
-
-  const rightArm = new THREE.Group();
-  rightArm.rotation.order = 'YXZ';
-  rightArm.position.set(0.28, armShoulderY, 0);
-  const rArmMesh = new THREE.Mesh(armGeo, skinMat);
-  rArmMesh.position.y = -0.18;
-  rArmMesh.castShadow = castShadow;
-  rightArm.add(rArmMesh);
-
-  const rHandMesh = new THREE.Mesh(handGeo, skinMat);
-  rHandMesh.position.set(0, -0.4, 0);
-  rightArm.add(rHandMesh);
-  bodyGroup.add(rightArm);
-
-  const hipY = isBike ? 0.86 : 0.74;
-  const buildLeg = (xPos: number) => {
-    const leg = new THREE.Group();
-    leg.position.set(xPos, hipY, 0);
-    const thigh = new THREE.Mesh(thighGeo, shortsMat);
-    thigh.position.y = -0.12;
-    thigh.castShadow = castShadow;
-    leg.add(thigh);
-    const shin = new THREE.Mesh(shinGeo, skinMat);
-    shin.position.y = -0.42;
-    leg.add(shin);
-    const shoe = new THREE.Mesh(shoeGeo, shoeMat);
-    shoe.position.set(0, -0.64, -0.03);
-    leg.add(shoe);
-    bodyGroup.add(leg);
-    return leg;
-  };
-  const leftLeg = buildLeg(-0.11);
-  const rightLeg = buildLeg(0.11);
+  const canFlyKite = spec.role === 'empinar' || spec.role === 'hibrido';
+  if (canFlyKite) {
+    const kiteModel = spec.modelId ?? 'raia';
+    const config = createDefaultCustomizationForModel(kiteModel);
+    humanRig.setBackKite(config, kiteHasRabiola(kiteModel));
+    humanRig.setBackKiteVisible(true);
+  } else {
+    humanRig.setBackKiteVisible(false);
+  }
 
   let bikeVisual: ManualXepeiroActor['bikeVisual'];
   if (isBike) {
@@ -374,47 +209,49 @@ export function buildManualXepeiroActor(
       spec.bikeAccent ?? '#facc15',
       castShadow,
     );
-    group.add(bikeVisual.group);
-    bodyGroup.position.set(0, 0.1, 0.2);
-    torso.rotation.x = -0.26;
-    leftArm.rotation.x = 1.02;
-    rightArm.rotation.x = 1.02;
-    leftArm.rotation.z = 0.06;
-    rightArm.rotation.z = -0.06;
-    leftLeg.rotation.x = 0.42;
-    rightLeg.rotation.x = 0.14;
-  } else {
-    leftArm.rotation.x = 0.14;
-    rightArm.rotation.x = -0.12;
+    humanRig.group.add(bikeVisual.group);
   }
 
-  group.add(bodyGroup);
+  applyHumanCharacterAnimation(humanRig, {
+    mode: isBike ? 'bike' : 'idle',
+    elapsedTime: 0,
+    walkDistance: 0,
+    speedMps: 0,
+    pedalPhase: 0.4,
+    steerAngle: 0,
+  });
+  humanRig.updateAnchorMatrices(false);
 
   if (isPreview) {
-    addPreviewGroundIndicator(group, 0x22c55e, isBike ? 1.15 : 0.82, disposables);
+    applyPreviewTint(humanRig.group, 0x16a34a);
+    addPreviewGroundIndicator(humanRig.group, 0x22c55e, isBike ? 1.15 : 0.82, disposables);
   }
 
   return {
     spec,
-    group,
-    bodyGroup,
-    headGroup,
-    leftArm,
-    rightArm,
-    leftLeg,
-    rightLeg,
-    carretilha,
-    handLineLocal: new THREE.Vector3(0, -0.4, 0),
-    handLineWorld: new THREE.Vector3(),
-    spoolWorld: new THREE.Vector3(),
-    cupLipWorld: new THREE.Vector3(),
+    group: humanRig.group,
+    bodyGroup: humanRig.bodyGroup,
+    headGroup: humanRig.headGroup,
+    leftArm: humanRig.leftArm,
+    rightArm: humanRig.rightArm,
+    leftLeg: humanRig.leftLeg,
+    rightLeg: humanRig.rightLeg,
+    carretilha: humanRig.carretilha,
+    humanRig,
+    handLineLocal: humanRig.handLineLocal,
+    handLineWorld: humanRig.handLineWorld,
+    spoolWorld: humanRig.spoolWorld,
+    cupLipWorld: humanRig.cupLipWorld,
     bikeVisual,
     state: 'idle',
     targetCutId: null,
     speed: 0,
     animPhase: 0,
     dispose: () => {
-      carretilha.dispose();
+      if (bikeVisual) {
+        disposeObjectTree(bikeVisual.group);
+      }
+      humanRig.dispose();
       disposables.forEach((d) => d.dispose());
     },
   };

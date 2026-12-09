@@ -369,6 +369,7 @@ export interface HudSnapshot {
   bambooInFoliage?: boolean;
   forestKiteHint?: string | null;
   recoveredForestKitesCount?: number;
+  cameraMode?: 'first_person' | 'third_person';
   fps?: number;
 }
 

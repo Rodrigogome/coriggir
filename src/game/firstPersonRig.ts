@@ -21,6 +21,12 @@ import { getManivelaShopSpecById } from './manivelaCatalog';
 import { buildCustomManivela, type CustomManivelaInstance } from './manivelaModels';
 import { PLAYER_EYE_HEIGHT } from './physics';
 import type { WoundSpoolLayer } from './recoveredLine';
+import {
+  createDefaultPlayerAppearance,
+  resolveSkinColors,
+  type PlayerAppearanceConfig,
+} from './characterAppearance';
+import { naturalizeFabricColor } from './materialShaders';
 import type { PlayerState } from './types';
 
 function clamp(v: number, min: number, max: number): number {
@@ -333,6 +339,8 @@ export function stepFirstPersonRigState(
 interface SkinTextureSet {
   skinMap: THREE.CanvasTexture | null;
   palmMap: THREE.CanvasTexture | null;
+  skinCanvas: HTMLCanvasElement | null;
+  palmCanvas: HTMLCanvasElement | null;
   armBump: THREE.CanvasTexture | null;
   fingerBump: THREE.CanvasTexture | null;
   sleeveMap: THREE.CanvasTexture | null;
@@ -341,38 +349,29 @@ interface SkinTextureSet {
   dispose: () => void;
 }
 
-function createRigTextures(maxAnisotropy: number): SkinTextureSet {
-  if (typeof document === 'undefined') {
-    return {
-      skinMap: null,
-      palmMap: null,
-      armBump: null,
-      fingerBump: null,
-      sleeveMap: null,
-      sleeveBump: null,
-      metalMap: null,
-      dispose: () => {},
-    };
-  }
-
-  const disposables: THREE.Texture[] = [];
-
-  // 1. Natural Brazilian Warm Tan Skin Albedo (rich warm tan under sunny ACES Filmic lighting)
-  const skinCanvas = document.createElement('canvas');
-  skinCanvas.width = 256;
-  skinCanvas.height = 256;
+function paintRigSkinCanvases(
+  skinCanvas: HTMLCanvasElement,
+  palmCanvas: HTMLCanvasElement,
+  skinHex: string,
+  palmHex: string,
+): void {
   const sCtx = skinCanvas.getContext('2d')!;
+  const cMain = new THREE.Color(skinHex);
+  const cHi = cMain.clone().offsetHSL(0, -0.02, 0.035);
+  const cLo = cMain.clone().offsetHSL(0, 0.01, -0.045);
+
   const skinBaseGrad = sCtx.createLinearGradient(0, 0, 256, 256);
-  skinBaseGrad.addColorStop(0, '#8f4f36');
-  skinBaseGrad.addColorStop(0.5, '#99573d');
-  skinBaseGrad.addColorStop(1, '#83462f');
+  skinBaseGrad.addColorStop(0, `#${cMain.getHexString()}`);
+  skinBaseGrad.addColorStop(0.5, `#${cHi.getHexString()}`);
+  skinBaseGrad.addColorStop(1, `#${cLo.getHexString()}`);
   sCtx.fillStyle = skinBaseGrad;
   sCtx.fillRect(0, 0, 256, 256);
+
   // Subtle dorsal knuckle warmth + fine natural pore/freckle micro-variation
   const knuckleGlow = sCtx.createLinearGradient(0, 175, 0, 256);
   knuckleGlow.addColorStop(0, 'rgba(135, 62, 40, 0.0)');
-  knuckleGlow.addColorStop(0.65, 'rgba(135, 62, 40, 0.14)');
-  knuckleGlow.addColorStop(1, 'rgba(112, 48, 30, 0.10)');
+  knuckleGlow.addColorStop(0.65, 'rgba(135, 62, 40, 0.11)');
+  knuckleGlow.addColorStop(1, 'rgba(112, 48, 30, 0.08)');
   sCtx.fillStyle = knuckleGlow;
   sCtx.fillRect(0, 175, 256, 81);
   for (let i = 0; i < 1800; i++) {
@@ -380,33 +379,29 @@ function createRigTextures(maxAnisotropy: number): SkinTextureSet {
     const py = (i * 139) % 256;
     sCtx.fillStyle =
       i % 3 === 0
-        ? 'rgba(98, 50, 32, 0.055)'
+        ? 'rgba(72, 36, 22, 0.045)'
         : i % 3 === 1
-          ? 'rgba(196, 136, 106, 0.04)'
-          : 'rgba(130, 72, 46, 0.035)';
+          ? 'rgba(220, 178, 152, 0.035)'
+          : 'rgba(115, 62, 40, 0.03)';
     sCtx.fillRect(px, py, 2, 2);
   }
-  const skinMap = new THREE.CanvasTexture(skinCanvas);
-  skinMap.colorSpace = THREE.SRGBColorSpace;
-  skinMap.anisotropy = maxAnisotropy;
-  disposables.push(skinMap);
 
-  // 2. Palm + Finger Crease Map (natural warmer ventral palm & lines matching ventral UVs)
-  const palmCanvas = document.createElement('canvas');
-  palmCanvas.width = 256;
-  palmCanvas.height = 256;
+  // Ventral palm warmth + creases
   const pCtx = palmCanvas.getContext('2d')!;
   pCtx.drawImage(skinCanvas, 0, 0);
 
+  const cPalm = new THREE.Color(palmHex);
+  const rP = Math.round(cPalm.r * 255);
+  const gP = Math.round(cPalm.g * 255);
+  const bP = Math.round(cPalm.b * 255);
   const palmGlow = pCtx.createRadialGradient(192, 48, 6, 192, 48, 48);
-  palmGlow.addColorStop(0, 'rgba(196, 132, 102, 0.24)');
-  palmGlow.addColorStop(0.65, 'rgba(165, 102, 74, 0.10)');
-  palmGlow.addColorStop(1, 'rgba(130, 72, 48, 0.02)');
+  palmGlow.addColorStop(0, `rgba(${rP}, ${gP}, ${bP}, 0.52)`);
+  palmGlow.addColorStop(0.65, `rgba(${rP}, ${gP}, ${bP}, 0.22)`);
+  palmGlow.addColorStop(1, `rgba(${rP}, ${gP}, ${bP}, 0.03)`);
   pCtx.fillStyle = palmGlow;
   pCtx.fillRect(128, 6, 124, 90);
 
-  // Natural palm creases (linhas naturais da palma)
-  pCtx.strokeStyle = 'rgba(78, 36, 20, 0.26)';
+  pCtx.strokeStyle = 'rgba(78, 36, 20, 0.22)';
   pCtx.lineCap = 'round';
   pCtx.lineWidth = 1.5;
   pCtx.beginPath();
@@ -423,11 +418,46 @@ function createRigTextures(maxAnisotropy: number): SkinTextureSet {
   pCtx.quadraticCurveTo(194, 30, 168, 20);
   pCtx.stroke();
   pCtx.lineWidth = 0.9;
-  pCtx.strokeStyle = 'rgba(78, 36, 20, 0.16)';
+  pCtx.strokeStyle = 'rgba(78, 36, 20, 0.14)';
   pCtx.beginPath();
   pCtx.moveTo(186, 62);
   pCtx.lineTo(196, 28);
   pCtx.stroke();
+}
+
+function createRigTextures(maxAnisotropy: number): SkinTextureSet {
+  if (typeof document === 'undefined') {
+    return {
+      skinMap: null,
+      palmMap: null,
+      skinCanvas: null,
+      palmCanvas: null,
+      armBump: null,
+      fingerBump: null,
+      sleeveMap: null,
+      sleeveBump: null,
+      metalMap: null,
+      dispose: () => {},
+    };
+  }
+
+  const disposables: THREE.Texture[] = [];
+  const defaultSkin = resolveSkinColors(createDefaultPlayerAppearance());
+
+  const skinCanvas = document.createElement('canvas');
+  skinCanvas.width = 256;
+  skinCanvas.height = 256;
+
+  const palmCanvas = document.createElement('canvas');
+  palmCanvas.width = 256;
+  palmCanvas.height = 256;
+
+  paintRigSkinCanvases(skinCanvas, palmCanvas, defaultSkin.skinHex, defaultSkin.palmHex);
+
+  const skinMap = new THREE.CanvasTexture(skinCanvas);
+  skinMap.colorSpace = THREE.SRGBColorSpace;
+  skinMap.anisotropy = maxAnisotropy;
+  disposables.push(skinMap);
 
   const palmMap = new THREE.CanvasTexture(palmCanvas);
   palmMap.colorSpace = THREE.SRGBColorSpace;
@@ -473,33 +503,31 @@ function createRigTextures(maxAnisotropy: number): SkinTextureSet {
   fingerBump.anisotropy = maxAnisotropy;
   disposables.push(fingerBump);
 
-  // 4. Matte Dark Charcoal Rolled Cotton Sleeve Texture (matching reference screenshot — no bright stripes)
+  // 4. High-Key Neutral Cotton Knit Sleeve Texture (tinted cleanly by sleeveMat.color)
   const sleeveCanvas = document.createElement('canvas');
   sleeveCanvas.width = 256;
   sleeveCanvas.height = 256;
   const slCtx = sleeveCanvas.getContext('2d')!;
   const sleeveGrad = slCtx.createLinearGradient(0, 0, 0, 256);
-  sleeveGrad.addColorStop(0, '#181c22');
-  sleeveGrad.addColorStop(0.75, '#1e232b');
-  sleeveGrad.addColorStop(1, '#14171d');
+  sleeveGrad.addColorStop(0, '#dfe4ea');
+  sleeveGrad.addColorStop(0.75, '#edf1f5');
+  sleeveGrad.addColorStop(1, '#d3d9e1');
   slCtx.fillStyle = sleeveGrad;
   slCtx.fillRect(0, 0, 256, 256);
-  // Subtle cotton knit weave & soft cloth fold shadows
   for (let y = 0; y < 256; y += 2) {
-    slCtx.fillStyle = y % 4 === 0 ? 'rgba(255,255,255,0.022)' : 'rgba(4,6,10,0.065)';
+    slCtx.fillStyle = y % 4 === 0 ? 'rgba(255,255,255,0.16)' : 'rgba(20,25,35,0.06)';
     slCtx.fillRect(0, y, 256, 1);
   }
   for (let x = 0; x < 256; x += 3) {
-    slCtx.fillStyle = 'rgba(255,255,255,0.015)';
+    slCtx.fillStyle = 'rgba(255,255,255,0.08)';
     slCtx.fillRect(x, 0, 1, 256);
   }
-  // Subtle ribbed cuff seam & fold shadow near edge (no loud arcade stripes)
-  slCtx.fillStyle = 'rgba(8, 10, 14, 0.35)';
+  slCtx.fillStyle = 'rgba(20, 24, 32, 0.22)';
   slCtx.fillRect(0, 224, 256, 5);
-  slCtx.fillStyle = '#171b22';
+  slCtx.fillStyle = '#d6dce4';
   slCtx.fillRect(0, 229, 256, 27);
   for (let x = 0; x < 256; x += 6) {
-    slCtx.fillStyle = 'rgba(255,255,255,0.028)';
+    slCtx.fillStyle = 'rgba(255,255,255,0.18)';
     slCtx.fillRect(x, 229, 2, 27);
   }
 
@@ -553,6 +581,8 @@ function createRigTextures(maxAnisotropy: number): SkinTextureSet {
   return {
     skinMap,
     palmMap,
+    skinCanvas,
+    palmCanvas,
     armBump,
     fingerBump,
     sleeveMap,
@@ -764,6 +794,105 @@ export function buildClothSleeveGeometry(side: 'left' | 'right'): {
   cuffGeo.computeVertexNormals();
 
   return { sleeveGeo, cuffGeo };
+}
+
+function buildSleeveSegmentGeometry(
+  side: 'left' | 'right',
+  rings: ReadonlyArray<{ z: number; y: number; x: number; rx: number; ry: number; fold: number }>,
+  vStart: number,
+  vEnd: number,
+): THREE.BufferGeometry {
+  const radialSegs = 24;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const stride = radialSegs + 1;
+
+  for (let r = 0; r < rings.length; r++) {
+    const ring = rings[r];
+    const t = rings.length > 1 ? r / (rings.length - 1) : 0;
+    const v = vStart + t * (vEnd - vStart);
+    for (let j = 0; j <= radialSegs; j++) {
+      const u = j / radialSegs;
+      const theta = u * Math.PI * 2;
+      const ripple =
+        Math.sin(theta * 5 + r * 1.55) * ring.fold +
+        Math.cos(theta * 3 - r * 1.9) * ring.fold * 0.55;
+      const drapeY = Math.sin(theta) < 0 ? Math.abs(Math.sin(theta)) * 0.0028 : 0;
+      const sx = side === 'right' ? 1 : -1;
+      positions.push(
+        sx * ring.x + Math.cos(theta) * (ring.rx + ripple),
+        ring.y + Math.sin(theta) * (ring.ry + ripple) - drapeY,
+        ring.z,
+      );
+      uvs.push(u, v);
+    }
+  }
+  for (let r = 0; r < rings.length - 1; r++) {
+    for (let j = 0; j < radialSegs; j++) {
+      const a = r * stride + j;
+      const b = a + 1;
+      const c = (r + 1) * stride + j;
+      const d = c + 1;
+      indices.push(a, c, b);
+      indices.push(b, c, d);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Short-sleeve camiseta hem higher up the arm (leaves elbow, forearm & wrist bare),
+ * plus full long-sleeve + snug wrist cuff ending behind the palm (z = 0.088).
+ */
+function buildWardrobeSleeveGeometries(side: 'left' | 'right'): {
+  shortSleeveGeo: THREE.BufferGeometry;
+  longSleeveGeo: THREE.BufferGeometry;
+  longCuffGeo: THREE.BufferGeometry;
+} {
+  const shortSleeveGeo = buildSleeveSegmentGeometry(
+    side,
+    [
+      { z: 0.50, y: -0.109, x: 0.145, rx: 0.045, ry: 0.043, fold: 0.0024 },
+      { z: 0.42, y: -0.095, x: 0.123, rx: 0.043, ry: 0.041, fold: 0.0032 },
+      { z: 0.355, y: -0.082, x: 0.105, rx: 0.040, ry: 0.038, fold: 0.0022 },
+      { z: 0.342, y: -0.079, x: 0.101, rx: 0.036, ry: 0.034, fold: 0.0008 },
+    ],
+    0,
+    0.96,
+  );
+
+  const longSleeveGeo = buildSleeveSegmentGeometry(
+    side,
+    [
+      { z: 0.50, y: -0.109, x: 0.145, rx: 0.046, ry: 0.044, fold: 0.0026 },
+      { z: 0.40, y: -0.091, x: 0.117, rx: 0.0435, ry: 0.0415, fold: 0.0042 },
+      { z: 0.30, y: -0.071, x: 0.088, rx: 0.0405, ry: 0.0375, fold: 0.0048 },
+      { z: 0.21, y: -0.050, x: 0.060, rx: 0.0355, ry: 0.0315, fold: 0.0038 },
+      { z: 0.135, y: -0.028, x: 0.033, rx: 0.0295, ry: 0.0245, fold: 0.0024 },
+      { z: 0.104, y: -0.017, x: 0.021, rx: 0.0265, ry: 0.0210, fold: 0.0014 },
+    ],
+    0,
+    0.88,
+  );
+
+  const longCuffGeo = buildSleeveSegmentGeometry(
+    side,
+    [
+      { z: 0.110, y: -0.019, x: 0.023, rx: 0.0272, ry: 0.0218, fold: 0.0009 },
+      { z: 0.096, y: -0.015, x: 0.0185, rx: 0.0262, ry: 0.0205, fold: 0.0008 },
+      { z: 0.088, y: -0.0125, x: 0.016, rx: 0.0222, ry: 0.0168, fold: 0.0003 },
+    ],
+    0.88,
+    1.0,
+  );
+
+  return { shortSleeveGeo, longSleeveGeo, longCuffGeo };
 }
 
 interface FingerRig {
@@ -1339,6 +1468,14 @@ export class FirstPersonRig {
   private readonly carCockpit: FirstPersonCarCockpitInstance;
 
   private readonly textures: SkinTextureSet;
+  private readonly armPalmSkinMat: THREE.MeshStandardMaterial;
+  private readonly leftArmSkinMat: THREE.MeshStandardMaterial;
+  private readonly armSkinMat: THREE.MeshStandardMaterial;
+  private readonly nailMat: THREE.MeshStandardMaterial;
+  private readonly sleeveMat: THREE.MeshStandardMaterial;
+  private readonly shortSleeveMeshes: THREE.Mesh[] = [];
+  private readonly longSleeveMeshes: THREE.Mesh[] = [];
+  private currentAppearance: PlayerAppearanceConfig = createDefaultPlayerAppearance();
   private readonly disposables: Array<{ dispose: () => void }> = [];
   private carretilhaDisposables: Array<{ dispose: () => void }> = [];
   private manivelaDisposables: Array<{ dispose: () => void }> = [];
@@ -1408,13 +1545,18 @@ export class FirstPersonRig {
       metalness: 0.0,
     });
     const sleeveMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
+      color: naturalizeFabricColor(this.currentAppearance.topColorHex, 0.84),
       map: this.textures.sleeveMap,
       bumpMap: this.textures.sleeveBump,
       bumpScale: 0.0062,
       roughness: 0.90,
       metalness: 0.01,
     });
+    this.armPalmSkinMat = armPalmSkinMat;
+    this.leftArmSkinMat = leftArmSkinMat;
+    this.armSkinMat = armSkinMat;
+    this.nailMat = nailMat;
+    this.sleeveMat = sleeveMat;
     this.disposables.push(armPalmSkinMat, leftArmSkinMat, armSkinMat, nailMat, sleeveMat);
 
     // === RIGHT ARM & HAND (Mão da Linha - natural upright pinch framing from bottom-right) ===
@@ -1431,12 +1573,19 @@ export class FirstPersonRig {
     this.rightPalmGroup.add(rightArmMesh);
     this.disposables.push(rightArmGeo);
 
-    // Cloth sleeve & stitched cuff
-    const rightSleeve = buildClothSleeveGeometry('right');
-    const rightSleeveMesh = new THREE.Mesh(rightSleeve.sleeveGeo, sleeveMat);
-    const rightCuffMesh = new THREE.Mesh(rightSleeve.cuffGeo, sleeveMat);
-    this.rightPalmGroup.add(rightSleeveMesh, rightCuffMesh);
-    this.disposables.push(rightSleeve.sleeveGeo, rightSleeve.cuffGeo);
+    // Cloth sleeves per top style (camiseta short sleeve vs manga longa + wrist cuff vs regata none)
+    const rightWardrobeSleeves = buildWardrobeSleeveGeometries('right');
+    const rightShortMesh = new THREE.Mesh(rightWardrobeSleeves.shortSleeveGeo, sleeveMat);
+    const rightLongMesh = new THREE.Mesh(rightWardrobeSleeves.longSleeveGeo, sleeveMat);
+    const rightLongCuffMesh = new THREE.Mesh(rightWardrobeSleeves.longCuffGeo, sleeveMat);
+    this.rightPalmGroup.add(rightShortMesh, rightLongMesh, rightLongCuffMesh);
+    this.shortSleeveMeshes.push(rightShortMesh);
+    this.longSleeveMeshes.push(rightLongMesh, rightLongCuffMesh);
+    this.disposables.push(
+      rightWardrobeSleeves.shortSleeveGeo,
+      rightWardrobeSleeves.longSleeveGeo,
+      rightWardrobeSleeves.longCuffGeo,
+    );
 
     // Articulated right fingers
     this.rightIndex = buildArticulatedFinger(
@@ -1512,11 +1661,18 @@ export class FirstPersonRig {
     this.leftPalmGroup.add(leftArmMesh);
     this.disposables.push(leftArmGeo);
 
-    const leftSleeve = buildClothSleeveGeometry('left');
-    const leftSleeveMesh = new THREE.Mesh(leftSleeve.sleeveGeo, sleeveMat);
-    const leftCuffMesh = new THREE.Mesh(leftSleeve.cuffGeo, sleeveMat);
-    this.leftPalmGroup.add(leftSleeveMesh, leftCuffMesh);
-    this.disposables.push(leftSleeve.sleeveGeo, leftSleeve.cuffGeo);
+    const leftWardrobeSleeves = buildWardrobeSleeveGeometries('left');
+    const leftShortMesh = new THREE.Mesh(leftWardrobeSleeves.shortSleeveGeo, sleeveMat);
+    const leftLongMesh = new THREE.Mesh(leftWardrobeSleeves.longSleeveGeo, sleeveMat);
+    const leftLongCuffMesh = new THREE.Mesh(leftWardrobeSleeves.longCuffGeo, sleeveMat);
+    this.leftPalmGroup.add(leftShortMesh, leftLongMesh, leftLongCuffMesh);
+    this.shortSleeveMeshes.push(leftShortMesh);
+    this.longSleeveMeshes.push(leftLongMesh, leftLongCuffMesh);
+    this.disposables.push(
+      leftWardrobeSleeves.shortSleeveGeo,
+      leftWardrobeSleeves.longSleeveGeo,
+      leftWardrobeSleeves.longCuffGeo,
+    );
 
     // Left fingers curling firmly around the black central bearing cylinder (cilindro preto, Imagem 3)
     const leftSpecs: Array<{
@@ -1574,7 +1730,62 @@ export class FirstPersonRig {
     this.carCockpit.group.visible = false;
     this.torsoPivot.add(this.carCockpit.group);
 
+    this.setAppearance(this.currentAppearance);
     this.applyPoseToMeshes();
+  }
+
+  public setAppearance(cfg: PlayerAppearanceConfig): void {
+    this.currentAppearance = { ...cfg };
+    const skin = resolveSkinColors(cfg);
+    if (
+      this.textures.skinCanvas &&
+      this.textures.palmCanvas &&
+      this.textures.skinMap &&
+      this.textures.palmMap
+    ) {
+      paintRigSkinCanvases(
+        this.textures.skinCanvas,
+        this.textures.palmCanvas,
+        skin.skinHex,
+        skin.palmHex,
+      );
+      this.textures.skinMap.needsUpdate = true;
+      this.textures.palmMap.needsUpdate = true;
+      this.armPalmSkinMat.color.setHex(0xffffff);
+      this.leftArmSkinMat.color.setHex(0xffffff);
+      this.armSkinMat.color.setHex(0xffffff);
+    } else {
+      this.armPalmSkinMat.color.set(skin.palmHex);
+      this.leftArmSkinMat.color.set(skin.skinHex);
+      this.armSkinMat.color.set(skin.skinHex);
+    }
+    this.nailMat.color.set(skin.nailHex);
+
+    this.sleeveMat.color.set(naturalizeFabricColor(cfg.topColorHex, 0.84));
+    const showShort = cfg.topStyleId === 'camiseta';
+    const showLong = cfg.topStyleId === 'mangalonga';
+    for (const m of this.shortSleeveMeshes) m.visible = showShort;
+    for (const m of this.longSleeveMeshes) m.visible = showLong;
+  }
+
+  public getAppearance(): PlayerAppearanceConfig {
+    return { ...this.currentAppearance };
+  }
+
+  public getSleeveVisibilityState(): {
+    topStyleId: PlayerAppearanceConfig['topStyleId'];
+    shortVisible: boolean;
+    longVisible: boolean;
+    skinColorHex: string;
+    sleeveColorHex: string;
+  } {
+    return {
+      topStyleId: this.currentAppearance.topStyleId,
+      shortVisible: this.shortSleeveMeshes.some((m) => m.visible),
+      longVisible: this.longSleeveMeshes.some((m) => m.visible),
+      skinColorHex: `#${this.nailMat.color.getHexString()}`,
+      sleeveColorHex: `#${this.sleeveMat.color.getHexString()}`,
+    };
   }
 
   private applyBikePoseToMeshes(
@@ -1817,7 +2028,7 @@ export class FirstPersonRig {
     const knotTie = st.knotTieBlend * (1 - bare);
     const carLeftX = hasManivela
       ? -0.205 - st.zoomFactor * 0.11 + st.walkBobX * 0.45 + reelEase * 0.010 + knotTie * 0.048
-      : -0.162 -
+      : -0.118 -
         oversizeT * 0.026 -
         st.zoomFactor * 0.11 +
         st.walkBobX * 0.5 +
@@ -1825,10 +2036,10 @@ export class FirstPersonRig {
         knotTie * 0.048;
     const carLeftY = hasManivela
       ? -0.165 + st.leftHandOffsetY + reelEase * 0.008 + knotTie * 0.022
-      : -0.136 - oversizeT * 0.008 + st.leftHandOffsetY + reelEase * 0.018 + knotTie * 0.022;
+      : -0.132 - oversizeT * 0.008 + st.leftHandOffsetY + reelEase * 0.018 + knotTie * 0.022;
     const carLeftZ = hasManivela
       ? -0.428 + st.zoomFactor * 0.08 + knotTie * 0.022
-      : -0.436 - oversizeT * 0.040 + st.zoomFactor * 0.08 + knotTie * 0.022;
+      : -0.402 - oversizeT * 0.040 + st.zoomFactor * 0.08 + knotTie * 0.022;
 
     const bareLeftX = -0.092 - st.zoomFactor * 0.11 + st.walkBobX * 0.65 + st.puxaoBlend * 0.008;
     const bareLeftY =
@@ -1847,7 +2058,7 @@ export class FirstPersonRig {
       'YXZ',
     );
     const carPalmPitch = hasManivela ? 0.10 : 0.12;
-    const carPalmYaw = hasManivela ? -0.24 : -0.56;
+    const carPalmYaw = hasManivela ? -0.24 : -0.68;
     const carPalmRoll = hasManivela ? Math.PI * 0.43 : 0.26;
     this.leftPalmGroup.rotation.set(
       carPalmPitch * (1 - bare) + (0.18 + st.giveLineBlend * 0.08) * bare,

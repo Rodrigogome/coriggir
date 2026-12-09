@@ -149,19 +149,29 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
     backLightRef.current = backLight;
     hemiLightRef.current = hemi;
 
+    let resizeRafId = 0;
+    let unmounted = false;
     const ro = new ResizeObserver(() => {
-      const nw = el.clientWidth;
-      const nh = el.clientHeight;
-      if (nw > 0 && nh > 0) {
-        camera.aspect = nw / nh;
-        camera.updateProjectionMatrix();
-        renderer.setSize(nw, nh);
-        renderNow();
-      }
+      if (unmounted) return;
+      if (resizeRafId) cancelAnimationFrame(resizeRafId);
+      resizeRafId = requestAnimationFrame(() => {
+        resizeRafId = 0;
+        if (unmounted) return;
+        const nw = el.clientWidth;
+        const nh = el.clientHeight;
+        if (nw > 0 && nh > 0) {
+          camera.aspect = nw / nh;
+          camera.updateProjectionMatrix();
+          renderer.setSize(nw, nh, false);
+          renderNow();
+        }
+      });
     });
     ro.observe(el);
 
     return () => {
+      unmounted = true;
+      if (resizeRafId) cancelAnimationFrame(resizeRafId);
       ro.disconnect();
       if (kiteRef.current) {
         scene.remove(kiteRef.current.group);

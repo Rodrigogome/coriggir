@@ -6,12 +6,16 @@ import {
   type KiteModelId,
 } from './kiteCustomization';
 import {
-  buildCustomCarretilha,
   computeReelWoundFillRatio,
-  getBotCarretilhaVariantById,
   pickBotCarretilhaVariant,
   type CustomCarretilhaInstance,
 } from './botCarretilha';
+import { generateBotAppearanceFromSeed } from './characterAppearance';
+import {
+  applyHumanCharacterAnimation,
+  buildHumanCharacterRig,
+  type HumanCharacterRig,
+} from './humanCharacterRig';
 import { getLineVisualProfile } from './recoveredLine';
 import {
   attemptBambooFreeCutKite,
@@ -2364,6 +2368,7 @@ interface BotCharacterRig {
   leftArm: THREE.Group;
   headGroup: THREE.Group;
   carretilha: CustomCarretilhaInstance;
+  humanRig: HumanCharacterRig;
   handLineLocal: THREE.Vector3;
   handLineWorld: THREE.Vector3;
   spoolWorld: THREE.Vector3;
@@ -2371,122 +2376,39 @@ interface BotCharacterRig {
   dispose: () => void;
 }
 
-function buildBotCharacterRig(sim: BotSimState): BotCharacterRig {
-  const group = new THREE.Group();
-  group.name = `bot_char_${sim.id}`;
-  const disposables: Array<{ dispose: () => void }> = [];
+function buildBotCharacterRig(sim: BotSimState, castShadow: boolean): BotCharacterRig {
+  const appearance = generateBotAppearanceFromSeed(`${sim.id}:${sim.name}`, {
+    skinHex: sim.skinHex,
+    shirtHex: sim.shirtHex,
+    shortsHex: sim.shortsHex,
+    capHex: sim.capHex,
+  });
 
-  const skinMat = new THREE.MeshStandardMaterial({ color: sim.skinHex, roughness: 0.72 });
-  const shirtMat = new THREE.MeshStandardMaterial({ color: sim.shirtHex, roughness: 0.65 });
-  const shortsMat = new THREE.MeshStandardMaterial({ color: sim.shortsHex, roughness: 0.78 });
-  const capMat = new THREE.MeshStandardMaterial({ color: sim.capHex, roughness: 0.58 });
-  const shoeMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.8 });
-  disposables.push(skinMat, shirtMat, shortsMat, capMat, shoeMat);
-
-  const legGeo = new THREE.CylinderGeometry(0.068, 0.056, 0.44, 8);
-  const shortLegGeo = new THREE.CylinderGeometry(0.088, 0.082, 0.28, 8);
-  const shoeGeo = new THREE.BoxGeometry(0.11, 0.07, 0.2);
-  disposables.push(legGeo, shortLegGeo, shoeGeo);
-
-  for (const side of [-1, 1]) {
-    const lx = side * 0.11;
-    const shin = new THREE.Mesh(legGeo, skinMat);
-    shin.position.set(lx, 0.28, 0);
-    group.add(shin);
-
-    const thigh = new THREE.Mesh(shortLegGeo, shortsMat);
-    thigh.position.set(lx, 0.62, 0);
-    group.add(thigh);
-
-    const shoe = new THREE.Mesh(shoeGeo, shoeMat);
-    shoe.position.set(lx, 0.04, -0.03);
-    group.add(shoe);
-  }
-
-  const pelvisGeo = new THREE.BoxGeometry(0.32, 0.16, 0.2);
-  const torsoGeo = new THREE.BoxGeometry(0.38, 0.48, 0.22);
-  disposables.push(pelvisGeo, torsoGeo);
-  const pelvis = new THREE.Mesh(pelvisGeo, shortsMat);
-  pelvis.position.set(0, 0.8, 0);
-  group.add(pelvis);
-
-  const torso = new THREE.Mesh(torsoGeo, shirtMat);
-  torso.position.set(0, 1.12, 0);
-  group.add(torso);
-
-  const headGroup = new THREE.Group();
-  headGroup.position.set(0, 1.44, 0);
-  const headGeo = new THREE.SphereGeometry(0.14, 12, 10);
-  const capCrownGeo = new THREE.SphereGeometry(0.148, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52);
-  const capBrimGeo = new THREE.BoxGeometry(0.22, 0.025, 0.16);
-  disposables.push(headGeo, capCrownGeo, capBrimGeo);
-
-  const head = new THREE.Mesh(headGeo, skinMat);
-  head.position.y = 0.08;
-  headGroup.add(head);
-
-  const crown = new THREE.Mesh(capCrownGeo, capMat);
-  crown.position.y = 0.095;
-  headGroup.add(crown);
-
-  const brim = new THREE.Mesh(capBrimGeo, capMat);
-  brim.position.set(0, 0.12, -0.13);
-  brim.rotation.x = -0.15;
-  headGroup.add(brim);
-  group.add(headGroup);
-
-  const armGeo = new THREE.CylinderGeometry(0.048, 0.042, 0.46, 8);
-  const handGeo = new THREE.SphereGeometry(0.048, 10, 8);
-  disposables.push(armGeo, handGeo);
-
-  const leftArm = new THREE.Group();
-  leftArm.rotation.order = 'YXZ';
-  leftArm.position.set(-0.25, 1.32, 0);
-  const leftLimb = new THREE.Mesh(armGeo, skinMat);
-  leftLimb.position.set(0, -0.18, -0.14);
-  leftLimb.rotation.x = 0.72;
-  leftArm.add(leftLimb);
-
-  const leftHand = new THREE.Mesh(handGeo, skinMat);
-  leftHand.position.set(0.0, -0.34, -0.30);
-  leftArm.add(leftHand);
-
-  const carretilha = buildCustomCarretilha(
-    getBotCarretilhaVariantById(sim.carretilhaVariantId),
-    disposables,
-    1.22,
-  );
-  carretilha.group.position.set(0.055, -0.32, -0.34);
-  carretilha.group.rotation.set(-0.22, 0.34, 0.06, 'YXZ');
-  leftArm.add(carretilha.group);
-  group.add(leftArm);
-
-  const rightArm = new THREE.Group();
-  rightArm.rotation.order = 'YXZ';
-  rightArm.position.set(0.25, 1.32, 0);
-  const rightLimb = new THREE.Mesh(armGeo, skinMat);
-  rightLimb.position.set(0, 0.08, -0.2);
-  rightLimb.rotation.x = -1.1;
-  rightArm.add(rightLimb);
-
-  const rightHand = new THREE.Mesh(handGeo, skinMat);
-  rightHand.position.set(0.0, 0.18, -0.38);
-  rightArm.add(rightHand);
-  group.add(rightArm);
+  const humanRig = buildHumanCharacterRig({
+    appearance,
+    castShadow,
+    carretilhaVariantId: sim.carretilhaVariantId,
+  });
+  humanRig.group.name = `bot_char_${sim.id}`;
+  humanRig.setBackKite(sim.customization, kiteHasRabiola(sim.modelId), sim.rabiolaPalette);
+  humanRig.setBackKiteVisible(sim.kite.mode === 'stowed');
 
   return {
-    group,
-    rightArm,
-    leftArm,
-    headGroup,
-    carretilha,
-    handLineLocal: new THREE.Vector3(0.0, 0.18, -0.38),
-    handLineWorld: new THREE.Vector3(),
-    spoolWorld: new THREE.Vector3(),
-    cupLipWorld: new THREE.Vector3(),
+    group: humanRig.group,
+    bodyGroup: humanRig.bodyGroup,
+    leftLeg: humanRig.leftLeg,
+    rightLeg: humanRig.rightLeg,
+    rightArm: humanRig.rightArm,
+    leftArm: humanRig.leftArm,
+    headGroup: humanRig.headGroup,
+    carretilha: humanRig.carretilha,
+    humanRig,
+    handLineLocal: humanRig.handLineLocal,
+    handLineWorld: humanRig.handLineWorld,
+    spoolWorld: humanRig.spoolWorld,
+    cupLipWorld: humanRig.cupLipWorld,
     dispose: () => {
-      carretilha.dispose();
-      disposables.forEach((d) => d.dispose());
+      humanRig.dispose();
     },
   };
 }
@@ -2530,48 +2452,6 @@ const _tmpV1 = new THREE.Vector3();
 const _tmpV2 = new THREE.Vector3();
 const _tmpV3 = new THREE.Vector3();
 const EMPTY_FLOAT32 = new Float32Array(0);
-
-function updateBotRigAnchorMatrices(rig: BotCharacterRig, includeCrank: boolean): void {
-  rig.group.updateMatrix();
-  rig.group.matrixWorld.copy(rig.group.matrix);
-  let torsoParentWorld = rig.group.matrixWorld;
-  if (rig.bodyGroup) {
-    rig.bodyGroup.updateMatrix();
-    rig.bodyGroup.matrixWorld.multiplyMatrices(rig.group.matrixWorld, rig.bodyGroup.matrix);
-    torsoParentWorld = rig.bodyGroup.matrixWorld;
-  }
-  rig.rightArm.updateMatrix();
-  rig.rightArm.matrixWorld.multiplyMatrices(torsoParentWorld, rig.rightArm.matrix);
-  rig.leftArm.updateMatrix();
-  rig.leftArm.matrixWorld.multiplyMatrices(torsoParentWorld, rig.leftArm.matrix);
-  rig.carretilha.group.updateMatrix();
-  rig.carretilha.group.matrixWorld.multiplyMatrices(
-    rig.leftArm.matrixWorld,
-    rig.carretilha.group.matrix,
-  );
-  rig.carretilha.spoolExitAnchor.updateMatrix();
-  rig.carretilha.spoolExitAnchor.matrixWorld.multiplyMatrices(
-    rig.carretilha.group.matrixWorld,
-    rig.carretilha.spoolExitAnchor.matrix,
-  );
-  rig.carretilha.cupLipAnchor.updateMatrix();
-  rig.carretilha.cupLipAnchor.matrixWorld.multiplyMatrices(
-    rig.carretilha.group.matrixWorld,
-    rig.carretilha.cupLipAnchor.matrix,
-  );
-  if (includeCrank) {
-    rig.carretilha.spoolGroup.updateMatrix();
-    rig.carretilha.spoolGroup.matrixWorld.multiplyMatrices(
-      rig.carretilha.group.matrixWorld,
-      rig.carretilha.spoolGroup.matrix,
-    );
-    rig.carretilha.crankHoleAnchor.updateMatrix();
-    rig.carretilha.crankHoleAnchor.matrixWorld.multiplyMatrices(
-      rig.carretilha.spoolGroup.matrixWorld,
-      rig.carretilha.crankHoleAnchor.matrix,
-    );
-  }
-}
 
 export class KiteBotWorldManager {
   private scene: THREE.Scene;
@@ -2664,7 +2544,8 @@ export class KiteBotWorldManager {
     for (const sim of sims) {
       const rig: BotCharacterRig = sim.placementSpec
         ? buildManualBotActor(sim.placementSpec, { castShadow: this.castShadows })
-        : buildBotCharacterRig(sim);
+        : buildBotCharacterRig(sim, this.castShadows);
+      rig.humanRig.setBackKite(sim.customization, kiteHasRabiola(sim.modelId), sim.rabiolaPalette);
       this.scene.add(rig.group);
 
       const kite = buildBrazilianKite({
@@ -2764,6 +2645,12 @@ export class KiteBotWorldManager {
       });
       this.scene.add(entry.rabiola.group);
     }
+
+    entry.rig.humanRig.setBackKite(
+      entry.sim.customization,
+      kiteHasRabiola(entry.sim.modelId),
+      entry.sim.rabiolaPalette,
+    );
   }
 
   private spawnDetachedRabiola(
@@ -4356,143 +4243,64 @@ export class KiteBotWorldManager {
       });
       rig.carretilha.setWoundFillRatio(woundFill);
 
-      // Subtle leg stance / footwork synced with bot walk velocity
       const speedMag = Math.hypot(sim.player.vx, sim.player.vz);
-      if (rig.leftLeg && rig.rightLeg) {
-        const strideAmp = kp.mode === 'flying' ? Math.min(0.32, speedMag * 0.28) : 0;
-        const stride = Math.sin(sim.player.walkDistance * 5.2 + sim.aiSeed) * strideAmp;
-        rig.leftLeg.rotation.x = stride;
-        rig.rightLeg.rotation.x = -stride;
-      }
       const isShockedFromCut = kp.mode !== 'flying' && sim.cutReactionTimer > 0.65;
-      if (rig.bodyGroup) {
-        if (isLaunching) {
-          const p = sim.launchProgress ?? 0;
-          rig.bodyGroup.rotation.x = p < 0.45 ? -0.14 * (p / 0.45) : 0.1 * ((p - 0.45) / 0.55);
-        } else if (isShockedFromCut) {
-          rig.bodyGroup.rotation.x = 0.08 + Math.sin(elapsedTime * 7.0 + sim.aiSeed) * 0.025;
-        } else if (kp.mode === 'flying' && kp.isPulling) {
-          rig.bodyGroup.rotation.x = -0.07 - Math.sin(elapsedTime * 9.5 + sim.aiSeed) * 0.03;
-        } else {
-          rig.bodyGroup.rotation.x = 0;
-        }
-      }
 
-      if (isShockedFromCut) {
-        // Surprised reaction right when cut: look up at drifting kite & recoil hand before reeling stub
-        const dxK = kp.x - sim.player.x;
-        const dzK = kp.z - sim.player.z;
-        let lookLocalYaw = Math.atan2(-dxK, -dzK) - sim.player.yaw;
-        while (lookLocalYaw > Math.PI) lookLocalYaw -= Math.PI * 2;
-        while (lookLocalYaw < -Math.PI) lookLocalYaw += Math.PI * 2;
-        lookLocalYaw = Math.max(-0.55, Math.min(0.55, lookLocalYaw));
-        const shockWave = Math.sin(elapsedTime * 9.5 + sim.aiSeed);
-        rig.headGroup.rotation.set(0.46, lookLocalYaw, shockWave * 0.04, 'YXZ');
-        rig.leftArm.rotation.set(-0.22, 0.2, 0, 'YXZ');
-        rig.rightArm.rotation.set(-0.52 + shockWave * 0.14, 0.15, 0.16, 'YXZ');
-      } else if (isReelingBroken) {
-        // Hold carretilha steady in front of torso, tilt head down toward spool, crank handle
-        rig.leftArm.rotation.set(-0.28, 0.24, 0, 'YXZ');
-        rig.headGroup.rotation.set(-0.22, 0, 0, 'YXZ');
-        updateBotRigAnchorMatrices(rig, true);
-
-        rig.carretilha.crankHoleAnchor.getWorldPosition(_tmpV1);
-        rig.group.worldToLocal(_tmpV1);
-        const dx = _tmpV1.x - rig.rightArm.position.x;
-        const dy = _tmpV1.y - rig.rightArm.position.y;
-        const dz = _tmpV1.z - rig.rightArm.position.z;
-        const horiz = Math.hypot(dx, -dz) || 0.01;
-        const targetYaw = Math.atan2(-dx, -dz);
-        const targetPitch = Math.atan2(dy, horiz) - 0.443;
-        rig.rightArm.rotation.set(targetPitch, targetYaw, 0, 'YXZ');
-      } else if (isLaunching) {
-        // Realistic launch wind-up and upward-forward release toss
-        const p = sim.launchProgress ?? 0;
-        rig.leftArm.rotation.set(-0.26, 0.28, 0, 'YXZ');
-        if (p < 0.48) {
-          const t = p / 0.48;
-          rig.rightArm.rotation.set(-0.25 - t * 0.72, 0.14 * t, -0.18 * t, 'YXZ');
-          rig.headGroup.rotation.set(0.22 + t * 0.16, 0, 0, 'YXZ');
-        } else {
-          const t = (p - 0.48) / 0.52;
-          rig.rightArm.rotation.set(-0.97 + t * 1.48, 0.14 * (1 - t), -0.18 * (1 - t), 'YXZ');
-          rig.headGroup.rotation.set(0.38 - t * 0.06, 0, 0, 'YXZ');
-        }
-      } else if (kp.mode === 'flying') {
-        // Head looks upward toward actual flying kite coordinates
+      let headPitch = 0.14;
+      let headYaw = Math.sin(elapsedTime * 0.8 + sim.aiSeed) * 0.18;
+      if (isShockedFromCut || kp.mode === 'flying') {
         const dxK = kp.x - sim.player.x;
         const dyK = kp.y - (sim.player.y + 1.48);
         const dzK = kp.z - sim.player.z;
         const horizK = Math.max(0.5, Math.hypot(dxK, dzK));
-        const worldYawK = Math.atan2(-dxK, -dzK);
-        let headLocalYaw = worldYawK - sim.player.yaw;
-        while (headLocalYaw > Math.PI) headLocalYaw -= Math.PI * 2;
-        while (headLocalYaw < -Math.PI) headLocalYaw += Math.PI * 2;
-        headLocalYaw = Math.max(-0.55, Math.min(0.55, headLocalYaw));
-        const headPitchK = Math.max(0.08, Math.min(0.75, Math.atan2(dyK, horizK) * 0.65));
+        let localYaw = Math.atan2(-dxK, -dzK) - sim.player.yaw;
+        while (localYaw > Math.PI) localYaw -= Math.PI * 2;
+        while (localYaw < -Math.PI) localYaw += Math.PI * 2;
+        headYaw = Math.max(-0.55, Math.min(0.55, localYaw));
         const picotadaJolt =
-          sim.picotadaReactionTimer > 0
+          kp.mode === 'flying' && sim.picotadaReactionTimer > 0
             ? Math.sin(sim.picotadaReactionTimer * 18) * 0.08
             : 0;
-        rig.headGroup.rotation.set(headPitchK + picotadaJolt, headLocalYaw, 0, 'YXZ');
-
-        const isReelingIn = kp.reelVelocity > 0.35;
-        const isLettingOut = kp.reelVelocity < -0.35;
-
-        if (isReelingIn && !kp.isPulling) {
-          // Reeling in: hold carretilha centered and crank right hand near spool
-          rig.leftArm.rotation.set(-0.22, 0.22, 0, 'YXZ');
-          const crankAng = line.sim.windingPhase;
-          rig.rightArm.rotation.set(
-            -0.28 + Math.sin(crankAng) * 0.14,
-            0.32 + Math.cos(crankAng) * 0.08,
-            0,
-            'YXZ',
-          );
-        } else if (kp.isPulling) {
-          // Puxão: energetic rhythmic pulls back and down
-          const pullStroke = Math.sin(elapsedTime * 10.5 + sim.aiSeed);
-          rig.rightArm.rotation.set(
-            0.26 + pullStroke * 0.24,
-            Math.cos(elapsedTime * 5.2 + sim.aiSeed) * 0.1,
-            pullStroke * 0.08,
-            'YXZ',
-          );
-          rig.leftArm.rotation.set(
-            isLettingOut ? -0.18 : -0.06,
-            0.1,
-            0,
-            'YXZ',
-          );
-        } else {
-          // Desbique / Tenteio / Letting out line: natural wrist/arm flicks controlling line
-          const flickSide = Math.sin(elapsedTime * 4.8 + sim.aiSeed);
-          const flickPitch = Math.sin(elapsedTime * 2.9 + sim.aiSeed * 0.7);
-          rig.rightArm.rotation.set(
-            flickPitch * 0.14 + (isLettingOut ? -0.12 : 0.04),
-            flickSide * 0.16,
-            flickSide * 0.12,
-            'YXZ',
-          );
-          rig.leftArm.rotation.set(
-            isLettingOut ? -0.22 : -0.04,
-            isLettingOut ? 0.18 : 0.06,
-            0,
-            'YXZ',
-          );
-        }
-      } else {
-        // Idle ready stance (waiting launchDelay)
-        rig.rightArm.rotation.set(Math.sin(elapsedTime * 1.9 + sim.aiSeed) * 0.05, 0, 0, 'YXZ');
-        rig.leftArm.rotation.set(-0.1, 0.12, 0, 'YXZ');
-        rig.headGroup.rotation.set(0.14, Math.sin(elapsedTime * 0.8 + sim.aiSeed) * 0.18, 0, 'YXZ');
+        headPitch =
+          isShockedFromCut
+            ? 0.46
+            : Math.max(0.08, Math.min(0.75, Math.atan2(dyK, horizK) * 0.65)) + picotadaJolt;
       }
-    }
-    updateBotRigAnchorMatrices(rig, false);
 
-    rig.handLineWorld.copy(rig.handLineLocal).applyMatrix4(rig.rightArm.matrixWorld);
-    rig.carretilha.spoolExitAnchor.getWorldPosition(rig.spoolWorld);
-    rig.carretilha.cupLipAnchor.getWorldPosition(rig.cupLipWorld);
+      const animMode = isShockedFromCut
+        ? 'kite_shocked'
+        : isReelingBroken
+          ? 'kite_reeling_broken'
+          : isLaunching
+            ? 'kite_launching'
+            : kp.mode === 'flying'
+              ? 'kite_flying'
+              : speedMag > 0.2
+                ? 'walk'
+                : 'idle';
+
+      applyHumanCharacterAnimation(rig.humanRig, {
+        mode: animMode,
+        elapsedTime,
+        walkDistance: sim.player.walkDistance,
+        speedMps: speedMag,
+        aiSeed: sim.aiSeed,
+        headPitch,
+        headYaw,
+        isPulling: kp.isPulling,
+        isReelingIn: kp.reelVelocity > 0.35,
+        isLettingOut: kp.reelVelocity < -0.35,
+        windingPhase: line.sim.windingPhase,
+        launchProgress: sim.launchProgress ?? 0,
+      });
+
+      const showBackKite =
+        kp.mode === 'stowed' && !isLaunching && !isReelingBroken && !isShockedFromCut;
+      rig.humanRig.setBackKiteVisible(showBackKite);
+      rig.carretilha.group.visible = true;
+    }
+    rig.humanRig.updateAnchorMatrices(false);
+
     const botGuides = this._botGuidesScratch;
     botGuides[0].x = rig.spoolWorld.x;
     botGuides[0].y = rig.spoolWorld.y;

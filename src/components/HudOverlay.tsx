@@ -10,6 +10,7 @@ interface HudOverlayProps {
   onToggleHelp: () => void;
   onPause: () => void;
   onOpenInventory: () => void;
+  onToggleCameraMode?: () => void;
 }
 
 export const HudOverlay: React.FC<HudOverlayProps> = ({
@@ -20,6 +21,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onToggleHelp,
   onPause,
   onOpenInventory,
+  onToggleCameraMode,
 }) => {
   const kLaunch = formatKeyCodeLabel(settings.keybinds.launchOrCatch);
   const kReel = formatKeyCodeLabel(settings.keybinds.reelCollect);
@@ -116,6 +118,29 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             </svg>
             <span className="hidden sm:inline">[{kInv}]</span>
           </button>
+
+          {onToggleCameraMode && (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-camera-btn"
+              data-camera-mode={hud.cameraMode ?? 'first_person'}
+              aria-label="Alternar câmera (C)"
+              title="Alternar câmera 1ª / 3ª pessoa (C)"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleCameraMode();
+              }}
+              className={`h-10 px-2.5 rounded-lg border-2 flex items-center gap-1.5 shadow-[0_4px_10px_rgba(0,0,0,0.3)] cursor-pointer text-xs font-black ${
+                hud.cameraMode === 'third_person'
+                  ? 'bg-[#0F2A3A]/95 hover:bg-[#173A4F] border-[#38BDF8] text-[#7DD3FC]'
+                  : 'bg-[#162230]/90 hover:bg-[#1E2F42] border-[#E2E8F0]/40 text-[#FFFBEB]'
+              }`}
+            >
+              <span>{hud.cameraMode === 'third_person' ? '3ª' : '1ª'}</span>
+              <span className="hidden sm:inline text-[10px] opacity-80">[C]</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -214,6 +239,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <li><strong className="text-white">{kPull} (Pipa Voada):</strong> Pegar linha caída</li>
             <li><strong className="text-white">B (com linha pega):</strong> Amarrar na carretilha</li>
             <li><strong className="text-white">Tecla {kBike}:</strong> Subir / Descer da Bicicleta</li>
+            <li><strong className="text-white">Tecla C:</strong> Alternar 1ª / 3ª Pessoa</li>
             <li><strong className="text-white">Esc / P:</strong> Pausar · <strong className="text-white">M:</strong> Som</li>
           </ul>
         </div>
@@ -624,8 +650,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             : hud.equippedBambooName
             ? `${kBamboo} ou Clique: Cutucar galho · 1/2/3: Trocar Bambu · ${kPull}: Pegar linha · ${kLaunch}: Pegar pipa · ${kInv}: Inventário`
             : hud.pointerLocked
-            ? `${kInv}: Inventário · ${kCar}: Carro · ${kBike}: Bike · Esq: Puxão/Desbique · Dir: Girar · ${kZoomIn}/${kZoomOut}: Zoom · ${kLaunch}/${kReel}: Lançar/Pegar`
-            : `${kInv}: Inventário · ${kCar}: Carro · ${kBike}: Bike · Esq: Puxão/Desbique · Dir: Girar · ${kLaunch}/${kReel}: Lançar/Pegar · Esc: Pausar`}
+            ? `${kInv}: Inventário · C: Câmera · ${kCar}: Carro · ${kBike}: Bike · Esq: Puxão/Desbique · Dir: Girar · ${kZoomIn}/${kZoomOut}: Zoom`
+            : `${kInv}: Inventário · C: Câmera · ${kCar}: Carro · ${kBike}: Bike · Esq: Puxão/Desbique · Dir: Girar · ${kLaunch}/${kReel}: Lançar/Pegar`}
         </div>
       )}
     </div>

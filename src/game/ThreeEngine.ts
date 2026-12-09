@@ -42,6 +42,7 @@ import {
 } from './bikePhysics';
 import {
   buildBikeShopBuilding,
+  buildCompositeBicycleMesh,
   isNearBikeShopCounter,
 } from './bikeShopWorld';
 import {
@@ -193,6 +194,20 @@ import {
 import {
   FirstPersonRig,
 } from './firstPersonRig';
+import {
+  loadSavedPlayerAppearance,
+  sanitizePlayerAppearance,
+  type PlayerAppearanceConfig,
+} from './characterAppearance';
+import {
+  applyHumanCharacterAnimation,
+  buildHumanCharacterRig,
+  type HumanCharacterRig,
+} from './humanCharacterRig';
+import {
+  computeThirdPersonCameraPlacement,
+  type CameraViewMode,
+} from './thirdPersonCamera';
 import {
   BASE_CAMERA_FOV_DEG,
   computeZoomSensitivityMultiplier,
@@ -458,6 +473,20 @@ export class ThreeEngine {
   private rabiola: KiteRabiola | null = null;
   private physicalLine: KitePhysicalLine | null = null;
   private firstPersonRig: FirstPersonRig | null = null;
+  private cameraMode: CameraViewMode = 'first_person';
+  private playerAppearance: PlayerAppearanceConfig = loadSavedPlayerAppearance();
+  private playerCharacterRig: HumanCharacterRig | null = null;
+  private playerBikeVisual: {
+    group: THREE.Group;
+    frontWheel: THREE.Group;
+    rearWheel: THREE.Group;
+    forkGroup: THREE.Group;
+    crankGroup: THREE.Group;
+    frameColor: string;
+    accentColor: string;
+  } | null = null;
+  private thirdPersonDistSmooth = 2.75;
+  private thirdPersonBikeWheelRot = 0;
   private powerWireSpans: PowerWireSpan[] = [];
   private customReelExitOverride: { x: number; y: number; z: number } | null = null;
   private cabrestoGeo: THREE.BufferGeometry | null = null;
@@ -522,6 +551,7 @@ export class ThreeEngine {
   private readonly shadowOrthoRadius = 95;
   private disposeSceneAssets: (() => void) | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  private resizeRafId = 0;
 
   constructor(container: HTMLElement, callbacks: ThreeEngineCallbacks) {
     this.container = container;
@@ -1272,8 +1302,19 @@ export class ThreeEngine {
     this.scene.add(this.rabiola.group);
 
     this.firstPersonRig = new FirstPersonRig(maxAniso);
-    this.firstPersonRig.rootGroup.visible = this.phase === 'playing';
+    this.firstPersonRig.setAppearance(this.playerAppearance);
+    this.firstPersonRig.rootGroup.visible =
+      this.phase === 'playing' && this.cameraMode === 'first_person';
     this.scene.add(this.firstPersonRig.rootGroup);
+
+    this.playerCharacterRig = buildHumanCharacterRig({
+      appearance: this.playerAppearance,
+      castShadow: castShadows,
+      withCarretilha: true,
+    });
+    this.playerCharacterRig.group.visible = false;
+    this.scene.add(this.playerCharacterRig.group);
+    this.syncPlayerBackKiteVisual();
 
     this.physicalLine = new KitePhysicalLine(37);
     this.scene.add(this.physicalLine.lineMesh);
@@ -1334,6 +1375,9 @@ export class ThreeEngine {
       this.kite?.dispose();
       this.rabiola?.dispose();
       this.firstPersonRig?.dispose();
+      this.playerCharacterRig?.dispose();
+      this.playerCharacterRig = null;
+      this.disposePlayerBikeVisual();
       this.physicalLine?.dispose();
       this.cabrestoGeo?.dispose();
       cabrestoMat.dispose();
@@ -2520,7 +2564,14 @@ export class ThreeEngine {
     window.addEventListener('mousemove', this.onMouseMove);
     window.addEventListener('mouseup', this.onMouseUp);
 
-    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver = new ResizeObserver(() => {
+      if (this.disposed) return;
+      if (this.resizeRafId) cancelAnimationFrame(this.resizeRafId);
+      this.resizeRafId = requestAnimationFrame(() => {
+        this.resizeRafId = 0;
+        this.handleResize();
+      });
+    });
     this.resizeObserver.observe(this.container);
   }
 
@@ -2531,7 +2582,7 @@ export class ThreeEngine {
     if (width <= 0 || height <= 0) return;
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(width, height);
+    this.renderer.setSize(width, height, false);
     this.composer?.setSize(width, height);
     this.syncCameraForPhase();
     this.renderFrame();
@@ -3113,6 +3164,10 @@ export class ThreeEngine {
         this.toggleBikeMount();
         return;
       }
+      if (e.code === 'KeyC' && !e.repeat) {
+        this.toggleCameraMode();
+        return;
+      }
       if (
         (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') &&
         !e.repeat
@@ -3688,6 +3743,12 @@ export class ThreeEngine {
       if (this.firstPersonRig) {
         this.firstPersonRig.rootGroup.visible = false;
       }
+      if (this.playerCharacterRig) {
+        this.playerCharacterRig.group.visible = false;
+      }
+      if (this.playerBikeVisual) {
+        this.playerBikeVisual.group.visible = false;
+      }
       this.syncShowcaseVisibilityAndSky();
       this.syncCameraForPhase();
       this.camera.updateMatrixWorld(true);
@@ -3763,15 +3824,177 @@ export class ThreeEngine {
       this.camera.position.set(this.editorCam.x, this.editorCam.y, this.editorCam.z);
       this.camera.rotation.set(this.editorCam.pitch, this.editorCam.yaw, 0, 'YXZ');
     } else {
-      this.camera.position.set(
-        this.player.x,
-        this.player.y + PLAYER_EYE_HEIGHT,
-        this.player.z,
-      );
-      this.camera.rotation.set(this.player.pitch, this.player.yaw, 0, 'YXZ');
+      this.updatePlayingCamera(0.016, 0, 0);
     }
     if (this.skyDomeMesh) {
       this.skyDomeMesh.position.copy(this.camera.position);
+    }
+  }
+
+  private disposePlayerBikeVisual(): void {
+    if (!this.playerBikeVisual) return;
+    this.scene.remove(this.playerBikeVisual.group);
+    this.playerBikeVisual.group.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const m = obj as THREE.Mesh;
+        m.geometry.dispose();
+        if (Array.isArray(m.material)) {
+          m.material.forEach((mat) => mat.dispose());
+        } else {
+          m.material.dispose();
+        }
+      }
+    });
+    this.playerBikeVisual = null;
+  }
+
+  private syncPlayerBackKiteVisual(): void {
+    if (!this.playerCharacterRig) return;
+    const equipped = getEquippedKite(this.inventoryState);
+    if (!equipped) {
+      this.playerCharacterRig.setBackKite(null);
+      this.playerCharacterRig.setBackKiteVisible(false);
+      return;
+    }
+    this.playerCharacterRig.setBackKite(
+      equipped.customization,
+      kiteHasRabiola(equipped.modelId),
+      [equipped.customization.shapes[0]?.color ?? equipped.customization.silkBaseColor],
+    );
+    const shouldShow =
+      this.kitePhysics.mode === 'stowed' &&
+      !this.recoveredVoada &&
+      !this.isDrivingCar;
+    this.playerCharacterRig.setBackKiteVisible(shouldShow);
+  }
+
+  private updatePlayingCamera(dt: number, bobX: number, bobY: number): void {
+    if (this.cameraMode === 'first_person') {
+      if (this.isDrivingCar) {
+        this.camera.position.set(
+          this.playerCarState.x,
+          this.playerCarState.y + 1.24,
+          this.playerCarState.z,
+        );
+        this.camera.rotation.set(
+          Math.max(-0.28, Math.min(0.32, this.player.pitch)),
+          this.playerCarState.yaw,
+          0,
+          'YXZ',
+        );
+      } else if (this.bikeRideState.isRiding) {
+        this.camera.position.set(
+          this.player.x,
+          this.player.y + PLAYER_EYE_HEIGHT + this.bikeRideState.cameraBobY,
+          this.player.z,
+        );
+        this.camera.rotation.set(
+          this.player.pitch,
+          this.player.yaw,
+          this.bikeRideState.cameraTiltRoll,
+          'YXZ',
+        );
+      } else {
+        this.camera.position.set(
+          this.player.x + Math.cos(this.player.yaw) * bobX,
+          this.player.y + PLAYER_EYE_HEIGHT + bobY,
+          this.player.z - Math.sin(this.player.yaw) * bobX,
+        );
+        this.camera.rotation.set(this.player.pitch, this.player.yaw, 0, 'YXZ');
+      }
+      return;
+    }
+
+    const desiredDist = this.isDrivingCar
+      ? 4.35
+      : this.bikeRideState.isRiding
+        ? 3.15
+        : 2.75;
+    const pivotX = this.isDrivingCar ? this.playerCarState.x : this.player.x;
+    const pivotY = this.isDrivingCar ? this.playerCarState.y + 1.26 : this.player.y + 1.44;
+    const pivotZ = this.isDrivingCar ? this.playerCarState.z : this.player.z;
+    const viewYaw = this.isDrivingCar ? this.playerCarState.yaw : this.player.yaw;
+    const viewPitch = this.isDrivingCar
+      ? Math.max(-0.35, Math.min(0.45, this.player.pitch))
+      : this.player.pitch;
+
+    const placement = computeThirdPersonCameraPlacement({
+      pivotX,
+      pivotY,
+      pivotZ,
+      yaw: viewYaw,
+      pitch: viewPitch,
+      desiredDistance: desiredDist,
+      shoulderOffsetX: this.isDrivingCar ? 0 : 0.24,
+      boxColliders: this.worldData.boxColliders,
+      cylinderColliders: this.worldData.cylinderColliders,
+      colliderQuery: this.colliderQuery,
+      groundHeightFn: surfaceHeightAt,
+    });
+
+    if (placement.effectiveDistance <= this.thirdPersonDistSmooth) {
+      this.thirdPersonDistSmooth = placement.effectiveDistance;
+    } else {
+      this.thirdPersonDistSmooth +=
+        (placement.effectiveDistance - this.thirdPersonDistSmooth) *
+        (1 - Math.exp(-8.5 * Math.max(0.001, dt)));
+    }
+
+    let camX = placement.x;
+    let camY = placement.y;
+    let camZ = placement.z;
+    if (
+      placement.effectiveDistance > 0.05 &&
+      this.thirdPersonDistSmooth < placement.effectiveDistance - 0.01
+    ) {
+      const ratio = this.thirdPersonDistSmooth / placement.effectiveDistance;
+      const rightX = Math.cos(viewYaw);
+      const rightZ = -Math.sin(viewYaw);
+      const originX = pivotX + rightX * (this.isDrivingCar ? 0 : 0.24);
+      const originZ = pivotZ + rightZ * (this.isDrivingCar ? 0 : 0.24);
+      camX = originX + (placement.x - originX) * ratio;
+      camY = pivotY + (placement.y - pivotY) * ratio;
+      camZ = originZ + (placement.z - originZ) * ratio;
+      const minY = surfaceHeightAt(camX, camZ, pivotY) + 0.36;
+      if (camY < minY) camY = minY;
+    }
+
+    this.camera.position.set(camX, camY, camZ);
+    this.camera.lookAt(placement.lookAtX, placement.lookAtY, placement.lookAtZ);
+  }
+
+  public getCameraMode(): CameraViewMode {
+    return this.cameraMode;
+  }
+
+  public toggleCameraMode(): CameraViewMode {
+    this.cameraMode =
+      this.cameraMode === 'first_person' ? 'third_person' : 'first_person';
+    if (this.cameraMode === 'third_person') {
+      this.thirdPersonDistSmooth = this.isDrivingCar
+        ? 4.35
+        : this.bikeRideState.isRiding
+          ? 3.15
+          : 2.75;
+    }
+    this.playerCarVisual?.sync(
+      this.playerCarState,
+      this.isDrivingCar && this.cameraMode === 'first_person',
+    );
+    this.updatePlayingCamera(0.016, 0, 0);
+    this.syncKiteVisuals(0.016, false);
+    this.renderFrame();
+    this.pushHudSnapshot(true);
+    return this.cameraMode;
+  }
+
+  public setPlayerAppearance(next: PlayerAppearanceConfig): void {
+    const clean = sanitizePlayerAppearance(next);
+    this.playerAppearance = clean;
+    this.firstPersonRig?.setAppearance(clean);
+    this.playerCharacterRig?.setAppearance(clean);
+    if (this.phase === 'playing') {
+      this.renderFrame();
     }
   }
 
@@ -4047,6 +4270,7 @@ export class ThreeEngine {
       customization: this.kiteCustomization,
     });
     this.scene.add(this.kite.group);
+    this.syncPlayerBackKiteVisual();
   }
 
   public getKiteCustomization(): KiteCustomizationConfig {
@@ -4103,6 +4327,7 @@ export class ThreeEngine {
     this.playerCutDetached = false;
     this.spinToggled = false;
     this.syncPlayerLineAndSpoolVisuals();
+    this.syncPlayerBackKiteVisual();
     this.setKiteHint('Pipa guardada no inventário.', 2.2);
     this.syncKiteVisuals(0.016, false);
     this.renderFrame();
@@ -4118,6 +4343,7 @@ export class ThreeEngine {
     this.firstPersonRig?.setCarretilhaVariant(manivelaId ? null : carretilhaId);
     this.firstPersonRig?.setManivelaVariant(manivelaId);
     this.firstPersonRig?.setLineColor(lineSpec.colorHex);
+    this.playerCharacterRig?.carretilha.setLineColor?.(lineSpec.colorHex);
     this.physicalLine?.material.color.setHex(lineSpec.colorHex);
     if (this.kitePhysics.mode === 'flying') {
       const cap =
@@ -4462,8 +4688,12 @@ export class ThreeEngine {
     this.player.z = this.playerCarState.z;
     this.player.yaw = this.playerCarState.yaw;
     this.player.pitch = Math.max(-0.22, Math.min(0.28, this.player.pitch));
-    this.playerCarVisual?.sync(this.playerCarState, true);
+    this.playerCarVisual?.sync(
+      this.playerCarState,
+      this.cameraMode === 'first_person',
+    );
     this.setKiteHint('Dirigindo! W/S: Acelerar/Ré · A/D: Virar · Espaço: Freio · [V] Sair', 3.4);
+    this.updatePlayingCamera(0.016, 0, 0);
     this.syncKiteVisuals(0.016, false);
     this.renderFrame();
     this.pushHudSnapshot(true);
@@ -4669,7 +4899,7 @@ export class ThreeEngine {
 
     const lineSegSig = lineSegments.map((s) => `${s.label}:${s.colorHex}:${s.lengthMeters}`).join(',');
     const fpsVal = this.settings.showFps ? this.currentFps : undefined;
-    const key = `${zone}|${compass.deg}|${alt}|${this.player.isGrounded}|${this.player.isSprinting}|${this.pointerLocked}|${this.kitePhysics.mode}|${lineLen}|${maxLineLength}|${tensionPct}|${this.kitePhysics.windSpeedKmh}|${kiteAlt}|${canCollect}|${hint}|${this.kitePhysics.isPulling}|${this.spinToggled}|${this.kitePhysics.desbiqueActive}|${bicoAngleDeg}|${lineSlackM}|${nearShopCounter}|${nearBikeShopCounter}|${nearBambooShopCounter}|${nearPlayerCar}|${isDrivingCar}|${carSpeedKmh}|${equippedBambooId}|${bambooSwingActive}|${bambooTouchingKiteName}|${bambooUntanglePct}|${bambooLineTautInBranches}|${bambooBlockedKind}|${bambooInFoliage}|${forestKiteHint}|${recoveredForestKitesCount}|${isZooming}|${zoomMultiplier}|${rigPalmRollDeg}|${rigCupped}|${rigZoomDropY}|${rigReelBlend}|${equippedKiteName}|${equippedKiteModelId}|${isHoldingRecoveredLine}|${recoveredKiteName}|${recoveredLineTied}|${isTyingKnot}|${lineSegSig}|${equippedHasRabiola}|${equippedRabiolaMeters}|${coins}|${ownedBikesCount}|${equippedBikeName}|${isRidingBike}|${bikeSpeedKmh}|${botsFlyingCount}|${cutKitesCount}|${cruzoActive}|${cruzoProgressPct}|${cruzoBotName}|${rabiolaSnagActive}|${rabiolaSnagProgressPct}|${nearbyCutKiteName}|${nearbyGrabbableLineKiteName}|${activeBairroHunters}|${activeFavelaHunters}|${cutRewardCoins}|${cutRewardMessage}|${carretilhaSpec?.id ?? 'none'}|${manivelaSpec?.id ?? 'none'}|${lineSpec.id}|${fpsVal ?? ''}`;
+    const key = `${zone}|${compass.deg}|${alt}|${this.player.isGrounded}|${this.player.isSprinting}|${this.pointerLocked}|${this.cameraMode}|${this.kitePhysics.mode}|${lineLen}|${maxLineLength}|${tensionPct}|${this.kitePhysics.windSpeedKmh}|${kiteAlt}|${canCollect}|${hint}|${this.kitePhysics.isPulling}|${this.spinToggled}|${this.kitePhysics.desbiqueActive}|${bicoAngleDeg}|${lineSlackM}|${nearShopCounter}|${nearBikeShopCounter}|${nearBambooShopCounter}|${nearPlayerCar}|${isDrivingCar}|${carSpeedKmh}|${equippedBambooId}|${bambooSwingActive}|${bambooTouchingKiteName}|${bambooUntanglePct}|${bambooLineTautInBranches}|${bambooBlockedKind}|${bambooInFoliage}|${forestKiteHint}|${recoveredForestKitesCount}|${isZooming}|${zoomMultiplier}|${rigPalmRollDeg}|${rigCupped}|${rigZoomDropY}|${rigReelBlend}|${equippedKiteName}|${equippedKiteModelId}|${isHoldingRecoveredLine}|${recoveredKiteName}|${recoveredLineTied}|${isTyingKnot}|${lineSegSig}|${equippedHasRabiola}|${equippedRabiolaMeters}|${coins}|${ownedBikesCount}|${equippedBikeName}|${isRidingBike}|${bikeSpeedKmh}|${activeBairroHunters}|${activeFavelaHunters}|${cutRewardCoins}|${cutRewardMessage}|${carretilhaSpec?.id ?? 'none'}|${manivelaSpec?.id ?? 'none'}|${lineSpec.id}|${fpsVal ?? ''}`;
     if (!force && key === this.lastHudKey) return;
     this.lastHudKey = key;
 
@@ -4754,6 +4984,7 @@ export class ThreeEngine {
       bambooInFoliage,
       forestKiteHint,
       recoveredForestKitesCount,
+      cameraMode: this.cameraMode,
       fps: fpsVal,
     });
   }
@@ -4857,7 +5088,7 @@ export class ThreeEngine {
       this.kitePhysics,
       prevAnchor,
       isZooming,
-      isPlaying,
+      isPlaying && this.cameraMode === 'first_person',
       this.tourTime,
       dt,
       bareHandLineMode,
@@ -4879,6 +5110,115 @@ export class ThreeEngine {
           : null,
       },
     );
+
+    const showThirdPersonPlayer =
+      isPlaying && this.cameraMode === 'third_person' && !this.isDrivingCar;
+    const equippedBambooSpec = getEquippedBambooSpec(this.inventoryState);
+    if (this.playerCharacterRig) {
+      this.playerCharacterRig.group.visible = showThirdPersonPlayer;
+      if (showThirdPersonPlayer) {
+        this.playerCharacterRig.group.position.set(
+          this.player.x,
+          this.player.y,
+          this.player.z,
+        );
+        this.playerCharacterRig.group.rotation.set(
+          0,
+          this.player.yaw,
+          activeBikeSpec ? this.bikeRideState.leanRoll * 0.45 : 0,
+          'YXZ',
+        );
+
+        const speedMag = Math.hypot(this.player.vx, this.player.vz);
+        const animMode = activeBikeSpec
+          ? 'bike'
+          : !this.player.isGrounded
+            ? 'airborne'
+            : equippedBambooSpec && kp.mode !== 'flying'
+              ? 'bamboo'
+              : kp.mode === 'lost'
+                ? 'kite_reeling_broken'
+                : kp.mode === 'flying'
+                  ? 'kite_flying'
+                  : speedMag > 0.25
+                    ? this.player.isSprinting
+                      ? 'run'
+                      : 'walk'
+                    : 'idle';
+
+        applyHumanCharacterAnimation(this.playerCharacterRig, {
+          mode: animMode,
+          elapsedTime: this.tourTime,
+          speedMps: speedMag,
+          walkDistance: this.player.walkDistance,
+          isPulling: kp.isPulling,
+          isReelingIn: this.reelInHoldTimer > 0 || kp.reelVelocity > 0.12,
+          isLettingOut: kp.reelVelocity < -0.12,
+          windingPhase: rigSnap?.spoolAngle ?? this.tourTime * 6,
+          headPitch: Math.max(-0.55, Math.min(0.68, this.player.pitch * 0.55)),
+          headYaw: 0,
+          pedalPhase: this.bikeRideState.pedalPhase,
+          steerAngle: this.bikeRideState.steerAngle,
+          bambooSwingAlpha:
+            this.bambooSwingTimer > 0 ? 1 - this.bambooSwingTimer / 0.38 : 0,
+        });
+
+        this.playerCharacterRig.carretilha.group.visible =
+          (kp.mode === 'flying' || kp.mode === 'lost') &&
+          !bareHandLineMode &&
+          !activeBikeSpec &&
+          !(equippedBambooSpec && kp.mode !== 'flying');
+        if (this.playerCharacterRig.carretilha.group.visible) {
+          this.playerCharacterRig.carretilha.setWoundFillRatio(playerWoundFill);
+          this.playerCharacterRig.carretilha.spoolGroup.rotation.z =
+            rigSnap?.spoolAngle ?? 0;
+        }
+        this.syncPlayerBackKiteVisual();
+        if (kp.mode === 'flying' || kp.mode === 'lost') {
+          this.playerCharacterRig.updateAnchorMatrices(false);
+        }
+      }
+    }
+
+    if (showThirdPersonPlayer && activeBikeSpec) {
+      if (
+        !this.playerBikeVisual ||
+        this.playerBikeVisual.frameColor !== activeBikeSpec.frameColor ||
+        this.playerBikeVisual.accentColor !== activeBikeSpec.accentColor
+      ) {
+        this.disposePlayerBikeVisual();
+        const builtBike = buildCompositeBicycleMesh(
+          activeBikeSpec.frameColor,
+          activeBikeSpec.accentColor,
+          true,
+        );
+        this.playerBikeVisual = {
+          ...builtBike,
+          frameColor: activeBikeSpec.frameColor,
+          accentColor: activeBikeSpec.accentColor,
+        };
+        this.scene.add(this.playerBikeVisual.group);
+      }
+      this.playerBikeVisual.group.visible = true;
+      this.playerBikeVisual.group.position.set(
+        this.player.x,
+        this.player.y,
+        this.player.z,
+      );
+      this.playerBikeVisual.group.rotation.set(
+        0,
+        this.player.yaw,
+        this.bikeRideState.leanRoll * 0.55,
+        'YXZ',
+      );
+      this.thirdPersonBikeWheelRot += this.bikeRideState.speedMps * dt * 2.8;
+      this.playerBikeVisual.frontWheel.rotation.x = this.thirdPersonBikeWheelRot;
+      this.playerBikeVisual.rearWheel.rotation.x = this.thirdPersonBikeWheelRot;
+      this.playerBikeVisual.forkGroup.rotation.y = this.bikeRideState.steerAngle;
+      this.playerBikeVisual.crankGroup.rotation.x = this.bikeRideState.pedalPhase;
+    } else if (this.playerBikeVisual) {
+      this.playerBikeVisual.group.visible = false;
+    }
 
     if (!showLine) {
       this.physicalLine?.setVisible(false);
@@ -4976,31 +5316,88 @@ export class ThreeEngine {
     }
 
     if (this.physicalLine) {
-      const usingRigAnchors = Boolean(rigSnap && isPlaying && !this.customReelExitOverride);
+      const using3pRig =
+        this.cameraMode === 'third_person' &&
+        isPlaying &&
+        !this.isDrivingCar &&
+        !this.customReelExitOverride &&
+        Boolean(this.playerCharacterRig);
+      const usingRigAnchors =
+        !using3pRig && Boolean(rigSnap && isPlaying && !this.customReelExitOverride);
       const isBareRig = Boolean(rigSnap?.bareHandMode);
       const releasedBlend = isBareRig ? 0 : (rigSnap?.lineReleasedToSpool ?? 0);
-      const reelExit = usingRigAnchors
+      const reelExit = using3pRig
         ? isBareRig
-          ? rigSnap!.rightHandLineWorld
+          ? {
+              x: this.playerCharacterRig!.handLineWorld.x,
+              y: this.playerCharacterRig!.handLineWorld.y,
+              z: this.playerCharacterRig!.handLineWorld.z,
+            }
           : {
               x:
-                rigSnap!.rightHandLineWorld.x +
-                (rigSnap!.cupLipWorld.x - rigSnap!.rightHandLineWorld.x) * releasedBlend,
+                this.playerCharacterRig!.handLineWorld.x +
+                (this.playerCharacterRig!.cupLipWorld.x -
+                  this.playerCharacterRig!.handLineWorld.x) *
+                  releasedBlend,
               y:
-                rigSnap!.rightHandLineWorld.y +
-                (rigSnap!.cupLipWorld.y - rigSnap!.rightHandLineWorld.y) * releasedBlend,
+                this.playerCharacterRig!.handLineWorld.y +
+                (this.playerCharacterRig!.cupLipWorld.y -
+                  this.playerCharacterRig!.handLineWorld.y) *
+                  releasedBlend,
               z:
-                rigSnap!.rightHandLineWorld.z +
-                (rigSnap!.cupLipWorld.z - rigSnap!.rightHandLineWorld.z) * releasedBlend,
+                this.playerCharacterRig!.handLineWorld.z +
+                (this.playerCharacterRig!.cupLipWorld.z -
+                  this.playerCharacterRig!.handLineWorld.z) *
+                  releasedBlend,
             }
-        : getPlayerReelExitPosition(this.player, this.customReelExitOverride);
-      const guidePoints = usingRigAnchors
+        : usingRigAnchors
+          ? isBareRig
+            ? rigSnap!.rightHandLineWorld
+            : {
+                x:
+                  rigSnap!.rightHandLineWorld.x +
+                  (rigSnap!.cupLipWorld.x - rigSnap!.rightHandLineWorld.x) *
+                    releasedBlend,
+                y:
+                  rigSnap!.rightHandLineWorld.y +
+                  (rigSnap!.cupLipWorld.y - rigSnap!.rightHandLineWorld.y) *
+                    releasedBlend,
+                z:
+                  rigSnap!.rightHandLineWorld.z +
+                  (rigSnap!.cupLipWorld.z - rigSnap!.rightHandLineWorld.z) *
+                    releasedBlend,
+              }
+          : getPlayerReelExitPosition(this.player, this.customReelExitOverride);
+      const guidePoints = using3pRig
         ? isBareRig
-          ? [rigSnap!.leftHandLineWorld]
+          ? []
           : releasedBlend > 0.75
-            ? [rigSnap!.spoolWorld]
-            : [rigSnap!.spoolWorld, rigSnap!.cupLipWorld]
-        : [];
+            ? [
+                {
+                  x: this.playerCharacterRig!.spoolWorld.x,
+                  y: this.playerCharacterRig!.spoolWorld.y,
+                  z: this.playerCharacterRig!.spoolWorld.z,
+                },
+              ]
+            : [
+                {
+                  x: this.playerCharacterRig!.spoolWorld.x,
+                  y: this.playerCharacterRig!.spoolWorld.y,
+                  z: this.playerCharacterRig!.spoolWorld.z,
+                },
+                {
+                  x: this.playerCharacterRig!.cupLipWorld.x,
+                  y: this.playerCharacterRig!.cupLipWorld.y,
+                  z: this.playerCharacterRig!.cupLipWorld.z,
+                },
+              ]
+        : usingRigAnchors
+          ? isBareRig
+            ? [rigSnap!.leftHandLineWorld]
+            : releasedBlend > 0.75
+              ? [rigSnap!.spoolWorld]
+              : [rigSnap!.spoolWorld, rigSnap!.cupLipWorld]
+          : [];
       const lineAttachTarget = _vecD;
 
       if (resetRabiola) {
@@ -5239,6 +5636,12 @@ export class ThreeEngine {
       if (this.firstPersonRig) {
         this.firstPersonRig.rootGroup.visible = false;
       }
+      if (this.playerCharacterRig) {
+        this.playerCharacterRig.group.visible = false;
+      }
+      if (this.playerBikeVisual) {
+        this.playerBikeVisual.group.visible = false;
+      }
       if (Math.abs(this.camera.fov - 66) > 0.05) {
         this.camera.fov = 66;
         this.camera.updateProjectionMatrix();
@@ -5298,6 +5701,12 @@ export class ThreeEngine {
 
       if (this.firstPersonRig) {
         this.firstPersonRig.rootGroup.visible = false;
+      }
+      if (this.playerCharacterRig) {
+        this.playerCharacterRig.group.visible = false;
+      }
+      if (this.playerBikeVisual) {
+        this.playerBikeVisual.group.visible = false;
       }
       if (Math.abs(this.camera.fov - 72) > 0.05) {
         this.camera.fov = 72;
@@ -5374,19 +5783,11 @@ export class ThreeEngine {
         this.player.vy = 0;
         this.player.isGrounded = true;
         this.player.isSprinting = false;
-        this.playerCarVisual?.sync(this.playerCarState, true);
-
-        this.camera.position.set(
-          this.playerCarState.x,
-          this.playerCarState.y + 1.24,
-          this.playerCarState.z,
+        this.playerCarVisual?.sync(
+          this.playerCarState,
+          this.cameraMode === 'first_person',
         );
-        this.camera.rotation.set(
-          Math.max(-0.28, Math.min(0.32, this.player.pitch)),
-          this.playerCarState.yaw,
-          0,
-          'YXZ',
-        );
+        this.updatePlayingCamera(dt, 0, 0);
       } else if (this.bikeRideState.isRiding && equippedBikeSpec) {
         this.playerCarVisual?.sync(this.playerCarState, false);
         const bikeRes = stepFirstPersonBike(this.bikeRideState, {
@@ -5416,17 +5817,7 @@ export class ThreeEngine {
         this.player.isGrounded = true;
         this.player.isSprinting = sprint;
 
-        this.camera.position.set(
-          this.player.x,
-          this.player.y + PLAYER_EYE_HEIGHT + this.bikeRideState.cameraBobY,
-          this.player.z,
-        );
-        this.camera.rotation.set(
-          this.player.pitch,
-          this.player.yaw,
-          this.bikeRideState.cameraTiltRoll,
-          'YXZ',
-        );
+        this.updatePlayingCamera(dt, 0, 0);
       } else {
         this.playerCarVisual?.sync(this.playerCarState, false);
         if (this.bikeRideState.isRiding) {
@@ -5458,12 +5849,7 @@ export class ThreeEngine {
         const bobY = Math.sin(this.player.walkDistance * 3.6) * bobAmp;
         const bobX = Math.cos(this.player.walkDistance * 1.8) * bobAmp * 0.45;
 
-        this.camera.position.set(
-          this.player.x + Math.cos(this.player.yaw) * bobX,
-          this.player.y + PLAYER_EYE_HEIGHT + bobY,
-          this.player.z - Math.sin(this.player.yaw) * bobX,
-        );
-        this.camera.rotation.set(this.player.pitch, this.player.yaw, 0, 'YXZ');
+        this.updatePlayingCamera(dt, bobX, bobY);
       }
 
       // Direct control: LMB/PUXAR pressed = Puxão, released = Desbique
@@ -5920,6 +6306,12 @@ export class ThreeEngine {
       if (this.firstPersonRig) {
         this.firstPersonRig.rootGroup.visible = false;
       }
+      if (this.playerCharacterRig) {
+        this.playerCharacterRig.group.visible = false;
+      }
+      if (this.playerBikeVisual) {
+        this.playerBikeVisual.group.visible = false;
+      }
       this.syncCameraForPhase();
     }
 
@@ -5954,6 +6346,10 @@ export class ThreeEngine {
     this.renderer.domElement.removeEventListener('mousedown', this.onMouseDown);
     this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenu);
     this.renderer.domElement.removeEventListener('wheel', this.onWheel);
+    if (this.resizeRafId) {
+      cancelAnimationFrame(this.resizeRafId);
+      this.resizeRafId = 0;
+    }
     this.resizeObserver?.disconnect();
 
     this.exitPointerLock();

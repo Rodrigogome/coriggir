@@ -26,6 +26,8 @@ interface MobileControlsProps {
   onToggleBikeMount?: () => void;
   onOpenInventory?: () => void;
   onToggleSpin?: () => void;
+  cameraMode?: 'first_person' | 'third_person';
+  onToggleCameraMode?: () => void;
 }
 
 export const MobileControls: React.FC<MobileControlsProps> = ({
@@ -53,6 +55,8 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onToggleBikeMount,
   onOpenInventory,
   onToggleSpin,
+  cameraMode = 'first_person',
+  onToggleCameraMode,
 }) => {
   const stickRef = useRef<HTMLDivElement>(null);
   const stickTouchId = useRef<number | null>(null);
@@ -234,6 +238,16 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               className="w-full h-8 rounded-lg bg-[#0B84FF] active:bg-[#38BDF8] border-2 border-[#131E29] text-white font-black text-[10px] tracking-wide shadow-md touch-none"
             >
               INVENTÁRIO (I)
+            </button>
+          )}
+          {onToggleCameraMode && (
+            <button
+              type="button"
+              data-testid="mobile-camera-btn"
+              onClick={onToggleCameraMode}
+              className="w-full h-8 rounded-lg bg-[#162230]/90 active:bg-[#1E2F42] border-2 border-[#38BDF8]/80 text-[#7DD3FC] font-black text-[10px] tracking-wide shadow-md touch-none"
+            >
+              {cameraMode === 'third_person' ? 'CÂMERA: 3ª PESSOA' : 'CÂMERA: 1ª PESSOA'}
             </button>
           )}
           <div className="flex gap-1.5">

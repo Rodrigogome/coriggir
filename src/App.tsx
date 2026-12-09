@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AdminAuthModal } from './components/AdminAuthModal';
 import { BambooShopModal } from './components/BambooShopModal';
 import { BikeShopModal } from './components/BikeShopModal';
+import { CharacterCustomizeModal } from './components/CharacterCustomizeModal';
 import { CreditsModal } from './components/CreditsModal';
 import { HudOverlay } from './components/HudOverlay';
 import { InitialLoadingScreen } from './components/InitialLoadingScreen';
@@ -15,6 +16,11 @@ import { PauseModal } from './components/PauseModal';
 import { ReiDaPipaLogo } from './components/ReiDaPipaLogo';
 import { SettingsModal } from './components/SettingsModal';
 import { ShopModal } from './components/ShopModal';
+import {
+  loadSavedPlayerAppearance,
+  savePlayerAppearance,
+  type PlayerAppearanceConfig,
+} from './game/characterAppearance';
 import {
   loadSavedGameSettings,
   saveGameSettings,
@@ -133,6 +139,7 @@ const INITIAL_HUD: HudSnapshot = {
   bambooSwingActive: false,
   forestKiteHint: null,
   recoveredForestKitesCount: 0,
+  cameraMode: 'first_person',
 };
 
 function checkAutostart(): boolean {
@@ -166,7 +173,12 @@ const INITIAL_EDITOR_TOOL: EditorToolState = {
   wireFromPoleId: null,
 };
 
-type LobbyModalKind = 'none' | 'settings' | 'credits' | 'map_select';
+type LobbyModalKind =
+  | 'none'
+  | 'settings'
+  | 'credits'
+  | 'map_select'
+  | 'character_customize';
 
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement>(null);
@@ -204,6 +216,8 @@ export default function App() {
   const [settings, setSettings] = useState<GameSettings>(() =>
     loadSavedGameSettings(),
   );
+  const [playerAppearance, setPlayerAppearance] =
+    useState<PlayerAppearanceConfig>(() => loadSavedPlayerAppearance());
   const [isTouchLayout, setIsTouchLayout] = useState<boolean>(detectTouchLayout);
 
   // Admin & F10 Map Editor State (auth token held strictly in memory, never localStorage)
@@ -239,6 +253,11 @@ export default function App() {
     saveGameSettings(settings);
     engineRef.current?.updateSettings(settings);
   }, [settings]);
+
+  // Keep player appearance synchronized with ThreeEngine
+  useEffect(() => {
+    engineRef.current?.setPlayerAppearance(playerAppearance);
+  }, [playerAppearance]);
 
   // Synchronize lobby background music track across screens & settings without restarting inside lobby menus
   useEffect(() => {
@@ -1077,6 +1096,7 @@ export default function App() {
     });
     engineRef.current = engine;
     setInventory(engine.getInventoryState());
+    engine.setPlayerAppearance(loadSavedPlayerAppearance());
     engine.setPhase(phaseRef.current);
 
     return () => {
@@ -1170,11 +1190,30 @@ export default function App() {
         <>
           <LobbyScreen
             onPlay={() => setLobbyModal('map_select')}
+            onCustomizeCharacter={() => setLobbyModal('character_customize')}
             onOpenSettings={() => setLobbyModal('settings')}
             onOpenCredits={() => setLobbyModal('credits')}
             onExit={handleExitGame}
             onUserGesture={handleUnlockMenuAudio}
           />
+
+          {lobbyModal === 'character_customize' && (
+            <CharacterCustomizeModal
+              initialAppearance={playerAppearance}
+              equippedKiteCustomization={
+                inventory.kites.find(
+                  (k) => k.instanceId === inventory.equippedKiteInstanceId,
+                )?.customization ?? null
+              }
+              onSave={(next) => {
+                const saved = savePlayerAppearance(next);
+                setPlayerAppearance(saved);
+                engineRef.current?.setPlayerAppearance(saved);
+                setLobbyModal('none');
+              }}
+              onClose={() => setLobbyModal('none')}
+            />
+          )}
 
           {lobbyModal === 'settings' && (
             <SettingsModal
@@ -1261,6 +1300,7 @@ export default function App() {
             }
             onPause={handlePauseRequested}
             onOpenInventory={() => engineRef.current?.triggerTouchInventory()}
+            onToggleCameraMode={() => engineRef.current?.toggleCameraMode()}
           />
           {isTouchLayout && (
             <MobileControls
@@ -1288,6 +1328,8 @@ export default function App() {
               onToggleBikeMount={() => engineRef.current?.toggleBikeMount()}
               onOpenInventory={() => engineRef.current?.triggerTouchInventory()}
               onToggleSpin={() => engineRef.current?.triggerTouchSpinToggle()}
+              cameraMode={hud.cameraMode ?? 'first_person'}
+              onToggleCameraMode={() => engineRef.current?.toggleCameraMode()}
             />
           )}
         </>
