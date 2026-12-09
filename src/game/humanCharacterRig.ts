@@ -29,6 +29,8 @@ export interface HumanCharacterAnimationInput {
     | 'bike'
     | 'car'
     | 'kite_launching'
+    | 'kite_collecting'
+    | 'kite_pickup_ground'
     | 'kite_flying'
     | 'kite_reeling_broken'
     | 'kite_shocked'
@@ -41,12 +43,14 @@ export interface HumanCharacterAnimationInput {
   /** Local head target look pitch (+up, -down) and yaw */
   headPitch?: number;
   headYaw?: number;
-  /** Kite flight details */
+  /** Kite flight & action details */
   isPulling?: boolean;
   isReelingIn?: boolean;
   isLettingOut?: boolean;
   windingPhase?: number;
   launchProgress?: number;
+  collectProgress?: number;
+  pickupProgress?: number;
   /** Bike details */
   pedalPhase?: number;
   steerAngle?: number;
@@ -1622,6 +1626,11 @@ export interface HumanCharacterRig {
     rabiolaColors?: string[],
   ) => void;
   setBackKiteVisible: (visible: boolean) => void;
+  setHeldHandKite: (
+    config: KiteCustomizationConfig | null,
+    visible: boolean,
+    poseMode?: 'launch' | 'collect' | 'pickup',
+  ) => void;
   updateAnchorMatrices: (includeCrank?: boolean) => void;
   dispose: () => void;
 }
@@ -1752,18 +1761,11 @@ export function buildHumanCharacterRig(
   backKiteMount.add(strapChest, strapWaist);
 
   const kiteHolder = new THREE.Group();
+  kiteHolder.name = 'back_kite_holder';
   kiteHolder.position.set(0, 0.28, 0.148);
   // Decorative silk (+Z in kiteModel) faces outward behind character; -Z bamboo frame rests flush against back
   kiteHolder.rotation.set(0.04, 0, -0.30, 'YXZ');
   backKiteMount.add(kiteHolder);
-
-  const coiledRabiolaGroup = new THREE.Group();
-  coiledRabiolaGroup.position.set(0, -0.15, 0.022);
-  coiledRabiolaGroup.rotation.set(0.08, 0, 0.25);
-  const coiledLoops = new THREE.Mesh(geos.coiledRabiolaGeo, rabiolaCoilMat);
-  const coiledTie = new THREE.Mesh(geos.coiledRabiolaBandGeo, strapMat);
-  coiledRabiolaGroup.add(coiledLoops, coiledTie);
-  kiteHolder.add(coiledRabiolaGroup);
 
   // Head & Face
   const headGroup = new THREE.Group();
@@ -2102,6 +2104,12 @@ export function buildHumanCharacterRig(
 
   let currentBackKite: BrazilianKiteInstance | null = null;
   let currentBackKiteSig = '';
+  const heldHandKiteMount = new THREE.Group();
+  heldHandKiteMount.name = 'held_hand_kite_mount';
+  heldHandKiteMount.visible = false;
+  rightArmParts.handGroup.add(heldHandKiteMount);
+  let currentHeldHandKite: BrazilianKiteInstance | null = null;
+  let currentHeldHandKiteSig = '';
 
   const applyTopStyle = (style: TopStyleId) => {
     const isTank = style === 'regata';
@@ -2220,8 +2228,8 @@ export function buildHumanCharacterRig(
 
   const setBackKite = (
     config: KiteCustomizationConfig | null,
-    hasRabiola?: boolean,
-    rabiolaColors?: string[],
+    _hasRabiola?: boolean,
+    _rabiolaColors?: string[],
   ) => {
     if (!config) {
       if (currentBackKite) {
@@ -2230,13 +2238,11 @@ export function buildHumanCharacterRig(
         currentBackKite = null;
       }
       currentBackKiteSig = '';
-      coiledRabiolaGroup.visible = false;
       backKiteMount.visible = false;
       return;
     }
 
-    const rabFlag = hasRabiola ?? kiteHasRabiola(config.modelId ?? 'raia');
-    const sig = `${JSON.stringify(config)}|${rabFlag}|${(rabiolaColors ?? []).join(',')}`;
+    const sig = JSON.stringify(config);
     if (sig !== currentBackKiteSig) {
       if (currentBackKite) {
         kiteHolder.remove(currentBackKite.group);
@@ -2250,17 +2256,47 @@ export function buildHumanCharacterRig(
       kiteHolder.add(currentBackKite.group);
       currentBackKiteSig = sig;
     }
-
-    coiledRabiolaGroup.visible = rabFlag;
-    if (rabFlag) {
-      const rabHex =
-        rabiolaColors?.[0] ?? config.shapes[0]?.color ?? config.silkBaseColor ?? '#f8fafc';
-      rabiolaCoilMat.color.set(rabHex);
-    }
   };
 
   const setBackKiteVisible = (visible: boolean) => {
     backKiteMount.visible = visible && Boolean(currentBackKite);
+  };
+
+  const setHeldHandKite = (
+    config: KiteCustomizationConfig | null,
+    visible: boolean,
+    poseMode: 'launch' | 'collect' | 'pickup' = 'launch',
+  ) => {
+    if (!config || !visible) {
+      heldHandKiteMount.visible = false;
+      return;
+    }
+    const sig = JSON.stringify(config);
+    if (sig !== currentHeldHandKiteSig) {
+      if (currentHeldHandKite) {
+        heldHandKiteMount.remove(currentHeldHandKite.group);
+        currentHeldHandKite.dispose();
+        currentHeldHandKite = null;
+      }
+      currentHeldHandKite = buildBrazilianKite({
+        scale: 0.85,
+        castShadow,
+        customization: config,
+      });
+      heldHandKiteMount.add(currentHeldHandKite.group);
+      currentHeldHandKiteSig = sig;
+    }
+    if (poseMode === 'launch') {
+      heldHandKiteMount.position.set(0.02, -0.09, -0.06);
+      heldHandKiteMount.rotation.set(-0.28, 0.15, -0.1, 'YXZ');
+    } else if (poseMode === 'pickup') {
+      heldHandKiteMount.position.set(0.0, -0.08, -0.06);
+      heldHandKiteMount.rotation.set(-1.15, 0.18, 0.08, 'YXZ');
+    } else {
+      heldHandKiteMount.position.set(0.0, -0.085, -0.05);
+      heldHandKiteMount.rotation.set(-0.35, 0.22, -0.12, 'YXZ');
+    }
+    heldHandKiteMount.visible = true;
   };
 
   setAppearance(opts.appearance);
@@ -2352,12 +2388,18 @@ export function buildHumanCharacterRig(
     setAppearance,
     setBackKite,
     setBackKiteVisible,
+    setHeldHandKite,
     updateAnchorMatrices,
     dispose: () => {
       if (currentBackKite) {
         kiteHolder.remove(currentBackKite.group);
         currentBackKite.dispose();
         currentBackKite = null;
+      }
+      if (currentHeldHandKite) {
+        heldHandKiteMount.remove(currentHeldHandKite.group);
+        currentHeldHandKite.dispose();
+        currentHeldHandKite = null;
       }
       carretilha.dispose();
       disposables.forEach((d) => d.dispose());
@@ -2518,25 +2560,131 @@ export function applyHumanCharacterAnimation(
   }
 
   if (input.mode === 'kite_launching') {
-    const p = input.launchProgress ?? 0;
-    rig.torsoPivot.rotation.set(p < 0.45 ? -0.14 * (p / 0.45) : 0.12 * ((p - 0.45) / 0.55), 0, 0, 'YXZ');
-    rig.leftLeg.rotation.set(0.18, 0, 0, 'YXZ');
-    rig.leftShin.rotation.set(-0.18, 0, 0, 'YXZ');
-    rig.rightLeg.rotation.set(-0.22, 0, 0, 'YXZ');
-    rig.rightShin.rotation.set(-0.12, 0, 0, 'YXZ');
-    rig.leftArm.rotation.set(0.68, -0.26, 0, 'YXZ');
-    rig.leftForearm.rotation.set(0.55, 0, 0, 'YXZ');
-    if (p < 0.48) {
-      const k = p / 0.48;
-      rig.rightArm.rotation.set(0.32 - k * 0.55, -0.14 * k, -0.22 * k, 'YXZ');
-      rig.rightForearm.rotation.set(0.62 + k * 0.35, 0, 0, 'YXZ');
-      rig.headGroup.rotation.set(0.22 + k * 0.16, 0, 0, 'YXZ');
-    } else {
-      const k = (p - 0.48) / 0.52;
-      rig.rightArm.rotation.set(-0.23 + k * 1.42, 0.1 * k, -0.18 * (1 - k), 'YXZ');
-      rig.rightForearm.rotation.set(0.95 - k * 0.65, 0, 0, 'YXZ');
-      rig.headGroup.rotation.set(0.38 - k * 0.06, 0, 0, 'YXZ');
-    }
+    const p = Math.max(0, Math.min(1, input.launchProgress ?? 0));
+    const prep = Math.min(1, p / 0.34);
+    const smooth = (a: number, b: number, x: number) => {
+      const u = Math.max(0, Math.min(1, (x - a) / Math.max(1e-5, b - a)));
+      return u * u * (3 - 2 * u);
+    };
+    const raise = smooth(0.16, 0.44, p) * (1 - smooth(0.68, 1.0, p));
+    const follow = smooth(0.42, 0.7, p) * (1 - smooth(0.75, 1.0, p));
+    const settle = smooth(0.62, 1.0, p);
+
+    rig.torsoPivot.rotation.set(
+      0.08 * prep * (1 - follow) - 0.12 * follow - 0.02 * settle,
+      -0.14 * prep * (1 - follow) + 0.08 * follow,
+      0,
+      'YXZ',
+    );
+    rig.leftLeg.rotation.set(0.16, 0, 0.03, 'YXZ');
+    rig.leftShin.rotation.set(-0.16, 0, 0, 'YXZ');
+    rig.rightLeg.rotation.set(-0.18, 0, -0.03, 'YXZ');
+    rig.rightShin.rotation.set(-0.1, 0, 0, 'YXZ');
+
+    // Left arm holds carretilha / bare ready, then moves up to active flight grip
+    rig.leftArm.rotation.set(0.45 + 0.25 * settle, -0.22, 0.06, 'YXZ');
+    rig.leftForearm.rotation.set(0.45 + 0.16 * settle, 0.05, 0, 'YXZ');
+
+    // Right arm prepares kite, raises high, tosses into wind, then returns to flying pinch
+    rig.rightArm.rotation.set(
+      0.75 * prep + 1.15 * raise - 0.35 * follow + 0.92 * settle,
+      -0.18 * prep + 0.12 * follow + 0.08 * settle,
+      -0.14 * raise - 0.06 * (1 - settle),
+      'YXZ',
+    );
+    rig.rightForearm.rotation.set(
+      0.72 * prep + 0.35 * raise - 0.45 * follow + 0.58 * settle,
+      0,
+      0,
+      'YXZ',
+    );
+    rig.headGroup.rotation.set(0.18 + 0.26 * raise - 0.1 * settle, headYaw, 0, 'YXZ');
+    return;
+  }
+
+  if (input.mode === 'kite_collecting') {
+    const p = Math.max(0, Math.min(1, input.collectProgress ?? 0));
+    const smooth = (a: number, b: number, x: number) => {
+      const u = Math.max(0, Math.min(1, (x - a) / Math.max(1e-5, b - a)));
+      return u * u * (3 - 2 * u);
+    };
+    const crank = input.windingPhase ?? t * 11;
+    const pullPhase = 1 - smooth(0.46, 0.62, p);
+    const catchPhase = smooth(0.42, 0.6, p) * (1 - smooth(0.68, 0.92, p));
+    const stowPhase = smooth(0.64, 1.0, p);
+
+    rig.torsoPivot.rotation.set(-0.04 * pullPhase + 0.06 * stowPhase, -0.18 * stowPhase, 0, 'YXZ');
+    rig.headGroup.rotation.set(
+      0.22 * pullPhase + 0.1 * catchPhase - 0.06 * stowPhase,
+      -0.12 * stowPhase,
+      0,
+      'YXZ',
+    );
+    rig.leftLeg.rotation.set(0.08, 0, 0.03, 'YXZ');
+    rig.leftShin.rotation.set(-0.08, 0, 0, 'YXZ');
+    rig.rightLeg.rotation.set(-0.08, 0, -0.03, 'YXZ');
+    rig.rightShin.rotation.set(-0.05, 0, 0, 'YXZ');
+
+    rig.leftArm.rotation.set(0.68 * pullPhase + 0.2 * (1 - pullPhase), -0.24 * pullPhase, 0.05, 'YXZ');
+    rig.leftForearm.rotation.set(0.62 * pullPhase + 0.22 * (1 - pullPhase), 0.04, 0, 'YXZ');
+
+    // Pull/crank -> reach up to catch kite -> sweep backward over shoulder to stow
+    rig.rightArm.rotation.set(
+      (0.68 + Math.sin(crank) * 0.16) * pullPhase + 1.35 * catchPhase - 0.55 * stowPhase,
+      0.28 * pullPhase - 0.22 * catchPhase - 0.45 * stowPhase,
+      -0.18 * stowPhase,
+      'YXZ',
+    );
+    rig.rightForearm.rotation.set(
+      (0.76 + Math.cos(crank) * 0.18) * pullPhase + 0.48 * catchPhase + 1.05 * stowPhase,
+      0,
+      0,
+      'YXZ',
+    );
+    return;
+  }
+
+  if (input.mode === 'kite_pickup_ground') {
+    const p = Math.max(0, Math.min(1, input.pickupProgress ?? 0));
+    const smooth = (a: number, b: number, x: number) => {
+      const u = Math.max(0, Math.min(1, (x - a) / Math.max(1e-5, b - a)));
+      return u * u * (3 - 2 * u);
+    };
+    const crouch = smooth(0.18, 0.44, p) * (1 - smooth(0.56, 0.84, p));
+    const reach = smooth(0.24, 0.48, p) * (1 - smooth(0.54, 0.74, p));
+    const lift = smooth(0.54, 0.82, p) * (1 - smooth(0.84, 1.0, p));
+    const stow = smooth(0.76, 1.0, p);
+
+    // Lower pelvis & bend legs/knees into an authentic squat while leaning torso forward
+    rig.bodyGroup.position.set(0, -0.36 * crouch, 0.04 * crouch);
+    rig.pelvisGroup.rotation.set(-0.24 * crouch, 0, 0, 'YXZ');
+    rig.torsoPivot.rotation.set(-0.56 * crouch - 0.08 * reach, -0.14 * reach - 0.22 * stow, 0, 'YXZ');
+    rig.headGroup.rotation.set(-0.34 * crouch + 0.08 * lift, headYaw, 0, 'YXZ');
+
+    rig.leftLeg.rotation.set(1.06 * crouch + 0.05, 0, 0.08 * crouch, 'YXZ');
+    rig.leftShin.rotation.set(-1.62 * crouch - 0.05, 0, 0, 'YXZ');
+    rig.leftFoot.rotation.set(0.54 * crouch, 0, 0, 'YXZ');
+
+    rig.rightLeg.rotation.set(0.92 * crouch - 0.06, 0, -0.08 * crouch, 'YXZ');
+    rig.rightShin.rotation.set(-1.46 * crouch - 0.04, 0, 0, 'YXZ');
+    rig.rightFoot.rotation.set(0.52 * crouch, 0, 0, 'YXZ');
+
+    // Left arm stays balanced out of the way; right arm reaches to ground kite, lifts it, and stows
+    rig.leftArm.rotation.set(0.28 * crouch + 0.08, -0.14, 0.14 * crouch + 0.06, 'YXZ');
+    rig.leftForearm.rotation.set(0.38 * crouch + 0.16, 0, 0, 'YXZ');
+
+    rig.rightArm.rotation.set(
+      1.18 * reach + 0.92 * lift - 0.48 * stow,
+      -0.18 * reach + 0.12 * lift - 0.42 * stow,
+      -0.12 * reach - 0.16 * stow,
+      'YXZ',
+    );
+    rig.rightForearm.rotation.set(
+      0.22 * reach + 0.88 * lift + 1.02 * stow,
+      0,
+      0,
+      'YXZ',
+    );
     return;
   }
 

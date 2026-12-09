@@ -69,6 +69,7 @@ import {
   getEquippedBambooSpec,
   getEquippedBikeSpec,
   getEquippedKite,
+  getInventoryTotalCount,
   KITE_CATALOG,
   kiteHasRabiola,
   loadSavedInventory,
@@ -498,6 +499,45 @@ export class ThreeEngine {
   private carretilhaLineChain: CarretilhaLineChain = createCarretilhaLineChain('linha-krypton-x');
   private recoveredVoada: CapturedVoadaSession | null = null;
   private kiteVisualScale = 2.2;
+  private kiteLaunchAnim: {
+    timer: number;
+    duration: number;
+    released: boolean;
+    modelId: KiteModelId;
+    kiteName: string;
+    customization: KiteCustomizationConfig;
+  } | null = null;
+  private kiteCollectAnim: {
+    timer: number;
+    duration: number;
+    committed: boolean;
+    modelId: KiteModelId;
+    customization: KiteCustomizationConfig;
+  } | null = null;
+  private autoCollectingKite = false;
+  private groundPickupAnim: {
+    cutId: string;
+    kiteName: string;
+    modelId: KiteModelId;
+    rabiolaMeters: number;
+    customization: KiteCustomizationConfig;
+    targetX: number;
+    targetY: number;
+    targetZ: number;
+    approachX: number;
+    approachZ: number;
+    targetYaw: number;
+    startX: number;
+    startZ: number;
+    startYaw: number;
+    startPitch: number;
+    timer: number;
+    duration: number;
+    grabbed: boolean;
+    committed: boolean;
+  } | null = null;
+  private collectedCutIdsGuard = new Set<string>();
+  private cameraCrouchOffsetY = 0;
 
   // Input state (separate held vs edge-triggered)
   private heldKeys = new Set<string>();
@@ -2595,34 +2635,160 @@ export class ThreeEngine {
 
   private handleCollectNearbyCutKite(): boolean {
     if (!this.botManager) return false;
+    if (this.groundPickupAnim || this.kiteLaunchAnim || this.kiteCollectAnim) {
+      return true;
+    }
     const nearbyCut = this.botManager.findNearestCollectibleCutKite(this.player);
     if (!nearbyCut) return false;
-    const baseRab = KITE_CATALOG[nearbyCut.modelId]?.baseRabiolaMeters ?? 0;
-    const extraRab = Math.max(0, Math.round(nearbyCut.rabiolaMeters - baseRab));
-    const addRes = addCapturedKiteToInventory(this.inventoryState, {
-      cutId: nearbyCut.cutId,
-      modelId: nearbyCut.modelId,
-      name: nearbyCut.kiteName,
-      extraRabiolaMeters: extraRab,
-      customization: nearbyCut.customization,
-    });
-    if (addRes.error) {
-      this.setKiteHint(addRes.error, 2.4);
+    if (
+      this.collectedCutIdsGuard.has(nearbyCut.cutId) ||
+      this.inventoryState.kites.some((k) => k.capturedCutId === nearbyCut.cutId)
+    ) {
+      return false;
+    }
+    if (getInventoryTotalCount(this.inventoryState) >= this.inventoryState.maxSlots) {
+      this.setKiteHint('Inventário cheio.', 2.4);
       this.pushHudSnapshot(true);
       return true;
     }
-    this.inventoryState = addRes.state;
-    saveInventoryToStorage(this.inventoryState);
-    this.botManager.markCutKiteCollected(nearbyCut.cutId);
-    this.nearbyCutKiteName = null;
-    this.audio.playKiteCollect();
-    this.setKiteHint(`Pipa "${nearbyCut.kiteName}" xepada e guardada!`, 2.6);
-    this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+    if (this.isDrivingCar) {
+      this.setKiteHint('Saia do carro [V] para pegar a pipa no chão.', 2.4);
+      this.pushHudSnapshot(true);
+      return true;
+    }
+    if (this.bikeRideState.isRiding) {
+      this.bikeRideState.isRiding = false;
+      this.bikeRideState.speedMps = 0;
+    }
+
+    const dx = nearbyCut.x - this.player.x;
+    const dz = nearbyCut.z - this.player.z;
+    const dist = Math.hypot(dx, dz);
+    let approachX = this.player.x;
+    let approachZ = this.player.z;
+    if (dist > 0.72) {
+      const standDist = 0.62;
+      const rawX = nearbyCut.x - (dx / dist) * standDist;
+      const rawZ = nearbyCut.z - (dz / dist) * standDist;
+      const resolved = resolveHorizontalCollisions(
+        rawX,
+        rawZ,
+        this.player.y,
+        this.worldData.boxColliders,
+        this.worldData.cylinderColliders,
+        0.35,
+        1.75,
+      );
+      approachX = resolved.x;
+      approachZ = resolved.z;
+    }
+    const targetYaw = dist > 0.05 ? Math.atan2(-dx, -dz) : this.player.yaw;
+
+    this.lmbDown = false;
+    this.touchPullHeld = false;
+    this.spinToggled = false;
+    this.autoCollectingKite = false;
+    this.groundPickupAnim = {
+      cutId: nearbyCut.cutId,
+      kiteName: nearbyCut.kiteName,
+      modelId: nearbyCut.modelId,
+      rabiolaMeters: nearbyCut.rabiolaMeters,
+      customization: cloneCustomization(nearbyCut.customization),
+      targetX: nearbyCut.x,
+      targetY: nearbyCut.y,
+      targetZ: nearbyCut.z,
+      approachX,
+      approachZ,
+      targetYaw,
+      startX: this.player.x,
+      startZ: this.player.z,
+      startYaw: this.player.yaw,
+      startPitch: this.player.pitch,
+      timer: 0,
+      duration: 1.25,
+      grabbed: false,
+      committed: false,
+    };
+    this.setKiteHint(`Pegando "${nearbyCut.kiteName}" do chão...`, 1.3);
     this.pushHudSnapshot(true);
     return true;
   }
 
+  private commitCollectAirborneKite(): void {
+    this.kitePhysics.lineLength = Math.min(this.kitePhysics.lineLength, 2.5);
+    if (!collectKite(this.kitePhysics, this.player)) return;
+    this.lmbDown = false;
+    this.touchPullHeld = false;
+    this.spinToggled = false;
+    this.autoCollectingKite = false;
+    this.audio.playKiteCollect();
+
+    if (this.recoveredVoada) {
+      const rec = this.recoveredVoada;
+      const baseRab = KITE_CATALOG[rec.modelId]?.baseRabiolaMeters ?? 0;
+      const extraRab = Math.max(0, Math.round(rec.rabiolaMeters - baseRab));
+      const addRes = addCapturedKiteToInventory(this.inventoryState, {
+        cutId: rec.cutId,
+        modelId: rec.modelId,
+        name: rec.kiteName,
+        extraRabiolaMeters: extraRab,
+        customization: rec.customization,
+      });
+      if (!addRes.error) {
+        this.inventoryState = addRes.state;
+        saveInventoryToStorage(this.inventoryState);
+        this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+      }
+      const wasTied = rec.isTiedToCarretilha;
+      this.recoveredVoada = null;
+      this.kiteVisualScale = 2.2;
+      const eq = getEquippedKite(this.inventoryState);
+      if (eq) {
+        this.rebuildKiteMeshFromConfig(eq.customization, 2.2);
+        if (this.rabiola && kiteHasRabiola(eq.modelId)) {
+          this.rabiola.setTotalLengthMeters(getEffectiveRabiolaMeters(eq));
+        }
+      }
+      this.syncPlayerLineAndSpoolVisuals();
+      this.setKiteHint(
+        wasTied
+          ? `Pipa "${rec.kiteName}" recolhida! Linha incorporada (${Math.round(this.carretilhaLineChain.totalLengthMeters)}m na carretilha).`
+          : `Pipa "${rec.kiteName}" recolhida e guardada no inventário!`,
+        3.2,
+      );
+    } else {
+      this.syncPlayerLineAndSpoolVisuals();
+      this.setKiteHint('Pipa guardada · Pressione [E] para lançar', 2.8);
+    }
+    this.syncPlayerBackKiteVisual();
+    this.pushHudSnapshot(true);
+  }
+
+  private startKiteCollectAnimation(): void {
+    if (this.kiteCollectAnim || this.kiteLaunchAnim || this.groundPickupAnim) return;
+    if (this.kitePhysics.mode !== 'flying') return;
+    const eq = getEquippedKite(this.inventoryState);
+    const collectModelId = this.recoveredVoada?.modelId ?? eq?.modelId ?? 'tradicional';
+    const collectCustom = cloneCustomization(
+      this.recoveredVoada?.customization ?? eq?.customization ?? this.kiteCustomization,
+    );
+    this.autoCollectingKite = false;
+    this.lmbDown = false;
+    this.touchPullHeld = false;
+    this.spinToggled = false;
+    this.kiteCollectAnim = {
+      timer: 0,
+      duration: 0.64,
+      committed: false,
+      modelId: collectModelId,
+      customization: collectCustom,
+    };
+  }
+
   private handleCollectKite(): void {
+    if (this.groundPickupAnim || this.kiteLaunchAnim || this.kiteCollectAnim) {
+      return;
+    }
     if (this.kitePhysics.mode !== 'flying' && this.handleCollectNearbyCutKite()) {
       return;
     }
@@ -2631,52 +2797,21 @@ export class ThreeEngine {
       this.pushHudSnapshot(true);
       return;
     }
-    if (collectKite(this.kitePhysics, this.player)) {
-      this.lmbDown = false;
-      this.spinToggled = false;
-      this.audio.playKiteCollect();
-
-      if (this.recoveredVoada) {
-        const rec = this.recoveredVoada;
-        const baseRab = KITE_CATALOG[rec.modelId]?.baseRabiolaMeters ?? 0;
-        const extraRab = Math.max(0, Math.round(rec.rabiolaMeters - baseRab));
-        const addRes = addCapturedKiteToInventory(this.inventoryState, {
-          cutId: rec.cutId,
-          modelId: rec.modelId,
-          name: rec.kiteName,
-          extraRabiolaMeters: extraRab,
-          customization: rec.customization,
-        });
-        if (!addRes.error) {
-          this.inventoryState = addRes.state;
-          saveInventoryToStorage(this.inventoryState);
-          this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
-        }
-        const wasTied = rec.isTiedToCarretilha;
-        this.recoveredVoada = null;
-        this.kiteVisualScale = 2.2;
-        const eq = getEquippedKite(this.inventoryState);
-        if (eq) {
-          this.rebuildKiteMeshFromConfig(eq.customization, 2.2);
-          if (this.rabiola && kiteHasRabiola(eq.modelId)) {
-            this.rabiola.setTotalLengthMeters(getEffectiveRabiolaMeters(eq));
-          }
-        }
-        this.syncPlayerLineAndSpoolVisuals();
-        this.setKiteHint(
-          wasTied
-            ? `Pipa "${rec.kiteName}" recolhida! Linha incorporada (${Math.round(this.carretilhaLineChain.totalLengthMeters)}m na carretilha).`
-            : `Pipa "${rec.kiteName}" recolhida e guardada no inventário!`,
-          3.2,
-        );
-      } else {
-        this.syncPlayerLineAndSpoolVisuals();
-        this.setKiteHint('Pipa guardada · Pressione [E] para lançar', 2.8);
-      }
-      this.syncKiteVisuals(0.016, false);
+    if (this.kitePhysics.mode === 'lost') {
+      this.setKiteHint('Linha rompida — recolhendo linha restante...', 2.2);
       this.pushHudSnapshot(true);
+      return;
+    }
+    if (canCollectKite(this.kitePhysics, this.player)) {
+      this.startKiteCollectAnimation();
     } else {
-      this.setKiteHint('Recolha mais linha (Scroll ↓) ou aproxime-se para guardar [R]', 2.5);
+      this.autoCollectingKite = !this.autoCollectingKite;
+      this.setKiteHint(
+        this.autoCollectingKite
+          ? 'Recolhendo pipa... (pressione [R] ou Puxão para pausar)'
+          : 'Recolhimento automático pausado · Scroll ↓ para recolher',
+        2.4,
+      );
       this.pushHudSnapshot(true);
     }
   }
@@ -2927,6 +3062,9 @@ export class ThreeEngine {
   }
 
   private handleLaunchKite(): void {
+    if (this.groundPickupAnim || this.kiteLaunchAnim || this.kiteCollectAnim) {
+      return;
+    }
     if (this.recoveredVoada) {
       this.setKiteHint(
         'Você já está controlando uma pipa recuperada! Recolha [R] ou solte [K] antes de lançar outra.',
@@ -2939,6 +3077,9 @@ export class ThreeEngine {
       return;
     }
     if (this.kitePhysics.mode !== 'flying' && this.handleCollectNearbyForestKite()) {
+      return;
+    }
+    if (this.kitePhysics.mode === 'flying') {
       return;
     }
     if (this.isDrivingCar) {
@@ -2961,11 +3102,36 @@ export class ThreeEngine {
       this.bikeRideState.isRiding = false;
       this.bikeRideState.speedMps = 0;
     }
-    // Sync 3D model and rabiola length to the equipped kite before launch
+
+    this.autoCollectingKite = false;
+    this.lmbDown = false;
+    this.touchPullHeld = false;
+    this.spinToggled = false;
+    this.kiteLaunchAnim = {
+      timer: 0,
+      duration: 0.74,
+      released: false,
+      modelId: equipped.modelId,
+      kiteName: equipped.name,
+      customization: cloneCustomization(equipped.customization),
+    };
+    this.syncPlayerBackKiteVisual();
+    this.pushHudSnapshot(true);
+  }
+
+  private commitLaunchAirborneKite(anim: NonNullable<ThreeEngine['kiteLaunchAnim']>): void {
+    const equipped = getEquippedKite(this.inventoryState);
+    const customToLaunch = equipped ? equipped.customization : anim.customization;
+    const modelToLaunch = equipped ? equipped.modelId : anim.modelId;
+    const kiteName = equipped ? equipped.name : anim.kiteName;
+
     this.kiteVisualScale = 2.2;
-    this.rebuildKiteMeshFromConfig(equipped.customization, 2.2);
-    if (this.rabiola && kiteHasRabiola(equipped.modelId)) {
-      this.rabiola.setTotalLengthMeters(getEffectiveRabiolaMeters(equipped));
+    this.rebuildKiteMeshFromConfig(customToLaunch, 2.2);
+    if (this.rabiola && kiteHasRabiola(modelToLaunch)) {
+      const lenM = equipped
+        ? getEffectiveRabiolaMeters(equipped)
+        : getBaseRabiolaMeters(modelToLaunch);
+      this.rabiola.setTotalLengthMeters(lenM);
     }
     if (launchKite(this.kitePhysics, this.player)) {
       this.playerCutDetached = false;
@@ -2976,7 +3142,7 @@ export class ThreeEngine {
       this.audio.playKiteLaunch();
       this.syncPlayerLineAndSpoolVisuals();
       this.syncKiteVisuals(0.016, true);
-      this.setKiteHint(`${equipped.name} no alto!`, 1.8);
+      this.setKiteHint(`${kiteName} no alto!`, 1.8);
       this.pushHudSnapshot(true);
     }
   }
@@ -3282,6 +3448,7 @@ export class ThreeEngine {
       this.reelInAccum += steps;
       this.reelInHoldTimer = 0.28;
     } else if (e.deltaY < 0) {
+      this.autoCollectingKite = false;
       this.letOutAccum += steps;
     }
   };
@@ -3305,6 +3472,10 @@ export class ThreeEngine {
     this.audio.unlock();
 
     if (e.button === 0) {
+      if (this.groundPickupAnim || this.kiteLaunchAnim || this.kiteCollectAnim) {
+        return;
+      }
+      this.autoCollectingKite = false;
       // If holding a Bamboo pole (and not flying/driving/biking), poke upward branches!
       if (
         this.kitePhysics.mode !== 'flying' &&
@@ -3682,6 +3853,13 @@ export class ThreeEngine {
   public setPhase(nextPhase: GamePhase): void {
     const prevPhase = this.phase;
     this.phase = nextPhase;
+    if (nextPhase !== 'playing') {
+      this.kiteLaunchAnim = null;
+      this.kiteCollectAnim = null;
+      this.autoCollectingKite = false;
+      this.groundPickupAnim = null;
+      this.cameraCrouchOffsetY = 0;
+    }
     const shouldPlayMenuMusic =
       nextPhase === 'initial_loading' ||
       nextPhase === 'lobby' ||
@@ -3861,10 +4039,15 @@ export class ThreeEngine {
       kiteHasRabiola(equipped.modelId),
       [equipped.customization.shapes[0]?.color ?? equipped.customization.silkBaseColor],
     );
+    const collectRatio = this.kiteCollectAnim
+      ? this.kiteCollectAnim.timer / Math.max(0.01, this.kiteCollectAnim.duration)
+      : 1;
     const shouldShow =
       this.kitePhysics.mode === 'stowed' &&
       !this.recoveredVoada &&
-      !this.isDrivingCar;
+      !this.isDrivingCar &&
+      !this.kiteLaunchAnim &&
+      (!this.kiteCollectAnim || collectRatio >= 0.88);
     this.playerCharacterRig.setBackKiteVisible(shouldShow);
   }
 
@@ -3897,7 +4080,7 @@ export class ThreeEngine {
       } else {
         this.camera.position.set(
           this.player.x + Math.cos(this.player.yaw) * bobX,
-          this.player.y + PLAYER_EYE_HEIGHT + bobY,
+          this.player.y + PLAYER_EYE_HEIGHT + bobY + this.cameraCrouchOffsetY,
           this.player.z - Math.sin(this.player.yaw) * bobX,
         );
         this.camera.rotation.set(this.player.pitch, this.player.yaw, 0, 'YXZ');
@@ -3911,7 +4094,9 @@ export class ThreeEngine {
         ? 3.15
         : 2.75;
     const pivotX = this.isDrivingCar ? this.playerCarState.x : this.player.x;
-    const pivotY = this.isDrivingCar ? this.playerCarState.y + 1.26 : this.player.y + 1.44;
+    const pivotY = this.isDrivingCar
+      ? this.playerCarState.y + 1.26
+      : this.player.y + 1.44 + this.cameraCrouchOffsetY * 0.65;
     const pivotZ = this.isDrivingCar ? this.playerCarState.z : this.player.z;
     const viewYaw = this.isDrivingCar ? this.playerCarState.yaw : this.player.yaw;
     const viewPitch = this.isDrivingCar
@@ -4025,6 +4210,11 @@ export class ThreeEngine {
     this.kitePhysics.mode = 'stowed';
     this.playerCutDetached = false;
     this.spinToggled = false;
+    this.kiteLaunchAnim = null;
+    this.kiteCollectAnim = null;
+    this.autoCollectingKite = false;
+    this.groundPickupAnim = null;
+    this.cameraCrouchOffsetY = 0;
     this.kiteHintText = null;
     this.kiteHintTimer = 0;
     this.clearInputs();
@@ -4296,6 +4486,9 @@ export class ThreeEngine {
 
   public equipKiteById(instanceId: string): void {
     this.recoveredVoada = null;
+    this.kiteLaunchAnim = null;
+    this.kiteCollectAnim = null;
+    this.autoCollectingKite = false;
     this.kiteVisualScale = 2.2;
     this.inventoryState = equipKite(this.inventoryState, instanceId);
     saveInventoryToStorage(this.inventoryState);
@@ -4320,6 +4513,9 @@ export class ThreeEngine {
 
   public unequipCurrentKite(): void {
     this.recoveredVoada = null;
+    this.kiteLaunchAnim = null;
+    this.kiteCollectAnim = null;
+    this.autoCollectingKite = false;
     this.kiteVisualScale = 2.2;
     this.inventoryState = unequipKite(this.inventoryState);
     saveInventoryToStorage(this.inventoryState);
@@ -5083,6 +5279,27 @@ export class ThreeEngine {
               Math.PI,
           )
         : 0;
+    const launchProg =
+      isPlaying && this.kiteLaunchAnim
+        ? Math.max(0.001, Math.min(1, this.kiteLaunchAnim.timer / Math.max(0.01, this.kiteLaunchAnim.duration)))
+        : 0;
+    const collectProg =
+      isPlaying && this.kiteCollectAnim
+        ? Math.max(0.001, Math.min(1, this.kiteCollectAnim.timer / Math.max(0.01, this.kiteCollectAnim.duration)))
+        : 0;
+    const pickupProg =
+      isPlaying && this.groundPickupAnim
+        ? Math.max(0.001, Math.min(1, this.groundPickupAnim.timer / Math.max(0.01, this.groundPickupAnim.duration)))
+        : 0;
+    const activeAnimHeldConfig =
+      this.kiteLaunchAnim?.customization ??
+      this.kiteCollectAnim?.customization ??
+      this.groundPickupAnim?.customization ??
+      null;
+    const suppressBambooForAnim = Boolean(
+      this.kiteLaunchAnim || this.kiteCollectAnim || this.groundPickupAnim,
+    );
+
     const rigSnap = this.firstPersonRig?.update(
       this.player,
       this.kitePhysics,
@@ -5096,11 +5313,15 @@ export class ThreeEngine {
       playerWoundFill,
       zoomLevel,
       {
-        bambooSpec: getEquippedBambooSpec(this.inventoryState),
+        bambooSpec: suppressBambooForAnim ? null : getEquippedBambooSpec(this.inventoryState),
         bambooSwingAlpha:
           this.bambooSwingTimer > 0 ? 1 - this.bambooSwingTimer / 0.38 : 0,
         bambooPhysics: this.bambooRigPhysics,
         knotTieAlpha,
+        launchProgress: launchProg,
+        collectProgress: collectProg,
+        groundPickupProgress: pickupProg,
+        heldKiteConfig: activeAnimHeldConfig,
         carDrive: this.isDrivingCar
           ? {
               isDriving: true,
@@ -5113,7 +5334,9 @@ export class ThreeEngine {
 
     const showThirdPersonPlayer =
       isPlaying && this.cameraMode === 'third_person' && !this.isDrivingCar;
-    const equippedBambooSpec = getEquippedBambooSpec(this.inventoryState);
+    const equippedBambooSpec = suppressBambooForAnim
+      ? null
+      : getEquippedBambooSpec(this.inventoryState);
     if (this.playerCharacterRig) {
       this.playerCharacterRig.group.visible = showThirdPersonPlayer;
       if (showThirdPersonPlayer) {
@@ -5132,19 +5355,25 @@ export class ThreeEngine {
         const speedMag = Math.hypot(this.player.vx, this.player.vz);
         const animMode = activeBikeSpec
           ? 'bike'
-          : !this.player.isGrounded
-            ? 'airborne'
-            : equippedBambooSpec && kp.mode !== 'flying'
-              ? 'bamboo'
-              : kp.mode === 'lost'
-                ? 'kite_reeling_broken'
-                : kp.mode === 'flying'
-                  ? 'kite_flying'
-                  : speedMag > 0.25
-                    ? this.player.isSprinting
-                      ? 'run'
-                      : 'walk'
-                    : 'idle';
+          : pickupProg > 0
+            ? 'kite_pickup_ground'
+            : launchProg > 0
+              ? 'kite_launching'
+              : collectProg > 0
+                ? 'kite_collecting'
+                : !this.player.isGrounded
+                  ? 'airborne'
+                  : equippedBambooSpec && kp.mode !== 'flying'
+                    ? 'bamboo'
+                    : kp.mode === 'lost'
+                      ? 'kite_reeling_broken'
+                      : kp.mode === 'flying'
+                        ? 'kite_flying'
+                        : speedMag > 0.25
+                          ? this.player.isSprinting
+                            ? 'run'
+                            : 'walk'
+                          : 'idle';
 
         applyHumanCharacterAnimation(this.playerCharacterRig, {
           mode: animMode,
@@ -5152,9 +5381,12 @@ export class ThreeEngine {
           speedMps: speedMag,
           walkDistance: this.player.walkDistance,
           isPulling: kp.isPulling,
-          isReelingIn: this.reelInHoldTimer > 0 || kp.reelVelocity > 0.12,
+          isReelingIn: this.reelInHoldTimer > 0 || kp.reelVelocity > 0.12 || this.autoCollectingKite,
           isLettingOut: kp.reelVelocity < -0.12,
           windingPhase: rigSnap?.spoolAngle ?? this.tourTime * 6,
+          launchProgress: launchProg,
+          collectProgress: collectProg,
+          pickupProgress: pickupProg,
           headPitch: Math.max(-0.55, Math.min(0.68, this.player.pitch * 0.55)),
           headYaw: 0,
           pedalPhase: this.bikeRideState.pedalPhase,
@@ -5163,11 +5395,25 @@ export class ThreeEngine {
             this.bambooSwingTimer > 0 ? 1 - this.bambooSwingTimer / 0.38 : 0,
         });
 
+        const show3pHeldLaunch = launchProg > 0 && launchProg < 0.44;
+        const show3pHeldCollect = collectProg >= 0.5 && collectProg < 0.94;
+        const show3pHeldPickup = pickupProg >= 0.54 && pickupProg < 0.94;
+        if (show3pHeldLaunch && this.kiteLaunchAnim) {
+          this.playerCharacterRig.setHeldHandKite(this.kiteLaunchAnim.customization, true, 'launch');
+        } else if (show3pHeldCollect && this.kiteCollectAnim) {
+          this.playerCharacterRig.setHeldHandKite(this.kiteCollectAnim.customization, true, 'collect');
+        } else if (show3pHeldPickup && this.groundPickupAnim) {
+          this.playerCharacterRig.setHeldHandKite(this.groundPickupAnim.customization, true, 'pickup');
+        } else {
+          this.playerCharacterRig.setHeldHandKite(null, false);
+        }
+
         this.playerCharacterRig.carretilha.group.visible =
-          (kp.mode === 'flying' || kp.mode === 'lost') &&
+          (kp.mode === 'flying' || kp.mode === 'lost' || launchProg > 0) &&
           !bareHandLineMode &&
           !activeBikeSpec &&
-          !(equippedBambooSpec && kp.mode !== 'flying');
+          !(equippedBambooSpec && kp.mode !== 'flying') &&
+          pickupProg === 0;
         if (this.playerCharacterRig.carretilha.group.visible) {
           this.playerCharacterRig.carretilha.setWoundFillRatio(playerWoundFill);
           this.playerCharacterRig.carretilha.spoolGroup.rotation.z =
@@ -5765,7 +6011,132 @@ export class ThreeEngine {
         ? getEquippedBikeSpec(this.inventoryState)
         : null;
 
-      if (this.isDrivingCar) {
+      // Step launch / retract-collect / ground pickup sequences smoothly with real physics
+      if (this.kiteLaunchAnim) {
+        this.kiteLaunchAnim.timer += dt;
+        const lp = this.kiteLaunchAnim.timer / Math.max(0.01, this.kiteLaunchAnim.duration);
+        if (!this.kiteLaunchAnim.released && lp >= 0.44) {
+          this.kiteLaunchAnim.released = true;
+          this.commitLaunchAirborneKite(this.kiteLaunchAnim);
+        }
+        if (lp >= 1.0) {
+          this.kiteLaunchAnim = null;
+          this.syncPlayerBackKiteVisual();
+        }
+      }
+
+      if (this.autoCollectingKite) {
+        if (this.kitePhysics.mode !== 'flying' || this.lmbDown || this.touchPullHeld) {
+          this.autoCollectingKite = false;
+        } else if (canCollectKite(this.kitePhysics, this.player)) {
+          this.startKiteCollectAnimation();
+        } else {
+          this.reelInAccum += dt * 16.0;
+          this.reelInHoldTimer = Math.max(this.reelInHoldTimer, 0.16);
+        }
+      }
+
+      if (this.kiteCollectAnim) {
+        this.kiteCollectAnim.timer += dt;
+        const cp = this.kiteCollectAnim.timer / Math.max(0.01, this.kiteCollectAnim.duration);
+        if (!this.kiteCollectAnim.committed) {
+          if (cp < 0.52) {
+            this.reelInAccum += Math.max(0.8, dt * 36.0);
+            this.reelInHoldTimer = Math.max(this.reelInHoldTimer, 0.2);
+          } else {
+            this.kiteCollectAnim.committed = true;
+            this.commitCollectAirborneKite();
+          }
+        }
+        if (cp >= 1.0) {
+          this.kiteCollectAnim = null;
+          this.syncPlayerBackKiteVisual();
+        }
+      }
+
+      if (this.groundPickupAnim) {
+        const anim = this.groundPickupAnim;
+        anim.timer += dt;
+        const gp = Math.min(1, anim.timer / Math.max(0.01, anim.duration));
+        const smooth = (a: number, b: number, x: number) => {
+          const u = Math.max(0, Math.min(1, (x - a) / Math.max(1e-5, b - a)));
+          return u * u * (3 - 2 * u);
+        };
+        const appAlpha = smooth(0.0, 0.28, gp);
+        this.player.x = anim.startX + (anim.approachX - anim.startX) * appAlpha;
+        this.player.z = anim.startZ + (anim.approachZ - anim.startZ) * appAlpha;
+        this.player.y = surfaceHeightAt(this.player.x, this.player.z, this.player.y);
+        this.player.vx = 0;
+        this.player.vy = 0;
+        this.player.vz = 0;
+        this.player.isGrounded = true;
+
+        let dyaw = anim.targetYaw - anim.startYaw;
+        while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+        while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+        this.player.yaw = anim.startYaw + dyaw * appAlpha;
+
+        const crouchCurve = smooth(0.18, 0.44, gp) * (1 - smooth(0.56, 0.84, gp));
+        this.cameraCrouchOffsetY = -0.48 * crouchCurve;
+        if (this.cameraMode === 'first_person') {
+          const baseRestore = Math.max(-0.22, anim.startPitch);
+          this.player.pitch = baseRestore + (-0.58 - baseRestore) * crouchCurve;
+        }
+
+        if (!anim.grabbed && gp >= 0.54) {
+          anim.grabbed = true;
+          const stillThere = this.botManager
+            ?.getCutKiteStates()
+            .find((c) => c.cutId === anim.cutId && !c.collected);
+          if (!stillThere || this.collectedCutIdsGuard.has(anim.cutId)) {
+            this.groundPickupAnim = null;
+            this.cameraCrouchOffsetY = 0;
+            this.setKiteHint('Esta pipa já foi recolhida.', 2.0);
+            this.pushHudSnapshot(true);
+          } else {
+            const baseRab = KITE_CATALOG[anim.modelId]?.baseRabiolaMeters ?? 0;
+            const extraRab = Math.max(0, Math.round(anim.rabiolaMeters - baseRab));
+            const addRes = addCapturedKiteToInventory(this.inventoryState, {
+              cutId: anim.cutId,
+              modelId: anim.modelId,
+              name: anim.kiteName,
+              extraRabiolaMeters: extraRab,
+              customization: anim.customization,
+            });
+            if (addRes.error) {
+              this.groundPickupAnim = null;
+              this.cameraCrouchOffsetY = 0;
+              this.setKiteHint(addRes.error, 2.4);
+              this.pushHudSnapshot(true);
+            } else {
+              this.collectedCutIdsGuard.add(anim.cutId);
+              this.inventoryState = addRes.state;
+              saveInventoryToStorage(this.inventoryState);
+              this.botManager?.markCutKiteCollected(anim.cutId);
+              anim.committed = true;
+              this.nearbyCutKiteName = null;
+              this.audio.playKiteCollect();
+              this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+            }
+          }
+        }
+
+        if (gp >= 1.0 && this.groundPickupAnim === anim) {
+          if (anim.committed) {
+            this.setKiteHint(`Pipa "${anim.kiteName}" xepada e guardada!`, 2.6);
+          }
+          this.groundPickupAnim = null;
+          this.cameraCrouchOffsetY = 0;
+          this.pushHudSnapshot(true);
+        }
+      } else {
+        this.cameraCrouchOffsetY = 0;
+      }
+
+      if (this.groundPickupAnim) {
+        this.playerCarVisual?.sync(this.playerCarState, false);
+        this.updatePlayingCamera(dt, 0, 0);
+      } else if (this.isDrivingCar) {
         stepPlayerCarPhysics(
           this.playerCarState,
           { throttle: fwd, steer: -str, brake: jumpHeld },
@@ -6053,7 +6424,10 @@ export class ThreeEngine {
       const activeBamboo =
         !this.isDrivingCar &&
         !this.bikeRideState.isRiding &&
-        this.kitePhysics.mode !== 'flying'
+        this.kitePhysics.mode !== 'flying' &&
+        !this.kiteLaunchAnim &&
+        !this.kiteCollectAnim &&
+        !this.groundPickupAnim
           ? getEquippedBambooSpec(this.inventoryState)
           : null;
 

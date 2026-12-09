@@ -408,7 +408,7 @@ test('Carretilha artwork stays strictly on front face, rear/drum/peg are wood, a
   disposables.forEach((d) => d.dispose());
 });
 
-test('Chilean wood carretilha features hollow wooden drum, open rear ring cavity, recessed internal peg, and rotating dedeira crank pin', () => {
+test('Chilean wood carretilha features hollow wooden drum, open rear ring cavity, recessed internal peg, and clean rear rim without side pin', () => {
   const disposables: Array<{ dispose: () => void }> = [];
   const variant = getBotCarretilhaVariantById('carretilha-sorriso-ouro');
   const inst = buildCustomCarretilha(variant, disposables, 1.0);
@@ -421,9 +421,7 @@ test('Chilean wood carretilha features hollow wooden drum, open rear ring cavity
   assert.ok(openRearRing, 'Expected open rear wooden ring attached to wheelMesh');
 
   const dedeira = wheelMesh.getObjectByName('carretilha_dedeira_pin') as THREE.Mesh | undefined;
-  assert.ok(dedeira, 'Expected rotating carretilha_dedeira_pin attached to wheelMesh');
-  const dedeiraMat = dedeira.material as THREE.MeshStandardMaterial;
-  assert.ok(dedeiraMat.roughness >= 0.6 && dedeiraMat.metalness <= 0.05, 'Dedeira pin must use wood finish');
+  assert.strictEqual(dedeira, undefined, 'Small wooden rear-rim pin must not be attached to wheelMesh');
 
   // Verify recessed internal wooden handle radius (0.020..0.026m) & that it does NOT protrude past rear flange
   const handleMesh = inst.group.children[0] as THREE.Mesh;
@@ -439,21 +437,16 @@ test('Chilean wood carretilha features hollow wooden drum, open rear ring cavity
     `Recessed internal peg (min.x=${handleBox.min.x.toFixed(4)}) must NOT protrude beyond rear rim edge (min.x=${rearRingBox.min.x.toFixed(4)})`,
   );
 
-  // Verify crankHoleAnchor rotates 1:1 with spoolGroup at the dedeira pin on outer rear disc edge
-  const pinStart = new THREE.Vector3();
-  dedeira.getWorldPosition(pinStart);
+  // Verify crankHoleAnchor starts near rear outer rim and rotates 1:1 with spoolGroup
   const anchorStart = new THREE.Vector3();
   inst.crankHoleAnchor.getWorldPosition(anchorStart);
-  assert.ok(pinStart.distanceTo(anchorStart) < 0.022, 'crankHoleAnchor must align with rotating dedeira pin');
+  assert.ok(inst.crankHoleAnchor.position.z < -0.04, 'crankHoleAnchor must sit on the outer rim radius');
 
   inst.spoolGroup.rotation.x = Math.PI * 0.5;
   inst.group.updateMatrixWorld(true);
-  const pinRotated = new THREE.Vector3();
-  dedeira.getWorldPosition(pinRotated);
   const anchorRotated = new THREE.Vector3();
   inst.crankHoleAnchor.getWorldPosition(anchorRotated);
-  assert.ok(pinRotated.distanceTo(pinStart) > 0.08, 'Dedeira pin must orbit with rotating spool');
-  assert.ok(pinRotated.distanceTo(anchorRotated) < 0.022, 'crankHoleAnchor stays locked to dedeira after rotation');
+  assert.ok(anchorRotated.distanceTo(anchorStart) > 0.08, 'crankHoleAnchor must orbit with rotating spool');
 
   // Verify stationary handle & bearing do NOT rotate when spool spins
   const handleBoxAfter = new THREE.Box3().setFromObject(handleMesh);

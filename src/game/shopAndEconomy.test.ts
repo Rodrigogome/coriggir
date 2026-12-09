@@ -64,9 +64,9 @@ test('Cut reward generator always yields integer R$ 1..100 and never double-pays
   assert.equal(dup.nextCoins, 191);
 });
 
-test('Seda catalog keeps all 71 PNG sedas + seda-lum-raios-neon, excludes removed sedas, deducts coins, applies/unequips cleanly & renders thumbnail', () => {
-  assert.equal(SEDA_CATALOG.length, 72);
-  assert.equal(new Set(SEDA_CATALOG.map((s) => s.id)).size, 72);
+test('Seda catalog keeps all 71 PNG sedas, excludes Seda Luminosa Raios Laser & removed sedas, deducts coins, applies/unequips cleanly & renders thumbnail', () => {
+  assert.equal(SEDA_CATALOG.length, 71);
+  assert.equal(new Set(SEDA_CATALOG.map((s) => s.id)).size, 71);
   const pngUrls = SEDA_CATALOG.map((s) => s.imageUrl).filter((u) => u.length > 0);
   assert.equal(pngUrls.length, 71);
   assert.equal(new Set(pngUrls).size, 71);
@@ -76,12 +76,13 @@ test('Seda catalog keeps all 71 PNG sedas + seda-lum-raios-neon, excludes remove
   const illustratedSedas = SEDA_CATALOG.filter((s) => s.kind === 'ilustrada');
   const patternedSedas = SEDA_CATALOG.filter((s) => s.kind === 'estampada_padrao');
   assert.equal(illustratedSedas.length, 55);
-  assert.equal(luminousSedas.length, 13);
+  assert.equal(luminousSedas.length, 12);
   assert.equal(solidSedas.length, 0);
   assert.equal(patternedSedas.length, 4);
 
-  // Confirm none of the 62 removed sedas remain in SEDA_CATALOG
+  // Confirm none of the removed sedas (including seda-lum-raios-neon) remain in SEDA_CATALOG
   for (const removedId of [
+    'seda-lum-raios-neon',
     'seda-lum-ciano-magenta',
     'seda-lum-xadrez-neon',
     'seda-lum-estrela-ouro',
@@ -98,7 +99,12 @@ test('Seda catalog keeps all 71 PNG sedas + seda-lum-raios-neon, excludes remove
     SEDA_CATALOG.some((s) => s.id.startsWith('seda-bot-') || s.id.startsWith('seda-solida-')),
     false,
   );
-  assert.ok(SEDA_CATALOG.some((s) => s.id === 'seda-lum-raios-neon'));
+  // Buying retired 'seda-lum-raios-neon' must be rejected from the shop
+  const invStart = createInitialInventoryState();
+  const retiredBuy = buySedaFromShop(invStart, 'seda-lum-raios-neon');
+  assert.ok(retiredBuy.error);
+  assert.equal(retiredBuy.boughtSedaId, null);
+  assert.equal(retiredBuy.state.coins, invStart.coins);
 
   const categories = new Set(SEDA_CATALOG.map((s) => s.category));
   for (const expected of [
@@ -162,12 +168,18 @@ test('Seda catalog keeps all 71 PNG sedas + seda-lum-raios-neon, excludes remove
   const afterUnequip = inv.kites.find((k) => k.instanceId === targetKite.instanceId)!;
   assert.equal(afterUnequip.customization.silkPatternId ?? null, null);
   assert.equal(afterUnequip.customization.useClassicSilk, true);
+
+  // Legacy inventory item 'seda-lum-raios-neon' remains functional if player already owned it
+  inv = { ...inv, ownedSedas: { ...inv.ownedSedas, 'seda-lum-raios-neon': 1 } };
+  const legacyApply = applyOwnedSedaToKite(inv, targetKite.instanceId, 'seda-lum-raios-neon');
+  assert.equal(legacyApply.applied, true);
+  assert.equal(legacyApply.error, null);
 });
 
 test('Luminous, geometric PNG, and illustrated shop sedas build cleanly across all 5 kite models without visual errors', () => {
   const sampleSedas = [
     SEDA_CATALOG.find((s) => s.id === 'seda-lum-ciano')!,
-    SEDA_CATALOG.find((s) => s.id === 'seda-lum-raios-neon')!,
+    SEDA_CATALOG.find((s) => s.id === 'seda-lum-roxo')!,
     SEDA_CATALOG.find((s) => s.id === 'seda-geo-azul')!,
     SEDA_CATALOG.find((s) => s.kind === 'ilustrada')!,
   ];

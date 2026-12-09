@@ -48,7 +48,11 @@ export const KiteThumbnail: React.FC<KiteThumbnailProps> = ({
       >
         <defs>
           <clipPath id={clipId}>
-            <polygon points={realSedaLayers.clipPoints} />
+            {realSedaLayers.clipPathD ? (
+              <path d={realSedaLayers.clipPathD} />
+            ) : (
+              <polygon points={realSedaLayers.clipPoints} />
+            )}
           </clipPath>
           {realSedaLayers.isLuminous && (
             <filter id={glowFilterId} x="-25%" y="-25%" width="150%" height="150%">

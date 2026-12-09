@@ -135,3 +135,32 @@ test('equipGearItem and unequipCarretilha switch or clear carretilha cleanly', (
   const reequipped = equipGearItem(cleared, 'carretilha-sorriso-ouro');
   assert.equal(reequipped.equippedCarretilhaId, 'carretilha-sorriso-ouro');
 });
+
+test('Raia allows customizing its exact 2 rods (finish, colors, thickness, downward arch) without adding a 3rd rod', () => {
+  let inv = createInitialInventoryState();
+  inv = buyKiteFromShop(inv, 'raia', 'raia-custom').state;
+
+  const editedRaia = createDefaultCustomizationForModel('raia');
+  editedRaia.frame.rodStyle = {
+    finish: 'fibra_colorida',
+    spineColor: '#ef4444',
+    upperColor: '#38bdf8',
+    lowerColor: '#facc15', // must be ignored/dropped for Raia (only 2 rods)
+  };
+  editedRaia.frame.spine.thicknessMm = 3.2;
+  editedRaia.frame.upper.thicknessMm = 2.8;
+  editedRaia.frame.upper.archDownCm = 4.6;
+  editedRaia.frame.bicoSizeCm = 28; // ignored on Raia silhouette
+
+  inv = updateOwnedKiteCustomization(inv, 'raia-custom', editedRaia);
+  const saved = inv.kites.find((k) => k.instanceId === 'raia-custom')!;
+  assert.equal(saved.customization.frame.rodStyle?.finish, 'fibra_colorida');
+  assert.equal(saved.customization.frame.rodStyle?.spineColor, '#ef4444');
+  assert.equal(saved.customization.frame.rodStyle?.upperColor, '#38bdf8');
+  assert.equal(saved.customization.frame.rodStyle?.lowerColor, undefined);
+  assert.equal(saved.customization.frame.spine.thicknessMm, 3.2);
+  assert.equal(saved.customization.frame.upper.thicknessMm, 2.8);
+  assert.equal(saved.customization.frame.upper.archDownCm, 4.6);
+  assert.notEqual(saved.customization.frame.bicoSizeCm, 28);
+});
+

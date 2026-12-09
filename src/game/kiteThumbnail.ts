@@ -420,33 +420,35 @@ export function buildKiteThumbnailSvg(
     const botTip = { x: toSvgX(layout.spineOffsetX), y: toSvgY(layout.yBot) };
     const upperLeft = {
       x: toSvgX(layout.upperOffsetX - layout.upperWidth * 0.5),
-      y: toSvgY(layout.yUpper),
+      y: toSvgY(layout.yUpper - layout.upperArchDown),
     };
     const upperRight = {
       x: toSvgX(layout.upperOffsetX + layout.upperWidth * 0.5),
-      y: toSvgY(layout.yUpper),
+      y: toSvgY(layout.yUpper - layout.upperArchDown),
+    };
+    const upperCtrl = {
+      x: toSvgX(layout.upperOffsetX),
+      y: toSvgY(layout.yUpper + layout.upperArchDown),
     };
     const lowerLeft = {
       x: toSvgX(layout.lowerOffsetX - layout.lowerWidth * 0.5),
-      y: toSvgY(layout.yLower),
+      y: toSvgY(layout.yLower - layout.lowerArchDown),
     };
     const lowerRight = {
       x: toSvgX(layout.lowerOffsetX + layout.lowerWidth * 0.5),
-      y: toSvgY(layout.yLower),
+      y: toSvgY(layout.yLower - layout.lowerArchDown),
+    };
+    const lowerCtrl = {
+      x: toSvgX(layout.lowerOffsetX),
+      y: toSvgY(layout.yLower + layout.lowerArchDown),
     };
 
-    // Silk covers ONLY below yUpper down to yBot (leaving uncovered top bico triangle)
-    const silkPoly = [
-      `${upperLeft.x.toFixed(1)},${upperLeft.y.toFixed(1)}`,
-      `${upperRight.x.toFixed(1)},${upperRight.y.toFixed(1)}`,
-      `${lowerRight.x.toFixed(1)},${lowerRight.y.toFixed(1)}`,
-      `${botTip.x.toFixed(1)},${botTip.y.toFixed(1)}`,
-      `${lowerLeft.x.toFixed(1)},${lowerLeft.y.toFixed(1)}`,
-    ].join(' ');
+    // Silk covers ONLY below yUpper arch down to yBot (leaving uncovered top bico triangle)
+    const silkClipPathD = `M ${upperLeft.x.toFixed(1)},${upperLeft.y.toFixed(1)} Q ${upperCtrl.x.toFixed(1)},${upperCtrl.y.toFixed(1)} ${upperRight.x.toFixed(1)},${upperRight.y.toFixed(1)} L ${lowerRight.x.toFixed(1)},${lowerRight.y.toFixed(1)} L ${botTip.x.toFixed(1)},${botTip.y.toFixed(1)} L ${lowerLeft.x.toFixed(1)},${lowerLeft.y.toFixed(1)} Z`;
 
     const minX = Math.min(upperLeft.x, lowerLeft.x);
     const maxX = Math.max(upperRight.x, lowerRight.x);
-    const minY = upperLeft.y;
+    const minY = toSvgY(layout.yUpper);
     const maxY = botTip.y;
 
     let silkContent = '';
@@ -483,7 +485,7 @@ export function buildKiteThumbnailSvg(
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
       <defs>
         <clipPath id="${clipId}">
-          <polygon points="${silkPoly}"/>
+          <path d="${silkClipPathD}"/>
         </clipPath>
       </defs>
       <!-- Tiny rabiola tail cue -->
@@ -494,8 +496,8 @@ export function buildKiteThumbnailSvg(
       <polygon points="${topTip.x.toFixed(1)},${topTip.y.toFixed(1)} ${upperRight.x.toFixed(1)},${upperRight.y.toFixed(1)} ${lowerRight.x.toFixed(1)},${lowerRight.y.toFixed(1)} ${botTip.x.toFixed(1)},${botTip.y.toFixed(1)} ${lowerLeft.x.toFixed(1)},${lowerLeft.y.toFixed(1)} ${upperLeft.x.toFixed(1)},${upperLeft.y.toFixed(1)}" fill="none" stroke="#94A3B8" stroke-width="1.1"/>
       <!-- 3 Bamboo sticks visible -->
       <line x1="${topTip.x.toFixed(1)}" y1="${topTip.y.toFixed(1)}" x2="${botTip.x.toFixed(1)}" y2="${botTip.y.toFixed(1)}" stroke="${spineCol}" stroke-width="2.1" stroke-linecap="round"/>
-      <line x1="${upperLeft.x.toFixed(1)}" y1="${upperLeft.y.toFixed(1)}" x2="${upperRight.x.toFixed(1)}" y2="${upperRight.y.toFixed(1)}" stroke="${upperCol}" stroke-width="1.7" stroke-linecap="round"/>
-      <line x1="${lowerLeft.x.toFixed(1)}" y1="${lowerLeft.y.toFixed(1)}" x2="${lowerRight.x.toFixed(1)}" y2="${lowerRight.y.toFixed(1)}" stroke="${lowerCol}" stroke-width="1.5" stroke-linecap="round"/>
+      <path d="M ${upperLeft.x.toFixed(1)},${upperLeft.y.toFixed(1)} Q ${upperCtrl.x.toFixed(1)},${upperCtrl.y.toFixed(1)} ${upperRight.x.toFixed(1)},${upperRight.y.toFixed(1)}" fill="none" stroke="${upperCol}" stroke-width="1.7" stroke-linecap="round"/>
+      <path d="M ${lowerLeft.x.toFixed(1)},${lowerLeft.y.toFixed(1)} Q ${lowerCtrl.x.toFixed(1)},${lowerCtrl.y.toFixed(1)} ${lowerRight.x.toFixed(1)},${lowerRight.y.toFixed(1)}" fill="none" stroke="${lowerCol}" stroke-width="1.5" stroke-linecap="round"/>
     </svg>`;
   }
 
@@ -571,6 +573,7 @@ export function buildKiteThumbnailSvg(
 
 export interface KiteThumbnailRealSedaLayers {
   clipPoints: string;
+  clipPathD?: string;
   minX: number;
   minY: number;
   spanW: number;
@@ -615,19 +618,27 @@ export function getKiteThumbnailRealSedaLayers(
     const botTip = { x: toSvgX(layout.spineOffsetX), y: toSvgY(layout.yBot) };
     const upperLeft = {
       x: toSvgX(layout.upperOffsetX - layout.upperWidth * 0.5),
-      y: toSvgY(layout.yUpper),
+      y: toSvgY(layout.yUpper - layout.upperArchDown),
     };
     const upperRight = {
       x: toSvgX(layout.upperOffsetX + layout.upperWidth * 0.5),
-      y: toSvgY(layout.yUpper),
+      y: toSvgY(layout.yUpper - layout.upperArchDown),
+    };
+    const upperCtrl = {
+      x: toSvgX(layout.upperOffsetX),
+      y: toSvgY(layout.yUpper + layout.upperArchDown),
     };
     const lowerLeft = {
       x: toSvgX(layout.lowerOffsetX - layout.lowerWidth * 0.5),
-      y: toSvgY(layout.yLower),
+      y: toSvgY(layout.yLower - layout.lowerArchDown),
     };
     const lowerRight = {
       x: toSvgX(layout.lowerOffsetX + layout.lowerWidth * 0.5),
-      y: toSvgY(layout.yLower),
+      y: toSvgY(layout.yLower - layout.lowerArchDown),
+    };
+    const lowerCtrl = {
+      x: toSvgX(layout.lowerOffsetX),
+      y: toSvgY(layout.yLower + layout.lowerArchDown),
     };
 
     const clipPoints = [
@@ -637,10 +648,11 @@ export function getKiteThumbnailRealSedaLayers(
       `${botTip.x.toFixed(1)},${botTip.y.toFixed(1)}`,
       `${lowerLeft.x.toFixed(1)},${lowerLeft.y.toFixed(1)}`,
     ].join(' ');
+    const clipPathD = `M ${upperLeft.x.toFixed(1)},${upperLeft.y.toFixed(1)} Q ${upperCtrl.x.toFixed(1)},${upperCtrl.y.toFixed(1)} ${upperRight.x.toFixed(1)},${upperRight.y.toFixed(1)} L ${lowerRight.x.toFixed(1)},${lowerRight.y.toFixed(1)} L ${botTip.x.toFixed(1)},${botTip.y.toFixed(1)} L ${lowerLeft.x.toFixed(1)},${lowerLeft.y.toFixed(1)} Z`;
 
     const minX = Math.min(upperLeft.x, lowerLeft.x);
     const maxX = Math.max(upperRight.x, lowerRight.x);
-    const minY = upperLeft.y;
+    const minY = toSvgY(layout.yUpper);
     const maxY = botTip.y;
     const spanW = maxX - minX;
     const spanH = maxY - minY;
@@ -657,12 +669,13 @@ export function getKiteThumbnailRealSedaLayers(
     const frameSvg = `
       <polygon points="${topTip.x.toFixed(1)},${topTip.y.toFixed(1)} ${upperRight.x.toFixed(1)},${upperRight.y.toFixed(1)} ${lowerRight.x.toFixed(1)},${lowerRight.y.toFixed(1)} ${botTip.x.toFixed(1)},${botTip.y.toFixed(1)} ${lowerLeft.x.toFixed(1)},${lowerLeft.y.toFixed(1)} ${upperLeft.x.toFixed(1)},${upperLeft.y.toFixed(1)}" fill="none" stroke="#94A3B8" stroke-width="1.1"/>
       <line x1="${topTip.x.toFixed(1)}" y1="${topTip.y.toFixed(1)}" x2="${botTip.x.toFixed(1)}" y2="${botTip.y.toFixed(1)}" stroke="${spineCol}" stroke-width="2.1" stroke-linecap="round"/>
-      <line x1="${upperLeft.x.toFixed(1)}" y1="${upperLeft.y.toFixed(1)}" x2="${upperRight.x.toFixed(1)}" y2="${upperRight.y.toFixed(1)}" stroke="${upperCol}" stroke-width="1.7" stroke-linecap="round"/>
-      <line x1="${lowerLeft.x.toFixed(1)}" y1="${lowerLeft.y.toFixed(1)}" x2="${lowerRight.x.toFixed(1)}" y2="${lowerRight.y.toFixed(1)}" stroke="${lowerCol}" stroke-width="1.5" stroke-linecap="round"/>
+      <path d="M ${upperLeft.x.toFixed(1)},${upperLeft.y.toFixed(1)} Q ${upperCtrl.x.toFixed(1)},${upperCtrl.y.toFixed(1)} ${upperRight.x.toFixed(1)},${upperRight.y.toFixed(1)}" fill="none" stroke="${upperCol}" stroke-width="1.7" stroke-linecap="round"/>
+      <path d="M ${lowerLeft.x.toFixed(1)},${lowerLeft.y.toFixed(1)} Q ${lowerCtrl.x.toFixed(1)},${lowerCtrl.y.toFixed(1)} ${lowerRight.x.toFixed(1)},${lowerRight.y.toFixed(1)}" fill="none" stroke="${lowerCol}" stroke-width="1.5" stroke-linecap="round"/>
     `;
 
     return {
       clipPoints,
+      clipPathD,
       minX,
       minY,
       spanW,

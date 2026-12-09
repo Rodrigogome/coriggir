@@ -26,11 +26,18 @@ import {
   resolveSkinColors,
   type PlayerAppearanceConfig,
 } from './characterAppearance';
+import { buildBrazilianKite, type BrazilianKiteInstance } from './kiteModel';
+import type { KiteCustomizationConfig } from './kiteCustomization';
 import { naturalizeFabricColor } from './materialShaders';
 import type { PlayerState } from './types';
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / Math.max(1e-5, edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
 }
 
 function wrapAngle(rad: number): number {
@@ -60,6 +67,9 @@ export interface FirstPersonRigInput {
   isManivelaEquipped?: boolean;
   isCarretilhaEquipped?: boolean;
   knotTieAlpha?: number;
+  launchProgress?: number;
+  collectProgress?: number;
+  groundPickupProgress?: number;
   isZooming: boolean;
   zoomLevel?: number;
   elapsedTime: number;
@@ -76,6 +86,13 @@ export interface FirstPersonRigState {
   isManivelaEquipped: boolean;
   bareHandBlend: number;
   knotTieBlend: number;
+  launchProgress: number;
+  launchBlend: number;
+  collectProgress: number;
+  collectBlend: number;
+  groundPickupProgress: number;
+  groundPickupBlend: number;
+  cameraCrouchDropY: number;
   bareReelPullBlend: number;
   bareReelCyclePhase: number;
   giveLineBlend: number;
@@ -110,6 +127,13 @@ export function createInitialRigState(playerYaw = 0, playerPitch = 0): FirstPers
     isManivelaEquipped: false,
     bareHandBlend: 0,
     knotTieBlend: 0,
+    launchProgress: 0,
+    launchBlend: 0,
+    collectProgress: 0,
+    collectBlend: 0,
+    groundPickupProgress: 0,
+    groundPickupBlend: 0,
+    cameraCrouchDropY: 0,
     bareReelPullBlend: 0,
     bareReelCyclePhase: 0,
     giveLineBlend: 0,
@@ -319,6 +343,34 @@ export function stepFirstPersonRigState(
     state.zoomDropY +
     knotTie * 0.018 -
     state.puxaoBlend * 0.008;
+
+  // 7b. Launch, Collect/Retract, and Ground Pickup Gesture State
+  const lp = clamp(input.launchProgress ?? 0, 0, 1);
+  state.launchProgress = lp;
+  state.launchBlend =
+    lp > 0.001 && lp < 0.999
+      ? smoothstep(0, 0.1, lp) * (1 - smoothstep(0.84, 1.0, lp))
+      : 0;
+
+  const cp = clamp(input.collectProgress ?? 0, 0, 1);
+  state.collectProgress = cp;
+  state.collectBlend =
+    cp > 0.001 && cp < 0.999
+      ? smoothstep(0, 0.1, cp) * (1 - smoothstep(0.86, 1.0, cp))
+      : 0;
+
+  const gp = clamp(input.groundPickupProgress ?? 0, 0, 1);
+  state.groundPickupProgress = gp;
+  state.groundPickupBlend =
+    gp > 0.001 && gp < 0.999
+      ? smoothstep(0, 0.12, gp) * (1 - smoothstep(0.86, 1.0, gp))
+      : 0;
+  if (gp > 0.001 && gp < 0.999) {
+    const crouchCurve = smoothstep(0.18, 0.44, gp) * (1 - smoothstep(0.56, 0.84, gp));
+    state.cameraCrouchDropY = -0.48 * crouchCurve;
+  } else {
+    state.cameraCrouchDropY = 0;
+  }
 
   // 8. Carretilha / Manivela Spool Angle (calm natural human cranking speed, forward on reel-in, reverse on let-out)
   if (!bareHand) {
@@ -1482,9 +1534,13 @@ export class FirstPersonRig {
   private currentCarretilhaId: string | null = 'carretilha-vermelha';
   private currentManivelaId: string | null = null;
   private currentCarretilhaWheelScale = 1.0;
+  private currentCarretilhaBarrelScale = 1.0;
   private readonly manivelaScale = 0.82;
   private currentLineColorHex = 0xffffff;
   private currentWoundLayers: SpoolWoundLayerVisual[] = [];
+  private readonly heldKiteMount = new THREE.Group();
+  private heldKiteInstance: { sig: string; kite: BrazilianKiteInstance } | null = null;
+  private activeHeldKiteMode: 'none' | 'launch' | 'collect' | 'pickup' = 'none';
 
   private lastSnapshot: FirstPersonRigSnapshot = {
     spoolWorld: { x: 0, y: 1.3, z: 0 },
@@ -1646,6 +1702,11 @@ export class FirstPersonRig {
     // Cylindrical grip pocket inside curled right fist for Bamboo pole
     this.rightBambooGripMarker.position.set(-0.004, -0.022, -0.036);
     this.rightPalmGroup.add(this.rightBambooGripMarker);
+
+    // Temporary held-kite mount (shown during launch preparation, final retract stow, and ground pickup)
+    this.heldKiteMount.name = 'fp_held_kite_mount';
+    this.heldKiteMount.visible = false;
+    this.rightPalmGroup.add(this.heldKiteMount);
 
     // === LEFT ARM, FIST & RED 5-HOLE CARRETILHA (natural bottom-left framing) ===
     this.leftArmGroup.position.set(-0.158, -0.154, -0.432);
@@ -1837,10 +1898,12 @@ export class FirstPersonRig {
     for (let i = 0; i < this.leftFingers.length; i++) {
       const f = this.leftFingers[i];
       const reach = i === 0 ? brakeReach : 0;
+      f.root.rotation.set(0, 0, 0);
       f.proximal.rotation.x = -0.92 + reach * 0.52;
       f.middle.rotation.x = -1.28 + reach * 0.40;
       f.distal.rotation.x = -0.84 + reach * 0.25;
     }
+    this.leftThumb.root.position.set(0.031, -0.004, -0.010);
     this.leftThumb.root.rotation.set(-0.08, -0.95, 0.16, 'YXZ');
     this.leftThumb.proximal.rotation.x = -0.32;
     this.leftThumb.middle.rotation.x = -0.44;
@@ -1893,10 +1956,12 @@ export class FirstPersonRig {
     this.rightPalmGroup.rotation.set(-0.22, 0.18, -Math.PI * 0.44, 'YXZ');
 
     for (const f of this.leftFingers) {
+      f.root.rotation.set(0, 0, 0);
       f.proximal.rotation.x = -0.95;
       f.middle.rotation.x = -1.25;
       f.distal.rotation.x = -0.82;
     }
+    this.leftThumb.root.position.set(0.031, -0.004, -0.010);
     this.leftThumb.root.rotation.set(-0.1, -0.85, 0.18, 'YXZ');
     this.leftThumb.proximal.rotation.x = -0.35;
 
@@ -1967,6 +2032,7 @@ export class FirstPersonRig {
       f.middle.rotation.x = -1.24;
       f.distal.rotation.x = -0.82;
     }
+    this.leftThumb.root.position.set(0.031, -0.004, -0.010);
     this.leftThumb.root.rotation.set(-0.12, -0.82, 0.16, 'YXZ');
     this.leftThumb.proximal.rotation.x = -0.48;
     this.leftThumb.middle.rotation.x = -0.46;
@@ -2028,7 +2094,7 @@ export class FirstPersonRig {
     const knotTie = st.knotTieBlend * (1 - bare);
     const carLeftX = hasManivela
       ? -0.205 - st.zoomFactor * 0.11 + st.walkBobX * 0.45 + reelEase * 0.010 + knotTie * 0.048
-      : -0.118 -
+      : -0.127 -
         oversizeT * 0.026 -
         st.zoomFactor * 0.11 +
         st.walkBobX * 0.5 +
@@ -2036,10 +2102,10 @@ export class FirstPersonRig {
         knotTie * 0.048;
     const carLeftY = hasManivela
       ? -0.165 + st.leftHandOffsetY + reelEase * 0.008 + knotTie * 0.022
-      : -0.132 - oversizeT * 0.008 + st.leftHandOffsetY + reelEase * 0.018 + knotTie * 0.022;
+      : -0.137 - oversizeT * 0.008 + st.leftHandOffsetY + reelEase * 0.018 + knotTie * 0.022;
     const carLeftZ = hasManivela
       ? -0.428 + st.zoomFactor * 0.08 + knotTie * 0.022
-      : -0.402 - oversizeT * 0.040 + st.zoomFactor * 0.08 + knotTie * 0.022;
+      : -0.446 - oversizeT * 0.040 + st.zoomFactor * 0.08 + knotTie * 0.022;
 
     const bareLeftX = -0.092 - st.zoomFactor * 0.11 + st.walkBobX * 0.65 + st.puxaoBlend * 0.008;
     const bareLeftY =
@@ -2057,9 +2123,9 @@ export class FirstPersonRig {
       0,
       'YXZ',
     );
-    const carPalmPitch = hasManivela ? 0.10 : 0.12;
-    const carPalmYaw = hasManivela ? -0.24 : -0.68;
-    const carPalmRoll = hasManivela ? Math.PI * 0.43 : 0.26;
+    const carPalmPitch = hasManivela ? 0.10 : 0.22;
+    const carPalmYaw = hasManivela ? -0.24 : -1.22;
+    const carPalmRoll = hasManivela ? Math.PI * 0.43 : 0.42;
     this.leftPalmGroup.rotation.set(
       carPalmPitch * (1 - bare) + (0.18 + st.giveLineBlend * 0.08) * bare,
       carPalmYaw * (1 - bare) + -0.26 * bare,
@@ -2067,31 +2133,53 @@ export class FirstPersonRig {
       'YXZ',
     );
 
-    // Left fingers: grip thicker ergonomic wooden cylinder cleanly (without clipping) or manivela horizontal bar, natural line pinch when bare-handed
+    // Left fingers: curl cleanly around the recessed internal wooden cylinder through the open rear cavity
     const bareLeftOpen = st.giveLineBlend * 0.26;
+    const carFingerRootAngles: ReadonlyArray<[number, number]> = [
+      [0.15, 0.30],
+      [-0.08, 0.08],
+      [-0.10, 0.04],
+      [-0.10, 0.00],
+    ];
+    const carFingerCurvature: ReadonlyArray<[number, number, number]> = [
+      [-0.65, -0.85, -0.55],
+      [-0.65, -0.95, -0.62],
+      [-0.65, -0.95, -0.62],
+      [-0.68, -0.92, -0.60],
+    ];
     for (let i = 0; i < this.leftFingers.length; i++) {
       const f = this.leftFingers[i];
-      const carProx = hasManivela ? -1.04 - i * 0.025 : -0.86 - i * 0.02;
-      const carMid = hasManivela ? -1.18 : -1.05;
-      const carDist = hasManivela ? -0.68 : -0.66;
+      const [rootRx, rootRy] = hasManivela ? [0, 0] : carFingerRootAngles[i];
+      const [proxCar, midCar, distCar] = carFingerCurvature[i];
+      const carProx = hasManivela ? -1.04 - i * 0.025 : proxCar;
+      const carMid = hasManivela ? -1.18 : midCar;
+      const carDist = hasManivela ? -0.68 : distCar;
 
       const bareProx = i === 0 ? -(0.54 - bareLeftOpen) : -(0.86 - bareLeftOpen + i * 0.05);
       const bareMid = i === 0 ? -(0.62 - bareLeftOpen) : -(0.96 - bareLeftOpen);
       const bareDist = i === 0 ? -0.34 : -0.54;
 
+      f.root.rotation.set(rootRx * (1 - bare), rootRy * (1 - bare), 0);
       f.proximal.rotation.x = carProx * (1 - bare) + bareProx * bare;
       f.middle.rotation.x = carMid * (1 - bare) + bareMid * bare;
       f.distal.rotation.x = carDist * (1 - bare) + bareDist * bare;
     }
+    const carThumbX = hasManivela ? 0.031 : 0.029;
+    const carThumbZ = hasManivela ? -0.010 : -0.012;
+    this.leftThumb.root.position.set(
+      carThumbX * (1 - bare) + 0.031 * bare,
+      -0.004,
+      carThumbZ * (1 - bare) - 0.010 * bare,
+    );
     this.leftThumb.root.rotation.set(
-      (hasManivela ? -0.16 : -0.22) * (1 - bare) - 0.22 * bare,
-      (hasManivela ? -0.58 : -0.44) * (1 - bare) - (0.36 - bareLeftOpen * 0.6) * bare,
-      (hasManivela ? 0.22 : 0.24) * (1 - bare) + 0.18 * bare,
+      (hasManivela ? -0.16 : -0.24) * (1 - bare) - 0.22 * bare,
+      (hasManivela ? -0.58 : 0.35) * (1 - bare) - (0.36 - bareLeftOpen * 0.6) * bare,
+      (hasManivela ? 0.22 : 0.0) * (1 - bare) + 0.18 * bare,
       'YXZ',
     );
-    this.leftThumb.proximal.rotation.x = (hasManivela ? -0.46 : -0.38) * (1 - bare) - 0.42 * bare;
-    this.leftThumb.middle.rotation.x = (hasManivela ? -0.42 : -0.36) * (1 - bare) - 0.36 * bare;
-    this.leftThumb.distal.rotation.x = -0.22 * (1 - bare) - 0.18 * bare;
+    this.leftThumb.proximal.rotation.x = (hasManivela ? -0.46 : -0.68) * (1 - bare) - 0.42 * bare;
+    this.leftThumb.middle.rotation.x = (hasManivela ? -0.42 : -0.58) * (1 - bare) - 0.36 * bare;
+    this.leftThumb.distal.rotation.x = (hasManivela ? -0.22 : -0.27) * (1 - bare) - 0.18 * bare;
 
     // Orient carretilha or manivela upright in leftArmGroup/torso space (compensating leftPalmGroup roll!)
     // and lock handle grip cleanly inside the curled left fist pocket.
@@ -2116,12 +2204,13 @@ export class FirstPersonRig {
       this.carretilha.group.quaternion.copy(_tmpQuatB).multiply(_tmpQuatA);
       _tmpV1
         .copy(this.carretilha.manoplaLocalCenter)
+        .add(_tmpV2.set(-0.018 * this.currentCarretilhaBarrelScale, 0, 0))
         .multiplyScalar(this.carretilha.group.scale.x)
         .applyQuaternion(this.carretilha.group.quaternion);
       this.carretilha.group.position.set(
         0.002 - _tmpV1.x,
         -0.027 - _tmpV1.y,
-        -0.052 - _tmpV1.z,
+        -0.044 - _tmpV1.z,
       );
     }
 
@@ -2245,9 +2334,9 @@ export class FirstPersonRig {
       } else {
         this.carretilha.crankHoleAnchor.getWorldPosition(_tmpHoleWorld);
         this.rightIndexTipMarker.getWorldPosition(_tmpTipWorld);
-        // Rest fingertip cleanly against outer camera-facing side of the rotating dedeira pin without clipping wood
-        this.carretilha.group.getWorldQuaternion(_tmpQuatA);
-        _tmpV1.set(0.004, 0, 0).applyQuaternion(_tmpQuatA);
+        // Offset radially outward (-Z of crankHoleAnchor) by finger radius so fingertip rides cleanly around the rear rim without clipping wood
+        this.carretilha.crankHoleAnchor.getWorldQuaternion(_tmpQuatA);
+        _tmpV1.set(0.004, 0, -0.008).applyQuaternion(_tmpQuatA);
         _tmpHoleWorld.add(_tmpV1);
       }
       _tmpTipWorld.subVectors(_tmpHoleWorld, _tmpTipWorld); // delta needed in world space
@@ -2255,6 +2344,142 @@ export class FirstPersonRig {
       this.torsoPivot.getWorldQuaternion(_tmpQuatB).invert();
       _tmpTipWorld.applyQuaternion(_tmpQuatB);
       this.rightArmGroup.position.addScaledVector(_tmpTipWorld, reelEase);
+    }
+
+    // 4. Launch / Retract-Collect / Ground Pickup Animated Arm & Finger Overrides
+    if (st.launchBlend > 0.005) {
+      const lp = st.launchProgress;
+      const w = st.launchBlend;
+      const prep = smoothstep(0.0, 0.34, lp) * (1 - smoothstep(0.38, 0.62, lp));
+      const raise = smoothstep(0.18, 0.44, lp) * (1 - smoothstep(0.56, 0.88, lp));
+      const toss = Math.sin(clamp((lp - 0.36) / 0.28, 0, 1) * Math.PI);
+
+      // Right arm prepares kite centered-right, raises naturally, and tosses forward-up
+      this.rightArmGroup.position.x += (-0.055 * prep + 0.02 * raise) * w;
+      this.rightArmGroup.position.y += (0.045 * prep + 0.145 * raise + 0.055 * toss) * w;
+      this.rightArmGroup.position.z += (-0.04 * prep - 0.065 * raise - 0.075 * toss) * w;
+      this.rightArmGroup.rotation.x += (0.28 * raise + 0.22 * toss) * w;
+      this.rightArmGroup.rotation.y += (-0.22 * prep + 0.1 * toss) * w;
+
+      this.rightPalmGroup.rotation.x += (-0.18 * prep + 0.34 * raise + 0.16 * toss) * w;
+      this.rightPalmGroup.rotation.y += (-0.25 * prep) * w;
+      this.rightPalmGroup.rotation.z += (0.42 * prep - 0.18 * toss) * w;
+
+      // Left arm (with carretilha/manivela or bare hand) steadies then raises cleanly to flying stance
+      this.leftArmGroup.position.y += (-0.03 * prep + 0.035 * raise) * w;
+      this.leftArmGroup.position.z += (0.02 * prep - 0.02 * toss) * w;
+      this.leftArmGroup.rotation.x += (0.14 * raise) * w;
+
+      // Open right fingers cleanly right at kite release (lp >= 0.42)
+      const releaseOpen = smoothstep(0.38, 0.48, lp) * (1 - smoothstep(0.58, 0.86, lp)) * w;
+      for (const f of [this.rightIndex, this.rightMiddle, this.rightRing, this.rightPinky]) {
+        f.proximal.rotation.x *= 1 - releaseOpen * 0.68;
+        f.middle.rotation.x *= 1 - releaseOpen * 0.62;
+        f.distal.rotation.x *= 1 - releaseOpen * 0.55;
+      }
+
+      if (this.heldKiteInstance && lp < 0.44 && this.activeHeldKiteMode === 'launch') {
+        this.heldKiteMount.visible = true;
+        this.heldKiteMount.position.set(-0.015, 0.02, -0.155);
+        this.heldKiteMount.rotation.set(-0.35 + raise * 0.28, 0.18, -0.12, 'YXZ');
+        this.heldKiteMount.scale.setScalar(0.34);
+      } else {
+        this.heldKiteMount.visible = false;
+      }
+    } else if (st.collectBlend > 0.005) {
+      const cp = st.collectProgress;
+      const w = st.collectBlend;
+      const pull = Math.sin(clamp(cp / 0.52, 0, 1) * Math.PI);
+      const grab = smoothstep(0.42, 0.58, cp) * (1 - smoothstep(0.7, 0.92, cp));
+      const stow = smoothstep(0.62, 1.0, cp);
+
+      // First half: crisp pull/crank inward; second half: catch kite and tuck down-back to stow
+      this.rightArmGroup.position.x += (0.02 * pull - 0.03 * grab - 0.16 * stow) * w;
+      this.rightArmGroup.position.y += (0.03 * pull + 0.08 * grab - 0.18 * stow) * w;
+      this.rightArmGroup.position.z += (0.06 * pull - 0.07 * grab + 0.20 * stow) * w;
+      this.rightArmGroup.rotation.x += (0.24 * grab - 0.28 * stow) * w;
+      this.rightArmGroup.rotation.y += (-0.2 * grab - 0.35 * stow) * w;
+
+      this.rightPalmGroup.rotation.x += (0.22 * grab - 0.35 * stow) * w;
+      this.rightPalmGroup.rotation.z += (0.32 * grab + 0.25 * stow) * w;
+
+      this.leftArmGroup.position.y += (0.02 * pull - 0.05 * stow) * w;
+      this.leftArmGroup.position.z += (0.04 * stow) * w;
+
+      if (this.heldKiteInstance && cp >= 0.50 && cp <= 0.94 && this.activeHeldKiteMode === 'collect') {
+        this.heldKiteMount.visible = true;
+        this.heldKiteMount.position.set(-0.012, 0.015, -0.14);
+        this.heldKiteMount.rotation.set(-0.22 - stow * 0.45, 0.12 + stow * 0.4, -0.18, 'YXZ');
+        this.heldKiteMount.scale.setScalar(0.32 * (1 - stow * 0.25));
+      } else {
+        this.heldKiteMount.visible = false;
+      }
+    } else if (st.groundPickupBlend > 0.005) {
+      const gp = st.groundPickupProgress;
+      const w = st.groundPickupBlend;
+      const reachDown = smoothstep(0.18, 0.48, gp) * (1 - smoothstep(0.56, 0.80, gp));
+      const holdUp = smoothstep(0.52, 0.78, gp) * (1 - smoothstep(0.84, 1.0, gp));
+      const stow = smoothstep(0.76, 1.0, gp);
+
+      // Right arm reaches downward to the ground kite, picks it up, raises it, and stows to side/back
+      this.rightArmGroup.position.x += (-0.055 * reachDown - 0.04 * holdUp - 0.17 * stow) * w;
+      this.rightArmGroup.position.y += (-0.155 * reachDown + 0.04 * holdUp - 0.18 * stow) * w;
+      this.rightArmGroup.position.z += (-0.135 * reachDown - 0.04 * holdUp + 0.22 * stow) * w;
+      this.rightArmGroup.rotation.x += (-0.52 * reachDown + 0.16 * holdUp - 0.24 * stow) * w;
+      this.rightArmGroup.rotation.y += (-0.18 * reachDown - 0.14 * holdUp - 0.36 * stow) * w;
+
+      this.rightPalmGroup.rotation.x += (-0.22 * reachDown + 0.12 * holdUp) * w;
+      this.rightPalmGroup.rotation.z += (0.58 * reachDown + 0.34 * holdUp) * w;
+
+      // Open hand when reaching down before grab, then close around kite after gp >= 0.52
+      const preGrabOpen = smoothstep(0.24, 0.48, gp) * (1 - smoothstep(0.49, 0.56, gp)) * w;
+      for (const f of [this.rightIndex, this.rightMiddle, this.rightRing, this.rightPinky]) {
+        f.proximal.rotation.x *= 1 - preGrabOpen * 0.65;
+        f.middle.rotation.x *= 1 - preGrabOpen * 0.62;
+        f.distal.rotation.x *= 1 - preGrabOpen * 0.55;
+      }
+
+      // Left arm (with carretilha if equipped) drops gracefully out of lower FOV while crouching
+      this.leftArmGroup.position.x += (-0.045 * reachDown - 0.03 * holdUp) * w;
+      this.leftArmGroup.position.y += (-0.095 * reachDown - 0.04 * stow) * w;
+      this.leftArmGroup.position.z += (0.04 * reachDown + 0.05 * stow) * w;
+
+      if (this.heldKiteInstance && gp >= 0.54 && gp <= 0.95 && this.activeHeldKiteMode === 'pickup') {
+        this.heldKiteMount.visible = true;
+        this.heldKiteMount.position.set(-0.014, 0.015, -0.145);
+        this.heldKiteMount.rotation.set(-0.62 + holdUp * 0.32 - stow * 0.4, 0.16 + stow * 0.45, -0.1, 'YXZ');
+        this.heldKiteMount.scale.setScalar(0.32 * (1 - stow * 0.25));
+      } else {
+        this.heldKiteMount.visible = false;
+      }
+    } else {
+      this.heldKiteMount.visible = false;
+    }
+  }
+
+  private syncHeldKiteConfig(
+    config: KiteCustomizationConfig | null | undefined,
+    mode: 'none' | 'launch' | 'collect' | 'pickup',
+  ): void {
+    this.activeHeldKiteMode = mode;
+    if (!config || mode === 'none') {
+      this.heldKiteMount.visible = false;
+      return;
+    }
+    const sig = JSON.stringify(config);
+    if (!this.heldKiteInstance || this.heldKiteInstance.sig !== sig) {
+      if (this.heldKiteInstance) {
+        this.heldKiteMount.remove(this.heldKiteInstance.kite.group);
+        this.heldKiteInstance.kite.dispose();
+        this.heldKiteInstance = null;
+      }
+      const built = buildBrazilianKite({
+        scale: 0.95,
+        castShadow: false,
+        customization: config,
+      });
+      this.heldKiteMount.add(built.group);
+      this.heldKiteInstance = { sig, kite: built };
     }
   }
 
@@ -2276,10 +2501,26 @@ export class FirstPersonRig {
       bambooPhysics?: BambooRigPhysicsState | null;
       carDrive?: { isDriving: boolean; steerAngle: number; speedMps: number } | null;
       knotTieAlpha?: number;
+      launchProgress?: number;
+      collectProgress?: number;
+      groundPickupProgress?: number;
+      heldKiteConfig?: KiteCustomizationConfig | null;
     } | null,
   ): FirstPersonRigSnapshot {
     const isRidingBike = Boolean(bikeRide?.ride.isRiding);
     const isDrivingCar = Boolean(extraRigState?.carDrive?.isDriving);
+    const launchProg = clamp(extraRigState?.launchProgress ?? 0, 0, 1);
+    const collectProg = clamp(extraRigState?.collectProgress ?? 0, 0, 1);
+    const pickupProg = clamp(extraRigState?.groundPickupProgress ?? 0, 0, 1);
+    const activeHeldMode: 'none' | 'launch' | 'collect' | 'pickup' =
+      launchProg > 0 && launchProg < 0.44
+        ? 'launch'
+        : collectProg >= 0.5 && collectProg < 0.96
+          ? 'collect'
+          : pickupProg >= 0.54 && pickupProg < 0.96
+            ? 'pickup'
+            : 'none';
+    this.syncHeldKiteConfig(extraRigState?.heldKiteConfig ?? null, activeHeldMode);
     const bambooSpec = !isRidingBike && !isDrivingCar && kite.mode !== 'flying'
       ? (extraRigState?.bambooSpec ?? null)
       : null;
@@ -2363,14 +2604,21 @@ export class FirstPersonRig {
         isManivelaEquipped: this.manivela !== null,
         isCarretilhaEquipped: !bareHandLineMode && this.manivela === null && this.currentCarretilhaId !== null,
         knotTieAlpha: extraRigState?.knotTieAlpha ?? 0,
+        launchProgress: launchProg,
+        collectProgress: collectProg,
+        groundPickupProgress: pickupProg,
         isZooming,
         zoomLevel,
         elapsedTime,
         dt,
       });
 
-      // Anchor rig to player eye world position, rotated by smoothly damped torso bodyYaw + armPitch
-      this.rootGroup.position.set(player.x, player.y + PLAYER_EYE_HEIGHT, player.z);
+      // Anchor rig to player eye world position (including smooth crouch drop during ground pickup)
+      this.rootGroup.position.set(
+        player.x,
+        player.y + PLAYER_EYE_HEIGHT + this.state.cameraCrouchDropY,
+        player.z,
+      );
       this.rootGroup.rotation.set(0, this.state.bodyYaw, 0, 'YXZ');
       this.torsoPivot.rotation.set(this.state.armPitch, 0, 0, 'YXZ');
 
@@ -2425,6 +2673,7 @@ export class FirstPersonRig {
 
     if (shopCarretilhaId === null) {
       this.currentCarretilhaWheelScale = 1.0;
+      this.currentCarretilhaBarrelScale = 1.0;
       this.carretilha.group.visible = false;
       this.applyPoseToMeshes();
       return;
@@ -2437,11 +2686,13 @@ export class FirstPersonRig {
     if (shopCarretilhaId === 'carretilha-vermelha') {
       this.carretilha = buildAluminumCarretilha(this.textures.metalMap, this.carretilhaDisposables);
       this.currentCarretilhaWheelScale = 1.0;
+      this.currentCarretilhaBarrelScale = 1.0;
     } else {
       const spec = getCarretilhaShopSpecById(shopCarretilhaId);
       const variant = getBotCarretilhaVariantById(spec.variantId);
       this.carretilha = buildCustomCarretilha(variant, this.carretilhaDisposables, 1.0);
       this.currentCarretilhaWheelScale = variant.wheelRadiusScale ?? 1.0;
+      this.currentCarretilhaBarrelScale = variant.barrelWidthScale ?? 1.0;
     }
 
     this.carretilha.group.scale.setScalar(0.86);
@@ -2506,6 +2757,11 @@ export class FirstPersonRig {
   }
 
   public dispose(): void {
+    if (this.heldKiteInstance) {
+      this.heldKiteMount.remove(this.heldKiteInstance.kite.group);
+      this.heldKiteInstance.kite.dispose();
+      this.heldKiteInstance = null;
+    }
     this.carretilhaDisposables.forEach((d) => d.dispose());
     this.carretilhaDisposables = [];
     this.manivelaDisposables.forEach((d) => d.dispose());

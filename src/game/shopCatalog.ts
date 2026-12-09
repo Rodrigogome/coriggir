@@ -978,7 +978,10 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     glowIntensity: 0.98,
   },
 
-  // === Seda Luminosa Estampada Neon ===
+];
+
+const LEGACY_SEDA_CATALOG: SedaCatalogSpec[] = [
+  // Retired from shop catalog — kept only for players who already own/equipped it
   {
     id: 'seda-lum-raios-neon',
     name: 'Seda Luminosa Raios Laser',
@@ -1002,7 +1005,11 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
 
 export function getSedaSpecById(sedaId?: string | null): SedaCatalogSpec | null {
   if (!sedaId) return null;
-  return SEDA_CATALOG.find((s) => s.id === sedaId) ?? null;
+  return (
+    SEDA_CATALOG.find((s) => s.id === sedaId) ??
+    LEGACY_SEDA_CATALOG.find((s) => s.id === sedaId) ??
+    null
+  );
 }
 
 interface SedaImageCacheEntry {

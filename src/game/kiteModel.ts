@@ -82,13 +82,16 @@ export function createCustomKiteFramePoints(
   const lBow = layout.lowerBow * scale;
   const sCurve = layout.spineCurvature * scale;
 
+  const uArch = layout.upperArchDown * scale;
+  const lArch = layout.lowerArchDown * scale;
+
   return {
     topTip: new THREE.Vector3(sx, layout.yTop * scale, -0.004 * scale),
     bottomTip: new THREE.Vector3(sx, layout.yBot * scale, -0.004 * scale),
-    upperLeft: new THREE.Vector3(ux - hwU, layout.yUpper * scale, -uBow),
-    upperRight: new THREE.Vector3(ux + hwU, layout.yUpper * scale, -uBow),
-    lowerLeft: new THREE.Vector3(lx - hwL, layout.yLower * scale, -lBow),
-    lowerRight: new THREE.Vector3(lx + hwL, layout.yLower * scale, -lBow),
+    upperLeft: new THREE.Vector3(ux - hwU, layout.yUpper * scale - uArch, -uBow),
+    upperRight: new THREE.Vector3(ux + hwU, layout.yUpper * scale - uArch, -uBow),
+    lowerLeft: new THREE.Vector3(lx - hwL, layout.yLower * scale - lArch, -lBow),
+    lowerRight: new THREE.Vector3(lx + hwL, layout.yLower * scale - lArch, -lBow),
     upperCenter: new THREE.Vector3(ux, layout.yUpper * scale, -0.002 * scale + sCurve * 0.35),
     lowerCenter: new THREE.Vector3(lx, layout.yLower * scale, -0.002 * scale + sCurve * 0.55),
     spineMid: new THREE.Vector3(
@@ -818,23 +821,56 @@ export function buildCustomSilkGeometry(
   const uvs: number[] = [];
   const indices: number[] = [];
 
+  const hwU = layout.upperWidth * 0.5;
+  const hwL = layout.lowerWidth * 0.5;
+  const maxHalfW = Math.max(hwU, hwL, 0.05);
+  const totalHeight = Math.max(0.01, layout.yUpper - layout.yBot);
+  const vSplit = (layout.yLower - layout.yBot) / totalHeight;
+
   for (let r = 0; r <= rows; r++) {
     const vFrac = r / rows;
-    const yNorm = layout.yBot + (layout.yUpper - layout.yBot) * vFrac;
-    const bounds = customBoundsAtY(yNorm, layout);
-    const centerX = (bounds.minX + bounds.maxX) * 0.5;
-    const halfSpan = Math.max(0.002, (bounds.maxX - bounds.minX) * 0.5);
-    const vTex = (yNorm - layout.yBot) / Math.max(0.01, layout.yUpper - layout.yBot);
+    const baseYNorm = layout.yBot + totalHeight * vFrac;
+    const vTex = (baseYNorm - layout.yBot) / totalHeight;
 
     for (let c = 0; c <= cols; c++) {
       const s = (c / cols) * 2 - 1;
-      const xNorm = centerX + s * halfSpan;
+      const s2 = s * s;
+
+      let xNorm: number;
+      let yNorm: number;
+      let bowAtPoint: number;
+
+      if (vFrac >= vSplit) {
+        const tBand = clamp01((vFrac - vSplit) / Math.max(0.001, 1 - vSplit));
+        const xLow = layout.lowerOffsetX + s * hwL;
+        const xUp = layout.upperOffsetX + s * hwU;
+        const yLow = layout.yLower - layout.lowerArchDown * s2;
+        const yUp = layout.yUpper - layout.upperArchDown * s2;
+        xNorm = xLow * (1 - tBand) + xUp * tBand;
+        yNorm = yLow * (1 - tBand) + yUp * tBand;
+        bowAtPoint = (layout.lowerBow * (1 - tBand) + layout.upperBow * tBand) * s2;
+      } else {
+        const tBand = clamp01(vFrac / Math.max(0.001, vSplit));
+        const xBot = layout.spineOffsetX + s * 0.003;
+        const xLow = layout.lowerOffsetX + s * hwL;
+        const yLow = layout.yLower - layout.lowerArchDown * s2;
+        xNorm = xBot * (1 - tBand) + xLow * tBand;
+        yNorm = layout.yBot * (1 - tBand) + yLow * tBand;
+        bowAtPoint = (0.004 * (1 - tBand) + layout.lowerBow * tBand) * s2;
+      }
+
       const zNorm =
-        -bounds.bow * s * s +
-        layout.spineCurvature * (1 - s * s) * Math.sin(Math.PI * vFrac) * 0.45;
+        -bowAtPoint +
+        layout.spineCurvature * (1 - s2) * Math.sin(Math.PI * vFrac) * 0.45;
 
       positions.push(xNorm * scale, yNorm * scale, zNorm * scale);
-      const uTex = 0.5 + (xNorm - centerX) / Math.max(0.04, bounds.maxHalfW * 2);
+      const centerX =
+        vFrac >= vSplit
+          ? layout.lowerOffsetX * (1 - clamp01((vFrac - vSplit) / Math.max(0.001, 1 - vSplit))) +
+            layout.upperOffsetX * clamp01((vFrac - vSplit) / Math.max(0.001, 1 - vSplit))
+          : layout.spineOffsetX * (1 - clamp01(vFrac / Math.max(0.001, vSplit))) +
+            layout.lowerOffsetX * clamp01(vFrac / Math.max(0.001, vSplit));
+      const uTex = 0.5 + (xNorm - centerX) / Math.max(0.04, maxHalfW * 2);
       uvs.push(clamp01(uTex), clamp01(vTex));
     }
   }
@@ -1385,18 +1421,19 @@ function buildVariantKite(
     colorHex: silkSedaSpec?.glowColor || silkSedaSpec?.accentColor,
   });
 
+  const highlightStick = options.highlightStick ?? null;
   const spineMatRes = getSharedRodMaterial(
     config.frame.rodStyle,
     'spine',
     spec.spineColor,
-    false,
+    highlightStick === 'spine',
     maxAnisotropy,
   );
   const archMatRes = getSharedRodMaterial(
     config.frame.rodStyle,
     'upper',
     spec.archColor,
-    false,
+    highlightStick === 'upper',
     maxAnisotropy,
   );
   const spineMat = spineMatRes.mat;
@@ -1450,21 +1487,29 @@ function buildVariantKite(
 
   // Back Stick 2: Smooth per-model transverse bow anchored along the upper lateral edges on -Z
   const archOffsetDelta = (config.frame.upper.curvature - 0.022) * 0.22;
+  const raiaArchDownNorm =
+    modelId === 'raia'
+      ? clampVal((config.frame.upper.archDownCm ?? 0) * 0.0085, 0, 0.068)
+      : 0;
   const yCross = clampVal(
     archCrossYNorm + archOffsetDelta,
     spec.yWaist + 0.04,
     spec.yTop - 0.024,
   );
   const yEnd = clampVal(
-    spec.yTop - spec.archEdgeEndFrac * (spec.yTop - spec.yWaist),
-    spec.yWaist + 0.015,
+    spec.yTop - spec.archEdgeEndFrac * (spec.yTop - spec.yWaist) - raiaArchDownNorm,
+    spec.yWaist + 0.008,
     yCross - 0.025,
   );
   const edgeMargin = effArchRadius + 0.0045;
   const xEnd = Math.max(0.02, variantHalfWidthAtY(modelId, yEnd) - edgeMargin);
   const hwAtCross = Math.max(0.015, variantHalfWidthAtY(modelId, yCross) - edgeMargin);
   const xB1 = Math.min(xEnd * spec.archCrossHandleFrac, hwAtCross);
-  const yB2 = yEnd + (yCross - yEnd) * spec.archEdgeApproachFrac;
+  const effectiveApproachFrac = Math.max(
+    0.16,
+    spec.archEdgeApproachFrac - raiaArchDownNorm * 1.4,
+  );
+  const yB2 = yEnd + (yCross - yEnd) * effectiveApproachFrac;
   const hwAtB2 = Math.max(0.015, variantHalfWidthAtY(modelId, yB2) - edgeMargin);
   const xB2 = Math.min(xEnd * 0.84, hwAtB2);
 
@@ -1705,15 +1750,16 @@ export function buildBrazilianKite(options: BuildKiteOptions = {}): BrazilianKit
   stickMeshes.push(spineMesh);
   disposables.push(spineGeo);
 
-  // Stick 2: Upper Horizontal Stick (parabolic Bezier matching z(s) = -upperBow * s^2 on silk)
+  // Stick 2: Upper Horizontal Stick (parabolic Bezier: downward arch -Y in kite plane + optional bow -Z)
   const upperCtrl = anchors.upperCenter.clone();
+  upperCtrl.y = (layout.yUpper + layout.upperArchDown) * scale;
   upperCtrl.z = layout.upperBow * scale + layout.spineCurvature * scale * 0.35;
   const upperCurve = new THREE.QuadraticBezierCurve3(
     anchors.upperLeft,
     upperCtrl,
     anchors.upperRight,
   );
-  const upperStickGeo = new THREE.TubeGeometry(upperCurve, 16, layout.upperRadius * scale, 8, false);
+  const upperStickGeo = new THREE.TubeGeometry(upperCurve, 20, layout.upperRadius * scale, 8, false);
   const upperStickMesh = new THREE.Mesh(upperStickGeo, makeStickMat('upper'));
   upperStickMesh.name = 'stick_upper_horizontal';
   upperStickMesh.castShadow = castShadow;
@@ -1721,15 +1767,16 @@ export function buildBrazilianKite(options: BuildKiteOptions = {}): BrazilianKit
   stickMeshes.push(upperStickMesh);
   disposables.push(upperStickGeo);
 
-  // Stick 3: Lower Horizontal Stick (parabolic Bezier matching z(s) = -lowerBow * s^2 on silk)
+  // Stick 3: Lower Horizontal Stick (parabolic Bezier: downward arch -Y in kite plane + optional bow -Z)
   const lowerCtrl = anchors.lowerCenter.clone();
+  lowerCtrl.y = (layout.yLower + layout.lowerArchDown) * scale;
   lowerCtrl.z = layout.lowerBow * scale + layout.spineCurvature * scale * 0.55;
   const lowerCurve = new THREE.QuadraticBezierCurve3(
     anchors.lowerLeft,
     lowerCtrl,
     anchors.lowerRight,
   );
-  const lowerStickGeo = new THREE.TubeGeometry(lowerCurve, 16, layout.lowerRadius * scale, 8, false);
+  const lowerStickGeo = new THREE.TubeGeometry(lowerCurve, 20, layout.lowerRadius * scale, 8, false);
   const lowerStickMesh = new THREE.Mesh(lowerStickGeo, makeStickMat('lower'));
   lowerStickMesh.name = 'stick_lower_horizontal';
   lowerStickMesh.castShadow = castShadow;

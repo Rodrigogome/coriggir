@@ -217,3 +217,45 @@ test('kite shop doorway is walkable, grounded, and counter proximity triggers in
   assert.ok(Math.abs(player.y - KITE_SHOP_BOUNDS.floorY) < 0.01);
   assert.equal(isNearShopCounter(player), true, 'Expected near counter inside shop');
 });
+
+test('downward arch presets curve upper and lower tips downward (-Y) in kite plane without bending backward or altering spine', () => {
+  const straightCfg = createDefaultCustomization();
+  const archedCfg = createDefaultCustomization();
+  archedCfg.frame.upper.archDownCm = 4.6;
+  archedCfg.frame.lower.archDownCm = 7.2;
+
+  const straight = buildBrazilianKite({ scale: 2.0, customization: straightCfg });
+  const arched = buildBrazilianKite({ scale: 2.0, customization: archedCfg });
+
+  // Center crossing stays pinned to spine at original Y; left/right tips curve downward (-Y), Z unchanged!
+  assert.ok(Math.abs(arched.anchors.upperCenter.y - straight.anchors.upperCenter.y) < 1e-6);
+  assert.ok(Math.abs(arched.anchors.lowerCenter.y - straight.anchors.lowerCenter.y) < 1e-6);
+  assert.ok(arched.anchors.upperLeft.y < straight.anchors.upperLeft.y - 0.08);
+  assert.ok(arched.anchors.upperRight.y < straight.anchors.upperRight.y - 0.08);
+  assert.ok(arched.anchors.lowerLeft.y < straight.anchors.lowerLeft.y - 0.12);
+  assert.ok(arched.anchors.lowerRight.y < straight.anchors.lowerRight.y - 0.12);
+  assert.ok(Math.abs(arched.anchors.upperLeft.z - straight.anchors.upperLeft.z) < 1e-6);
+  assert.ok(Math.abs(arched.anchors.lowerRight.z - straight.anchors.lowerRight.z) < 1e-6);
+
+  // Spine remains straight and untouched
+  assert.ok(Math.abs(arched.anchors.topTip.y - straight.anchors.topTip.y) < 1e-6);
+  assert.ok(Math.abs(arched.anchors.bottomTip.y - straight.anchors.bottomTip.y) < 1e-6);
+  assert.equal(arched.stickMeshes.length, 3);
+
+  // Silk top boundary follows the downward-arched wing tips smoothly
+  const silkPos = arched.silkMesh.geometry.attributes.position;
+  let maxEdgeYAtRightTip = -Infinity;
+  for (let i = 0; i < silkPos.count; i++) {
+    if (silkPos.getX(i) > arched.anchors.upperRight.x - 0.02) {
+      maxEdgeYAtRightTip = Math.max(maxEdgeYAtRightTip, silkPos.getY(i));
+    }
+  }
+  assert.ok(
+    Math.abs(maxEdgeYAtRightTip - arched.anchors.upperRight.y) < 0.015,
+    `Expected silk top right tip to follow arch (${arched.anchors.upperRight.y}), got ${maxEdgeYAtRightTip}`,
+  );
+
+  straight.dispose();
+  arched.dispose();
+});
+

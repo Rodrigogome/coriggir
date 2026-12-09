@@ -3,7 +3,10 @@ import {
   cloneCustomization,
   createDefaultCustomizationForModel,
   createSilkShape,
+  DOWNWARD_ARCH_PRESETS,
   FRAME_PRESETS,
+  getDownwardArchLevelForCm,
+  hasEditableRods,
   isFrameEditableModel,
   PERSONALIZAR_QUICK_COLORS,
   PERSONALIZAR_UI_SHAPE_KINDS,
@@ -229,6 +232,10 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   const config = history.present;
   const editingModelId: KiteModelId = editingItem?.modelId ?? 'peixinho';
   const canEditFrame = isFrameEditableModel(editingModelId);
+  const isRaiaRodEditor = editingModelId === 'raia';
+  const canEditRods = hasEditableRods(editingModelId);
+  const effectiveSelectedStick: StickId =
+    isRaiaRodEditor && selectedStick === 'lower' ? 'upper' : selectedStick;
 
   const commitChange = useCallback(
     (updater: (prev: KiteCustomizationConfig) => KiteCustomizationConfig) => {
@@ -312,17 +319,32 @@ export const ShopModal: React.FC<ShopModalProps> = ({
     [config.shapes, selectedShapeId],
   );
 
-  const activeStickData = config.frame[selectedStick];
+  const activeStickData = config.frame[effectiveSelectedStick];
 
   const updateStickField = (
-    field: 'lengthCm' | 'thicknessMm' | 'curvature',
+    field: 'lengthCm' | 'thicknessMm' | 'curvature' | 'archDownCm',
     value: number,
   ) => {
     commitChange((next) => {
-      next.frame[selectedStick] = {
-        ...next.frame[selectedStick],
+      next.frame[effectiveSelectedStick] = {
+        ...next.frame[effectiveSelectedStick],
         [field]: value,
       };
+      return next;
+    });
+  };
+
+  const updateStickColor = (stickId: StickId, colorHex: string) => {
+    commitChange((next) => {
+      const prevStyle = next.frame.rodStyle ?? { finish: 'fibra_colorida' as RodFinishId };
+      const nextStyle = {
+        ...prevStyle,
+        finish: 'fibra_colorida' as RodFinishId,
+      };
+      if (stickId === 'spine') nextStyle.spineColor = colorHex;
+      else if (stickId === 'upper') nextStyle.upperColor = colorHex;
+      else if (!isRaiaRodEditor) nextStyle.lowerColor = colorHex;
+      next.frame.rodStyle = nextStyle;
       return next;
     });
   };
@@ -529,12 +551,19 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   const handleApplyRodFinish = (finishId: RodFinishId) => {
     if (!editingItem) return;
     const spec = VARETA_SHOP_CATALOG.find((v) => v.id === finishId);
+    const prevStyle = config.frame.rodStyle;
+    const nextRodStyle = {
+      finish: finishId,
+      spineColor: prevStyle?.spineColor,
+      upperColor: prevStyle?.upperColor,
+      lowerColor: editingItem.modelId === 'raia' ? undefined : prevStyle?.lowerColor,
+    };
     commitChange((next) => {
-      next.frame.rodStyle = { finish: finishId };
+      next.frame.rodStyle = nextRodStyle;
       return next;
     });
     const nextCfg = cloneCustomization(config);
-    nextCfg.frame.rodStyle = { finish: finishId };
+    nextCfg.frame.rodStyle = nextRodStyle;
     onSaveAndApply(nextCfg, editingItem.instanceId);
     setSavedFeedback(true);
     showNotice(
@@ -697,14 +726,14 @@ export const ShopModal: React.FC<ShopModalProps> = ({
     previewSubject.mode === 'kite' &&
     !previewSubject.sedaId &&
     !previewSubject.modelId &&
-    canEditFrame &&
+    canEditRods &&
     !showWhiteSilkInModify;
   const previewWhiteSilk =
     activeTab === 'varetas' &&
     previewSubject.mode === 'kite' &&
     !previewSubject.sedaId &&
     !previewSubject.modelId &&
-    canEditFrame &&
+    canEditRods &&
     showWhiteSilkInModify;
 
   const ownedSedasList = useMemo(
@@ -868,7 +897,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                 frameOnly={previewFrameOnly}
                 whiteSilkPreview={previewWhiteSilk}
                 highlightStick={
-                  activeTab === 'varetas' && canEditFrame ? selectedStick : null
+                  activeTab === 'varetas' && canEditRods ? effectiveSelectedStick : null
                 }
                 previewMode={previewSubject.mode}
                 carretilhaVariantId={
@@ -1724,8 +1753,149 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                   </div>
                 </div>
 
-                {/* Preserved 3-Stick Structural Geometry Editor */}
-                {!canEditFrame ? (
+                {/* Raia 2-Rod Customization Panel (EXACTLY 2 rods, never 3) */}
+                {!canEditFrame && isRaiaRodEditor ? (
+                  <div className="space-y-3" data-testid="panel-raia-varetas">
+                    <div className="p-3 rounded-xl bg-[#131F30] border border-[#38BDF8]/60 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-black uppercase tracking-wider text-[#38BDF8]">
+                            Armação da Raia · 2 Varetas
+                          </div>
+                          <p className="text-[11px] text-[#CBD5E1]">
+                            Personalize material, cor, espessura e curvatura das duas varetas da Raia mantendo o voo original.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="toggle-white-silk-preview"
+                          onClick={() => setShowWhiteSilkInModify((v) => !v)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                            showWhiteSilkInModify
+                              ? 'bg-[#F8FAFC] text-[#0F172A] border-white'
+                              : 'bg-[#0F172A] text-[#E2E8F0] border-[#475569] hover:border-[#FACC15]'
+                          }`}
+                        >
+                          {showWhiteSilkInModify
+                            ? 'Mostrando Seda Branca · Ver Só Armação'
+                            : 'Visualizar com Seda Branca'}
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {(
+                          [
+                            { id: 'spine', label: '1ª Vareta · Central (Espinha)' },
+                            { id: 'upper', label: '2ª Vareta · Envergada (Superior)' },
+                          ] as const
+                        ).map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            data-testid={`select-raia-stick-${st.id}`}
+                            onClick={() => setSelectedStick(st.id)}
+                            className={`px-3 py-2 rounded-lg text-xs font-extrabold border text-left transition cursor-pointer ${
+                              effectiveSelectedStick === st.id
+                                ? 'bg-[#EAB308]/20 text-[#FDE047] border-[#EAB308]'
+                                : 'bg-[#0F172A] text-[#CBD5E1] border-[#334155] hover:border-[#64748B]'
+                            }`}
+                          >
+                            {st.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                        <label className="block p-2.5 rounded-lg bg-[#0F1926] border border-[#334155]">
+                          <div className="flex justify-between text-xs font-bold mb-1">
+                            <span>Espessura da Vareta</span>
+                            <span className="text-[#FACC15] tabular-nums">
+                              {activeStickData.thicknessMm.toFixed(1)} mm
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            data-testid="slider-raia-stick-thickness"
+                            min={1.0}
+                            max={4.5}
+                            step={0.1}
+                            value={activeStickData.thicknessMm}
+                            onChange={(e) => updateStickField('thicknessMm', Number(e.target.value))}
+                            className="w-full accent-[#EAB308]"
+                          />
+                        </label>
+
+                        {(inventory.ownedRodFinishes ?? ['bambu_natural']).includes('fibra_colorida') ? (
+                          <div className="p-2.5 rounded-lg bg-[#0F1926] border border-[#334155] space-y-1.5">
+                            <div className="flex items-center justify-between text-xs font-bold">
+                              <span>Cor da Vareta ({effectiveSelectedStick === 'spine' ? 'Central' : 'Superior'})</span>
+                              <span className="text-[10px] text-[#38BDF8] font-black">Fibra Colorida</span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {['#1b222a', '#f8fafc', '#ef4444', '#facc15', '#22c55e', '#38bdf8', '#a855f7', '#ec4899'].map((hex) => {
+                                const curCol =
+                                  effectiveSelectedStick === 'spine'
+                                    ? config.frame.rodStyle?.spineColor ?? '#38bdf8'
+                                    : config.frame.rodStyle?.upperColor ?? '#38bdf8';
+                                const isSel =
+                                  config.frame.rodStyle?.finish === 'fibra_colorida' &&
+                                  curCol.toLowerCase() === hex.toLowerCase();
+                                return (
+                                  <button
+                                    key={hex}
+                                    type="button"
+                                    aria-label={`Cor da vareta ${hex}`}
+                                    onClick={() => updateStickColor(effectiveSelectedStick, hex)}
+                                    className={`w-6 h-6 rounded-md border cursor-pointer ${
+                                      isSel ? 'border-white ring-2 ring-[#FACC15]' : 'border-white/30'
+                                    }`}
+                                    style={{ backgroundColor: hex }}
+                                  />
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="p-2.5 rounded-lg bg-[#0F1926] border border-[#334155] flex items-center text-[11px] text-[#94A3B8]">
+                            Compre <strong className="text-[#CBD5E1] mx-1">Fibra Colorida</strong> acima para aplicar cores individuais nas duas varetas.
+                          </div>
+                        )}
+                      </div>
+
+                      {effectiveSelectedStick === 'upper' && (
+                        <div className="p-2.5 rounded-lg bg-[#0F1926] border border-[#334155] space-y-2">
+                          <div className="flex items-center justify-between text-xs font-bold">
+                            <span>Curvatura da Vareta Envergada (Arco para Baixo)</span>
+                            <span className="text-[#FACC15] tabular-nums">
+                              {(activeStickData.archDownCm ?? 0).toFixed(1)} cm
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                            {DOWNWARD_ARCH_PRESETS.map((preset) => {
+                              const activeLevel = getDownwardArchLevelForCm(activeStickData.archDownCm);
+                              const isSel = activeLevel === preset.id;
+                              return (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  data-testid={`raia-arch-${preset.id}`}
+                                  onClick={() => updateStickField('archDownCm', preset.archDownCm)}
+                                  className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer transition ${
+                                    isSel
+                                      ? 'bg-[#EAB308] text-[#0B131E] border-[#FDE047]'
+                                      : 'bg-[#0B131E] text-[#CBD5E1] border-[#334155] hover:border-[#38BDF8]'
+                                  }`}
+                                >
+                                  {preset.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : !canEditFrame ? (
                   <div
                     data-testid="panel-modificar-locked"
                     className="p-5 rounded-xl bg-[#131F30] border border-[#334155] text-center space-y-2.5"
@@ -1734,7 +1904,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                       Estrutura Geométrica Fixa ({editingItem?.name})
                     </div>
                     <p className="text-xs text-[#CBD5E1] max-w-md mx-auto leading-relaxed">
-                      Os modelos Raia, Peixinho e Flechinha mantêm o formato estrutural fixo. Você pode trocar o material da vareta acima ou personalizar a seda livremente!
+                      Os modelos Peixinho e Flechinha mantêm o formato estrutural fixo. Você pode trocar o material da vareta acima ou personalizar a seda livremente!
                     </p>
                     <button
                       type="button"
@@ -1797,7 +1967,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                             data-testid={`select-stick-${st.id}`}
                             onClick={() => setSelectedStick(st.id)}
                             className={`px-3 py-2 rounded-lg text-xs font-extrabold border text-left transition cursor-pointer ${
-                              selectedStick === st.id
+                              effectiveSelectedStick === st.id
                                 ? 'bg-[#EAB308]/20 text-[#FDE047] border-[#EAB308]'
                                 : 'bg-[#0F172A] text-[#CBD5E1] border-[#334155] hover:border-[#64748B]'
                             }`}
@@ -1818,8 +1988,8 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                           <input
                             type="range"
                             data-testid="slider-stick-length"
-                            min={selectedStick === 'spine' ? 42 : 22}
-                            max={selectedStick === 'spine' ? 84 : 60}
+                            min={effectiveSelectedStick === 'spine' ? 42 : 22}
+                            max={effectiveSelectedStick === 'spine' ? 84 : 60}
                             step={0.5}
                             value={activeStickData.lengthCm}
                             onChange={(e) => updateStickField('lengthCm', Number(e.target.value))}
@@ -1846,10 +2016,45 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                           />
                         </label>
 
-                        {selectedStick !== 'spine' && (
+                        {effectiveSelectedStick !== 'spine' && (
+                          <div className="sm:col-span-2 p-2.5 rounded-lg bg-[#0F1926] border border-[#38BDF8]/40 space-y-2">
+                            <div className="flex items-center justify-between text-xs font-bold">
+                              <span>
+                                Curvatura da Vareta (Arco para Baixo ·{' '}
+                                {effectiveSelectedStick === 'upper' ? 'Superior' : 'Inferior'})
+                              </span>
+                              <span className="text-[#FACC15] tabular-nums">
+                                {(activeStickData.archDownCm ?? 0).toFixed(1)} cm
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                              {DOWNWARD_ARCH_PRESETS.map((preset) => {
+                                const activeLevel = getDownwardArchLevelForCm(activeStickData.archDownCm);
+                                const isSel = activeLevel === preset.id;
+                                return (
+                                  <button
+                                    key={preset.id}
+                                    type="button"
+                                    data-testid={`stick-arch-${effectiveSelectedStick}-${preset.id}`}
+                                    onClick={() => updateStickField('archDownCm', preset.archDownCm)}
+                                    className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer transition ${
+                                      isSel
+                                        ? 'bg-[#EAB308] text-[#0B131E] border-[#FDE047]'
+                                        : 'bg-[#0B131E] text-[#CBD5E1] border-[#334155] hover:border-[#38BDF8]'
+                                    }`}
+                                  >
+                                    {preset.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        {effectiveSelectedStick !== 'spine' && (
                           <label className="block p-2.5 rounded-lg bg-[#0F1926] border border-[#334155]">
                             <div className="flex justify-between text-xs font-bold mb-1">
-                              <span>Curvatura / Envergadura</span>
+                              <span>Envergadura Traseira (-Z)</span>
                               <span className="text-[#FACC15] tabular-nums">
                                 {(activeStickData.curvature * 100).toFixed(1)} cm
                               </span>
@@ -1867,7 +2072,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                           </label>
                         )}
 
-                        {selectedStick === 'spine' && (
+                        {effectiveSelectedStick === 'spine' && (
                           <label className="block p-2.5 rounded-lg bg-[#0F1926] border border-[#EAB308]/40">
                             <div className="flex justify-between text-xs font-bold mb-1">
                               <span>Tamanho do Bico (Descoberto)</span>
@@ -1895,6 +2100,40 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                               className="w-full accent-[#EAB308]"
                             />
                           </label>
+                        )}
+
+                        {(inventory.ownedRodFinishes ?? ['bambu_natural']).includes('fibra_colorida') && (
+                          <div className="p-2.5 rounded-lg bg-[#0F1926] border border-[#334155] space-y-1.5">
+                            <div className="flex items-center justify-between text-xs font-bold">
+                              <span>Cor da Vareta</span>
+                              <span className="text-[10px] text-[#38BDF8] font-black">Fibra Colorida</span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {['#38bdf8', '#f8fafc', '#1b222a', '#ef4444', '#facc15', '#22c55e', '#a855f7', '#ec4899'].map((hex) => {
+                                const curCol =
+                                  effectiveSelectedStick === 'spine'
+                                    ? config.frame.rodStyle?.spineColor ?? '#38bdf8'
+                                    : effectiveSelectedStick === 'upper'
+                                      ? config.frame.rodStyle?.upperColor ?? '#38bdf8'
+                                      : config.frame.rodStyle?.lowerColor ?? '#38bdf8';
+                                const isSel =
+                                  config.frame.rodStyle?.finish === 'fibra_colorida' &&
+                                  curCol.toLowerCase() === hex.toLowerCase();
+                                return (
+                                  <button
+                                    key={hex}
+                                    type="button"
+                                    aria-label={`Cor da vareta ${hex}`}
+                                    onClick={() => updateStickColor(effectiveSelectedStick, hex)}
+                                    className={`w-6 h-6 rounded-md border cursor-pointer ${
+                                      isSel ? 'border-white ring-2 ring-[#FACC15]' : 'border-white/30'
+                                    }`}
+                                    style={{ backgroundColor: hex }}
+                                  />
+                                );
+                              })}
+                            </div>
+                          </div>
                         )}
                       </div>
                     </div>

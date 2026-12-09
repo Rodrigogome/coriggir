@@ -2011,25 +2011,7 @@ export function buildCustomCarretilha(
     wheelMesh.add(slotMesh);
   }
 
-  // Small cylindrical wooden turning pin ("dedeira") fixed on the outer edge of the rear wooden ring
-  const pinLen = 0.0175 * Math.min(1.18, wScale);
-  const pinRadius = 0.0054 * Math.min(1.15, wScale);
-  const pinAnchorX = -barrelLength - rearPlateThickness * 0.65;
-  const dedeiraProfile = [
-    new THREE.Vector2(pinRadius * 1.38, 0.0),
-    new THREE.Vector2(pinRadius * 1.25, 0.0032),
-    new THREE.Vector2(pinRadius, 0.0045),
-    new THREE.Vector2(pinRadius * 0.96, pinLen - 0.0035),
-    new THREE.Vector2(pinRadius * 0.72, pinLen - 0.001),
-    new THREE.Vector2(0.0, pinLen),
-  ];
-  const dedeiraPinGeo = new THREE.LatheGeometry(dedeiraProfile, 16);
-  // Rotate so +Y lathe axis extends along -Z (outer rim edge crank position)
-  dedeiraPinGeo.rotateX(-Math.PI / 2);
-  const dedeiraPinMesh = new THREE.Mesh(dedeiraPinGeo, woodHandleMat);
-  dedeiraPinMesh.name = 'carretilha_dedeira_pin';
-  dedeiraPinMesh.position.set(pinAnchorX, 0, -rearOuterRadius + 0.002);
-  wheelMesh.add(dedeiraPinMesh);
+  const crankAnchorX = -barrelLength - rearPlateThickness * 0.65;
 
   disposables.push(
     woodenDrumGeo,
@@ -2038,7 +2020,6 @@ export function buildCustomCarretilha(
     rearOuterEdgeGeo,
     rearInnerEdgeGeo,
     slotGeo,
-    dedeiraPinGeo,
   );
 
   // Contrast anodized outer rim ring for procedural CNC models without custom full-face artwork
@@ -2077,12 +2058,12 @@ export function buildCustomCarretilha(
     disposables.push(hubCapGeo);
   }
 
-  // Crank contact anchor aligned directly with the rotating wooden turning pin (dedeira) on the rear disc outer rim
+  // Crank contact anchor on the rotating rear outer rim edge
   const crankHoleAnchor = new THREE.Object3D();
   crankHoleAnchor.position.set(
-    pinAnchorX,
+    crankAnchorX,
     0,
-    -(rearOuterRadius + pinLen * 0.62),
+    -(rearOuterRadius + 0.004),
   );
   spoolGroup.add(crankHoleAnchor);
 

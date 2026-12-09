@@ -196,14 +196,29 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
       ? equippedKite.customization.silkPatternId ?? null
       : null;
 
-  const sedasList = useMemo(
-    () =>
-      SEDA_CATALOG.map((spec) => ({
-        spec,
-        qty: inventory.ownedSedas?.[spec.id] ?? 0,
-      })).filter((entry) => entry.qty > 0 || entry.spec.id === equippedSedaId),
-    [inventory.ownedSedas, equippedSedaId],
-  );
+  const sedasList = useMemo(() => {
+    const seen = new Set<string>();
+    const entries: Array<{ spec: SedaCatalogSpec; qty: number }> = [];
+    for (const spec of SEDA_CATALOG) {
+      seen.add(spec.id);
+      const qty = inventory.ownedSedas?.[spec.id] ?? 0;
+      if (qty > 0 || spec.id === equippedSedaId) {
+        entries.push({ spec, qty });
+      }
+    }
+    const extraIds = new Set<string>(Object.keys(inventory.ownedSedas ?? {}));
+    if (equippedSedaId) extraIds.add(equippedSedaId);
+    for (const sid of extraIds) {
+      if (seen.has(sid)) continue;
+      const spec = getSedaSpecById(sid);
+      if (!spec) continue;
+      const qty = inventory.ownedSedas?.[sid] ?? 0;
+      if (qty > 0 || sid === equippedSedaId) {
+        entries.push({ spec, qty });
+      }
+    }
+    return entries;
+  }, [inventory.ownedSedas, equippedSedaId]);
   const bamboosList = useMemo(
     () =>
       BAMBOO_CATALOG.filter((spec) => (inventory.ownedBamboos ?? []).includes(spec.id)),

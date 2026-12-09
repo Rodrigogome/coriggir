@@ -12,6 +12,9 @@ import {
 import { KiteLineSimulation } from './kiteLine';
 import { createInitialKiteState, loseKite, stepKitePhysics } from './kitePhysics';
 import { createInitialPlayerState } from './physics';
+import { getBotCarretilhaVariantById } from './botCarretilha';
+import { createDefaultCustomizationForModel } from './kiteCustomization';
+import { getCarretilhaShopSpecById } from './shopCatalog';
 
 test('1. seamless arm+palm geometry has continuous lofted rings behind eye plane and cloth sleeve cuff/folds', () => {
   const armGeo = buildSeamlessArmAndPalmGeometry('right');
@@ -762,5 +765,134 @@ test('10. enlarged & raised carretilha cranks dedeira pin on LMB hold, reels lin
   rig.dispose();
 });
 
+test('11. left hand, fingers, and thumb hold carretilha handle cleanly with zero clipping through front disc, drum/line, or rear flange', () => {
+  const player = createInitialPlayerState();
+  const kite = createInitialKiteState(player);
+  const v = new THREE.Vector3();
 
+  for (const variantId of ['carretilha-vermelha', 'carretilha-sorriso-ouro', 'carretilha-coringa-classico-g']) {
+    const rig = new FirstPersonRig(1);
+    rig.setCarretilhaVariant(variantId);
+    for (let i = 0; i < 15; i++) {
+      rig.update(player, kite, null, false, true, i * 0.03, 0.03);
+    }
+    rig.rootGroup.updateMatrixWorld(true);
 
+    const isRed = variantId === 'carretilha-vermelha';
+    const vSpec = isRed ? null : getBotCarretilhaVariantById(getCarretilhaShopSpecById(variantId).variantId);
+    const wScale = vSpec?.wheelRadiusScale ?? 1.0;
+    const bScale = vSpec?.barrelWidthScale ?? 1.0;
+
+    const barrelLength = 0.078 * bScale;
+    const halfBarrel = barrelLength * 0.5;
+    const outerRadius = 0.086 * wScale;
+    const rearOuterRadius = outerRadius * 0.985;
+    const drumInnerRadius = 0.0650 * wScale;
+    const lineBaseRadius = 0.0710 * wScale;
+    const wheelDepth = 0.0074 * (1 + (wScale - 1) * 0.35);
+    const bevelThickness = 0.0018;
+    const rearPlateThickness = 0.0068 * (1 + (wScale - 1) * 0.3);
+    const rearBevel = 0.0014;
+
+    const frontDiscMinX = halfBarrel - bevelThickness;
+    const frontDiscMaxX = halfBarrel + wheelDepth + bevelThickness;
+    const rearPlateMinX = -halfBarrel - rearPlateThickness - rearBevel;
+    const rearPlateMaxX = -halfBarrel + rearBevel;
+
+    const invCarWorld = rig.carretilha.group.matrixWorld.clone().invert();
+    const leftArm = (rig as unknown as { leftArmGroup: THREE.Object3D }).leftArmGroup;
+    let frontHits = 0;
+    let drumHits = 0;
+    let rearHits = 0;
+    let handleHits = 0;
+
+    leftArm.traverse((node) => {
+      if (!(node as THREE.Mesh).isMesh) return;
+      const mesh = node as THREE.Mesh;
+      let p: THREE.Object3D | null = mesh;
+      while (p) {
+        if (!p.visible || p === rig.carretilha.group) return;
+        p = p.parent;
+      }
+      const pos = mesh.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld).applyMatrix4(invCarWorld);
+        const r = Math.hypot(v.y, v.z);
+        if (v.x >= frontDiscMinX - 0.001 && v.x <= frontDiscMaxX + 0.001 && r <= outerRadius + 0.001) {
+          frontHits++;
+        }
+        if (v.x >= -halfBarrel - 0.001 && v.x <= halfBarrel + 0.001 && r >= drumInnerRadius - 0.001 && r <= lineBaseRadius + 0.003) {
+          drumHits++;
+        }
+        if (v.x >= rearPlateMinX - 0.001 && v.x <= rearPlateMaxX + 0.001 && r >= drumInnerRadius - 0.001 && r <= rearOuterRadius + 0.001) {
+          rearHits++;
+        }
+        if (v.x >= -halfBarrel + 0.002 && v.x <= frontDiscMinX - 0.002 && r < 0.0195) {
+          handleHits++;
+        }
+      }
+    });
+
+    assert.strictEqual(frontHits, 0, `${variantId} frontDisc clipping vertices must be 0, got ${frontHits}`);
+    assert.strictEqual(drumHits, 0, `${variantId} drum/line clipping vertices must be 0, got ${drumHits}`);
+    assert.strictEqual(rearHits, 0, `${variantId} rearFlange clipping vertices must be 0, got ${rearHits}`);
+    assert.strictEqual(handleHits, 0, `${variantId} handle clipping vertices must be 0, got ${handleHits}`);
+
+    rig.dispose();
+  }
+});
+
+test('12. first-person rig animates kite launch, collect/stow, and ground crouch pickup cleanly', () => {
+  const player = createInitialPlayerState();
+  const kite = createInitialKiteState(player);
+  kite.mode = 'stowed';
+  const rig = new FirstPersonRig(1);
+  const raiaCfg = createDefaultCustomizationForModel('raia');
+
+  // 1) Launch animation: pre-release holds kite in right hand, post-release hides it
+  rig.update(player, kite, null, false, true, 0.2, 0.03, false, null, undefined, 0, {
+    launchProgress: 0.28,
+    heldKiteConfig: raiaCfg,
+  });
+  const heldMount = rig.rootGroup.getObjectByName('fp_held_kite_mount');
+  assert.ok(heldMount, 'Expected fp_held_kite_mount');
+  assert.equal(heldMount.visible, true, 'Launch prep holds kite visibly in hand');
+  assert.ok(rig.state.launchBlend > 0.5);
+
+  rig.update(player, kite, null, false, true, 0.45, 0.03, false, null, undefined, 0, {
+    launchProgress: 0.65,
+    heldKiteConfig: raiaCfg,
+  });
+  assert.equal(heldMount.visible, false, 'Held kite disappears once tossed into sky');
+
+  // 2) Collect animation: post-catch shows kite briefly before stowing
+  kite.mode = 'flying';
+  rig.update(player, kite, null, false, true, 1.0, 0.03, false, null, undefined, 0, {
+    collectProgress: 0.72,
+    heldKiteConfig: raiaCfg,
+  });
+  assert.ok(rig.state.collectBlend > 0.5);
+  assert.equal(heldMount.visible, true, 'Collect animation shows kite in hand before stowing');
+
+  // 3) Ground pickup crouch drops camera eye height & lifts kite on grab
+  kite.mode = 'stowed';
+  rig.update(player, kite, null, false, true, 2.0, 0.03, false, null, undefined, 0, {
+    groundPickupProgress: 0.44,
+    heldKiteConfig: raiaCfg,
+  });
+  assert.ok(rig.state.cameraCrouchDropY < -0.35, `Expected crouch eye drop, got ${rig.state.cameraCrouchDropY}`);
+  assert.equal(heldMount.visible, false, 'Kite not in hand yet prior to grab point');
+
+  rig.update(player, kite, null, false, true, 2.3, 0.03, false, null, undefined, 0, {
+    groundPickupProgress: 0.68,
+    heldKiteConfig: raiaCfg,
+  });
+  assert.equal(heldMount.visible, true, 'Picked-up kite appears in hand while standing up');
+
+  // Restoring idle returns crouch drop cleanly to 0
+  rig.update(player, kite, null, false, true, 2.8, 0.03);
+  assert.equal(rig.state.cameraCrouchDropY, 0);
+  assert.equal(heldMount.visible, false);
+
+  rig.dispose();
+});

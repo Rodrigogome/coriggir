@@ -22,6 +22,7 @@ import {
   getCarretilhaShopSpecById,
   getSedaSpecById,
   isValidBambooId,
+  SEDA_CATALOG,
   VARETA_SHOP_CATALOG,
   type BambooId,
   type BambooPoleSpec,
@@ -595,9 +596,49 @@ export function updateOwnedKiteCustomization(
   const cloned = cloneCustomization(nextConfig);
   cloned.modelId = target.modelId;
 
-  // Enforce fixed stick structure & position on Peixinho, Raia, and Flechinha
-  if (!isFrameEditableModel(target.modelId)) {
-    cloned.frame = cloneCustomization(target.customization).frame;
+  // Enforce model rod rules:
+  // - Tradicional: 3 editable sticks (no downward arch on spine)
+  // - Raia: 2 editable rods only (spine + upper finish/color/thickness/arch), NEVER a 3rd rod
+  // - Peixinho / Flechinha: fixed frame dimensions, preserve rodStyle when changed
+  if (target.modelId === 'raia') {
+    const baseRaia = createDefaultCustomizationForModel('raia').frame;
+    cloned.frame = {
+      ...baseRaia,
+      spine: {
+        ...baseRaia.spine,
+        thicknessMm: Math.max(1.0, Math.min(4.5, Number(cloned.frame.spine?.thicknessMm ?? baseRaia.spine.thicknessMm))),
+      },
+      upper: {
+        ...baseRaia.upper,
+        thicknessMm: Math.max(1.0, Math.min(4.5, Number(cloned.frame.upper?.thicknessMm ?? baseRaia.upper.thicknessMm))),
+        curvature: Math.max(-0.04, Math.min(0.09, Number(cloned.frame.upper?.curvature ?? baseRaia.upper.curvature))),
+        archDownCm: Math.max(0, Math.min(8.5, Number(cloned.frame.upper?.archDownCm ?? 0))),
+      },
+      lower: { ...baseRaia.lower, archDownCm: 0 },
+      rodStyle: cloned.frame.rodStyle
+        ? {
+            finish: cloned.frame.rodStyle.finish,
+            spineColor: cloned.frame.rodStyle.spineColor,
+            upperColor: cloned.frame.rodStyle.upperColor,
+          }
+        : undefined,
+    };
+  } else if (!isFrameEditableModel(target.modelId)) {
+    const preserved = cloneCustomization(target.customization).frame;
+    if (cloned.frame.rodStyle) {
+      preserved.rodStyle = { ...cloned.frame.rodStyle };
+    }
+    cloned.frame = preserved;
+  } else {
+    cloned.frame.spine = { ...cloned.frame.spine, archDownCm: 0 };
+    cloned.frame.upper = {
+      ...cloned.frame.upper,
+      archDownCm: Math.max(0, Math.min(8.5, Number(cloned.frame.upper?.archDownCm ?? 0))),
+    };
+    cloned.frame.lower = {
+      ...cloned.frame.lower,
+      archDownCm: Math.max(0, Math.min(8.5, Number(cloned.frame.lower?.archDownCm ?? 0))),
+    };
   }
 
   const nextKites = [...state.kites];
@@ -620,7 +661,7 @@ export interface BuySedaResult {
 }
 
 export function buySedaFromShop(state: InventoryState, sedaId: string): BuySedaResult {
-  const spec = getSedaSpecById(sedaId);
+  const spec = SEDA_CATALOG.find((s) => s.id === sedaId) ?? null;
   if (!spec) {
     return { state, boughtSedaId: null, newQty: 0, error: 'Estampa de seda inválida.' };
   }
@@ -1062,7 +1103,7 @@ export function loadSavedInventory(): InventoryState {
                 ? {
                     presetId: rawCustom.frame.presetId || baseCustom.frame.presetId,
                     bicoSizeCm: Number(rawCustom.frame.bicoSizeCm ?? baseCustom.frame.bicoSizeCm),
-                    spine: { ...baseCustom.frame.spine, ...(rawCustom.frame.spine || {}) },
+                    spine: { ...baseCustom.frame.spine, ...(rawCustom.frame.spine || {}), archDownCm: 0 },
                     upper: { ...baseCustom.frame.upper, ...(rawCustom.frame.upper || {}) },
                     lower: { ...baseCustom.frame.lower, ...(rawCustom.frame.lower || {}) },
                     rodStyle:
@@ -1070,13 +1111,44 @@ export function loadSavedInventory(): InventoryState {
                         ? { ...rawCustom.frame.rodStyle }
                         : undefined,
                   }
-                : {
-                    ...baseCustom.frame,
-                    rodStyle:
-                      rawCustom.frame?.rodStyle && typeof rawCustom.frame.rodStyle.finish === 'string'
-                        ? { ...rawCustom.frame.rodStyle }
-                        : undefined,
-                  },
+                : k.modelId === 'raia' && rawCustom.frame
+                  ? {
+                      ...baseCustom.frame,
+                      spine: {
+                        ...baseCustom.frame.spine,
+                        thicknessMm: Math.max(
+                          1.0,
+                          Math.min(4.5, Number(rawCustom.frame.spine?.thicknessMm ?? baseCustom.frame.spine.thicknessMm)),
+                        ),
+                      },
+                      upper: {
+                        ...baseCustom.frame.upper,
+                        thicknessMm: Math.max(
+                          1.0,
+                          Math.min(4.5, Number(rawCustom.frame.upper?.thicknessMm ?? baseCustom.frame.upper.thicknessMm)),
+                        ),
+                        curvature: Math.max(
+                          -0.04,
+                          Math.min(0.09, Number(rawCustom.frame.upper?.curvature ?? baseCustom.frame.upper.curvature)),
+                        ),
+                        archDownCm: Math.max(0, Math.min(8.5, Number(rawCustom.frame.upper?.archDownCm ?? 0))),
+                      },
+                      rodStyle:
+                        rawCustom.frame.rodStyle && typeof rawCustom.frame.rodStyle.finish === 'string'
+                          ? {
+                              finish: rawCustom.frame.rodStyle.finish,
+                              spineColor: rawCustom.frame.rodStyle.spineColor,
+                              upperColor: rawCustom.frame.rodStyle.upperColor,
+                            }
+                          : undefined,
+                    }
+                  : {
+                      ...baseCustom.frame,
+                      rodStyle:
+                        rawCustom.frame?.rodStyle && typeof rawCustom.frame.rodStyle.finish === 'string'
+                          ? { ...rawCustom.frame.rodStyle }
+                          : undefined,
+                    },
               shapes: Array.isArray(rawCustom.shapes)
                 ? rawCustom.shapes.map((s, i) => ({
                     id: typeof s.id === 'string' ? s.id : `shape-${i}`,

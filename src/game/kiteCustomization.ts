@@ -4,8 +4,36 @@ export interface StickModification {
   lengthCm: number;
   thicknessMm: number;
   curvature: number; // -0.06..0.12 (meters normalized to 1m kite frame scale)
+  archDownCm?: number; // 0..8.5 downward bow arch in kite plane (-Y), ONLY on upper & lower
   offsetY: number;   // -0.08..0.08 vertical shift
   offsetX: number;   // -0.06..0.06 horizontal shift
+}
+
+export type DownwardArchLevelId = 'reta' | 'leve' | 'curvada' | 'forte';
+
+export const DOWNWARD_ARCH_PRESETS: ReadonlyArray<{
+  id: DownwardArchLevelId;
+  label: string;
+  archDownCm: number;
+}> = [
+  { id: 'reta', label: 'Reta', archDownCm: 0 },
+  { id: 'leve', label: 'Levemente curvada', archDownCm: 2.2 },
+  { id: 'curvada', label: 'Curvada', archDownCm: 4.6 },
+  { id: 'forte', label: 'Bastante curvada', archDownCm: 7.2 },
+];
+
+export function getDownwardArchLevelForCm(archDownCm?: number): DownwardArchLevelId {
+  const val = Number.isFinite(archDownCm) ? Math.max(0, archDownCm!) : 0;
+  let best = DOWNWARD_ARCH_PRESETS[0];
+  let bestDiff = Infinity;
+  for (const preset of DOWNWARD_ARCH_PRESETS) {
+    const diff = Math.abs(val - preset.archDownCm);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = preset;
+    }
+  }
+  return best.id;
 }
 
 export type RodFinishId =
@@ -230,6 +258,16 @@ export function isFrameEditableModel(modelId: KiteModelId): boolean {
   return modelId === 'tradicional';
 }
 
+export function hasEditableRods(modelId: KiteModelId): boolean {
+  return modelId === 'tradicional' || modelId === 'raia';
+}
+
+export function getEditableSticksForModel(modelId: KiteModelId): readonly StickId[] {
+  if (modelId === 'tradicional') return ['spine', 'upper', 'lower'];
+  if (modelId === 'raia') return ['spine', 'upper'];
+  return [];
+}
+
 export function cloneCustomization(cfg: KiteCustomizationConfig): KiteCustomizationConfig {
   return {
     modelId: getModelId(cfg),
@@ -353,6 +391,8 @@ export interface ComputedFrameLayout {
   spineCurvature: number;
   upperBow: number;
   lowerBow: number;
+  upperArchDown: number;
+  lowerArchDown: number;
   spineRadius: number;
   upperRadius: number;
   lowerRadius: number;
@@ -388,6 +428,11 @@ export function computeFrameLayout(frame: KiteFrameConfig): ComputedFrameLayout 
   // Only the vertical uncovered spine tip (yTop) changes when bicoSizeCm changes!
   const yTop = yUpper + bicoLen;
 
+  const rawUpperArchDown = clamp(frame.upper.archDownCm ?? 0, 0, 8.5) / 100;
+  const rawLowerArchDown = clamp(frame.lower.archDownCm ?? 0, 0, 8.5) / 100;
+  const upperArchDown = Math.min(rawUpperArchDown, Math.max(0, (yUpper - yLower) * 0.65));
+  const lowerArchDown = Math.min(rawLowerArchDown, Math.max(0, (yLower - yBot) * 0.65));
+
   return {
     spineLength: spineLen,
     upperWidth,
@@ -402,6 +447,8 @@ export function computeFrameLayout(frame: KiteFrameConfig): ComputedFrameLayout 
     spineCurvature: clamp(frame.spine.curvature, -0.06, 0.08),
     upperBow: clamp(frame.upper.curvature, -0.05, 0.11),
     lowerBow: clamp(frame.lower.curvature, -0.05, 0.11),
+    upperArchDown,
+    lowerArchDown,
     spineRadius: (clamp(frame.spine.thicknessMm, 1.0, 4.5) / 2.4) * 0.0038,
     upperRadius: (clamp(frame.upper.thicknessMm, 1.0, 4.5) / 1.8) * 0.0027,
     lowerRadius: (clamp(frame.lower.thicknessMm, 1.0, 4.5) / 1.6) * 0.0024,

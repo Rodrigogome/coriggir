@@ -143,11 +143,15 @@ test('3. HumanCharacterRig builds full anatomy, updates wardrobe, mounts back ki
     });
   }
 
-  // Mount back kite and verify visibility toggle
-  const raiaCfg = createDefaultCustomizationForModel('raia');
-  rig.setBackKite(raiaCfg, true, ['#ef4444', '#facc15']);
+  // Mount back kite (including a rabiola-capable Peixinho) and verify ONLY the kite appears with NO coiled rabiola behind character
+  const peixinhoCfg = createDefaultCustomizationForModel('peixinho');
+  rig.setBackKite(peixinhoCfg, true, ['#ef4444', '#facc15']);
   rig.setBackKiteVisible(true);
   assert.equal(rig.backKiteMount.visible, true);
+  const holder = rig.backKiteMount.children.find((c) => c.name === 'back_kite_holder');
+  assert.ok(holder, 'Expected back_kite_holder on backKiteMount');
+  assert.equal(holder.children.length, 1, 'Back kite holder must contain ONLY the kite group and zero rabiola pieces');
+  assert.equal(holder.children[0].name, 'brazilian_kite_peixinho');
 
   rig.setBackKiteVisible(false);
   assert.equal(rig.backKiteMount.visible, false);
@@ -161,6 +165,8 @@ test('3. HumanCharacterRig builds full anatomy, updates wardrobe, mounts back ki
     'bike',
     'car',
     'kite_launching',
+    'kite_collecting',
+    'kite_pickup_ground',
     'kite_flying',
     'kite_reeling_broken',
     'kite_shocked',
@@ -178,6 +184,8 @@ test('3. HumanCharacterRig builds full anatomy, updates wardrobe, mounts back ki
       headYaw: -0.15,
       isPulling: true,
       launchProgress: 0.55,
+      collectProgress: 0.65,
+      pickupProgress: 0.42,
       pedalPhase: 2.1,
       steerAngle: 0.12,
       bambooSwingAlpha: 0.6,
@@ -186,6 +194,24 @@ test('3. HumanCharacterRig builds full anatomy, updates wardrobe, mounts back ki
     assert.ok(Number.isFinite(rig.handLineWorld.x) && Number.isFinite(rig.handLineWorld.y));
     assert.ok(Number.isFinite(rig.spoolWorld.x) && Number.isFinite(rig.cupLipWorld.z));
   }
+
+  // Verify ground pickup crouch lowers body & bends legs, and heldHandKite mounts/hides cleanly
+  applyHumanCharacterAnimation(rig, {
+    mode: 'kite_pickup_ground',
+    elapsedTime: 2.0,
+    walkDistance: 0,
+    speedMps: 0,
+    pickupProgress: 0.45,
+  });
+  assert.ok(rig.bodyGroup.position.y < -0.25, `Expected crouch drop, got ${rig.bodyGroup.position.y}`);
+  assert.ok(rig.leftShin.rotation.x < -1.0, `Expected bent knees during crouch, got ${rig.leftShin.rotation.x}`);
+
+  rig.setHeldHandKite(createDefaultCustomizationForModel('raia'), true, 'pickup');
+  const heldMount = rig.rightHand.children.find((c) => c.name === 'held_hand_kite_mount');
+  assert.ok(heldMount, 'Expected held_hand_kite_mount inside rightHand');
+  assert.strictEqual(heldMount.visible, true, 'Expected held_hand_kite_mount visible during pickup');
+  rig.setHeldHandKite(null, false);
+  assert.strictEqual(heldMount.visible, false, 'Expected held_hand_kite_mount hidden after stow');
 
   rig.dispose();
 });
