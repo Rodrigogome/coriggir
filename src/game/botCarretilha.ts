@@ -6,7 +6,11 @@ export type CarretilhaCutStyle =
   | 'classic_5_hole'
   | 'sport_6_hole'
   | 'pro_8_hole'
-  | 'radial_6_slot';
+  | 'radial_6_slot'
+  | 'dual_16_12'
+  | 'outer_16'
+  | 'radial_16'
+  | 'wood_12';
 
 export interface BotCarretilhaVariant {
   id: string;
@@ -25,6 +29,8 @@ export interface BotCarretilhaVariant {
   cupTextureUrl?: string;
   showCenterHub?: boolean;
   showRimTorus?: boolean;
+  wheelRadiusScale?: number;
+  barrelWidthScale?: number;
 }
 
 export const BOT_CARRETILHA_VARIANTS: readonly BotCarretilhaVariant[] = [
@@ -591,6 +597,653 @@ export const BOT_CARRETILHA_VARIANTS: readonly BotCarretilhaVariant[] = [
   },
 ];
 
+// === 32 New Large Tournament & Illustrated Carretilhas (exclusively from reference sheets) ===
+export const SHOP_NEW_CARRETILHA_VARIANTS: readonly BotCarretilhaVariant[] = [
+  // Prancha A: 16 Carretilhas Geométricas / Torneio (Grande porte: 1.48x – 1.58x diâmetro)
+  {
+    id: 'carretilha-brasil-diagonal',
+    label: 'Brasil Diagonal',
+    tier: 'elaborate',
+    cutStyle: 'dual_16_12',
+    holeCount: 16,
+    wheelHex: 0x16a34a,
+    cupHex: 0x2563eb,
+    rimAccentHex: 0xfacc15,
+    hubHex: 0xfacc15,
+    lineHex: 0xf8fafc,
+    metalness: 0.14,
+    roughness: 0.34,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-brasil-diagonal.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-brasil-diagonal.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.48,
+    barrelWidthScale: 1.34,
+  },
+  {
+    id: 'carretilha-rubro-negro-listra',
+    label: 'Rubro-Negro Listra',
+    tier: 'elaborate',
+    cutStyle: 'dual_16_12',
+    holeCount: 16,
+    wheelHex: 0xdc2626,
+    cupHex: 0xb91c1c,
+    rimAccentHex: 0x18181b,
+    hubHex: 0x18181b,
+    lineHex: 0xf8fafc,
+    metalness: 0.14,
+    roughness: 0.34,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-rubro-negro-listra.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-rubro-negro-listra.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.48,
+    barrelWidthScale: 1.34,
+  },
+  {
+    id: 'carretilha-ciano-lima-tech',
+    label: 'Ciano Lima Tech',
+    tier: 'elaborate',
+    cutStyle: 'dual_16_12',
+    holeCount: 16,
+    wheelHex: 0x06b6d4,
+    cupHex: 0x0e7490,
+    rimAccentHex: 0x84cc16,
+    hubHex: 0x0f172a,
+    lineHex: 0xd9f99d,
+    metalness: 0.16,
+    roughness: 0.32,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-ciano-lima-tech.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-ciano-lima-tech.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.50,
+    barrelWidthScale: 1.35,
+  },
+  {
+    id: 'carretilha-laranja-nautica',
+    label: 'Laranja Náutica',
+    tier: 'elaborate',
+    cutStyle: 'dual_16_12',
+    holeCount: 16,
+    wheelHex: 0xea580c,
+    cupHex: 0x1e3a8a,
+    rimAccentHex: 0xf97316,
+    hubHex: 0x1e3a8a,
+    lineHex: 0xf8fafc,
+    metalness: 0.14,
+    roughness: 0.34,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-laranja-nautica.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-laranja-nautica.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.48,
+    barrelWidthScale: 1.34,
+  },
+  {
+    id: 'carretilha-nogueira-turquesa',
+    label: 'Nogueira Turquesa',
+    tier: 'elaborate',
+    cutStyle: 'outer_16',
+    holeCount: 16,
+    wheelHex: 0x7c4a2d,
+    cupHex: 0x5c341d,
+    rimAccentHex: 0x14b8a6,
+    hubHex: 0x7c4a2d,
+    lineHex: 0x99f6e4,
+    metalness: 0.12,
+    roughness: 0.38,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-nogueira-turquesa.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-nogueira-turquesa.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.52,
+    barrelWidthScale: 1.36,
+  },
+  {
+    id: 'carretilha-madeira-x-roxo',
+    label: 'Madeira X-Roxo',
+    tier: 'elaborate',
+    cutStyle: 'dual_16_12',
+    holeCount: 16,
+    wheelHex: 0x7c3aed,
+    cupHex: 0x6b4423,
+    rimAccentHex: 0xd946ef,
+    hubHex: 0x6b4423,
+    lineHex: 0xf5d0fe,
+    metalness: 0.14,
+    roughness: 0.36,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-madeira-x-roxo.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-madeira-x-roxo.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.50,
+    barrelWidthScale: 1.35,
+  },
+  {
+    id: 'carretilha-chevron-vulcao',
+    label: 'Chevron Vulcão',
+    tier: 'elaborate',
+    cutStyle: 'dual_16_12',
+    holeCount: 16,
+    wheelHex: 0xdc2626,
+    cupHex: 0xb91c1c,
+    rimAccentHex: 0xfacc15,
+    hubHex: 0x18181b,
+    lineHex: 0xfef08a,
+    metalness: 0.14,
+    roughness: 0.34,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-chevron-vulcao.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-chevron-vulcao.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.52,
+    barrelWidthScale: 1.36,
+  },
+  {
+    id: 'carretilha-madeira-losango-neon',
+    label: 'Madeira Losango Neon',
+    tier: 'elaborate',
+    cutStyle: 'dual_16_12',
+    holeCount: 16,
+    wheelHex: 0xec4899,
+    cupHex: 0x784828,
+    rimAccentHex: 0xf97316,
+    hubHex: 0xf97316,
+    lineHex: 0xfde047,
+    metalness: 0.14,
+    roughness: 0.34,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-madeira-losango-neon.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-madeira-losango-neon.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.52,
+    barrelWidthScale: 1.36,
+  },
+  {
+    id: 'carretilha-azul-oceano-degrade',
+    label: 'Azul Oceano Degradê',
+    tier: 'elaborate',
+    cutStyle: 'dual_16_12',
+    holeCount: 16,
+    wheelHex: 0x0284c7,
+    cupHex: 0x1e40af,
+    rimAccentHex: 0x7dd3fc,
+    hubHex: 0x1e3a8a,
+    lineHex: 0xe0f2fe,
+    metalness: 0.14,
+    roughness: 0.34,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-azul-oceano-degrade.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-azul-oceano-degrade.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.54,
+    barrelWidthScale: 1.36,
+  },
+  {
+    id: 'carretilha-mosaico-fogo',
+    label: 'Mosaico Fogo',
+    tier: 'elaborate',
+    cutStyle: 'dual_16_12',
+    holeCount: 16,
+    wheelHex: 0xea580c,
+    cupHex: 0x991b1b,
+    rimAccentHex: 0xfacc15,
+    hubHex: 0x18181b,
+    lineHex: 0xfdba74,
+    metalness: 0.14,
+    roughness: 0.34,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-mosaico-fogo.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-mosaico-fogo.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.54,
+    barrelWidthScale: 1.37,
+  },
+  {
+    id: 'carretilha-raios-esmeralda',
+    label: 'Raios Esmeralda',
+    tier: 'elaborate',
+    cutStyle: 'dual_16_12',
+    holeCount: 16,
+    wheelHex: 0x16a34a,
+    cupHex: 0x14532d,
+    rimAccentHex: 0xa3e635,
+    hubHex: 0x0f172a,
+    lineHex: 0xbef264,
+    metalness: 0.16,
+    roughness: 0.32,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-raios-esmeralda.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-raios-esmeralda.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.55,
+    barrelWidthScale: 1.38,
+  },
+  {
+    id: 'carretilha-mandala-purpura',
+    label: 'Mandala Púrpura',
+    tier: 'elaborate',
+    cutStyle: 'radial_16',
+    holeCount: 16,
+    wheelHex: 0x7e22ce,
+    cupHex: 0x6b21a8,
+    rimAccentHex: 0xfacc15,
+    hubHex: 0x6b21a8,
+    lineHex: 0xfef08a,
+    metalness: 0.14,
+    roughness: 0.34,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-mandala-purpura.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-mandala-purpura.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.56,
+    barrelWidthScale: 1.38,
+  },
+  {
+    id: 'carretilha-tricolor-bordo',
+    label: 'Tricolor Bordô',
+    tier: 'elaborate',
+    cutStyle: 'dual_16_12',
+    holeCount: 16,
+    wheelHex: 0x991b1b,
+    cupHex: 0x1e3a8a,
+    rimAccentHex: 0xd4af37,
+    hubHex: 0xf8fafc,
+    lineHex: 0xf8fafc,
+    metalness: 0.14,
+    roughness: 0.34,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-tricolor-bordo.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-tricolor-bordo.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.54,
+    barrelWidthScale: 1.37,
+  },
+  {
+    id: 'carretilha-zebra-rosa-optical',
+    label: 'Zebra Rosa Optical',
+    tier: 'elaborate',
+    cutStyle: 'dual_16_12',
+    holeCount: 16,
+    wheelHex: 0xdb2777,
+    cupHex: 0x18181b,
+    rimAccentHex: 0xf472b6,
+    hubHex: 0x18181b,
+    lineHex: 0xfbcfe8,
+    metalness: 0.16,
+    roughness: 0.32,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-zebra-rosa-optical.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-zebra-rosa-optical.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.56,
+    barrelWidthScale: 1.38,
+  },
+  {
+    id: 'carretilha-mosaico-turquesa',
+    label: 'Mosaico Turquesa',
+    tier: 'elaborate',
+    cutStyle: 'dual_16_12',
+    holeCount: 16,
+    wheelHex: 0x0d9488,
+    cupHex: 0x14b8a6,
+    rimAccentHex: 0xfacc15,
+    hubHex: 0x0f766e,
+    lineHex: 0x99f6e4,
+    metalness: 0.14,
+    roughness: 0.34,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-mosaico-turquesa.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-mosaico-turquesa.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.56,
+    barrelWidthScale: 1.39,
+  },
+  {
+    id: 'carretilha-marchetaria-x',
+    label: 'Marchetaria X',
+    tier: 'elaborate',
+    cutStyle: 'dual_16_12',
+    holeCount: 16,
+    wheelHex: 0x92400e,
+    cupHex: 0x78350f,
+    rimAccentHex: 0xe2e8f0,
+    hubHex: 0x18181b,
+    lineHex: 0xfef3c7,
+    metalness: 0.12,
+    roughness: 0.38,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-marchetaria-x.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-marchetaria-x.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.58,
+    barrelWidthScale: 1.40,
+  },
+
+  // Prancha B: 16 Carretilhas Madeira Ilustradas Gigantes (1.64x – 1.76x diâmetro)
+  {
+    id: 'carretilha-coringa-classico-g',
+    label: 'Coringa Clássico 12',
+    tier: 'elaborate',
+    cutStyle: 'wood_12',
+    holeCount: 12,
+    wheelHex: 0x16a34a,
+    cupHex: 0xb68652,
+    rimAccentHex: 0x7c3aed,
+    hubHex: 0xf8fafc,
+    lineHex: 0x4ade80,
+    metalness: 0.12,
+    roughness: 0.36,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-coringa-classico-g.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-coringa-classico-g.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.64,
+    barrelWidthScale: 1.42,
+  },
+  {
+    id: 'carretilha-palhaco-sinistro-g',
+    label: 'Palhaço Sinistro 12',
+    tier: 'elaborate',
+    cutStyle: 'wood_12',
+    holeCount: 12,
+    wheelHex: 0x7f1d1d,
+    cupHex: 0x5c2018,
+    rimAccentHex: 0xdc2626,
+    hubHex: 0xf8fafc,
+    lineHex: 0xf87171,
+    metalness: 0.12,
+    roughness: 0.36,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-palhaco-sinistro-g.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-palhaco-sinistro-g.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.64,
+    barrelWidthScale: 1.42,
+  },
+  {
+    id: 'carretilha-bobo-corte-xadrez-g',
+    label: 'Bobo da Corte Xadrez',
+    tier: 'elaborate',
+    cutStyle: 'wood_12',
+    holeCount: 12,
+    wheelHex: 0xb91c1c,
+    cupHex: 0x18181b,
+    rimAccentHex: 0xf8fafc,
+    hubHex: 0x18181b,
+    lineHex: 0xfef2f2,
+    metalness: 0.12,
+    roughness: 0.36,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-bobo-corte-xadrez-g.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-bobo-corte-xadrez-g.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.66,
+    barrelWidthScale: 1.43,
+  },
+  {
+    id: 'carretilha-caveira-chamas-g',
+    label: 'Caveira em Chamas 12',
+    tier: 'elaborate',
+    cutStyle: 'wood_12',
+    holeCount: 12,
+    wheelHex: 0xf97316,
+    cupHex: 0x7c2d12,
+    rimAccentHex: 0xfacc15,
+    hubHex: 0xfef3c7,
+    lineHex: 0xfdba74,
+    metalness: 0.12,
+    roughness: 0.34,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-caveira-chamas-g.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-caveira-chamas-g.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.66,
+    barrelWidthScale: 1.44,
+  },
+  {
+    id: 'carretilha-duende-toxico-g',
+    label: 'Duende Tóxico 12',
+    tier: 'elaborate',
+    cutStyle: 'wood_12',
+    holeCount: 12,
+    wheelHex: 0x65a30d,
+    cupHex: 0x3b0764,
+    rimAccentHex: 0xa3e635,
+    hubHex: 0x65a30d,
+    lineHex: 0xd9f99d,
+    metalness: 0.12,
+    roughness: 0.34,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-duende-toxico-g.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-duende-toxico-g.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.68,
+    barrelWidthScale: 1.44,
+  },
+  {
+    id: 'carretilha-olho-psicodelico-g',
+    label: 'Olho Psicodélico 12',
+    tier: 'elaborate',
+    cutStyle: 'wood_12',
+    holeCount: 12,
+    wheelHex: 0xd97706,
+    cupHex: 0xb68652,
+    rimAccentHex: 0x22d3ee,
+    hubHex: 0x16a34a,
+    lineHex: 0x67e8f9,
+    metalness: 0.12,
+    roughness: 0.34,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-olho-psicodelico-g.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-olho-psicodelico-g.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.68,
+    barrelWidthScale: 1.45,
+  },
+  {
+    id: 'carretilha-tigre-selvagem-g',
+    label: 'Tigre Selvagem 12',
+    tier: 'elaborate',
+    cutStyle: 'wood_12',
+    holeCount: 12,
+    wheelHex: 0xf97316,
+    cupHex: 0x9a3412,
+    rimAccentHex: 0x18181b,
+    hubHex: 0xfdba74,
+    lineHex: 0xfef08a,
+    metalness: 0.12,
+    roughness: 0.34,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-tigre-selvagem-g.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-tigre-selvagem-g.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.70,
+    barrelWidthScale: 1.46,
+  },
+  {
+    id: 'carretilha-oni-infernal-g',
+    label: 'Oni Infernal 12',
+    tier: 'elaborate',
+    cutStyle: 'wood_12',
+    holeCount: 12,
+    wheelHex: 0xb91c1c,
+    cupHex: 0x7c2d12,
+    rimAccentHex: 0xf97316,
+    hubHex: 0xdc2626,
+    lineHex: 0xfb923c,
+    metalness: 0.12,
+    roughness: 0.34,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-oni-infernal-g.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-oni-infernal-g.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.70,
+    barrelWidthScale: 1.46,
+  },
+  {
+    id: 'carretilha-grafiteiro-pipa-g',
+    label: 'Grafiteiro Pipa 12',
+    tier: 'elaborate',
+    cutStyle: 'wood_12',
+    holeCount: 12,
+    wheelHex: 0x0ea5e9,
+    cupHex: 0x18181b,
+    rimAccentHex: 0xfacc15,
+    hubHex: 0xec4899,
+    lineHex: 0x38bdf8,
+    metalness: 0.14,
+    roughness: 0.34,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-grafiteiro-pipa-g.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-grafiteiro-pipa-g.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.72,
+    barrelWidthScale: 1.47,
+  },
+  {
+    id: 'carretilha-gato-risonho-g',
+    label: 'Gato Risonho 12',
+    tier: 'elaborate',
+    cutStyle: 'wood_12',
+    holeCount: 12,
+    wheelHex: 0x7e22ce,
+    cupHex: 0x4c1d95,
+    rimAccentHex: 0xd946ef,
+    hubHex: 0xc084fc,
+    lineHex: 0xf0abfc,
+    metalness: 0.12,
+    roughness: 0.34,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-gato-risonho-g.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-gato-risonho-g.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.72,
+    barrelWidthScale: 1.47,
+  },
+  {
+    id: 'carretilha-lobo-alfa-g',
+    label: 'Lobo Alfa 12',
+    tier: 'elaborate',
+    cutStyle: 'wood_12',
+    holeCount: 12,
+    wheelHex: 0x0369a1,
+    cupHex: 0x0f172a,
+    rimAccentHex: 0x38bdf8,
+    hubHex: 0x0ea5e9,
+    lineHex: 0x7dd3fc,
+    metalness: 0.14,
+    roughness: 0.32,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-lobo-alfa-g.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-lobo-alfa-g.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.74,
+    barrelWidthScale: 1.48,
+  },
+  {
+    id: 'carretilha-totem-tribal-g',
+    label: 'Totem Tribal 12',
+    tier: 'elaborate',
+    cutStyle: 'wood_12',
+    holeCount: 12,
+    wheelHex: 0xb45309,
+    cupHex: 0x92400e,
+    rimAccentHex: 0xdc2626,
+    hubHex: 0xfde68a,
+    lineHex: 0xfef08a,
+    metalness: 0.12,
+    roughness: 0.36,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-totem-tribal-g.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-totem-tribal-g.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.74,
+    barrelWidthScale: 1.48,
+  },
+  {
+    id: 'carretilha-cranio-ciborgue-g',
+    label: 'Crânio Ciborgue 12',
+    tier: 'elaborate',
+    cutStyle: 'wood_12',
+    holeCount: 12,
+    wheelHex: 0x0891b2,
+    cupHex: 0x0f172a,
+    rimAccentHex: 0x22d3ee,
+    hubHex: 0x94a3b8,
+    lineHex: 0x67e8f9,
+    metalness: 0.18,
+    roughness: 0.30,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-cranio-ciborgue-g.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-cranio-ciborgue-g.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.75,
+    barrelWidthScale: 1.49,
+  },
+  {
+    id: 'carretilha-caveira-pirata-g',
+    label: 'Caveira Pirata 12',
+    tier: 'elaborate',
+    cutStyle: 'wood_12',
+    holeCount: 12,
+    wheelHex: 0x78350f,
+    cupHex: 0x5c341d,
+    rimAccentHex: 0xeab308,
+    hubHex: 0xf8fafc,
+    lineHex: 0xfde047,
+    metalness: 0.12,
+    roughness: 0.36,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-caveira-pirata-g.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-caveira-pirata-g.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.75,
+    barrelWidthScale: 1.50,
+  },
+  {
+    id: 'carretilha-zumbi-radioativo-g',
+    label: 'Zumbi Radioativo 12',
+    tier: 'elaborate',
+    cutStyle: 'wood_12',
+    holeCount: 12,
+    wheelHex: 0x65a30d,
+    cupHex: 0x3f6212,
+    rimAccentHex: 0xbef264,
+    hubHex: 0x84cc16,
+    lineHex: 0xd9f99d,
+    metalness: 0.12,
+    roughness: 0.34,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-zumbi-radioativo-g.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-zumbi-radioativo-g.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.76,
+    barrelWidthScale: 1.51,
+  },
+  {
+    id: 'carretilha-tubarao-oceano-g',
+    label: 'Tubarão Oceano 12',
+    tier: 'elaborate',
+    cutStyle: 'wood_12',
+    holeCount: 12,
+    wheelHex: 0x0284c7,
+    cupHex: 0x0369a1,
+    rimAccentHex: 0xbae6fd,
+    hubHex: 0x38bdf8,
+    lineHex: 0xe0f2fe,
+    metalness: 0.14,
+    roughness: 0.32,
+    artworkTextureUrl: '/assets/shop/carretilhas/textures/carretilha-tubarao-oceano-g.png',
+    cupTextureUrl: '/assets/shop/carretilhas/textures/cup-tubarao-oceano-g.png',
+    showCenterHub: false,
+    showRimTorus: false,
+    wheelRadiusScale: 1.76,
+    barrelWidthScale: 1.52,
+  },
+];
+
 export function pickBotCarretilhaVariant(rng: () => number = Math.random): BotCarretilhaVariant {
   const r = Math.max(0, Math.min(0.999999, rng()));
   const idx = Math.floor(r * BOT_CARRETILHA_VARIANTS.length);
@@ -599,7 +1252,9 @@ export function pickBotCarretilhaVariant(rng: () => number = Math.random): BotCa
 
 export function getBotCarretilhaVariantById(id?: string): BotCarretilhaVariant {
   if (id) {
-    const found = BOT_CARRETILHA_VARIANTS.find((v) => v.id === id);
+    const found =
+      BOT_CARRETILHA_VARIANTS.find((v) => v.id === id) ??
+      SHOP_NEW_CARRETILHA_VARIANTS.find((v) => v.id === id);
     if (found) return found;
   }
   return BOT_CARRETILHA_VARIANTS[0];
@@ -646,12 +1301,16 @@ export function attachMultiLayerCoilsToLineRoll(
   coreRadius: number,
   baseMat: THREE.MeshStandardMaterial,
   disposables: Array<{ dispose: () => void }>,
+  barrelLength = 0.040,
 ): (layers: ReadonlyArray<SpoolWoundLayerVisual>) => void {
   const MAX_OUTER = 3;
   const sleeves: Array<{
     group: THREE.Group;
     mat: THREE.MeshStandardMaterial;
   }> = [];
+
+  const halfBarrel = barrelLength * 0.5;
+  const ridgeSpan = barrelLength * 0.25;
 
   for (let i = 0; i < MAX_OUTER; i++) {
     const r = coreRadius + 0.0018 * (i + 1);
@@ -660,21 +1319,21 @@ export function attachMultiLayerCoilsToLineRoll(
       roughness: 0.76,
       metalness: 0.02,
     });
-    const sleeveGeo = new THREE.CylinderGeometry(r, r, 0.040, 22);
+    const sleeveGeo = new THREE.CylinderGeometry(r, r, barrelLength, 22);
     sleeveGeo.rotateZ(-Math.PI / 2);
     const sleeveMesh = new THREE.Mesh(sleeveGeo, mat);
 
     const ridgeGeo = new THREE.TorusGeometry(r + 0.0005, 0.0016, 6, 20);
     ridgeGeo.rotateY(Math.PI / 2);
     const rLeft = new THREE.Mesh(ridgeGeo, mat);
-    rLeft.position.x = -0.010;
+    rLeft.position.x = -ridgeSpan;
     const rMid = new THREE.Mesh(ridgeGeo, mat);
     rMid.position.x = 0.0;
     const rRight = new THREE.Mesh(ridgeGeo, mat);
-    rRight.position.x = 0.010;
+    rRight.position.x = ridgeSpan;
 
     const g = new THREE.Group();
-    g.position.x = -0.020;
+    g.position.x = -halfBarrel;
     g.visible = false;
     g.add(sleeveMesh, rLeft, rMid, rRight);
     lineRollGroup.add(g);
@@ -898,25 +1557,35 @@ export function buildCustomCarretilha(
   });
   disposables.push(wheelMat, wheelSideMat, cupMat, cylinderMat, hubMat, lineRollMat);
 
-  // 1. Rear Flared Cup (LatheGeometry around +X)
+  const wScale = variant.wheelRadiusScale ?? 1.0;
+  const bScale = variant.barrelWidthScale ?? 1.0;
+  const barrelLength = 0.040 * bScale;
+  const extraWidth = barrelLength - 0.040;
+  const halfBarrel = barrelLength * 0.5;
+  const outerRadius = 0.086 * wScale;
+  const coreRadius = 0.046 * wScale;
+  const sleeveSpacing = 0.0022 * (1 + (wScale - 1) * 0.4);
+  const wheelDepth = 0.007 * (1 + (wScale - 1) * 0.35);
+
+  // 1. Rear Flared Cup (LatheGeometry around +X; rear edge stays clear of player hand while barrel expands forward)
   const cupProfile = [
     new THREE.Vector2(0.019, -0.028),
-    new THREE.Vector2(0.088, -0.036),
-    new THREE.Vector2(0.091, -0.031),
-    new THREE.Vector2(0.077, -0.022),
-    new THREE.Vector2(0.073, 0.015),
-    new THREE.Vector2(0.079, 0.024),
-    new THREE.Vector2(0.072, 0.024),
-    new THREE.Vector2(0.068, -0.018),
+    new THREE.Vector2(0.088 * wScale, -0.036),
+    new THREE.Vector2(0.091 * wScale, -0.031),
+    new THREE.Vector2(0.077 * wScale, -0.022),
+    new THREE.Vector2(0.073 * wScale, 0.015 + extraWidth),
+    new THREE.Vector2(0.079 * wScale, 0.024 + extraWidth),
+    new THREE.Vector2(0.072 * wScale, 0.024 + extraWidth),
+    new THREE.Vector2(0.068 * wScale, -0.018),
     new THREE.Vector2(0.020, -0.022),
   ];
-  const cupGeo = new THREE.LatheGeometry(cupProfile, 26);
+  const cupGeo = new THREE.LatheGeometry(cupProfile, 30);
   cupGeo.rotateZ(-Math.PI / 2);
   const cupMesh = new THREE.Mesh(cupGeo, cupMat);
   group.add(cupMesh);
   disposables.push(cupGeo);
 
-  // 2. Central Bearing Cylinder ("manopla" gripped by left hand)
+  // 2. Central Bearing Cylinder ("manopla" kept ergonomic & human-hand sized for all reel sizes)
   const manoplaLocalCenter = new THREE.Vector3(-0.064, 0.0, 0.0);
   const cylGeo = new THREE.CylinderGeometry(0.0175, 0.0175, 0.104, 16);
   cylGeo.rotateZ(-Math.PI / 2);
@@ -933,32 +1602,32 @@ export function buildCustomCarretilha(
 
   // 3. Rotating Front Wheel + Wound Line Roll
   const spoolGroup = new THREE.Group();
-  spoolGroup.position.set(0.024, 0, 0);
+  spoolGroup.position.set(0.024 + extraWidth, 0, 0);
   group.add(spoolGroup);
 
   const lineRollGroup = new THREE.Group();
   spoolGroup.add(lineRollGroup);
 
-  const coreGeo = new THREE.CylinderGeometry(0.046, 0.046, 0.040, 20);
+  const coreGeo = new THREE.CylinderGeometry(coreRadius, coreRadius, barrelLength, 24);
   coreGeo.rotateZ(-Math.PI / 2);
   const coreMesh = new THREE.Mesh(coreGeo, lineRollMat);
-  coreMesh.position.x = -0.020;
+  coreMesh.position.x = -halfBarrel;
   lineRollGroup.add(coreMesh);
 
-  const ridgeGeo = new THREE.TorusGeometry(0.0465, 0.0018, 6, 18);
+  const ridgeGeo = new THREE.TorusGeometry(coreRadius + 0.0005, 0.0018, 6, 20);
   ridgeGeo.rotateY(Math.PI / 2);
-  [-0.032, -0.020, -0.008].forEach((rx) => {
+  [-0.3 * barrelLength, 0, 0.3 * barrelLength].forEach((offsetX) => {
     const rMesh = new THREE.Mesh(ridgeGeo, lineRollMat);
-    rMesh.position.x = rx;
+    rMesh.position.x = -halfBarrel + offsetX;
     lineRollGroup.add(rMesh);
   });
 
   // Distinct outer wound layer sleeves for tied voada lines (preserving each segment's color)
   const sleeveEntries: Array<{ mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial; radius: number }> = [];
   for (let sIdx = 0; sIdx < 3; sIdx++) {
-    const sleeveRadius = 0.0485 + sIdx * 0.0022;
-    const sleeveWidth = 0.036 - sIdx * 0.005;
-    const sleeveGeo = new THREE.CylinderGeometry(sleeveRadius, sleeveRadius, sleeveWidth, 20, 1, false);
+    const sleeveRadius = coreRadius + 0.0025 + sIdx * sleeveSpacing;
+    const sleeveWidth = Math.max(0.016, barrelLength * (0.9 - sIdx * 0.12));
+    const sleeveGeo = new THREE.CylinderGeometry(sleeveRadius, sleeveRadius, sleeveWidth, 22, 1, false);
     sleeveGeo.rotateZ(-Math.PI / 2);
     const sleeveMat = new THREE.MeshStandardMaterial({
       color: variant.lineHex,
@@ -966,7 +1635,7 @@ export function buildCustomCarretilha(
       metalness: 0.03,
     });
     const sleeveMesh = new THREE.Mesh(sleeveGeo, sleeveMat);
-    sleeveMesh.position.x = -0.020;
+    sleeveMesh.position.x = -halfBarrel;
     sleeveMesh.visible = false;
     lineRollGroup.add(sleeveMesh);
     disposables.push(sleeveGeo, sleeveMat);
@@ -974,18 +1643,17 @@ export function buildCustomCarretilha(
   }
 
   // Perforated Front Wheel Geometry based on variant.cutStyle
-  const outerRadius = 0.086;
   const wheelShape = new THREE.Shape();
   wheelShape.absarc(0, 0, outerRadius, 0, Math.PI * 2, false);
 
-  let crankAnchorX = 0.0535;
+  let crankAnchorX = 0.0535 * wScale;
   let crankAnchorY = 0;
   if (variant.cutStyle === 'simple_3_cutout') {
     for (let i = 0; i < 3; i++) {
       const midAng = (i * Math.PI * 2) / 3;
       const spread = 0.56;
-      const rIn = 0.030;
-      const rOut = 0.072;
+      const rIn = 0.030 * wScale;
+      const rOut = 0.072 * wScale;
       const hole = new THREE.Path();
       const steps = 10;
       for (let s = 0; s <= steps; s++) {
@@ -1003,12 +1671,12 @@ export function buildCustomCarretilha(
       wheelShape.holes.push(hole);
     }
   } else if (variant.cutStyle === 'radial_6_slot') {
-    crankAnchorX = 0.054;
+    crankAnchorX = 0.054 * wScale;
     for (let i = 0; i < 6; i++) {
       const midAng = (i * Math.PI * 2) / 6;
       const spread = 0.25;
-      const rIn = 0.032;
-      const rOut = 0.073;
+      const rIn = 0.032 * wScale;
+      const rOut = 0.073 * wScale;
       const hole = new THREE.Path();
       const steps = 6;
       for (let s = 0; s <= steps; s++) {
@@ -1025,22 +1693,116 @@ export function buildCustomCarretilha(
       hole.closePath();
       wheelShape.holes.push(hole);
     }
+  } else if (variant.cutStyle === 'dual_16_12' || variant.cutStyle === 'outer_16') {
+    const outerRingRadius = outerRadius * 0.755;
+    const outerHoleRadius = outerRadius * 0.092;
+    crankAnchorX = outerRingRadius;
+    crankAnchorY = 0;
+    for (let i = 0; i < 16; i++) {
+      const ang = (i * Math.PI * 2) / 16;
+      const hole = new THREE.Path();
+      hole.absarc(
+        Math.cos(ang) * outerRingRadius,
+        Math.sin(ang) * outerRingRadius,
+        outerHoleRadius,
+        0,
+        Math.PI * 2,
+        true,
+      );
+      wheelShape.holes.push(hole);
+    }
+    if (variant.cutStyle === 'dual_16_12') {
+      const innerRingRadius = outerRadius * 0.49;
+      const innerHoleRadius = outerRadius * 0.07;
+      for (let i = 0; i < 12; i++) {
+        const ang = (i * Math.PI * 2) / 12;
+        const hole = new THREE.Path();
+        hole.absarc(
+          Math.cos(ang) * innerRingRadius,
+          Math.sin(ang) * innerRingRadius,
+          innerHoleRadius,
+          0,
+          Math.PI * 2,
+          true,
+        );
+        wheelShape.holes.push(hole);
+      }
+    }
+  } else if (variant.cutStyle === 'radial_16') {
+    const slotMidRadius = outerRadius * 0.74;
+    crankAnchorX = slotMidRadius;
+    crankAnchorY = 0;
+    const rIn = outerRadius * 0.61;
+    const rOut = outerRadius * 0.87;
+    const spread = 0.115;
+    for (let i = 0; i < 16; i++) {
+      const midAng = (i * Math.PI * 2) / 16;
+      const slot = new THREE.Path();
+      const steps = 6;
+      for (let s = 0; s <= steps; s++) {
+        const a = midAng - spread + (2 * spread * s) / steps;
+        const px = Math.cos(a) * rOut;
+        const py = Math.sin(a) * rOut;
+        if (s === 0) slot.moveTo(px, py);
+        else slot.lineTo(px, py);
+      }
+      for (let s = steps; s >= 0; s--) {
+        const a = midAng - spread * 0.76 + (2 * spread * 0.76 * s) / steps;
+        slot.lineTo(Math.cos(a) * rIn, Math.sin(a) * rIn);
+      }
+      slot.closePath();
+      wheelShape.holes.push(slot);
+    }
+    const innerRingRadius = outerRadius * 0.505;
+    const innerHoleRadius = outerRadius * 0.064;
+    for (let i = 0; i < 16; i++) {
+      const ang = (i * Math.PI * 2) / 16;
+      const hole = new THREE.Path();
+      hole.absarc(
+        Math.cos(ang) * innerRingRadius,
+        Math.sin(ang) * innerRingRadius,
+        innerHoleRadius,
+        0,
+        Math.PI * 2,
+        true,
+      );
+      wheelShape.holes.push(hole);
+    }
+  } else if (variant.cutStyle === 'wood_12') {
+    const ringRadius = outerRadius * 0.745;
+    const holeRadius = outerRadius * 0.096;
+    crankAnchorX = ringRadius;
+    crankAnchorY = 0;
+    for (let i = 0; i < 12; i++) {
+      const ang = (i * Math.PI * 2) / 12;
+      const hole = new THREE.Path();
+      hole.absarc(
+        Math.cos(ang) * ringRadius,
+        Math.sin(ang) * ringRadius,
+        holeRadius,
+        0,
+        Math.PI * 2,
+        true,
+      );
+      wheelShape.holes.push(hole);
+    }
   } else {
     const holeCount = variant.holeCount;
     const holeRingRadius = hasArtwork
       ? outerRadius * 0.706
       : holeCount >= 8
-        ? 0.0575
+        ? 0.0575 * wScale
         : holeCount === 6
-          ? 0.055
-          : 0.0535;
-    const holeRadius = hasArtwork
-      ? 0.0132
-      : holeCount >= 8
-        ? 0.0124
-        : holeCount === 6
-          ? 0.0148
-          : 0.0168;
+          ? 0.055 * wScale
+          : 0.0535 * wScale;
+    const holeRadius =
+      (hasArtwork
+        ? 0.0132
+        : holeCount >= 8
+          ? 0.0124
+          : holeCount === 6
+            ? 0.0148
+            : 0.0168) * wScale;
     const phaseOffset = hasArtwork || holeCount === 8 ? 0.5 : 0;
     crankAnchorX = Math.cos((phaseOffset * Math.PI * 2) / holeCount) * holeRingRadius;
     crankAnchorY = Math.sin((phaseOffset * Math.PI * 2) / holeCount) * holeRingRadius;
@@ -1056,12 +1818,12 @@ export function buildCustomCarretilha(
   }
 
   const wheelGeo = new THREE.ExtrudeGeometry(wheelShape, {
-    depth: 0.007,
+    depth: wheelDepth,
     bevelEnabled: true,
     bevelThickness: 0.0018,
     bevelSize: 0.0016,
     bevelSegments: 2,
-    curveSegments: 20,
+    curveSegments: 22,
   });
   wheelGeo.rotateY(Math.PI / 2);
 
@@ -1092,7 +1854,7 @@ export function buildCustomCarretilha(
           3
         : -0.001;
     wheelGeo.clearGroups();
-    if (firstTriAvgX < 0.003) {
+    if (firstTriAvgX < wheelDepth * 0.45) {
       // First half is rear face (-X), second half is front artwork face (+X)
       wheelGeo.addGroup(capGroup.start, halfCap, 1);
       wheelGeo.addGroup(capGroup.start + halfCap, capGroup.count - halfCap, 0);
@@ -1121,14 +1883,14 @@ export function buildCustomCarretilha(
     const rimGeo = new THREE.TorusGeometry(outerRadius - 0.001, 0.0038, 8, 28);
     rimGeo.rotateY(Math.PI / 2);
     const rimMesh = new THREE.Mesh(rimGeo, rimMat);
-    rimMesh.position.x = 0.0045;
+    rimMesh.position.x = wheelDepth * 0.64;
     spoolGroup.add(rimMesh);
 
     if (showCenterHub) {
-      const innerBevelGeo = new THREE.TorusGeometry(0.0235, 0.0022, 6, 20);
+      const innerBevelGeo = new THREE.TorusGeometry(0.0235 * wScale, 0.0022, 6, 20);
       innerBevelGeo.rotateY(Math.PI / 2);
       const innerBevelMesh = new THREE.Mesh(innerBevelGeo, rimMat);
-      innerBevelMesh.position.x = 0.0075;
+      innerBevelMesh.position.x = wheelDepth + 0.0005;
       spoolGroup.add(innerBevelMesh);
       disposables.push(innerBevelGeo);
     }
@@ -1137,33 +1899,34 @@ export function buildCustomCarretilha(
 
   // Central bearing hub cap (omitted on custom-artwork wheels so center illustrations stay 100% visible)
   if (showCenterHub) {
-    const hubCapGeo = new THREE.CylinderGeometry(0.021, 0.022, 0.012, 18);
+    const hubCapGeo = new THREE.CylinderGeometry(0.021 * wScale, 0.022 * wScale, 0.012, 18);
     hubCapGeo.rotateZ(-Math.PI / 2);
     const hubCapMesh = new THREE.Mesh(hubCapGeo, hubMat);
-    hubCapMesh.position.x = 0.004;
+    hubCapMesh.position.x = wheelDepth * 0.58;
     spoolGroup.add(hubCapMesh);
     disposables.push(hubCapGeo);
   }
 
   const crankHoleAnchor = new THREE.Object3D();
-  crankHoleAnchor.position.set(0.004, crankAnchorY, -crankAnchorX);
+  crankHoleAnchor.position.set(wheelDepth * 0.58, crankAnchorY, -crankAnchorX);
   spoolGroup.add(crankHoleAnchor);
 
   disposables.push(coreGeo, ridgeGeo, wheelGeo);
 
   const spoolExitAnchor = new THREE.Object3D();
-  spoolExitAnchor.position.set(0.004, 0.044, -0.010);
+  spoolExitAnchor.position.set(0.004 + extraWidth * 0.5, 0.044 * wScale, -0.010 * wScale);
   group.add(spoolExitAnchor);
 
   const cupLipAnchor = new THREE.Object3D();
-  cupLipAnchor.position.set(0.026, 0.085, -0.010);
+  cupLipAnchor.position.set(0.026 + extraWidth, 0.085 * wScale, -0.010 * wScale);
   group.add(cupLipAnchor);
 
   const setWoundSegments = attachMultiLayerCoilsToLineRoll(
     lineRollGroup,
-    0.046,
+    coreRadius,
     lineRollMat,
     disposables,
+    barrelLength,
   );
 
   const setWoundFillRatio = (fillRatio: number) => {

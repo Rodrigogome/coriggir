@@ -15,6 +15,7 @@ import {
   getNextRabiolaMeters,
   KITE_CATALOG,
   kiteHasRabiola,
+  unequipCarretilha,
   unequipKite,
   updateOwnedKiteCustomization,
 } from './kiteInventory';
@@ -122,9 +123,15 @@ test('new models lock stick structure while allowing visual silk customization; 
   assert.equal(inv.kites.find((k) => k.instanceId === 'trad-1')!.customization.frame.bicoSizeCm, 14);
 });
 
-test('equipGearItem switches carretilha or linha safely', () => {
+test('equipGearItem and unequipCarretilha switch or clear carretilha cleanly', () => {
   const inv = createInitialInventoryState();
   const updated = equipGearItem(inv, 'linha-krypton-x');
   assert.equal(updated.equippedLinhaId, 'linha-krypton-x');
   assert.equal(updated.equippedCarretilhaId, 'carretilha-sorriso-ouro');
+
+  const cleared = unequipCarretilha(updated);
+  assert.equal(cleared.equippedCarretilhaId, null);
+
+  const reequipped = equipGearItem(cleared, 'carretilha-sorriso-ouro');
+  assert.equal(reequipped.equippedCarretilhaId, 'carretilha-sorriso-ouro');
 });

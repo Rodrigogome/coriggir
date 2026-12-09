@@ -417,3 +417,61 @@ test('7. bareHandLineMode hides carretilha completely, uses both hands to hold l
   rig.dispose();
 });
 
+test('8. oversized new carretilhas scale up cleanly in first person, preserve finger-in-hole cranking, and support null unequip', () => {
+  const player = createInitialPlayerState();
+  const kite = createInitialKiteState(player);
+  const rig = new FirstPersonRig(1);
+
+  for (const id of [
+    'carretilha-brasil-diagonal',
+    'carretilha-nogueira-turquesa',
+    'carretilha-mandala-purpura',
+    'carretilha-tubarao-oceano-g',
+  ]) {
+    rig.setCarretilhaVariant(id);
+    for (let i = 0; i < 22; i++) {
+      kite.reelVelocity = 9.0;
+      rig.update(
+        player,
+        kite,
+        {
+          exitPosition: { x: 0, y: 1.3, z: 0 },
+          forwardDir: { x: 0, y: 0.4, z: -1 },
+          connectedToKite: true,
+          isRetracting: false,
+          isWinding: true,
+          windingDirection: 1,
+          windingSpeed: 10,
+          windingPhase: i * 0.35,
+          tension: 0.35,
+          remainingLength: 14,
+        },
+        false,
+        true,
+        i * 0.03,
+        0.03,
+      );
+    }
+    const snap = rig.getSnapshot();
+    assert.equal(rig.carretilha.group.visible, true, `${id} should be visible when equipped`);
+    assert.ok(Number.isFinite(snap.spoolWorld.x) && Number.isFinite(snap.cupLipWorld.y));
+    const tipHoleDist = Math.hypot(
+      snap.rightIndexTipWorld.x - snap.crankHoleWorld.x,
+      snap.rightIndexTipWorld.y - snap.crankHoleWorld.y,
+      snap.rightIndexTipWorld.z - snap.crankHoleWorld.z,
+    );
+    assert.ok(
+      tipHoleDist < 0.015,
+      `${id} finger-in-hole solver must stay locked inside outer crank hole, got ${tipHoleDist.toFixed(4)}m`,
+    );
+  }
+
+  // Unequipping sets carretilha null cleanly without crashing line or animation updates
+  rig.setCarretilhaVariant(null);
+  const unequippedSnap = rig.update(player, kite, null, false, true, 1.0, 0.03, true);
+  assert.equal(rig.carretilha.group.visible, false);
+  assert.equal(unequippedSnap.bareHandMode, true);
+  assert.ok(Number.isFinite(unequippedSnap.rightHandLineWorld.x));
+  rig.dispose();
+});
+

@@ -73,6 +73,7 @@ import {
   saveInventoryToStorage,
   sellKiteFromInventory,
   toggleEquipBamboo,
+  unequipCarretilha,
   unequipKite,
   unequipSedaFromKite,
   updateOwnedKiteCustomization,
@@ -4104,7 +4105,7 @@ export class ThreeEngine {
   }
 
   private syncEquippedGearVisuals(): void {
-    const carretilhaId = this.inventoryState.equippedCarretilhaId || 'carretilha-sorriso-ouro';
+    const carretilhaId = this.inventoryState.equippedCarretilhaId ?? null;
     const lineSpec = getLineTypeSpec(this.inventoryState.equippedLinhaId);
     syncCarretilhaBaseLine(this.carretilhaLineChain, lineSpec.id);
     this.firstPersonRig?.setCarretilhaVariant(carretilhaId);
@@ -4125,6 +4126,15 @@ export class ThreeEngine {
 
   public equipGearById(gearId: string): void {
     this.inventoryState = equipGearItem(this.inventoryState, gearId);
+    saveInventoryToStorage(this.inventoryState);
+    this.syncEquippedGearVisuals();
+    this.renderFrame();
+    this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+    this.pushHudSnapshot(true);
+  }
+
+  public unequipCarretilha(): void {
+    this.inventoryState = unequipCarretilha(this.inventoryState);
     saveInventoryToStorage(this.inventoryState);
     this.syncEquippedGearVisuals();
     this.renderFrame();
@@ -4534,7 +4544,9 @@ export class ThreeEngine {
         ? getEffectiveRabiolaMeters(equipped)
         : 0;
     const lineSpec = getLineTypeSpec(this.inventoryState.equippedLinhaId);
-    const carretilhaSpec = getCarretilhaShopSpecById(this.inventoryState.equippedCarretilhaId);
+    const carretilhaSpec = this.inventoryState.equippedCarretilhaId
+      ? getCarretilhaShopSpecById(this.inventoryState.equippedCarretilhaId)
+      : null;
     const maxLineLength =
       Math.round(
         (this.kitePhysics.maxLineLength ??
@@ -4626,7 +4638,7 @@ export class ThreeEngine {
 
     const lineSegSig = lineSegments.map((s) => `${s.label}:${s.colorHex}:${s.lengthMeters}`).join(',');
     const fpsVal = this.settings.showFps ? this.currentFps : undefined;
-    const key = `${zone}|${compass.deg}|${alt}|${this.player.isGrounded}|${this.player.isSprinting}|${this.pointerLocked}|${this.kitePhysics.mode}|${lineLen}|${maxLineLength}|${tensionPct}|${this.kitePhysics.windSpeedKmh}|${kiteAlt}|${canCollect}|${hint}|${this.kitePhysics.isPulling}|${this.spinToggled}|${this.kitePhysics.desbiqueActive}|${bicoAngleDeg}|${lineSlackM}|${nearShopCounter}|${nearBikeShopCounter}|${nearBambooShopCounter}|${nearPlayerCar}|${isDrivingCar}|${carSpeedKmh}|${equippedBambooId}|${bambooSwingActive}|${bambooTouchingKiteName}|${bambooUntanglePct}|${bambooLineTautInBranches}|${bambooBlockedKind}|${bambooInFoliage}|${forestKiteHint}|${recoveredForestKitesCount}|${isZooming}|${zoomMultiplier}|${rigPalmRollDeg}|${rigCupped}|${rigZoomDropY}|${rigReelBlend}|${equippedKiteName}|${equippedKiteModelId}|${isHoldingRecoveredLine}|${recoveredKiteName}|${recoveredLineTied}|${isTyingKnot}|${lineSegSig}|${equippedHasRabiola}|${equippedRabiolaMeters}|${coins}|${ownedBikesCount}|${equippedBikeName}|${isRidingBike}|${bikeSpeedKmh}|${botsFlyingCount}|${cutKitesCount}|${cruzoActive}|${cruzoProgressPct}|${cruzoBotName}|${rabiolaSnagActive}|${rabiolaSnagProgressPct}|${nearbyCutKiteName}|${nearbyGrabbableLineKiteName}|${activeBairroHunters}|${activeFavelaHunters}|${cutRewardCoins}|${cutRewardMessage}|${carretilhaSpec.id}|${lineSpec.id}|${fpsVal ?? ''}`;
+    const key = `${zone}|${compass.deg}|${alt}|${this.player.isGrounded}|${this.player.isSprinting}|${this.pointerLocked}|${this.kitePhysics.mode}|${lineLen}|${maxLineLength}|${tensionPct}|${this.kitePhysics.windSpeedKmh}|${kiteAlt}|${canCollect}|${hint}|${this.kitePhysics.isPulling}|${this.spinToggled}|${this.kitePhysics.desbiqueActive}|${bicoAngleDeg}|${lineSlackM}|${nearShopCounter}|${nearBikeShopCounter}|${nearBambooShopCounter}|${nearPlayerCar}|${isDrivingCar}|${carSpeedKmh}|${equippedBambooId}|${bambooSwingActive}|${bambooTouchingKiteName}|${bambooUntanglePct}|${bambooLineTautInBranches}|${bambooBlockedKind}|${bambooInFoliage}|${forestKiteHint}|${recoveredForestKitesCount}|${isZooming}|${zoomMultiplier}|${rigPalmRollDeg}|${rigCupped}|${rigZoomDropY}|${rigReelBlend}|${equippedKiteName}|${equippedKiteModelId}|${isHoldingRecoveredLine}|${recoveredKiteName}|${recoveredLineTied}|${isTyingKnot}|${lineSegSig}|${equippedHasRabiola}|${equippedRabiolaMeters}|${coins}|${ownedBikesCount}|${equippedBikeName}|${isRidingBike}|${bikeSpeedKmh}|${botsFlyingCount}|${cutKitesCount}|${cruzoActive}|${cruzoProgressPct}|${cruzoBotName}|${rabiolaSnagActive}|${rabiolaSnagProgressPct}|${nearbyCutKiteName}|${nearbyGrabbableLineKiteName}|${activeBairroHunters}|${activeFavelaHunters}|${cutRewardCoins}|${cutRewardMessage}|${carretilhaSpec?.id ?? 'none'}|${lineSpec.id}|${fpsVal ?? ''}`;
     if (!force && key === this.lastHudKey) return;
     this.lastHudKey = key;
 
@@ -4693,7 +4705,7 @@ export class ThreeEngine {
       botMaxLineMax: botRange.max,
       cutRewardCoins,
       cutRewardMessage,
-      equippedCarretilhaName: carretilhaSpec.name,
+      equippedCarretilhaName: carretilhaSpec?.name ?? null,
       equippedLinhaName: lineSpec.name,
       nearBambooShopCounter,
       nearPlayerCar,
@@ -4796,7 +4808,8 @@ export class ThreeEngine {
       baseFillAtCut: 0.45,
     });
     const bareHandLineMode = Boolean(
-      this.recoveredVoada && !this.recoveredVoada.isTiedToCarretilha && kp.mode === 'flying',
+      !this.inventoryState.equippedCarretilhaId ||
+        (this.recoveredVoada && !this.recoveredVoada.isTiedToCarretilha && kp.mode === 'flying'),
     );
     const knotTieAlpha =
       this.recoveredVoada && this.recoveredVoada.knotTieAnimTimer > 0

@@ -1320,6 +1320,7 @@ export default function App() {
           onEquipKite={(instanceId) => engineRef.current?.equipKiteById(instanceId)}
           onUnequipKite={() => engineRef.current?.unequipCurrentKite()}
           onEquipGear={(gearId) => engineRef.current?.equipGearById(gearId)}
+          onUnequipCarretilha={() => engineRef.current?.unequipCarretilha()}
           onAddRabiolaMeter={(instanceId) =>
             engineRef.current?.addRabiolaMeterToItem(instanceId)
           }
@@ -1438,6 +1439,7 @@ export default function App() {
           }}
           onEquipBamboo={(bambooId) => engineRef.current?.equipBambooById(bambooId)}
           onEquipGear={(gearId) => engineRef.current?.equipGearById(gearId)}
+          onUnequipCarretilha={() => engineRef.current?.unequipCarretilha()}
           onEquipKite={(instanceId) => engineRef.current?.equipKiteById(instanceId)}
           onUnequipKite={() => engineRef.current?.unequipCurrentKite()}
           onSellKite={(instanceId) => {

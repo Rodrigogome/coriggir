@@ -1,14 +1,15 @@
-import { BOT_CARRETILHA_VARIANTS, type BotCarretilhaVariant } from './botCarretilha';
 import {
-  getPersonalizarSilkColors,
+  BOT_CARRETILHA_VARIANTS,
+  SHOP_NEW_CARRETILHA_VARIANTS,
+  type BotCarretilhaVariant,
+} from './botCarretilha';
+import {
   ROD_FINISH_LABELS,
   type KiteModelId,
   type RodFinishId,
   type SilkShape,
 } from './kiteCustomization';
 import {
-  BOT_SILK_PALETTES,
-  BOT_SILK_PATTERNS,
   drawSilkShapeOnCanvas,
   mkSilkShape,
 } from './silkPatternCatalog';
@@ -70,86 +71,11 @@ export interface VaretaShopSpec {
   description: string;
 }
 
-const SOLID_COLOR_META: Record<string, { name: string; price: number }> = {
-  '#f8fafc': { name: 'Seda Lisa Branco Puro', price: 6 },
-  '#ef4444': { name: 'Seda Lisa Vermelha', price: 6 },
-  '#facc15': { name: 'Seda Lisa Amarela', price: 6 },
-  '#22c55e': { name: 'Seda Lisa Verde', price: 6 },
-  '#3b82f6': { name: 'Seda Lisa Azul', price: 6 },
-  '#8b5cf6': { name: 'Seda Lisa Violeta', price: 7 },
-  '#ec4899': { name: 'Seda Lisa Rosa', price: 7 },
-  '#f97316': { name: 'Seda Lisa Laranja', price: 6 },
-  '#0f172a': { name: 'Seda Lisa Preta Noturna', price: 7 },
-  '#16a34a': { name: 'Seda Lisa Verde Bandeira', price: 6 },
-  '#c084fc': { name: 'Seda Lisa Lilás', price: 7 },
-  '#06b6d4': { name: 'Seda Lisa Ciano', price: 7 },
-  '#84cc16': { name: 'Seda Lisa Verde Limão', price: 7 },
-  '#1d4ed8': { name: 'Seda Lisa Azul Royal', price: 7 },
-  '#dc2626': { name: 'Seda Lisa Vermelho Vivo', price: 7 },
-  '#7c3aed': { name: 'Seda Lisa Roxo Intenso', price: 7 },
-  '#881337': { name: 'Seda Lisa Vinho', price: 8 },
-  '#db2777': { name: 'Seda Lisa Rosa Choque', price: 8 },
-  '#0d9488': { name: 'Seda Lisa Turquesa', price: 7 },
-  '#111827': { name: 'Seda Lisa Preto Fosco', price: 8 },
-  '#eab308': { name: 'Seda Lisa Amarelo Ouro', price: 8 },
-  '#fb7185': { name: 'Seda Lisa Coral', price: 7 },
-  '#38bdf8': { name: 'Seda Lisa Azul Celeste', price: 7 },
-};
-
-function mapBotPatternCategory(patternId: string): SedaThemeCategory {
-  if (patternId.includes('raios') || patternId.includes('sol')) return 'Neon';
-  if (patternId.includes('chamas')) return 'Tribais';
-  return 'Geométricas';
-}
-
-const BOT_PATTERN_SEDAS: SedaCatalogSpec[] = BOT_SILK_PATTERNS.filter((p) => !p.isSolid).map(
-  (pattern, idx) => {
-    const palette = BOT_SILK_PALETTES[(idx * 5) % BOT_SILK_PALETTES.length];
-    const shapes = pattern.buildShapes(palette, idx);
-    return {
-      id: `seda-bot-${pattern.id}`,
-      name: `Seda ${pattern.label}`,
-      category: mapBotPatternCategory(pattern.id),
-      kind: 'estampada_padrao',
-      price: 12 + (idx % 5) * 2,
-      baseColor: palette.base,
-      accentColor: palette.primary,
-      secondaryColor: palette.secondary,
-      description: `Recorte clássico ${pattern.label.toLowerCase()} na combinação ${palette.label}.`,
-      imageUrl: '',
-      shapes,
-    };
-  },
-);
-
-const SOLID_COLOR_SEDAS: SedaCatalogSpec[] = getPersonalizarSilkColors().map((hex, idx) => {
-  const norm = hex.toLowerCase();
-  const meta = SOLID_COLOR_META[norm] ?? {
-    name: `Seda Lisa Cor ${idx + 1}`,
-    price: 7,
-  };
-  return {
-    id: `seda-solida-${norm.slice(1)}`,
-    name: meta.name,
-    category: 'Cores Sólidas',
-    kind: 'solida',
-    price: meta.price,
-    baseColor: norm,
-    accentColor: norm,
-    secondaryColor: norm,
-    description: 'Papel de seda liso de cor única uniforme, sem estampas ou recortes.',
-    imageUrl: '',
-    shapes: [],
-  };
-});
-
 /**
  * Full Shop Seda Catalog:
  * - 19 Original PNG sedas (indices 0..18 preserved)
  * - 40 Newly extracted Sheet A & Sheet C illustrated PNG sedas
- * - 12 Sheet B luminous metallic-foil PNG sedas + 4 luminous neon patterned sedas
- * - 36 Geometric / cut-out patterned sedas from the bot silk catalog
- * - 23 Pure solid single-color sedas
+ * - 12 Sheet B luminous metallic-foil PNG sedas + 1 luminous neon patterned seda
  */
 export const SEDA_CATALOG: SedaCatalogSpec[] = [
   // === Prancha 1 Original: Geométricas & Raios (4) ===
@@ -1052,7 +978,7 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     glowIntensity: 0.98,
   },
 
-  // === 4 Sedas Luminosas Estampadas Neon ===
+  // === Seda Luminosa Estampada Neon ===
   {
     id: 'seda-lum-raios-neon',
     name: 'Seda Luminosa Raios Laser',
@@ -1072,69 +998,6 @@ export const SEDA_CATALOG: SedaCatalogSpec[] = [
     glowColor: '#A3E635',
     glowIntensity: 0.95,
   },
-  {
-    id: 'seda-lum-ciano-magenta',
-    name: 'Seda Luminosa Estrela Cyber',
-    category: 'Luminosas',
-    kind: 'luminosa',
-    price: 54,
-    baseColor: '#0F172A',
-    accentColor: '#22D3EE',
-    secondaryColor: '#EC4899',
-    description: 'Corte em X ciano e estrela magenta com brilho fluorescente noturno.',
-    imageUrl: '',
-    shapes: [
-      mkSilkShape('lcm-x', 'saltire', '#22d3ee', 0, 0.02, 2.0, 2.0, 0),
-      mkSilkShape('lcm-star', 'star', '#ec4899', 0, 0.02, 0.68, 0.68, 0),
-    ],
-    isLuminous: true,
-    glowColor: '#22D3EE',
-    glowIntensity: 0.96,
-  },
-  {
-    id: 'seda-lum-xadrez-neon',
-    name: 'Seda Luminosa Xadrez Neon',
-    category: 'Luminosas',
-    kind: 'luminosa',
-    price: 52,
-    baseColor: '#090D16',
-    accentColor: '#EC4899',
-    secondaryColor: '#A855F7',
-    description: 'Xadrez rosa neon sobre preto profundo com brilho equilibrado à noite.',
-    imageUrl: '',
-    shapes: [
-      mkSilkShape('lxn-chk', 'checker', '#ec4899', 0, 0, 2.0, 2.0, 0),
-      mkSilkShape('lxn-dia', 'diamond', '#22d3ee', 0, 0.02, 0.42, 0.44, 0),
-    ],
-    isLuminous: true,
-    glowColor: '#EC4899',
-    glowIntensity: 0.92,
-  },
-  {
-    id: 'seda-lum-estrela-ouro',
-    name: 'Seda Luminosa Sol Dourado',
-    category: 'Luminosas',
-    kind: 'luminosa',
-    price: 54,
-    baseColor: '#1E293B',
-    accentColor: '#FACC15',
-    secondaryColor: '#FB923C',
-    description: 'Raios solares dourados luminosos que destacam a pipa no céu noturno.',
-    imageUrl: '',
-    shapes: [
-      mkSilkShape('lso-sun', 'sunburst', '#facc15', 0, 0.04, 2.1, 2.1, 10),
-      mkSilkShape('lso-core', 'circle', '#fb923c', 0, 0.04, 0.42, 0.42, 0),
-    ],
-    isLuminous: true,
-    glowColor: '#FACC15',
-    glowIntensity: 0.94,
-  },
-
-  // === 36 Sedas Estampadas dos Bots (Recortes & Geométricas) ===
-  ...BOT_PATTERN_SEDAS,
-
-  // === 23 Sedas Lisas de Uma Única Cor ===
-  ...SOLID_COLOR_SEDAS,
 ];
 
 export function getSedaSpecById(sedaId?: string | null): SedaCatalogSpec | null {
@@ -1253,8 +1116,10 @@ function makeCarretilhaSpec(
   price: number,
   description: string,
 ): CarretilhaShopSpec {
-  // Every shop carretilha has a matching 3D variant in BOT_CARRETILHA_VARIANTS
-  const hasVariant = BOT_CARRETILHA_VARIANTS.some((v) => v.id === id);
+  // Every shop carretilha has a matching 3D variant in BOT_CARRETILHA_VARIANTS or SHOP_NEW_CARRETILHA_VARIANTS
+  const hasVariant =
+    BOT_CARRETILHA_VARIANTS.some((v) => v.id === id) ||
+    SHOP_NEW_CARRETILHA_VARIANTS.some((v) => v.id === id);
   const variantId = hasVariant ? id : BOT_CARRETILHA_VARIANTS[0].id;
   return {
     id,
@@ -1443,6 +1308,266 @@ export const CARRETILHA_SHOP_CATALOG: CarretilhaShopSpec[] = [
     'Multicolor Ciano',
     75,
     'Edição top com espiral hipnótica neon azul, rosa e amarela de giro suave.',
+  ),
+
+  // === Novas Carretilhas Grandes de Competição (16 Geométricas, R$ 100 – R$ 165) ===
+  makeCarretilhaSpec(
+    'carretilha-brasil-diagonal',
+    'Carretilha Brasil Diagonal',
+    'Dupla 16/12 Grande',
+    'Verde & Amarelo',
+    100,
+    'Carretilha grande com faixas diagonais verde, amarela, branca e azul e dupla furação 16/12.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-rubro-negro-listra',
+    'Carretilha Rubro-Negro Listra',
+    'Dupla 16/12 Grande',
+    'Vermelho & Preto',
+    105,
+    'Diâmetro ampliado com listras centrais preto e branco, copo vermelho e detalhe chevron.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-ciano-lima-tech',
+    'Carretilha Ciano Lima Tech',
+    'Dupla 16/12 Grande',
+    'Ciano & Verde Lima',
+    110,
+    'Carretilha de porte grande com traços geométricos diagonais azul-ciano, preto e verde-lima.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-laranja-nautica',
+    'Carretilha Laranja Náutica',
+    'Dupla 16/12 Grande',
+    'Laranja & Marinho',
+    115,
+    'Aro grande laranja fosco atravessado por faixa horizontal azul-marinho e branco.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-nogueira-turquesa',
+    'Carretilha Nogueira Turquesa',
+    '16 Furos Grande',
+    'Nogueira & Turquesa',
+    120,
+    'Madeira escura envernizada com anéis concêntricos dourados e azul-turquesa.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-madeira-x-roxo',
+    'Carretilha Madeira X-Roxo',
+    'Dupla 16/12 Grande',
+    'Madeira & Roxo',
+    124,
+    'Carretilha grande em nogueira com desenho em X violeta, magenta e rosa e dupla furação.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-chevron-vulcao',
+    'Carretilha Chevron Vulcão',
+    'Dupla 16/12 Grande',
+    'Vermelho & Amarelo',
+    128,
+    'Estampa zigue-zague vermelha, preta e amarela com aro largo de alta capacidade de linha.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-madeira-losango-neon',
+    'Carretilha Madeira Losango Neon',
+    'Dupla 16/12 Grande',
+    'Rosa & Laranja',
+    132,
+    'Nogueira grande com losangos vibrantes em laranja, rosa choque e filetes brancos.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-azul-oceano-degrade',
+    'Carretilha Azul Oceano Degradê',
+    'Dupla 16/12 Grande',
+    'Azul Degradê',
+    136,
+    'Faixas horizontais em degradê do azul-marinho profundo ao azul-celeste claro.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-mosaico-fogo',
+    'Carretilha Mosaico Fogo',
+    'Dupla 16/12 Grande',
+    'Laranja & Preto',
+    140,
+    'Triângulos geométricos quentes em amarelo, vermelho e preto sobre aro largo.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-raios-esmeralda',
+    'Carretilha Raios Esmeralda',
+    'Dupla 16/12 Grande',
+    'Preto & Verde Neon',
+    145,
+    'Base preta acetinada com feixes diagonais em verde-esmeralda e amarelo-lima.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-mandala-purpura',
+    'Carretilha Mandala Púrpura',
+    '16 Raios Grande',
+    'Roxo & Dourado',
+    150,
+    'Mandala concêntrica roxa, magenta e dourada com 16 rasgos radiais alongados.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-tricolor-bordo',
+    'Carretilha Tricolor Bordô',
+    'Dupla 16/12 Grande',
+    'Bordô, Creme & Azul',
+    152,
+    'Visual retrô de competição com faixas horizontais bordô, creme e azul com filete dourado.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-zebra-rosa-optical',
+    'Carretilha Zebra Rosa Optical',
+    'Dupla 16/12 Grande',
+    'Rosa & Preto',
+    156,
+    'Padrão óptico radiante em quadrantes rosa choque, branco e preto fosco.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-mosaico-turquesa',
+    'Carretilha Mosaico Turquesa',
+    'Dupla 16/12 Grande',
+    'Turquesa & Ouro',
+    160,
+    'Losangos concêntricos turquesa, azul-petróleo e amarelo sobre carretilha larga.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-marchetaria-x',
+    'Carretilha Marchetaria X',
+    'Dupla 16/12 Grande',
+    'Nogueira & Marfim',
+    165,
+    'Trabalho artesanal em marchetaria geométrica de madeiras claras, escuras e preto.',
+  ),
+
+  // === Novas Carretilhas Madeira Gigantes Ilustradas (16 Modelos, R$ 170 – R$ 250) ===
+  makeCarretilhaSpec(
+    'carretilha-coringa-classico-g',
+    'Carretilha Coringa Clássico 12',
+    '12 Furos Gigante',
+    'Verde & Roxo',
+    170,
+    'Modelo gigante em madeira clara com rosto ilustrado do Coringa clássico e 12 furos.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-palhaco-sinistro-g',
+    'Carretilha Palhaço Sinistro 12',
+    '12 Furos Gigante',
+    'Vermelho & Madeira',
+    175,
+    'Carretilha gigante marchetada escura com estampa sombria de palhaço e listras rubras.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-bobo-corte-xadrez-g',
+    'Carretilha Bobo da Corte Xadrez',
+    '12 Furos Gigante',
+    'Rubro & Xadrez',
+    180,
+    'Aro gigante com borda quadriculada e ilustração detalhada de bobo da corte.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-caveira-chamas-g',
+    'Carretilha Caveira em Chamas 12',
+    '12 Furos Gigante',
+    'Preto & Fogo',
+    185,
+    'Carretilha gigante de 12 furos com crânio dourado envolto por labaredas intensas.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-duende-toxico-g',
+    'Carretilha Duende Tóxico 12',
+    '12 Furos Gigante',
+    'Verde Ácido & Roxo',
+    190,
+    'Estampa de duende feroz em verde-limão e roxo neon sobre aro gigante de 12 furos.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-olho-psicodelico-g',
+    'Carretilha Olho Psicodélico 12',
+    '12 Furos Gigante',
+    'Madeira & Colorido',
+    195,
+    'Arte psicodélica de olho derretendo em tintas neon sobre madeira clara gigante.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-tigre-selvagem-g',
+    'Carretilha Tigre Selvagem 12',
+    '12 Furos Gigante',
+    'Laranja & Tigre',
+    200,
+    'Tigre rugindo em destaque central com listras laranja e pretas na lateral.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-oni-infernal-g',
+    'Carretilha Oni Infernal 12',
+    '12 Furos Gigante',
+    'Vermelho & Chamas',
+    205,
+    'Máscara Oni com chifres em meio às chamas sobre carretilha gigante de 12 furos.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-grafiteiro-pipa-g',
+    'Carretilha Grafiteiro Pipa 12',
+    '12 Furos Gigante',
+    'Grafite Street',
+    212,
+    'Personagem urbano segurando spray ao lado de tag PIPA sobre aro preto gigante.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-gato-risonho-g',
+    'Carretilha Gato Risonho 12',
+    '12 Furos Gigante',
+    'Roxo & Violeta',
+    218,
+    'Gato sorridente de olhos brilhantes sobre listras roxas em carretilha gigante.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-lobo-alfa-g',
+    'Carretilha Lobo Alfa 12',
+    '12 Furos Gigante',
+    'Azul Gelo & Preto',
+    224,
+    'Lobo de aura azul-elétrica em edição gigante de alto torque e rolamento macio.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-totem-tribal-g',
+    'Carretilha Totem Tribal 12',
+    '12 Furos Gigante',
+    'Madeira & Tribal',
+    230,
+    'Entalhe visual de máscara tribal entalhada em madeira com grafismos vermelhos.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-cranio-ciborgue-g',
+    'Carretilha Crânio Ciborgue 12',
+    '12 Furos Gigante',
+    'Aço & Ciano',
+    235,
+    'Caveira robótica metálica conectada a trilhas luminosas ciano de alta precisão.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-caveira-pirata-g',
+    'Carretilha Caveira Pirata 12',
+    '12 Furos Gigante',
+    'Madeira & Ouro',
+    240,
+    'Corsário esquelético sobre fundo rústico cercado por moedas douradas.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-zumbi-radioativo-g',
+    'Carretilha Zumbi Radioativo 12',
+    '12 Furos Gigante',
+    'Verde Tóxico',
+    245,
+    'Criatura radioativa verde neon com símbolos nucleares na lateral de aro gigante.',
+  ),
+  makeCarretilhaSpec(
+    'carretilha-tubarao-oceano-g',
+    'Carretilha Tubarão Oceano 12',
+    '12 Furos Gigante',
+    'Azul Oceano',
+    250,
+    'Edição máxima gigante 12 furos com tubarão branco saltando entre ondas azuis.',
   ),
 ];
 

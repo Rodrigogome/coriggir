@@ -9,6 +9,7 @@ import {
   computeReelWoundFillRatio,
   getBotCarretilhaVariantById,
   pickBotCarretilhaVariant,
+  SHOP_NEW_CARRETILHA_VARIANTS,
   woundFillToRadialScale,
 } from './botCarretilha';
 import {
@@ -237,11 +238,23 @@ test('Bot carretilha variants cover simple and elaborate models, bots roll varie
   disposables.forEach((d) => d.dispose());
 });
 
-test('All 21 shop carretilhas link to unique card PNGs, real 3D front/cup textures on disk, normalized UVs, and split front/side material groups', () => {
-  assert.equal(CARRETILHA_SHOP_CATALOG.length, 21);
+test('All 53 shop carretilhas (21 classic + 32 oversized new) link to unique card PNGs, real 3D front/cup textures on disk, normalized UVs, and proportional dimensions', () => {
+  assert.equal(CARRETILHA_SHOP_CATALOG.length, 53);
+  assert.equal(SHOP_NEW_CARRETILHA_VARIANTS.length, 32);
   const seenArtUrls = new Set<string>();
   const disposables: Array<{ dispose: () => void }> = [];
   const publicDir = path.resolve(process.cwd(), 'public');
+
+  const starterInst = buildCustomCarretilha(
+    getBotCarretilhaVariantById('carretilha-sorriso-ouro'),
+    disposables,
+    1.0,
+  );
+  const starterBox = new THREE.Box3().setFromObject(starterInst.group);
+  const starterSize = new THREE.Vector3();
+  starterBox.getSize(starterSize);
+
+  const newVariantIds = new Set(SHOP_NEW_CARRETILHA_VARIANTS.map((v) => v.id));
 
   for (const item of CARRETILHA_SHOP_CATALOG) {
     const cardPath = path.join(publicDir, item.imageUrl.replace(/^\//, ''));
@@ -266,11 +279,27 @@ test('All 21 shop carretilhas link to unique card PNGs, real 3D front/cup textur
     const inst = buildCustomCarretilha(variant, disposables, 1.0);
     // spoolGroup children: lineRollGroup, wheelMesh, crankHoleAnchor (no hubCapMesh / rimMesh)
     assert.equal(inst.spoolGroup.children.length, 3, `${variant.id} should not add blocking hub/rim meshes`);
+    assert.ok(inst.crankHoleAnchor.position.z < -0.04, `${variant.id} crank hole must sit clearly off-axis`);
     const wheelMesh = inst.spoolGroup.children.find(
       (ch): ch is THREE.Mesh => ch instanceof THREE.Mesh,
     );
     assert.ok(wheelMesh, `${variant.id} missing wheelMesh`);
     assert.equal(Array.isArray(wheelMesh.material), true, `${variant.id} must split front artwork vs side/back materials`);
+
+    if (newVariantIds.has(variant.id)) {
+      assert.ok(item.price >= 100 && item.price <= 250, `${item.id} price R$${item.price} must be in R$ 100..250`);
+      const box = new THREE.Box3().setFromObject(inst.group);
+      const size = new THREE.Vector3();
+      box.getSize(size);
+      assert.ok(
+        size.y >= starterSize.y * 1.44 && size.z >= starterSize.z * 1.44,
+        `${variant.id} must be substantially larger in diameter than starter reel`,
+      );
+      assert.ok(
+        size.x > starterSize.x * 1.05,
+        `${variant.id} barrel width must be wider than starter reel`,
+      );
+    }
 
     const geo = wheelMesh.geometry;
     assert.ok(geo.groups.some((g) => g.materialIndex === 0 && g.count > 0), `${variant.id} missing front cap materialIndex=0 group`);

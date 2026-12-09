@@ -26,12 +26,17 @@ import {
   type BambooId,
   type BambooPoleSpec,
 } from './shopCatalog';
+import {
+  getManivelaShopSpecById,
+  MANIVELA_SHOP_CATALOG,
+} from './manivelaCatalog';
 
 export type InventoryTabId =
   | 'pipas'
   | 'raias'
   | 'sedas'
   | 'carretilhas'
+  | 'manivelas'
   | 'linhas'
   | 'rabiolas'
   | 'bambus';
@@ -122,7 +127,7 @@ export interface OwnedKiteItem {
 
 export interface OwnedGearItem {
   id: string;
-  category: 'carretilhas' | 'linhas';
+  category: 'carretilhas' | 'manivelas' | 'linhas';
   name: string;
   subtitle: string;
   imageUrl: string;
@@ -139,7 +144,8 @@ export interface InventoryState {
   ownedBamboos: BambooId[];
   equippedBambooId: BambooId | null;
   equippedKiteInstanceId: string | null;
-  equippedCarretilhaId: string;
+  equippedCarretilhaId: string | null;
+  equippedManivelaId: string | null;
   equippedLinhaId: string;
   maxSlots: number;
 }
@@ -185,6 +191,7 @@ export function createInitialInventoryState(): InventoryState {
     // Player always starts without an equipped kite and without flying automatically
     equippedKiteInstanceId: null,
     equippedCarretilhaId: starterCarretilha.id,
+    equippedManivelaId: null,
     equippedLinhaId: starterLinha.id,
     maxSlots: 100,
   };
@@ -206,6 +213,7 @@ export function cloneInventoryState(state: InventoryState): InventoryState {
     equippedBambooId: state.equippedBambooId ?? null,
     equippedKiteInstanceId: state.equippedKiteInstanceId,
     equippedCarretilhaId: state.equippedCarretilhaId,
+    equippedManivelaId: state.equippedManivelaId ?? null,
     equippedLinhaId: state.equippedLinhaId,
     maxSlots: state.maxSlots,
   };
@@ -392,9 +400,28 @@ export function equipGearItem(state: InventoryState, gearId: string): InventoryS
   const item = state.gear.find((g) => g.id === gearId);
   if (!item) return state;
   if (item.category === 'carretilhas') {
-    return { ...state, equippedCarretilhaId: item.id };
+    return { ...state, equippedCarretilhaId: item.id, equippedManivelaId: null };
+  }
+  if (item.category === 'manivelas') {
+    return { ...state, equippedManivelaId: item.id, equippedCarretilhaId: null };
   }
   return { ...state, equippedLinhaId: item.id };
+}
+
+export function unequipCarretilha(state: InventoryState): InventoryState {
+  if (state.equippedCarretilhaId === null) return state;
+  return {
+    ...state,
+    equippedCarretilhaId: null,
+  };
+}
+
+export function unequipManivela(state: InventoryState): InventoryState {
+  if (state.equippedManivelaId === null) return state;
+  return {
+    ...state,
+    equippedManivelaId: null,
+  };
 }
 
 export interface BuyKiteResult {
@@ -757,7 +784,7 @@ export function buyCarretilhaFromShop(
   }
   if (state.gear.some((g) => g.id === carretilhaId)) {
     return {
-      state: { ...state, equippedCarretilhaId: carretilhaId },
+      state: { ...state, equippedCarretilhaId: carretilhaId, equippedManivelaId: null },
       boughtGearId: carretilhaId,
       alreadyOwned: true,
       error: null,
@@ -786,6 +813,56 @@ export function buyCarretilhaFromShop(
       coins: state.coins - spec.price,
       gear: [...state.gear, gearItem],
       equippedCarretilhaId: spec.id,
+      equippedManivelaId: null,
+    },
+    boughtGearId: spec.id,
+    alreadyOwned: false,
+    error: null,
+  };
+}
+
+export function buyManivelaFromShop(
+  state: InventoryState,
+  manivelaId: string,
+): BuyGearResult {
+  const spec = getManivelaShopSpecById(manivelaId);
+  if (!spec || spec.id !== manivelaId) {
+    return { state, boughtGearId: null, alreadyOwned: false, error: 'Manivela inválida.' };
+  }
+  if (state.gear.some((g) => g.id === manivelaId)) {
+    return {
+      state: { ...state, equippedManivelaId: manivelaId, equippedCarretilhaId: null },
+      boughtGearId: manivelaId,
+      alreadyOwned: true,
+      error: null,
+    };
+  }
+  if (state.coins < spec.price) {
+    return {
+      state,
+      boughtGearId: null,
+      alreadyOwned: false,
+      error: 'Saldo insuficiente para comprar esta manivela.',
+    };
+  }
+
+  const reelPct = Math.round((spec.reelSpeedMultiplier - 1) * 100);
+  const pullPct = Math.round((spec.pullResponseMultiplier - 1) * 100);
+  const gearItem: OwnedGearItem = {
+    id: spec.id,
+    category: 'manivelas',
+    name: spec.name,
+    subtitle: `Recolh. +${reelPct}% · Puxão +${pullPct}%`,
+    imageUrl: spec.thumbnailUrl,
+  };
+
+  return {
+    state: {
+      ...state,
+      coins: state.coins - spec.price,
+      gear: [...state.gear, gearItem],
+      equippedManivelaId: spec.id,
+      equippedCarretilhaId: null,
     },
     boughtGearId: spec.id,
     alreadyOwned: false,
@@ -1038,7 +1115,7 @@ export function loadSavedInventory(): InventoryState {
         if (
           rawG &&
           typeof rawG.id === 'string' &&
-          (rawG.category === 'carretilhas' || rawG.category === 'linhas')
+          (rawG.category === 'carretilhas' || rawG.category === 'manivelas' || rawG.category === 'linhas')
         ) {
           if (rawG.category === 'linhas') {
             const lineSpec = LINE_TYPE_CATALOG[rawG.id];
@@ -1049,6 +1126,18 @@ export function loadSavedInventory(): InventoryState {
               name: lineSpec.name,
               subtitle: `${lineSpec.typeName} · ${lineSpec.maxLineMeters}m`,
               imageUrl: lineSpec.imageUrl,
+            });
+          } else if (rawG.category === 'manivelas') {
+            const manSpec = MANIVELA_SHOP_CATALOG.find((m) => m.id === rawG.id);
+            if (!manSpec) continue;
+            const reelPct = Math.round((manSpec.reelSpeedMultiplier - 1) * 100);
+            const pullPct = Math.round((manSpec.pullResponseMultiplier - 1) * 100);
+            gearMap.set(manSpec.id, {
+              id: manSpec.id,
+              category: 'manivelas',
+              name: manSpec.name,
+              subtitle: `Recolh. +${reelPct}% · Puxão +${pullPct}%`,
+              imageUrl: manSpec.thumbnailUrl,
             });
           } else {
             const carSpec = CARRETILHA_SHOP_CATALOG.find((c) => c.id === rawG.id);
@@ -1100,11 +1189,21 @@ export function loadSavedInventory(): InventoryState {
         ? parsed.equippedBambooId
         : null;
 
+    const equippedManivelaId =
+      typeof parsed.equippedManivelaId === 'string' &&
+      gear.some((g) => g.id === parsed.equippedManivelaId && g.category === 'manivelas')
+        ? parsed.equippedManivelaId
+        : null;
+
     const equippedCarretilhaId =
-      typeof parsed.equippedCarretilhaId === 'string' &&
-      gear.some((g) => g.id === parsed.equippedCarretilhaId && g.category === 'carretilhas')
-        ? parsed.equippedCarretilhaId
-        : def.equippedCarretilhaId;
+      equippedManivelaId !== null
+        ? null
+        : parsed.equippedCarretilhaId === null
+        ? null
+        : typeof parsed.equippedCarretilhaId === 'string' &&
+          gear.some((g) => g.id === parsed.equippedCarretilhaId && g.category === 'carretilhas')
+          ? parsed.equippedCarretilhaId
+          : def.equippedCarretilhaId;
 
     const equippedLinhaId =
       typeof parsed.equippedLinhaId === 'string' &&
@@ -1125,6 +1224,7 @@ export function loadSavedInventory(): InventoryState {
       // Requirement: Player spawns on the map without any equipped/flying kite
       equippedKiteInstanceId: null,
       equippedCarretilhaId,
+      equippedManivelaId,
       equippedLinhaId,
       maxSlots: def.maxSlots,
     };

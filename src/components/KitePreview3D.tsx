@@ -203,7 +203,9 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
     if (previewMode === 'carretilha') {
       const disposables: Array<{ dispose: () => void }> = [];
       const variant = getBotCarretilhaVariantById(carretilhaVariantId || 'carretilha-sorriso-ouro');
-      const reel = buildCustomCarretilha(variant, disposables, 4.9, () => renderNow());
+      const wScale = variant.wheelRadiusScale ?? 1.0;
+      const previewScale = wScale > 1.0 ? 4.9 / Math.pow(wScale, 0.55) : 4.9;
+      const reel = buildCustomCarretilha(variant, disposables, previewScale, () => renderNow());
       // Orient front wheel cleanly toward default viewer camera while preserving Frente/Verso/Lado
       reel.group.rotation.set(0.08, -Math.PI * 0.42, 0, 'YXZ');
       reel.setWoundFillRatio(0.9);

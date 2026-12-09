@@ -1477,7 +1477,8 @@ export class FirstPersonRig {
   private readonly textures: SkinTextureSet;
   private readonly disposables: Array<{ dispose: () => void }> = [];
   private carretilhaDisposables: Array<{ dispose: () => void }> = [];
-  private currentCarretilhaId = 'carretilha-vermelha';
+  private currentCarretilhaId: string | null = 'carretilha-vermelha';
+  private currentCarretilhaWheelScale = 1.0;
   private currentLineColorHex = 0xffffff;
   private currentWoundLayers: SpoolWoundLayerVisual[] = [];
 
@@ -1929,8 +1930,8 @@ export class FirstPersonRig {
     const reel = st.reelInBlend * (1 - bare);
     const reelEase = reel * reel * (3 - 2 * reel);
 
-    // Never show carretilha or equipment when flying a caught kite strictly by the line
-    this.carretilha.group.visible = !st.bareHandMode;
+    // Never show carretilha or equipment when flying strictly by the line or when unequipped
+    this.carretilha.group.visible = !st.bareHandMode && this.currentCarretilhaId !== null;
 
     // Alternating hand-over-hand line pull offsets when reeling in bare-handed
     const pullAmt = st.bareReelPullBlend * bare;
@@ -1940,12 +1941,21 @@ export class FirstPersonRig {
     const leftPullY = pullAmt * -Math.cos(st.bareReelCyclePhase) * 0.016;
 
     // 1. Left Hand Pose:
-    //    - bare = 0: Horizon-Grounded Carretilha (Natural bottom-left stance)
+    //    - bare = 0: Horizon-Grounded Carretilha (ergonomically framed, scaled cleanly for larger reels)
     //    - bare = 1: Bare left hand pinching & guiding the rear line smoothly toward right hand (no carretilha)
+    const oversizeT = Math.max(0, this.currentCarretilhaWheelScale - 1.0);
     const knotTie = st.knotTieBlend * (1 - bare);
-    const carLeftX = -0.158 - st.zoomFactor * 0.11 + st.walkBobX * 0.5 + reelEase * 0.026 + knotTie * 0.048;
-    const carLeftY = -0.154 + st.leftHandOffsetY + reelEase * 0.020 + knotTie * 0.022;
-    const carLeftZ = -0.432 + st.zoomFactor * 0.08 + knotTie * 0.022;
+    const carLeftX =
+      -0.158 -
+      oversizeT * 0.022 -
+      st.zoomFactor * 0.11 +
+      st.walkBobX * 0.5 +
+      reelEase * 0.026 +
+      knotTie * 0.048;
+    const carLeftY =
+      -0.154 + oversizeT * 0.014 + st.leftHandOffsetY + reelEase * 0.020 + knotTie * 0.022;
+    const carLeftZ =
+      -0.432 - oversizeT * 0.032 + st.zoomFactor * 0.08 + knotTie * 0.022;
 
     const bareLeftX = -0.092 - st.zoomFactor * 0.11 + st.walkBobX * 0.65 + st.puxaoBlend * 0.008;
     const bareLeftY =
@@ -2263,9 +2273,16 @@ export class FirstPersonRig {
     return this.lastSnapshot;
   }
 
-  public setCarretilhaVariant(shopCarretilhaId: string): void {
+  public setCarretilhaVariant(shopCarretilhaId: string | null): void {
     if (this.currentCarretilhaId === shopCarretilhaId) return;
     this.currentCarretilhaId = shopCarretilhaId;
+
+    if (shopCarretilhaId === null) {
+      this.currentCarretilhaWheelScale = 1.0;
+      this.carretilha.group.visible = false;
+      this.applyPoseToMeshes();
+      return;
+    }
 
     this.leftPalmGroup.remove(this.carretilha.group);
     this.carretilhaDisposables.forEach((d) => d.dispose());
@@ -2273,10 +2290,12 @@ export class FirstPersonRig {
 
     if (shopCarretilhaId === 'carretilha-vermelha') {
       this.carretilha = buildAluminumCarretilha(this.textures.metalMap, this.carretilhaDisposables);
+      this.currentCarretilhaWheelScale = 1.0;
     } else {
       const spec = getCarretilhaShopSpecById(shopCarretilhaId);
       const variant = getBotCarretilhaVariantById(spec.variantId);
       this.carretilha = buildCustomCarretilha(variant, this.carretilhaDisposables, 1.0);
+      this.currentCarretilhaWheelScale = variant.wheelRadiusScale ?? 1.0;
     }
 
     this.carretilha.group.scale.setScalar(0.76);

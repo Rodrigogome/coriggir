@@ -31,6 +31,7 @@ interface InventoryModalProps {
   onEquipKite: (instanceId: string) => void;
   onUnequipKite: () => void;
   onEquipGear: (gearId: string) => void;
+  onUnequipCarretilha?: () => void;
   onAddRabiolaMeter: (instanceId: string) => void;
   onApplySedaToKite?: (instanceId: string, sedaId: string) => ApplySedaResult;
   onUnequipSedaFromKite?: (instanceId: string) => ApplySedaResult;
@@ -120,6 +121,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   onEquipKite,
   onUnequipKite,
   onEquipGear,
+  onUnequipCarretilha,
   onAddRabiolaMeter,
   onApplySedaToKite,
   onUnequipSedaFromKite,
@@ -621,17 +623,29 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                       <div className="text-xs text-[#94A3B8]">{selectedGear.subtitle}</div>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onEquipGear(selectedGear.id)}
-                    className="px-4 py-2 rounded-lg bg-[#22C55E] text-[#052E16] text-xs font-black uppercase tracking-wider cursor-pointer"
-                  >
-                    {(selectedGear.category === 'carretilhas'
-                      ? inventory.equippedCarretilhaId === selectedGear.id
-                      : inventory.equippedLinhaId === selectedGear.id)
-                      ? 'Em Uso'
-                      : 'Equipar'}
-                  </button>
+                  {selectedGear.category === 'carretilhas' &&
+                  inventory.equippedCarretilhaId === selectedGear.id ? (
+                    <button
+                      type="button"
+                      data-testid="inv-unequip-gear-btn"
+                      onClick={() => onUnequipCarretilha?.()}
+                      className="px-4 py-2 rounded-lg bg-[#334155] hover:bg-[#475569] text-white text-xs font-black uppercase tracking-wider cursor-pointer"
+                    >
+                      Desequipar
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="inv-equip-gear-btn"
+                      onClick={() => onEquipGear(selectedGear.id)}
+                      className="px-4 py-2 rounded-lg bg-[#22C55E] hover:bg-[#4ADE80] text-[#052E16] text-xs font-black uppercase tracking-wider cursor-pointer"
+                    >
+                      {selectedGear.category === 'linhas' &&
+                      inventory.equippedLinhaId === selectedGear.id
+                        ? 'Em Uso'
+                        : 'Equipar'}
+                    </button>
+                  )}
                 </div>
               )}
 

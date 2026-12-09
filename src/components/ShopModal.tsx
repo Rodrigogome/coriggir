@@ -61,6 +61,7 @@ export interface ShopModalProps {
   onBuyBamboo: (bambooId: BambooId) => BuyBambooResult;
   onEquipBamboo: (bambooId: BambooId | null) => void;
   onEquipGear: (gearId: string) => void;
+  onUnequipCarretilha?: () => void;
   onEquipKite: (instanceId: string) => void;
   onUnequipKite: () => void;
   onSellKite: (instanceId: string) => SellKiteResult;
@@ -133,6 +134,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   onBuyBamboo,
   onEquipBamboo,
   onEquipGear,
+  onUnequipCarretilha,
   onEquipKite,
   onUnequipKite,
   onSellKite,
@@ -893,7 +895,9 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-sm font-black uppercase tracking-wider text-[#38BDF8]">
-                        Papéis de Seda · Estampas, Lisas e Luminosas
+                        {sedaCountsByFilter.solidas > 0
+                          ? 'Papéis de Seda · Estampas, Lisas e Luminosas'
+                          : 'Papéis de Seda · Estampas e Luminosas'}
                       </h3>
                       <p className="text-xs text-[#CBD5E1]">
                         Visualize na prévia 3D (Dia/Noite e nos 5 modelos), compre e equipe na sua pipa ou desequipe quando quiser.
@@ -906,7 +910,9 @@ export const ShopModal: React.FC<ShopModalProps> = ({
 
                   {/* Category Filter Bar */}
                   <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filtrar tipos de seda">
-                    {SEDA_FILTER_TABS.map((f) => {
+                    {SEDA_FILTER_TABS.filter(
+                      (f) => f.id === 'todas' || sedaCountsByFilter[f.id] > 0,
+                    ).map((f) => {
                       const active = sedaFilter === f.id;
                       const count = sedaCountsByFilter[f.id];
                       return (
@@ -1233,15 +1239,31 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                             </button>
 
                             {isOwned ? (
-                              <button
-                                type="button"
-                                data-testid={`equip-carretilha-${carretilha.id}`}
-                                disabled={isEquipped}
-                                onClick={() => onEquipGear(carretilha.id)}
-                                className="px-3 py-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0EA5E9] disabled:bg-[#14532D] disabled:text-[#86EFAC] text-white text-xs font-black uppercase tracking-wider cursor-pointer disabled:cursor-default"
-                              >
-                                {isEquipped ? 'Em Uso' : 'Equipar'}
-                              </button>
+                              isEquipped ? (
+                                <button
+                                  type="button"
+                                  data-testid={`unequip-carretilha-${carretilha.id}`}
+                                  onClick={() => {
+                                    onUnequipCarretilha?.();
+                                    showNotice(`${carretilha.name} desequipada.`, 'ok');
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg bg-[#334155] hover:bg-[#475569] text-white text-xs font-black uppercase tracking-wider cursor-pointer"
+                                >
+                                  Desequipar
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  data-testid={`equip-carretilha-${carretilha.id}`}
+                                  onClick={() => {
+                                    onEquipGear(carretilha.id);
+                                    showNotice(`${carretilha.name} equipada!`, 'ok');
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0EA5E9] text-white text-xs font-black uppercase tracking-wider cursor-pointer"
+                                >
+                                  Equipar
+                                </button>
+                              )
                             ) : (
                               <button
                                 type="button"

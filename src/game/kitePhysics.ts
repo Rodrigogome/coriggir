@@ -64,6 +64,8 @@ export interface KiteControlInput {
   letOutSteps: number; // mouse wheel up
   titleTour?: boolean; // calm upright hover during title screen tour
   lineObstacleContact?: LineObstacleContact | null;
+  reelSpeedMultiplier?: number; // e.g. 1.18..1.80 from equipped Manivela
+  pullResponseMultiplier?: number; // e.g. 1.12..1.60 from equipped Manivela
 }
 
 export const KITE_PHYSICS_CONSTANTS = {
@@ -539,6 +541,9 @@ export function stepKitePhysics(
       ? Math.min(kite.minLineLength, effectiveMaxLine)
       : Math.min(KITE_PHYSICS_CONSTANTS.minLineLength, effectiveMaxLine);
 
+  const reelSpeedMult = clamp(input.reelSpeedMultiplier ?? 1.0, 0.5, 2.5);
+  const pullResponseMult = clamp(input.pullResponseMultiplier ?? 1.0, 0.5, 2.2);
+
   // Scale wheel step smoothly as line reaches longer distances so 1000m feels responsive without losing short-range precision
   const longLineScale =
     kite.lineLength > 380
@@ -548,7 +553,7 @@ export function stepKitePhysics(
       : kite.lineLength > 45
       ? 2.0
       : 1.0;
-  const wheelStep = KITE_PHYSICS_CONSTANTS.reelStepMeters * longLineScale;
+  const wheelStep = KITE_PHYSICS_CONSTANTS.reelStepMeters * longLineScale * (0.6 + 0.4 * reelSpeedMult);
 
   if (input.reelInSteps > 0) {
     const baseTarget = Math.min(kite.targetLineLength, kite.lineLength);
@@ -570,15 +575,15 @@ export function stepKitePhysics(
   const lenDiff = kite.targetLineLength - kite.lineLength;
   if (Math.abs(lenDiff) > 0.002) {
     const baseRate =
-      lenDiff < 0
+      (lenDiff < 0
         ? KITE_PHYSICS_CONSTANTS.reelRateMetersPerSec
-        : KITE_PHYSICS_CONSTANTS.letOutRateMetersPerSec;
+        : KITE_PHYSICS_CONSTANTS.letOutRateMetersPerSec) * reelSpeedMult;
     const boostThresh = KITE_PHYSICS_CONSTANTS.reelDistanceBoostThreshold;
     const distanceBoost =
       Math.abs(lenDiff) > boostThresh
         ? Math.min(
-            KITE_PHYSICS_CONSTANTS.reelMaxDistanceBoost,
-            (Math.abs(lenDiff) - boostThresh) * KITE_PHYSICS_CONSTANTS.reelDistanceBoostSlope,
+            KITE_PHYSICS_CONSTANTS.reelMaxDistanceBoost * reelSpeedMult,
+            (Math.abs(lenDiff) - boostThresh) * KITE_PHYSICS_CONSTANTS.reelDistanceBoostSlope * reelSpeedMult,
           )
         : 0;
     const rate = baseRate + distanceBoost;
@@ -833,8 +838,8 @@ export function stepKitePhysics(
   // Progressive reeling pulls the kite smoothly along the line toward the player (no teleport)
   if (kite.reelVelocity > 0.05) {
     const reelPull = Math.min(
-      KITE_PHYSICS_CONSTANTS.reelPullMaxAccel,
-      kite.reelVelocity * KITE_PHYSICS_CONSTANTS.reelPullGain,
+      KITE_PHYSICS_CONSTANTS.reelPullMaxAccel * reelSpeedMult,
+      kite.reelVelocity * KITE_PHYSICS_CONSTANTS.reelPullGain * (0.75 + 0.25 * pullResponseMult),
     );
     ax -= dirX * reelPull;
     ay -= dirY * reelPull * 0.55;
@@ -856,14 +861,14 @@ export function stepKitePhysics(
     // PUXÃO: Stretch line taut & accelerate powerfully straight along the locked bico direction
     if (enteredPuxao) {
       // Immediate crisp impulse when clicking/pressing LMB
-      const clickImpulse = 8.4;
+      const clickImpulse = 8.4 * pullResponseMult;
       kite.vx += kite.bicoDirX * clickImpulse;
       kite.vy += kite.bicoDirY * clickImpulse;
       kite.vz += kite.bicoDirZ * clickImpulse;
     }
 
-    const puxaoThrust = 64.0;
-    const tautLinePull = kite.bicoDirY < -0.2 ? 5.2 : 9.8;
+    const puxaoThrust = 64.0 * pullResponseMult;
+    const tautLinePull = (kite.bicoDirY < -0.2 ? 5.2 : 9.8) * (0.75 + 0.25 * pullResponseMult);
 
     ax += kite.bicoDirX * puxaoThrust - dirX * tautLinePull;
     ay += kite.bicoDirY * puxaoThrust - dirY * (tautLinePull * 0.45);
@@ -894,7 +899,7 @@ export function stepKitePhysics(
   kite.vz += az * dt;
 
   const speed = Math.hypot(kite.vx, kite.vy, kite.vz);
-  const maxSpeed = kite.isPulling ? 39.0 : 19.0;
+  const maxSpeed = kite.isPulling ? 39.0 * (0.75 + 0.25 * pullResponseMult) : 19.0;
   if (speed > maxSpeed) {
     const inv = maxSpeed / speed;
     kite.vx *= inv;

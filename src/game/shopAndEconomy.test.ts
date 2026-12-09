@@ -8,6 +8,7 @@ import {
   buyRodFinishFromShop,
   buySedaFromShop,
   createInitialInventoryState,
+  creditCoins,
   equipGearItem,
   equipKite,
   getOwnedKiteSellPrice,
@@ -63,9 +64,9 @@ test('Cut reward generator always yields integer R$ 1..100 and never double-pays
   assert.equal(dup.nextCoins, 191);
 });
 
-test('Seda catalog covers illustrated, patterned, solid, and luminous sedas, deducts coins, applies/unequips cleanly & renders thumbnail', () => {
-  assert.equal(SEDA_CATALOG.length, 134);
-  assert.equal(new Set(SEDA_CATALOG.map((s) => s.id)).size, 134);
+test('Seda catalog keeps all 71 PNG sedas + seda-lum-raios-neon, excludes removed sedas, deducts coins, applies/unequips cleanly & renders thumbnail', () => {
+  assert.equal(SEDA_CATALOG.length, 72);
+  assert.equal(new Set(SEDA_CATALOG.map((s) => s.id)).size, 72);
   const pngUrls = SEDA_CATALOG.map((s) => s.imageUrl).filter((u) => u.length > 0);
   assert.equal(pngUrls.length, 71);
   assert.equal(new Set(pngUrls).size, 71);
@@ -75,9 +76,29 @@ test('Seda catalog covers illustrated, patterned, solid, and luminous sedas, ded
   const illustratedSedas = SEDA_CATALOG.filter((s) => s.kind === 'ilustrada');
   const patternedSedas = SEDA_CATALOG.filter((s) => s.kind === 'estampada_padrao');
   assert.equal(illustratedSedas.length, 55);
-  assert.equal(luminousSedas.length, 16);
-  assert.equal(solidSedas.length, 23);
-  assert.equal(patternedSedas.length, 40);
+  assert.equal(luminousSedas.length, 13);
+  assert.equal(solidSedas.length, 0);
+  assert.equal(patternedSedas.length, 4);
+
+  // Confirm none of the 62 removed sedas remain in SEDA_CATALOG
+  for (const removedId of [
+    'seda-lum-ciano-magenta',
+    'seda-lum-xadrez-neon',
+    'seda-lum-estrela-ouro',
+    'seda-bot-cruz_x_diamante',
+    'seda-solida-ef4444',
+  ]) {
+    assert.equal(
+      SEDA_CATALOG.some((s) => s.id === removedId),
+      false,
+      `Removed seda ${removedId} must not be present in SEDA_CATALOG`,
+    );
+  }
+  assert.equal(
+    SEDA_CATALOG.some((s) => s.id.startsWith('seda-bot-') || s.id.startsWith('seda-solida-')),
+    false,
+  );
+  assert.ok(SEDA_CATALOG.some((s) => s.id === 'seda-lum-raios-neon'));
 
   const categories = new Set(SEDA_CATALOG.map((s) => s.category));
   for (const expected of [
@@ -85,7 +106,6 @@ test('Seda catalog covers illustrated, patterned, solid, and luminous sedas, ded
     'Geométricas',
     'Neon',
     'Tribais',
-    'Cores Sólidas',
     'Luminosas',
     'Palhaços',
     'Demônios',
@@ -127,40 +147,28 @@ test('Seda catalog covers illustrated, patterned, solid, and luminous sedas, ded
   assert.ok(svg.includes(targetSeda.baseColor));
   assert.ok(svg.includes(targetSeda.imageUrl));
 
-  // Verify geometric patterned shop seda renders its shapes into SVG
-  const geoPattern = patternedSedas.find((s) => (s.shapes?.length ?? 0) > 0)!;
-  const geoSvg = buildKiteThumbnailSvg('peixinho', {
-    ...createDefaultCustomizationForModel('peixinho'),
-    useClassicSilk: false,
-    silkPatternId: geoPattern.id,
-    silkBaseColor: geoPattern.baseColor,
-  });
-  assert.ok(geoSvg.includes(geoPattern.baseColor));
-  assert.ok(geoSvg.includes(geoPattern.shapes![0].color));
-
-  // Swapping to a solid seda returns +1 of the previous seda into ownedSedas
-  const solidSeda = solidSedas[0];
-  inv = buySedaFromShop(inv, solidSeda.id).state;
-  inv = applyOwnedSedaToKite(inv, targetKite.instanceId, solidSeda.id).state;
+  // Swapping to a luminous seda returns +1 of the previous seda into ownedSedas
+  const lumSeda = luminousSedas[0];
+  inv = buySedaFromShop(inv, lumSeda.id).state;
+  inv = applyOwnedSedaToKite(inv, targetKite.instanceId, lumSeda.id).state;
   assert.equal(inv.ownedSedas[targetSeda.id], 1);
-  assert.equal(inv.ownedSedas[solidSeda.id] ?? 0, 0);
+  assert.equal(inv.ownedSedas[lumSeda.id] ?? 0, 0);
 
-  // Unequipping restores classic silk and returns +1 sheet of the solid seda
+  // Unequipping restores classic silk and returns +1 sheet of the luminous seda
   const unequipRes = unequipSedaFromKite(inv, targetKite.instanceId);
   assert.equal(unequipRes.applied, true);
   inv = unequipRes.state;
-  assert.equal(inv.ownedSedas[solidSeda.id], 1);
+  assert.equal(inv.ownedSedas[lumSeda.id], 1);
   const afterUnequip = inv.kites.find((k) => k.instanceId === targetKite.instanceId)!;
   assert.equal(afterUnequip.customization.silkPatternId ?? null, null);
   assert.equal(afterUnequip.customization.useClassicSilk, true);
 });
 
-test('Luminous, solid, and pattern shop sedas build cleanly across all 5 kite models without visual errors', () => {
+test('Luminous, geometric PNG, and illustrated shop sedas build cleanly across all 5 kite models without visual errors', () => {
   const sampleSedas = [
     SEDA_CATALOG.find((s) => s.id === 'seda-lum-ciano')!,
     SEDA_CATALOG.find((s) => s.id === 'seda-lum-raios-neon')!,
-    SEDA_CATALOG.find((s) => s.id === 'seda-solida-ef4444')!,
-    SEDA_CATALOG.find((s) => s.id === 'seda-bot-cruz_x_diamante')!,
+    SEDA_CATALOG.find((s) => s.id === 'seda-geo-azul')!,
     SEDA_CATALOG.find((s) => s.kind === 'ilustrada')!,
   ];
   for (const seda of sampleSedas) {
@@ -215,9 +223,14 @@ test('Luminous, solid, and pattern shop sedas build cleanly across all 5 kite mo
   }
 });
 
-test('Carretilhas (21) and Linhas (15) purchase, equip, reject insufficient coins, and exclude legacy generic lines', () => {
-  assert.equal(CARRETILHA_SHOP_CATALOG.length, 21);
-  assert.equal(new Set(CARRETILHA_SHOP_CATALOG.map((c) => c.imageUrl)).size, 21);
+test('Carretilhas (53) and Linhas (15) purchase, equip, unequip, reject insufficient coins, and exclude legacy generic lines', () => {
+  assert.equal(CARRETILHA_SHOP_CATALOG.length, 53);
+  assert.equal(new Set(CARRETILHA_SHOP_CATALOG.map((c) => c.imageUrl)).size, 53);
+  const newCarretilhas = CARRETILHA_SHOP_CATALOG.slice(21);
+  assert.equal(newCarretilhas.length, 32);
+  for (const nc of newCarretilhas) {
+    assert.ok(nc.price >= 100 && nc.price <= 250, `Expected ${nc.id} price between R$100 and R$250, got ${nc.price}`);
+  }
   assert.equal(LINE_SHOP_ORDER.length, 15);
   for (const legacyId of [
     'linha-comum',
@@ -240,6 +253,15 @@ test('Carretilhas (21) and Linhas (15) purchase, equip, reject insufficient coin
   assert.equal(carRes.state.equippedCarretilhaId, gold.id);
   assert.equal(carRes.state.coins, inv.coins - gold.price);
   inv = carRes.state;
+
+  // Buy & equip new oversized R$250 carretilha (credit coins first)
+  inv = creditCoins(inv, 300);
+  const shark = CARRETILHA_SHOP_CATALOG.find((c) => c.id === 'carretilha-tubarao-oceano-g')!;
+  assert.equal(shark.price, 250);
+  const sharkBuy = buyCarretilhaFromShop(inv, shark.id);
+  assert.equal(sharkBuy.error, null);
+  assert.equal(sharkBuy.state.equippedCarretilhaId, shark.id);
+  inv = sharkBuy.state;
 
   // Re-buying owned carretilha equips without charging twice
   const carAgain = buyCarretilhaFromShop(inv, gold.id);

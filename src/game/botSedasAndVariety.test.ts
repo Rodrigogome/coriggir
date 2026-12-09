@@ -302,7 +302,7 @@ test('Shop SEDA_CATALOG remains cleanly separated from bot sedas while Personali
   const shopIds = new Set(SEDA_CATALOG.map((s) => s.id));
   const botPatternIds = new Set(BOT_SILK_PATTERNS.map((p) => p.id));
 
-  assert.equal(SEDA_CATALOG.length, 134, 'Shop SEDA_CATALOG should include all 134 shop sedas');
+  assert.equal(SEDA_CATALOG.length, 72, 'Shop SEDA_CATALOG should include the 72 valid shop sedas');
   for (const sid of shopIds) {
     assert.equal(botPatternIds.has(sid), false, `Shop silk ${sid} must NOT leak into bot pattern catalog`);
   }
