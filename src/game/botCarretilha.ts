@@ -1288,7 +1288,7 @@ export function computeReelWoundFillRatio(params: {
 
 export function woundFillToRadialScale(fillRatio: number): number {
   const t = Math.max(0, Math.min(1, fillRatio));
-  return 0.72 + t * 0.32;
+  return 0.92 + t * 0.54;
 }
 
 export interface SpoolWoundLayerVisual {
@@ -1301,7 +1301,7 @@ export function attachMultiLayerCoilsToLineRoll(
   coreRadius: number,
   baseMat: THREE.MeshStandardMaterial,
   disposables: Array<{ dispose: () => void }>,
-  barrelLength = 0.040,
+  barrelLength = 0.044,
 ): (layers: ReadonlyArray<SpoolWoundLayerVisual>) => void {
   const MAX_OUTER = 3;
   const sleeves: Array<{
@@ -1310,20 +1310,21 @@ export function attachMultiLayerCoilsToLineRoll(
   }> = [];
 
   const halfBarrel = barrelLength * 0.5;
-  const ridgeSpan = barrelLength * 0.25;
+  const coilSpan = barrelLength * 0.88;
+  const ridgeSpan = coilSpan * 0.28;
 
   for (let i = 0; i < MAX_OUTER; i++) {
-    const r = coreRadius + 0.0018 * (i + 1);
+    const r = coreRadius + 0.0014 * (i + 1);
     const mat = new THREE.MeshStandardMaterial({
       color: 0x38bdf8,
       roughness: 0.76,
       metalness: 0.02,
     });
-    const sleeveGeo = new THREE.CylinderGeometry(r, r, barrelLength, 22);
+    const sleeveGeo = new THREE.CylinderGeometry(r, r, coilSpan, 24);
     sleeveGeo.rotateZ(-Math.PI / 2);
     const sleeveMesh = new THREE.Mesh(sleeveGeo, mat);
 
-    const ridgeGeo = new THREE.TorusGeometry(r + 0.0005, 0.0016, 6, 20);
+    const ridgeGeo = new THREE.TorusGeometry(r + 0.0004, 0.0014, 6, 22);
     ridgeGeo.rotateY(Math.PI / 2);
     const rLeft = new THREE.Mesh(ridgeGeo, mat);
     rLeft.position.x = -ridgeSpan;
@@ -1400,6 +1401,8 @@ interface CarretilhaImageCacheEntry {
 }
 
 const carretilhaImageCache = new Map<string, CarretilhaImageCacheEntry>();
+
+const WOOD_TEXTURE_URL = '/assets/shop/carretilhas/textures/cup-wood.png';
 
 function createCarretilhaCanvasTexture(
   url: string,
@@ -1485,9 +1488,73 @@ function createCarretilhaCanvasTexture(
 }
 
 /**
- * Builds a multi-part Brazilian carretilha with the exact functional geometry of
- * the player's reel (flared rear cup, manopla bearing cylinder, growing/shrinking
- * wound line barrel, and perforated front crank wheel) customized by variant.
+ * Splits an ExtrudeGeometry (rotated so extrusion runs along +X) so that ONLY
+ * the outer +X front face receives materialIndex 0 (front artwork/color), while
+ * the back face, outer rim, bevels, and inner hole walls receive materialIndex 1 (natural wood).
+ */
+function assignFrontOnlyMaterialGroups(
+  geo: THREE.BufferGeometry,
+  frontThresholdX: number,
+): void {
+  const posAttr = geo.attributes.position;
+  if (!posAttr) return;
+  const triCount = Math.floor(posAttr.count / 3);
+  if (triCount <= 0) return;
+
+  geo.clearGroups();
+  let runStart = 0;
+  let currentMatIdx = -1;
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = t * 3;
+    const x0 = posAttr.getX(i0);
+    const y0 = posAttr.getY(i0);
+    const z0 = posAttr.getZ(i0);
+    const x1 = posAttr.getX(i0 + 1);
+    const y1 = posAttr.getY(i0 + 1);
+    const z1 = posAttr.getZ(i0 + 1);
+    const x2 = posAttr.getX(i0 + 2);
+    const y2 = posAttr.getY(i0 + 2);
+    const z2 = posAttr.getZ(i0 + 2);
+
+    const ux = x1 - x0;
+    const uy = y1 - y0;
+    const uz = z1 - z0;
+    const vx = x2 - x0;
+    const vy = y2 - y0;
+    const vz = z2 - z0;
+
+    // Triangle face normal X component
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    const avgX = (x0 + x1 + x2) / 3;
+
+    const isFrontCap = nx / len > 0.985 && avgX >= frontThresholdX;
+    const matIdx = isFrontCap ? 0 : 1;
+
+    if (currentMatIdx === -1) {
+      currentMatIdx = matIdx;
+      runStart = i0;
+    } else if (matIdx !== currentMatIdx) {
+      geo.addGroup(runStart, i0 - runStart, currentMatIdx);
+      currentMatIdx = matIdx;
+      runStart = i0;
+    }
+  }
+
+  if (currentMatIdx !== -1 && posAttr.count > runStart) {
+    geo.addGroup(runStart, posAttr.count - runStart, currentMatIdx);
+  }
+}
+
+/**
+ * Builds a realistic wooden Brazilian two-flange carretilha:
+ * - Front perforated circular disc with custom artwork/color strictly on its +X front face
+ * - Natural wood/MDF on the back face, edges, central winding drum, rear perforated flange, and rear grip peg
+ * - Open central cylinder channel between both circular flanges where kite line coils visibly
+ * - Left hand grips the stationary rear wooden central cylinder (manopla)
  */
 export function buildCustomCarretilha(
   variant: BotCarretilhaVariant,
@@ -1510,40 +1577,40 @@ export function buildCustomCarretilha(
         onTextureUpdate,
       )
     : null;
-  const cupMap = variant.cupTextureUrl
-    ? createCarretilhaCanvasTexture(
-        variant.cupTextureUrl,
-        variant.cupHex,
-        256,
-        variant.cupTextureUrl.includes('carbon') ? 4 : 2,
-        disposables,
-        onTextureUpdate,
-      )
-    : null;
+  const woodMap = createCarretilhaCanvasTexture(
+    WOOD_TEXTURE_URL,
+    0xb88954,
+    256,
+    2,
+    disposables,
+    onTextureUpdate,
+  );
 
+  // Material 0: Front circular artwork/finish ONLY (never spread onto drum, back, or edges)
   const wheelMat = new THREE.MeshStandardMaterial({
     color: wheelMap ? 0xffffff : variant.wheelHex,
     map: wheelMap ?? null,
     roughness: hasArtwork ? Math.max(0.28, variant.roughness) : variant.roughness,
     metalness: hasArtwork ? Math.min(0.22, variant.metalness) : variant.metalness,
   });
-  const wheelSideMat = new THREE.MeshStandardMaterial({
-    color: variant.cupHex,
-    map: cupMap ?? null,
-    roughness: 0.46,
-    metalness: hasArtwork ? 0.08 : 0.22,
+
+  // Material 1 & structure: Natural warm MDF/wood for back face, side rims, central barrel, rear flange & handle peg
+  const woodMat = new THREE.MeshStandardMaterial({
+    color: woodMap ? 0xf6e6d0 : 0xb88954,
+    map: woodMap ?? null,
+    roughness: 0.64,
+    metalness: 0.04,
   });
-  const cupMat = new THREE.MeshStandardMaterial({
-    color: cupMap ? 0xffffff : variant.cupHex,
-    map: cupMap ?? null,
-    roughness: variant.id === 'carretilha-carbono-red' ? 0.34 : 0.42,
-    metalness: hasArtwork ? 0.14 : variant.tier === 'elaborate' ? 0.34 : 0.2,
-    side: THREE.DoubleSide,
+  const woodHandleMat = new THREE.MeshStandardMaterial({
+    color: woodMap ? 0xe5cca8 : 0xa57544,
+    map: woodMap ?? null,
+    roughness: 0.68,
+    metalness: 0.03,
   });
-  const cylinderMat = new THREE.MeshStandardMaterial({
-    color: 0x101318,
-    roughness: 0.44,
-    metalness: 0.18,
+  const bearingMat = new THREE.MeshStandardMaterial({
+    color: 0x1b2028,
+    roughness: 0.36,
+    metalness: 0.48,
   });
   const hubMat = new THREE.MeshStandardMaterial({
     color: variant.hubHex,
@@ -1555,68 +1622,101 @@ export function buildCustomCarretilha(
     roughness: 0.78,
     metalness: 0.02,
   });
-  disposables.push(wheelMat, wheelSideMat, cupMat, cylinderMat, hubMat, lineRollMat);
+  disposables.push(wheelMat, woodMat, woodHandleMat, bearingMat, hubMat, lineRollMat);
 
   const wScale = variant.wheelRadiusScale ?? 1.0;
   const bScale = variant.barrelWidthScale ?? 1.0;
-  const barrelLength = 0.040 * bScale;
-  const extraWidth = barrelLength - 0.040;
+  const barrelLength = 0.050 * bScale;
   const halfBarrel = barrelLength * 0.5;
   const outerRadius = 0.086 * wScale;
-  const coreRadius = 0.046 * wScale;
-  const sleeveSpacing = 0.0022 * (1 + (wScale - 1) * 0.4);
-  const wheelDepth = 0.007 * (1 + (wScale - 1) * 0.35);
+  const rearOuterRadius = outerRadius * 0.985;
+  const coreWoodRadius = 0.042 * wScale;
+  const lineBaseRadius = 0.0475 * wScale;
+  const sleeveSpacing = 0.0014 * (1 + (wScale - 1) * 0.4);
+  const wheelDepth = 0.0074 * (1 + (wScale - 1) * 0.35);
+  const rearPlateThickness = 0.0062 * (1 + (wScale - 1) * 0.3);
+  const rearRimDepth = 0.0092 * (1 + (wScale - 1) * 0.25);
 
-  // 1. Rear Flared Cup (LatheGeometry around +X; rear edge stays clear of player hand while barrel expands forward)
-  const cupProfile = [
-    new THREE.Vector2(0.019, -0.028),
-    new THREE.Vector2(0.088 * wScale, -0.036),
-    new THREE.Vector2(0.091 * wScale, -0.031),
-    new THREE.Vector2(0.077 * wScale, -0.022),
-    new THREE.Vector2(0.073 * wScale, 0.015 + extraWidth),
-    new THREE.Vector2(0.079 * wScale, 0.024 + extraWidth),
-    new THREE.Vector2(0.072 * wScale, 0.024 + extraWidth),
-    new THREE.Vector2(0.068 * wScale, -0.018),
-    new THREE.Vector2(0.020, -0.022),
+  // 1. Stationary Central Bearing Assembly ("rolamento central") & Thicker Ergonomic Wooden Handle ("manopla")
+  const pegClearEnd = -halfBarrel - rearPlateThickness - rearRimDepth;
+  const pegStart = -halfBarrel + 0.006;
+  const pegOuterEnd = pegClearEnd - 0.092;
+  const manoplaLocalCenter = new THREE.Vector3(pegClearEnd - 0.047, 0.0, 0.0);
+
+  // Turned ergonomic wooden grip (manopla cilíndrica mais grossa e ergonômica) with lathe profile along +Y -> rotated -X
+  const toHandleY = (xVal: number) => pegStart - xVal;
+  const handleProfile = [
+    new THREE.Vector2(0.0, toHandleY(pegStart)),
+    new THREE.Vector2(0.0115, toHandleY(pegStart)),
+    new THREE.Vector2(0.0125, toHandleY(-halfBarrel - rearPlateThickness - 0.001)),
+    new THREE.Vector2(0.0175, toHandleY(pegClearEnd + 0.004)),
+    new THREE.Vector2(0.0212, toHandleY(pegClearEnd - 0.002)),
+    new THREE.Vector2(0.0208, toHandleY(pegClearEnd - 0.014)),
+    new THREE.Vector2(0.0226, toHandleY(pegClearEnd - 0.036)),
+    new THREE.Vector2(0.0225, toHandleY(pegClearEnd - 0.058)),
+    new THREE.Vector2(0.0208, toHandleY(pegClearEnd - 0.078)),
+    new THREE.Vector2(0.0192, toHandleY(pegOuterEnd + 0.006)),
+    new THREE.Vector2(0.0138, toHandleY(pegOuterEnd + 0.0015)),
+    new THREE.Vector2(0.0, toHandleY(pegOuterEnd)),
   ];
-  const cupGeo = new THREE.LatheGeometry(cupProfile, 30);
-  cupGeo.rotateZ(-Math.PI / 2);
-  const cupMesh = new THREE.Mesh(cupGeo, cupMat);
-  group.add(cupMesh);
-  disposables.push(cupGeo);
-
-  // 2. Central Bearing Cylinder ("manopla" kept ergonomic & human-hand sized for all reel sizes)
-  const manoplaLocalCenter = new THREE.Vector3(-0.064, 0.0, 0.0);
-  const cylGeo = new THREE.CylinderGeometry(0.0175, 0.0175, 0.104, 16);
-  cylGeo.rotateZ(-Math.PI / 2);
-  const cylMesh = new THREE.Mesh(cylGeo, cylinderMat);
-  cylMesh.position.set(-0.044, 0, 0);
+  const cylGeo = new THREE.LatheGeometry(handleProfile, 24);
+  cylGeo.rotateZ(Math.PI / 2);
+  const cylMesh = new THREE.Mesh(cylGeo, woodHandleMat);
+  cylMesh.position.set(pegStart, 0, 0);
   group.add(cylMesh);
 
-  const capRingGeo = new THREE.TorusGeometry(0.0145, 0.0022, 6, 16);
-  capRingGeo.rotateY(Math.PI / 2);
-  const capRingMesh = new THREE.Mesh(capRingGeo, cylinderMat);
-  capRingMesh.position.set(-0.096, 0, 0);
-  group.add(capRingMesh);
-  disposables.push(cylGeo, capRingGeo);
+  // Stationary central ball-bearing housing & metallic shaft collar connecting manopla to rear wooden disc hub
+  const bearingOuterGeo = new THREE.CylinderGeometry(0.0235, 0.0235, 0.0085, 22);
+  bearingOuterGeo.rotateZ(-Math.PI / 2);
+  const bearingOuterMesh = new THREE.Mesh(bearingOuterGeo, bearingMat);
+  bearingOuterMesh.position.set(-halfBarrel - rearPlateThickness - 0.0025, 0, 0);
+  group.add(bearingOuterMesh);
 
-  // 3. Rotating Front Wheel + Wound Line Roll
+  const bearingCollarGeo = new THREE.CylinderGeometry(0.0185, 0.0218, 0.0105, 20);
+  bearingCollarGeo.rotateZ(-Math.PI / 2);
+  const bearingCollarMesh = new THREE.Mesh(bearingCollarGeo, bearingMat);
+  bearingCollarMesh.position.set(pegClearEnd + 0.0015, 0, 0);
+  group.add(bearingCollarMesh);
+
+  const bearingRingGeo = new THREE.TorusGeometry(0.0195, 0.0022, 8, 22);
+  bearingRingGeo.rotateY(Math.PI / 2);
+  const bearingRingMesh = new THREE.Mesh(bearingRingGeo, bearingMat);
+  bearingRingMesh.position.set(pegClearEnd - 0.002, 0, 0);
+  group.add(bearingRingMesh);
+
+  // Turned wooden end bevel + central axle nut/washer at peg tip
+  const pegCapGeo = new THREE.TorusGeometry(0.0155, 0.0024, 8, 18);
+  pegCapGeo.rotateY(Math.PI / 2);
+  const pegCapMesh = new THREE.Mesh(pegCapGeo, woodHandleMat);
+  pegCapMesh.position.set(pegOuterEnd + 0.003, 0, 0);
+  group.add(pegCapMesh);
+
+  const pegPinGeo = new THREE.CylinderGeometry(0.0058, 0.0058, 0.0045, 14);
+  pegPinGeo.rotateZ(-Math.PI / 2);
+  const pegPinMesh = new THREE.Mesh(pegPinGeo, bearingMat);
+  pegPinMesh.position.set(pegOuterEnd - 0.0005, 0, 0);
+  group.add(pegPinMesh);
+  disposables.push(cylGeo, bearingOuterGeo, bearingCollarGeo, bearingRingGeo, pegCapGeo, pegPinGeo);
+
+  // 2. Rotating Front Wheel + Central Wooden Drum + Rear Perforated Wooden Flange + Wound Line Roll
   const spoolGroup = new THREE.Group();
-  spoolGroup.position.set(0.024 + extraWidth, 0, 0);
+  spoolGroup.position.set(halfBarrel, 0, 0);
   group.add(spoolGroup);
 
   const lineRollGroup = new THREE.Group();
   spoolGroup.add(lineRollGroup);
 
-  const coreGeo = new THREE.CylinderGeometry(coreRadius, coreRadius, barrelLength, 24);
-  coreGeo.rotateZ(-Math.PI / 2);
-  const coreMesh = new THREE.Mesh(coreGeo, lineRollMat);
-  coreMesh.position.x = -halfBarrel;
-  lineRollGroup.add(coreMesh);
+  // Wound kite line cylinder wrapped directly around the central wooden drum between both circular plates
+  const coilWidth = barrelLength * 0.86;
+  const coreLineGeo = new THREE.CylinderGeometry(lineBaseRadius, lineBaseRadius, coilWidth, 28);
+  coreLineGeo.rotateZ(-Math.PI / 2);
+  const coreLineMesh = new THREE.Mesh(coreLineGeo, lineRollMat);
+  coreLineMesh.position.x = -halfBarrel;
+  lineRollGroup.add(coreLineMesh);
 
-  const ridgeGeo = new THREE.TorusGeometry(coreRadius + 0.0005, 0.0018, 6, 20);
+  const ridgeGeo = new THREE.TorusGeometry(lineBaseRadius + 0.0004, 0.0014, 6, 24);
   ridgeGeo.rotateY(Math.PI / 2);
-  [-0.3 * barrelLength, 0, 0.3 * barrelLength].forEach((offsetX) => {
+  [-0.32 * coilWidth, -0.11 * coilWidth, 0.11 * coilWidth, 0.32 * coilWidth].forEach((offsetX) => {
     const rMesh = new THREE.Mesh(ridgeGeo, lineRollMat);
     rMesh.position.x = -halfBarrel + offsetX;
     lineRollGroup.add(rMesh);
@@ -1625,9 +1725,9 @@ export function buildCustomCarretilha(
   // Distinct outer wound layer sleeves for tied voada lines (preserving each segment's color)
   const sleeveEntries: Array<{ mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial; radius: number }> = [];
   for (let sIdx = 0; sIdx < 3; sIdx++) {
-    const sleeveRadius = coreRadius + 0.0025 + sIdx * sleeveSpacing;
-    const sleeveWidth = Math.max(0.016, barrelLength * (0.9 - sIdx * 0.12));
-    const sleeveGeo = new THREE.CylinderGeometry(sleeveRadius, sleeveRadius, sleeveWidth, 22, 1, false);
+    const sleeveRadius = lineBaseRadius + 0.0016 + sIdx * sleeveSpacing;
+    const sleeveWidth = Math.max(0.014, coilWidth * (0.86 - sIdx * 0.14));
+    const sleeveGeo = new THREE.CylinderGeometry(sleeveRadius, sleeveRadius, sleeveWidth, 24, 1, false);
     sleeveGeo.rotateZ(-Math.PI / 2);
     const sleeveMat = new THREE.MeshStandardMaterial({
       color: variant.lineHex,
@@ -1646,8 +1746,6 @@ export function buildCustomCarretilha(
   const wheelShape = new THREE.Shape();
   wheelShape.absarc(0, 0, outerRadius, 0, Math.PI * 2, false);
 
-  let crankAnchorX = 0.0535 * wScale;
-  let crankAnchorY = 0;
   if (variant.cutStyle === 'simple_3_cutout') {
     for (let i = 0; i < 3; i++) {
       const midAng = (i * Math.PI * 2) / 3;
@@ -1671,7 +1769,6 @@ export function buildCustomCarretilha(
       wheelShape.holes.push(hole);
     }
   } else if (variant.cutStyle === 'radial_6_slot') {
-    crankAnchorX = 0.054 * wScale;
     for (let i = 0; i < 6; i++) {
       const midAng = (i * Math.PI * 2) / 6;
       const spread = 0.25;
@@ -1696,8 +1793,6 @@ export function buildCustomCarretilha(
   } else if (variant.cutStyle === 'dual_16_12' || variant.cutStyle === 'outer_16') {
     const outerRingRadius = outerRadius * 0.755;
     const outerHoleRadius = outerRadius * 0.092;
-    crankAnchorX = outerRingRadius;
-    crankAnchorY = 0;
     for (let i = 0; i < 16; i++) {
       const ang = (i * Math.PI * 2) / 16;
       const hole = new THREE.Path();
@@ -1730,8 +1825,6 @@ export function buildCustomCarretilha(
     }
   } else if (variant.cutStyle === 'radial_16') {
     const slotMidRadius = outerRadius * 0.74;
-    crankAnchorX = slotMidRadius;
-    crankAnchorY = 0;
     const rIn = outerRadius * 0.61;
     const rOut = outerRadius * 0.87;
     const spread = 0.115;
@@ -1771,8 +1864,6 @@ export function buildCustomCarretilha(
   } else if (variant.cutStyle === 'wood_12') {
     const ringRadius = outerRadius * 0.745;
     const holeRadius = outerRadius * 0.096;
-    crankAnchorX = ringRadius;
-    crankAnchorY = 0;
     for (let i = 0; i < 12; i++) {
       const ang = (i * Math.PI * 2) / 12;
       const hole = new THREE.Path();
@@ -1804,8 +1895,6 @@ export function buildCustomCarretilha(
             ? 0.0148
             : 0.0168) * wScale;
     const phaseOffset = hasArtwork || holeCount === 8 ? 0.5 : 0;
-    crankAnchorX = Math.cos((phaseOffset * Math.PI * 2) / holeCount) * holeRingRadius;
-    crankAnchorY = Math.sin((phaseOffset * Math.PI * 2) / holeCount) * holeRingRadius;
 
     for (let i = 0; i < holeCount; i++) {
       const ang = ((i + phaseOffset) * Math.PI * 2) / holeCount;
@@ -1817,17 +1906,18 @@ export function buildCustomCarretilha(
     }
   }
 
+  const bevelThickness = 0.0018;
   const wheelGeo = new THREE.ExtrudeGeometry(wheelShape, {
     depth: wheelDepth,
     bevelEnabled: true,
-    bevelThickness: 0.0018,
-    bevelSize: 0.0016,
-    bevelSegments: 2,
-    curveSegments: 22,
+    bevelThickness,
+    bevelSize: 0.0015,
+    bevelSegments: 3,
+    curveSegments: 24,
   });
   wheelGeo.rotateY(Math.PI / 2);
 
-  // Remap UVs to normalized [0..1] planar front-disc projection and isolate front cap from back/side walls
+  // Remap UVs to normalized [0..1] planar front-disc projection and strictly isolate +X front cap vs wood back/sides
   const posAttr = wheelGeo.attributes.position;
   const uvAttr = wheelGeo.attributes.uv;
   if (posAttr && uvAttr) {
@@ -1842,34 +1932,115 @@ export function buildCustomCarretilha(
     uvAttr.needsUpdate = true;
   }
 
-  if (hasArtwork && wheelGeo.groups.length >= 2) {
-    const capGroup = wheelGeo.groups[0];
-    const sideGroup = wheelGeo.groups[1];
-    const halfCap = Math.floor(capGroup.count / 2);
-    const firstTriAvgX =
-      halfCap >= 3 && posAttr
-        ? (posAttr.getX(capGroup.start) +
-            posAttr.getX(capGroup.start + 1) +
-            posAttr.getX(capGroup.start + 2)) /
-          3
-        : -0.001;
-    wheelGeo.clearGroups();
-    if (firstTriAvgX < wheelDepth * 0.45) {
-      // First half is rear face (-X), second half is front artwork face (+X)
-      wheelGeo.addGroup(capGroup.start, halfCap, 1);
-      wheelGeo.addGroup(capGroup.start + halfCap, capGroup.count - halfCap, 0);
-    } else {
-      wheelGeo.addGroup(capGroup.start, halfCap, 0);
-      wheelGeo.addGroup(capGroup.start + halfCap, capGroup.count - halfCap, 1);
-    }
-    wheelGeo.addGroup(sideGroup.start, sideGroup.count, 1);
-  }
+  assignFrontOnlyMaterialGroups(wheelGeo, wheelDepth + bevelThickness * 0.95);
 
-  const wheelMesh = new THREE.Mesh(
-    wheelGeo,
-    hasArtwork ? [wheelMat, wheelSideMat] : wheelMat,
-  );
+  const wheelMesh = new THREE.Mesh(wheelGeo, [wheelMat, woodMat]);
   spoolGroup.add(wheelMesh);
+
+  // Central Wooden Drum Cylinder connecting front disc and rear wooden disc (child 0 = woodenDrumMesh)
+  const woodenDrumGeo = new THREE.CylinderGeometry(
+    coreWoodRadius,
+    coreWoodRadius,
+    barrelLength,
+    28,
+  );
+  woodenDrumGeo.rotateZ(-Math.PI / 2);
+  const woodenDrumMesh = new THREE.Mesh(woodenDrumGeo, woodMat);
+  woodenDrumMesh.position.x = -halfBarrel;
+  wheelMesh.add(woodenDrumMesh);
+
+  // Turned inner channel shoulder collars at both ends of the drum so the line canaleta is cleanly machined
+  const innerShoulderGeo = new THREE.TorusGeometry(coreWoodRadius + 0.0022, 0.0024, 6, 26);
+  innerShoulderGeo.rotateY(Math.PI / 2);
+  const frontShoulderMesh = new THREE.Mesh(innerShoulderGeo, woodMat);
+  frontShoulderMesh.position.x = -0.0018;
+  const rearShoulderMesh = new THREE.Mesh(innerShoulderGeo, woodMat);
+  rearShoulderMesh.position.x = -barrelLength + 0.0018;
+  wheelMesh.add(frontShoulderMesh, rearShoulderMesh);
+
+  // Rear Perforated Wooden Flange Disc (Chilean wooden spool reference, parallel with gently rounded rim edges)
+  const rearHoleCount = Math.max(8, Math.min(16, variant.holeCount));
+  const rearHoleRing = rearOuterRadius * 0.67;
+  const rearHoleR = rearOuterRadius * 0.082;
+  const rearShape = new THREE.Shape();
+  rearShape.absarc(0, 0, rearOuterRadius, 0, Math.PI * 2, false);
+  for (let i = 0; i < rearHoleCount; i++) {
+    const ang = (i * Math.PI * 2) / rearHoleCount;
+    const hole = new THREE.Path();
+    hole.absarc(
+      Math.cos(ang) * rearHoleRing,
+      Math.sin(ang) * rearHoleRing,
+      rearHoleR,
+      0,
+      Math.PI * 2,
+      true,
+    );
+    rearShape.holes.push(hole);
+  }
+  const rearDiscGeo = new THREE.ExtrudeGeometry(rearShape, {
+    depth: rearPlateThickness,
+    bevelEnabled: true,
+    bevelThickness: 0.0016,
+    bevelSize: 0.0016,
+    bevelSegments: 3,
+    curveSegments: 24,
+  });
+  rearDiscGeo.rotateY(Math.PI / 2);
+  const rearDiscMesh = new THREE.Mesh(rearDiscGeo, woodMat);
+  rearDiscMesh.position.x = -barrelLength - rearPlateThickness;
+  wheelMesh.add(rearDiscMesh);
+
+  // Rear Outer Wooden Rim Dish Collar with gently rounded lip edges
+  const rearRimProfile = [
+    new THREE.Vector2(rearOuterRadius * 0.80, -rearRimDepth + 0.0015),
+    new THREE.Vector2(rearOuterRadius * 0.825, -rearRimDepth),
+    new THREE.Vector2(rearOuterRadius * 0.975, -rearRimDepth),
+    new THREE.Vector2(rearOuterRadius, -rearRimDepth + 0.0022),
+    new THREE.Vector2(rearOuterRadius, 0.001),
+    new THREE.Vector2(rearOuterRadius * 0.80, 0.001),
+    new THREE.Vector2(rearOuterRadius * 0.80, -rearRimDepth + 0.0015),
+  ];
+  const rearRimGeo = new THREE.LatheGeometry(rearRimProfile, 32);
+  rearRimGeo.rotateZ(-Math.PI / 2);
+  const rearRimMesh = new THREE.Mesh(rearRimGeo, woodMat);
+  rearRimMesh.position.x = -barrelLength - rearPlateThickness;
+  wheelMesh.add(rearRimMesh);
+
+  // Recessed wooden bearing hub collar on the rear disc surrounding the central steel bearing
+  const rearBossGeo = new THREE.CylinderGeometry(0.0265, 0.0305, 0.0085, 20);
+  rearBossGeo.rotateZ(-Math.PI / 2);
+  const rearBossMesh = new THREE.Mesh(rearBossGeo, woodHandleMat);
+  rearBossMesh.position.x = -barrelLength - rearPlateThickness - 0.003;
+  wheelMesh.add(rearBossMesh);
+
+  // Small cylindrical wooden turning pin ("dedeira") fixed on the outer edge of the rear disc, rotating with wheelMesh
+  const pinLen = 0.0175 * Math.min(1.18, wScale);
+  const pinRadius = 0.0054 * Math.min(1.15, wScale);
+  const pinAnchorX = -barrelLength - rearPlateThickness * 0.65;
+  const dedeiraProfile = [
+    new THREE.Vector2(pinRadius * 1.38, 0.0),
+    new THREE.Vector2(pinRadius * 1.25, 0.0032),
+    new THREE.Vector2(pinRadius, 0.0045),
+    new THREE.Vector2(pinRadius * 0.96, pinLen - 0.0035),
+    new THREE.Vector2(pinRadius * 0.72, pinLen - 0.001),
+    new THREE.Vector2(0.0, pinLen),
+  ];
+  const dedeiraPinGeo = new THREE.LatheGeometry(dedeiraProfile, 16);
+  // Rotate so +Y lathe axis extends along -Z (outer rim edge crank position)
+  dedeiraPinGeo.rotateX(-Math.PI / 2);
+  const dedeiraPinMesh = new THREE.Mesh(dedeiraPinGeo, woodHandleMat);
+  dedeiraPinMesh.name = 'carretilha_dedeira_pin';
+  dedeiraPinMesh.position.set(pinAnchorX, 0, -rearOuterRadius + 0.002);
+  wheelMesh.add(dedeiraPinMesh);
+
+  disposables.push(
+    woodenDrumGeo,
+    innerShoulderGeo,
+    rearDiscGeo,
+    rearRimGeo,
+    rearBossGeo,
+    dedeiraPinGeo,
+  );
 
   // Contrast anodized outer rim ring for procedural CNC models without custom full-face artwork
   const showRimTorus = variant.showRimTorus ?? (!hasArtwork && variant.rimAccentHex !== null);
@@ -1899,7 +2070,7 @@ export function buildCustomCarretilha(
 
   // Central bearing hub cap (omitted on custom-artwork wheels so center illustrations stay 100% visible)
   if (showCenterHub) {
-    const hubCapGeo = new THREE.CylinderGeometry(0.021 * wScale, 0.022 * wScale, 0.012, 18);
+    const hubCapGeo = new THREE.CylinderGeometry(0.021 * wScale, 0.022 * wScale, 0.011, 18);
     hubCapGeo.rotateZ(-Math.PI / 2);
     const hubCapMesh = new THREE.Mesh(hubCapGeo, hubMat);
     hubCapMesh.position.x = wheelDepth * 0.58;
@@ -1907,23 +2078,34 @@ export function buildCustomCarretilha(
     disposables.push(hubCapGeo);
   }
 
+  // Crank contact anchor aligned directly with the rotating wooden turning pin (dedeira) on the rear disc outer rim
   const crankHoleAnchor = new THREE.Object3D();
-  crankHoleAnchor.position.set(wheelDepth * 0.58, crankAnchorY, -crankAnchorX);
+  crankHoleAnchor.position.set(
+    pinAnchorX,
+    0,
+    -(rearOuterRadius + pinLen * 0.62),
+  );
   spoolGroup.add(crankHoleAnchor);
 
-  disposables.push(coreGeo, ridgeGeo, wheelGeo);
+  disposables.push(coreLineGeo, ridgeGeo, wheelGeo);
 
+  // Anchors for the SINGLE continuous physical line:
+  // Leaves directly from the wound cylinder surface between the two flanges -> glides over top front disc rim
   const spoolExitAnchor = new THREE.Object3D();
-  spoolExitAnchor.position.set(0.004 + extraWidth * 0.5, 0.044 * wScale, -0.010 * wScale);
+  spoolExitAnchor.position.set(0.0, lineBaseRadius * 1.15, -lineBaseRadius * 0.28);
   group.add(spoolExitAnchor);
 
   const cupLipAnchor = new THREE.Object3D();
-  cupLipAnchor.position.set(0.026 + extraWidth, 0.085 * wScale, -0.010 * wScale);
+  cupLipAnchor.position.set(
+    halfBarrel + wheelDepth * 0.55,
+    outerRadius + 0.002,
+    -0.012 * wScale,
+  );
   group.add(cupLipAnchor);
 
   const setWoundSegments = attachMultiLayerCoilsToLineRoll(
     lineRollGroup,
-    coreRadius,
+    lineBaseRadius,
     lineRollMat,
     disposables,
     barrelLength,
@@ -1932,6 +2114,8 @@ export function buildCustomCarretilha(
   const setWoundFillRatio = (fillRatio: number) => {
     const radialScale = woundFillToRadialScale(fillRatio);
     lineRollGroup.scale.set(1, radialScale, radialScale);
+    const currentLineR = lineBaseRadius * radialScale;
+    spoolExitAnchor.position.set(0.0, currentLineR * 0.96, -currentLineR * 0.28);
   };
   const setLineColor = (hex: number) => {
     lineRollMat.color.setHex(hex);

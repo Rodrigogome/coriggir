@@ -67,6 +67,8 @@ export interface KiteLineStepParams {
   slowRetract?: boolean;
   retractSpeedMax?: number;
   cameraPos?: { x: number; y: number; z: number };
+  isManivelaEquipped?: boolean;
+  isCarretilhaEquipped?: boolean;
 }
 
 export interface PowerWireSpan {
@@ -544,15 +546,26 @@ export class KiteLineSimulation {
 
     this.effectiveSag = Math.max(0.02, this.currentArcLength - directDist);
 
-    // Update spool winding telemetry proportional to real retraction speed (keeps 9.2 m/s inside 4..11.5 rad/s while scaling briskly at faster reel speeds)
+    // Update spool winding telemetry proportional to real retraction speed (keeps 9.2 m/s inside 4..11.5 rad/s while scaling briskly at faster manivela crank speeds)
     if (Math.abs(params.reelVelocity) > 0.05) {
       this.windingDirection = params.reelVelocity > 0 ? 1 : -1;
+      const radPerMeter =
+        params.isManivelaEquipped && params.isPulling && params.reelVelocity > 0
+          ? 1.35
+          : params.isCarretilhaEquipped && params.isPulling && params.reelVelocity > 0
+            ? 1.18
+            : 0.92;
       this.windingSpeed =
-        this.windingDirection * Math.min(18.5, Math.abs(params.reelVelocity) * 0.92);
+        this.windingDirection * Math.min(22.0, Math.abs(params.reelVelocity) * radPerMeter);
       this.windingPhase += this.windingSpeed * dt;
     } else {
       this.windingDirection = 0;
       this.windingSpeed *= Math.exp(-10.0 * dt);
+      if (Math.abs(this.windingSpeed) > 0.02) {
+        this.windingPhase += this.windingSpeed * dt;
+      } else {
+        this.windingSpeed = 0;
+      }
     }
 
     // Orthonormal sideways vector perpendicular to line chord for wind bow & oscillation

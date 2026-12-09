@@ -2,11 +2,10 @@ import * as THREE from 'three';
 import { buildBambooPoleModel } from './bambooModels';
 import type { BambooRigPhysicsState } from './bambooPhysics';
 import {
-  attachMultiLayerCoilsToLineRoll,
   buildCustomCarretilha,
   computeReelWoundFillRatio,
   getBotCarretilhaVariantById,
-  woundFillToRadialScale,
+  type BotCarretilhaVariant,
   type SpoolWoundLayerVisual,
 } from './botCarretilha';
 import {
@@ -18,6 +17,8 @@ import type { BikeModelSpec } from './bikeCatalog';
 import type { BikeRideState } from './bikePhysics';
 import type { ReelAnchorInfo } from './kiteLine';
 import type { KitePhysicsState } from './kitePhysics';
+import { getManivelaShopSpecById } from './manivelaCatalog';
+import { buildCustomManivela, type CustomManivelaInstance } from './manivelaModels';
 import { PLAYER_EYE_HEIGHT } from './physics';
 import type { WoundSpoolLayer } from './recoveredLine';
 import type { PlayerState } from './types';
@@ -50,6 +51,8 @@ export interface FirstPersonRigInput {
   windingSpeed: number;
   isRetracting?: boolean;
   bareHandLineMode?: boolean;
+  isManivelaEquipped?: boolean;
+  isCarretilhaEquipped?: boolean;
   knotTieAlpha?: number;
   isZooming: boolean;
   zoomLevel?: number;
@@ -64,6 +67,7 @@ export interface FirstPersonRigState {
   zoomFactor: number;
   zoomDropY: number;
   bareHandMode: boolean;
+  isManivelaEquipped: boolean;
   bareHandBlend: number;
   knotTieBlend: number;
   bareReelPullBlend: number;
@@ -97,6 +101,7 @@ export function createInitialRigState(playerYaw = 0, playerPitch = 0): FirstPers
     zoomFactor: 0,
     zoomDropY: 0,
     bareHandMode: false,
+    isManivelaEquipped: false,
     bareHandBlend: 0,
     knotTieBlend: 0,
     bareReelPullBlend: 0,
@@ -158,29 +163,43 @@ export function stepFirstPersonRigState(
   const smoothZoom = state.zoomFactor * state.zoomFactor * (3 - 2 * state.zoomFactor);
   state.zoomDropY = -0.56 * smoothZoom;
 
-  // 3. Reeling In ("Enrolando a Linha") vs Bare-Hand Line Mode ("segurando só a linha nas duas mãos"):
+  // 3. Reeling In ("Enrolando a Linha") vs Manivela Reverse/Forward Cranking vs Bare-Hand Line Mode:
   const bareHand = Boolean(input.bareHandLineMode);
+  const manivelaActive = Boolean(input.isManivelaEquipped) && !bareHand;
+  const carretilhaActive = Boolean(input.isCarretilhaEquipped) && !bareHand && !manivelaActive;
   state.bareHandMode = bareHand;
+  state.isManivelaEquipped = manivelaActive;
   const knotTarget = clamp(input.knotTieAlpha ?? 0, 0, 1);
   state.knotTieBlend += (knotTarget - state.knotTieBlend) * (1 - Math.exp(-22.0 * dt));
   const bareRate = !bareHand && knotTarget > 0.02 ? 32.0 : 16.0;
   state.bareHandBlend += ((bareHand ? 1 : 0) - state.bareHandBlend) * (1 - Math.exp(-bareRate * dt));
 
+  const isGearCrankPull =
+    (manivelaActive || carretilhaActive) &&
+    input.kiteMode === 'flying' &&
+    input.isPulling;
   const isReelingInRaw =
     (input.kiteMode === 'flying' && input.reelVelocity > 0.12) ||
-    (input.kiteMode === 'lost' && Boolean(input.isRetracting));
-  if (isReelingInRaw) {
-    state.reelHoldTimer = 0.36;
+    (input.kiteMode === 'lost' && Boolean(input.isRetracting)) ||
+    isGearCrankPull;
+  const isManivelaLettingOutRaw =
+    manivelaActive &&
+    input.kiteMode === 'flying' &&
+    !input.isPulling &&
+    input.reelVelocity < -0.12;
+  const isCrankingRaw = isReelingInRaw || isManivelaLettingOutRaw;
+  if (isCrankingRaw) {
+    state.reelHoldTimer = isGearCrankPull ? 0.06 : 0.36;
   } else {
     state.reelHoldTimer = Math.max(0, state.reelHoldTimer - dt);
   }
-  const isReelingIn = isReelingInRaw || state.reelHoldTimer > 0;
+  const isReelingIn = isCrankingRaw || state.reelHoldTimer > 0;
   const reelTarget = !bareHand && isReelingIn ? 1 : 0;
   const reelRate = reelTarget > 0 ? 15.0 : 8.5;
   state.reelInBlend += (reelTarget - state.reelInBlend) * (1 - Math.exp(-reelRate * dt));
   state.lineReleasedToSpool = bareHand ? 0 : clamp((state.reelInBlend - 0.12) / 0.52, 0, 1);
 
-  const barePullTarget = bareHand && isReelingIn ? 1 : 0;
+  const barePullTarget = bareHand && isReelingInRaw ? 1 : 0;
   state.bareReelPullBlend +=
     (barePullTarget - state.bareReelPullBlend) * (1 - Math.exp(-12.0 * dt));
   if (state.bareReelPullBlend > 0.02) {
@@ -188,8 +207,9 @@ export function stepFirstPersonRigState(
     state.bareReelCyclePhase += pullCycleSpeed * dt;
   }
 
-  // 4. Giving Line ("Dando Linha"): active when Scroll Up lets line out (reelVelocity < 0 or letOutSlack > 0.04)
+  // 4. Giving Line ("Dando Linha"): active when Scroll Up lets line out (Carretilha opens conchinha; Manivela spins wheel in reverse)
   const isGivingLine =
+    !manivelaActive &&
     !isReelingIn &&
     input.kiteMode === 'flying' &&
     !input.isPulling &&
@@ -294,15 +314,16 @@ export function stepFirstPersonRigState(
     knotTie * 0.018 -
     state.puxaoBlend * 0.008;
 
-  // 8. Carretilha Spool Angle (calm natural human cranking speed, proportional to reelVelocity)
+  // 8. Carretilha / Manivela Spool Angle (calm natural human cranking speed, forward on reel-in, reverse on let-out)
   if (!bareHand) {
     if (Math.abs(input.windingPhase) > 1e-5) {
       state.spoolAngle = input.windingPhase;
     } else if (Math.abs(input.windingSpeed) > 0.05) {
       state.spoolAngle += input.windingSpeed * dt;
     } else if (isReelingIn) {
-      const proportionalSpeed = clamp(Math.abs(input.reelVelocity) * 0.95, 4.5, 9.5);
-      state.spoolAngle += proportionalSpeed * dt;
+      const sign = input.reelVelocity < -0.05 ? -1 : 1;
+      const proportionalSpeed = clamp(Math.abs(input.reelVelocity) * 0.95, 4.5, 11.5);
+      state.spoolAngle += sign * proportionalSpeed * dt;
     }
   }
 
@@ -909,195 +930,35 @@ export interface AluminumCarretilhaInstance {
   dispose: () => void;
 }
 
+const STARTER_RED_CARRETILHA_VARIANT: BotCarretilhaVariant = {
+  id: 'carretilha-vermelha',
+  label: 'Carretilha Vermelha 5 Furos',
+  tier: 'simple',
+  cutStyle: 'classic_5_hole',
+  holeCount: 5,
+  wheelHex: 0xdc2626,
+  cupHex: 0xb88954,
+  rimAccentHex: null,
+  hubHex: 0x101318,
+  lineHex: 0xf8fafc,
+  metalness: 0.12,
+  roughness: 0.28,
+  showCenterHub: true,
+  showRimTorus: false,
+};
+
 /**
- * Builds the classic Brazilian Red 5-Hole Carretilha (prato vermelho com 5 buracos,
- * miolo preto, copo traseiro preto, linha enrolada e cilindro preto central para a mão esquerda).
+ * Builds the classic Brazilian Red 5-Hole Carretilha using the two-flange wooden
+ * spool structure (red 5-hole front face only, wood back/sides/central drum/rear flange
+ * & wooden left-hand grip peg, with visible wound line coiled on the central cylinder).
  */
 export function buildAluminumCarretilha(
   _metalMap: THREE.Texture | null,
   disposables: Array<{ dispose: () => void }>,
 ): AluminumCarretilhaInstance {
-  const group = new THREE.Group();
-  group.name = 'carretilha_vermelha';
-
-  const redWheelMat = new THREE.MeshStandardMaterial({
-    color: 0xdc2626,
-    roughness: 0.26,
-    metalness: 0.12,
-  });
-  const blackCupMat = new THREE.MeshStandardMaterial({
-    color: 0x161920,
-    roughness: 0.30,
-    metalness: 0.20,
-    side: THREE.DoubleSide,
-  });
-  const blackCylinderMat = new THREE.MeshStandardMaterial({
-    color: 0x101318,
-    roughness: 0.44,
-    metalness: 0.16,
-  });
-  const lineRollMat = new THREE.MeshStandardMaterial({
-    color: 0xf8fafc,
-    roughness: 0.78,
-    metalness: 0.02,
-  });
-  disposables.push(redWheelMat, blackCupMat, blackCylinderMat, lineRollMat);
-
-  // 1. Dark Glossy Rear Flared Cup (copo traseiro preto da Imagem 2)
-  const cupProfile = [
-    new THREE.Vector2(0.019, -0.028), // back hub opening around black cylinder
-    new THREE.Vector2(0.088, -0.036), // flared black rear rim
-    new THREE.Vector2(0.091, -0.031), // rolled rear rim edge
-    new THREE.Vector2(0.077, -0.022), // rear bevel
-    new THREE.Vector2(0.073, 0.015),  // barrel wall
-    new THREE.Vector2(0.079, 0.024),  // front collar meeting red 5-hole wheel
-    new THREE.Vector2(0.072, 0.024),  // inner lip return
-    new THREE.Vector2(0.068, -0.018), // inner hollow wall
-    new THREE.Vector2(0.020, -0.022), // inner floor
-  ];
-  const cupGeo = new THREE.LatheGeometry(cupProfile, 32);
-  cupGeo.rotateZ(-Math.PI / 2); // axis aligned along +X
-  const cupMesh = new THREE.Mesh(cupGeo, blackCupMat);
-  group.add(cupMesh);
-  disposables.push(cupGeo);
-
-  // 2. Black Central Bearing Cylinder (cilindro preto da Imagem 3, segurado pela mão esquerda)
-  const manoplaLocalCenter = new THREE.Vector3(-0.064, 0.0, 0.0);
-  const cylGeo = new THREE.CylinderGeometry(0.0175, 0.0175, 0.104, 20);
-  cylGeo.rotateZ(-Math.PI / 2); // cylinder axis runs along X into the back cup
-  const cylMesh = new THREE.Mesh(cylGeo, blackCylinderMat);
-  cylMesh.position.set(-0.044, 0, 0); // extends from x = -0.096 (grip end) to x = +0.008 (cup hub)
-  group.add(cylMesh);
-
-  // Concentric molded bearing end cap ring (as seen in VERDECA_7b4eb2d3.jpg)
-  const capRingGeo = new THREE.TorusGeometry(0.0145, 0.0022, 8, 18);
-  capRingGeo.rotateY(Math.PI / 2);
-  const capRingMesh = new THREE.Mesh(capRingGeo, blackCylinderMat);
-  capRingMesh.position.set(-0.096, 0, 0);
-  group.add(capRingMesh);
-  disposables.push(cylGeo, capRingGeo);
-
-  // 3. Rotating Red 5-Hole Front Wheel + Inner Wound Cotton Line Core
-  const spoolGroup = new THREE.Group();
-  spoolGroup.position.set(0.024, 0, 0);
-  group.add(spoolGroup);
-
-  const lineRollGroup = new THREE.Group();
-  spoolGroup.add(lineRollGroup);
-
-  // Wound white cotton line barrel inside the cup groove
-  const coreGeo = new THREE.CylinderGeometry(0.044, 0.044, 0.040, 24);
-  coreGeo.rotateZ(-Math.PI / 2);
-  const coreMesh = new THREE.Mesh(coreGeo, lineRollMat);
-  coreMesh.position.x = -0.020;
-  lineRollGroup.add(coreMesh);
-
-  const ridgeGeo = new THREE.TorusGeometry(0.0445, 0.0018, 6, 20);
-  ridgeGeo.rotateY(Math.PI / 2);
-  [-0.032, -0.020, -0.008].forEach((rx) => {
-    const rMesh = new THREE.Mesh(ridgeGeo, lineRollMat);
-    rMesh.position.x = rx;
-    lineRollGroup.add(rMesh);
-  });
-
-  // Outer wound bands for tied voada lines so distinct colors remain visible on the red 5-hole carretilha too
-  const sleeveEntries: Array<{ mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial }> = [];
-  for (let sIdx = 0; sIdx < 3; sIdx++) {
-    const sleeveRadius = 0.0468 + sIdx * 0.0022;
-    const sleeveWidth = 0.034 - sIdx * 0.005;
-    const sleeveGeo = new THREE.CylinderGeometry(sleeveRadius, sleeveRadius, sleeveWidth, 20, 1, false);
-    sleeveGeo.rotateZ(-Math.PI / 2);
-    const sleeveMat = new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
-      roughness: 0.76,
-      metalness: 0.03,
-    });
-    const sleeveMesh = new THREE.Mesh(sleeveGeo, sleeveMat);
-    sleeveMesh.position.x = -0.020;
-    sleeveMesh.visible = false;
-    lineRollGroup.add(sleeveMesh);
-    disposables.push(sleeveGeo, sleeveMat);
-    sleeveEntries.push({ mesh: sleeveMesh, mat: sleeveMat });
-  }
-
-  // Bright Glossy RED Circular Wheel with 5 REAL circular holes (ExtrudeGeometry)
-  const outerRadius = 0.086;
-  const holeRingRadius = 0.0535;
-  const holeRadius = 0.0168;
-  const wheelShape = new THREE.Shape();
-  wheelShape.absarc(0, 0, outerRadius, 0, Math.PI * 2, false);
-  for (let i = 0; i < 5; i++) {
-    const ang = (i * Math.PI * 2) / 5;
-    const hx = Math.cos(ang) * holeRingRadius;
-    const hy = Math.sin(ang) * holeRingRadius;
-    const hole = new THREE.Path();
-    hole.absarc(hx, hy, holeRadius, 0, Math.PI * 2, true);
-    wheelShape.holes.push(hole);
-  }
-  const wheelGeo = new THREE.ExtrudeGeometry(wheelShape, {
-    depth: 0.007,
-    bevelEnabled: true,
-    bevelThickness: 0.0018,
-    bevelSize: 0.0016,
-    bevelSegments: 2,
-    curveSegments: 24,
-  });
-  wheelGeo.rotateY(Math.PI / 2); // Shape XY maps to (0, Y, -X); extrude depth along +X
-  const wheelMesh = new THREE.Mesh(wheelGeo, redWheelMat);
-  spoolGroup.add(wheelMesh);
-
-  // Black central bearing cap (tampa preta no centro do prato vermelho, Imagem 2)
-  const hubCapGeo = new THREE.CylinderGeometry(0.021, 0.022, 0.012, 20);
-  hubCapGeo.rotateZ(-Math.PI / 2);
-  const hubCapMesh = new THREE.Mesh(hubCapGeo, blackCylinderMat);
-  hubCapMesh.position.x = 0.004;
-  spoolGroup.add(hubCapMesh);
-
-  // Anchor right in the center of Hole #0 (ang = 0 -> (0.004, 0, -holeRingRadius) after rotateY(PI/2))
-  const crankHoleAnchor = new THREE.Object3D();
-  crankHoleAnchor.position.set(0.004, 0, -holeRingRadius);
-  spoolGroup.add(crankHoleAnchor);
-
-  disposables.push(coreGeo, ridgeGeo, wheelGeo, hubCapGeo);
-
-  // Anchors for the SINGLE continuous physical line:
-  // Spool wound tangent -> glides over top rim of red wheel -> right hand (or direct when reeling)
-  const spoolExitAnchor = new THREE.Object3D();
-  spoolExitAnchor.position.set(0.004, 0.044, -0.010);
-  group.add(spoolExitAnchor);
-
-  const cupLipAnchor = new THREE.Object3D();
-  cupLipAnchor.position.set(0.026, 0.085, -0.010);
-  group.add(cupLipAnchor);
-
-  const setWoundSegments = attachMultiLayerCoilsToLineRoll(
-    lineRollGroup,
-    0.044,
-    lineRollMat,
-    disposables,
-  );
-
-  const setWoundFillRatio = (fillRatio: number) => {
-    const radialScale = woundFillToRadialScale(fillRatio);
-    lineRollGroup.scale.set(1, radialScale, radialScale);
-  };
-  const setLineColor = (hex: number) => {
-    lineRollMat.color.setHex(hex);
-  };
-
-  return {
-    group,
-    spoolGroup,
-    lineRollGroup,
-    cupLipAnchor,
-    spoolExitAnchor,
-    crankHoleAnchor,
-    manoplaLocalCenter,
-    setWoundFillRatio,
-    setLineColor,
-    setWoundSegments,
-    dispose: () => {},
-  };
+  const inst = buildCustomCarretilha(STARTER_RED_CARRETILHA_VARIANT, disposables, 1.0);
+  inst.group.name = 'carretilha_vermelha';
+  return inst;
 }
 
 export interface FirstPersonHandlebarInstance {
@@ -1429,6 +1290,7 @@ export interface FirstPersonRigSnapshot {
   zoomDropY: number;
   spoolAngle: number;
   bareHandMode: boolean;
+  hasManivela: boolean;
   isRidingBike: boolean;
   visible: boolean;
 }
@@ -1442,6 +1304,7 @@ const _tmpHoleWorld = new THREE.Vector3();
 const _tmpTipWorld = new THREE.Vector3();
 const _tmpQuatA = new THREE.Quaternion();
 const _tmpQuatB = new THREE.Quaternion();
+const _tmpEuler = new THREE.Euler();
 
 /**
  * First-person realistic arms, cloth sleeves, hands, carretilha rig, and 1st-person bicycle handlebar.
@@ -1470,6 +1333,7 @@ export class FirstPersonRig {
   private readonly leftBambooGripMarker = new THREE.Object3D();
   private readonly leftLineAnchor = new THREE.Object3D();
   public carretilha: AluminumCarretilhaInstance;
+  public manivela: CustomManivelaInstance | null = null;
   public readonly bikeHandlebar: FirstPersonHandlebarInstance;
   private readonly bambooRig: FirstPersonBambooInstance;
   private readonly carCockpit: FirstPersonCarCockpitInstance;
@@ -1477,8 +1341,11 @@ export class FirstPersonRig {
   private readonly textures: SkinTextureSet;
   private readonly disposables: Array<{ dispose: () => void }> = [];
   private carretilhaDisposables: Array<{ dispose: () => void }> = [];
+  private manivelaDisposables: Array<{ dispose: () => void }> = [];
   private currentCarretilhaId: string | null = 'carretilha-vermelha';
+  private currentManivelaId: string | null = null;
   private currentCarretilhaWheelScale = 1.0;
+  private readonly manivelaScale = 0.82;
   private currentLineColorHex = 0xffffff;
   private currentWoundLayers: SpoolWoundLayerVisual[] = [];
 
@@ -1497,6 +1364,7 @@ export class FirstPersonRig {
     zoomDropY: 0,
     spoolAngle: 0,
     bareHandMode: false,
+    hasManivela: false,
     isRidingBike: false,
     visible: false,
   };
@@ -1686,14 +1554,9 @@ export class FirstPersonRig {
     this.leftBambooGripMarker.position.set(0.004, -0.022, -0.036);
     this.leftPalmGroup.add(this.leftBambooGripMarker);
 
-    // Red 5-hole Carretilha scaled cleanly so rolled sleeve, forearm, wrist and wheel frame the bottom-left
+    // Carretilha scaled cleanly (~13% larger for fuller 1st-person proportion) and aligned upright
     this.carretilha = buildAluminumCarretilha(this.textures.metalMap, this.carretilhaDisposables);
-    this.carretilha.group.scale.setScalar(0.76);
-    this.leftPalmGroup.rotation.set(0.10, -0.14, Math.PI * 0.36, 'YXZ');
-    // Place carretilha so manoplaLocalCenter (-0.064 * 0.76) aligns inside curled left palm (-0.002, -0.022, -0.038)
-    this.carretilha.group.position.set(0.047, -0.022, -0.038);
-    // Negative Y rotation (-0.68) turns the +X red 5-hole wheel face cleanly TOWARD camera & right hand!
-    this.carretilha.group.rotation.set(0.14, -0.68, -0.04, 'YXZ');
+    this.carretilha.group.scale.setScalar(0.86);
     this.leftPalmGroup.add(this.carretilha.group);
 
     // First-person bicycle handlebar assembly (hidden until player mounts bicycle)
@@ -1721,6 +1584,7 @@ export class FirstPersonRig {
     zoomLevel?: number,
   ): void {
     this.carretilha.group.visible = false;
+    if (this.manivela) this.manivela.group.visible = false;
     this.bambooRig.group.visible = false;
     this.carCockpit.group.visible = false;
     this.bikeHandlebar.group.visible = true;
@@ -1794,6 +1658,7 @@ export class FirstPersonRig {
     elapsedTime: number,
   ): void {
     this.carretilha.group.visible = false;
+    if (this.manivela) this.manivela.group.visible = false;
     this.bikeHandlebar.group.visible = false;
     this.bambooRig.group.visible = false;
     this.carCockpit.group.visible = true;
@@ -1840,6 +1705,7 @@ export class FirstPersonRig {
     bambooPhys?: BambooRigPhysicsState | null,
   ): void {
     this.carretilha.group.visible = false;
+    if (this.manivela) this.manivela.group.visible = false;
     this.bikeHandlebar.group.visible = false;
     this.carCockpit.group.visible = false;
     this.bambooRig.group.visible = true;
@@ -1930,8 +1796,12 @@ export class FirstPersonRig {
     const reel = st.reelInBlend * (1 - bare);
     const reelEase = reel * reel * (3 - 2 * reel);
 
-    // Never show carretilha or equipment when flying strictly by the line or when unequipped
-    this.carretilha.group.visible = !st.bareHandMode && this.currentCarretilhaId !== null;
+    const hasManivela = this.manivela !== null;
+    // Never show carretilha or manivela when flying strictly by the line or when unequipped
+    this.carretilha.group.visible = !st.bareHandMode && !hasManivela && this.currentCarretilhaId !== null;
+    if (this.manivela) {
+      this.manivela.group.visible = !st.bareHandMode;
+    }
 
     // Alternating hand-over-hand line pull offsets when reeling in bare-handed
     const pullAmt = st.bareReelPullBlend * bare;
@@ -1941,21 +1811,24 @@ export class FirstPersonRig {
     const leftPullY = pullAmt * -Math.cos(st.bareReelCyclePhase) * 0.016;
 
     // 1. Left Hand Pose:
-    //    - bare = 0: Horizon-Grounded Carretilha (ergonomically framed, scaled cleanly for larger reels)
-    //    - bare = 1: Bare left hand pinching & guiding the rear line smoothly toward right hand (no carretilha)
+    //    - bare = 0: Horizon-Grounded upright Carretilha (Image 1 & 2 grip) or Stationary Manivela Handle Bar
+    //    - bare = 1: Bare left hand pinching & guiding the rear line smoothly toward right hand
     const oversizeT = Math.max(0, this.currentCarretilhaWheelScale - 1.0);
     const knotTie = st.knotTieBlend * (1 - bare);
-    const carLeftX =
-      -0.158 -
-      oversizeT * 0.022 -
-      st.zoomFactor * 0.11 +
-      st.walkBobX * 0.5 +
-      reelEase * 0.026 +
-      knotTie * 0.048;
-    const carLeftY =
-      -0.154 + oversizeT * 0.014 + st.leftHandOffsetY + reelEase * 0.020 + knotTie * 0.022;
-    const carLeftZ =
-      -0.432 - oversizeT * 0.032 + st.zoomFactor * 0.08 + knotTie * 0.022;
+    const carLeftX = hasManivela
+      ? -0.205 - st.zoomFactor * 0.11 + st.walkBobX * 0.45 + reelEase * 0.010 + knotTie * 0.048
+      : -0.162 -
+        oversizeT * 0.026 -
+        st.zoomFactor * 0.11 +
+        st.walkBobX * 0.5 +
+        reelEase * 0.024 +
+        knotTie * 0.048;
+    const carLeftY = hasManivela
+      ? -0.165 + st.leftHandOffsetY + reelEase * 0.008 + knotTie * 0.022
+      : -0.136 - oversizeT * 0.008 + st.leftHandOffsetY + reelEase * 0.018 + knotTie * 0.022;
+    const carLeftZ = hasManivela
+      ? -0.428 + st.zoomFactor * 0.08 + knotTie * 0.022
+      : -0.436 - oversizeT * 0.040 + st.zoomFactor * 0.08 + knotTie * 0.022;
 
     const bareLeftX = -0.092 - st.zoomFactor * 0.11 + st.walkBobX * 0.65 + st.puxaoBlend * 0.008;
     const bareLeftY =
@@ -1968,25 +1841,28 @@ export class FirstPersonRig {
       carLeftZ * (1 - bare) + bareLeftZ * bare,
     );
     this.leftArmGroup.rotation.set(
-      st.carretilhaCounterPitch * 0.72 * (1 - bare) - st.zoomFactor * 0.22,
-      (-0.18 + reelEase * 0.05) * (1 - bare) + 0.02 * bare,
+      st.carretilhaCounterPitch * (hasManivela ? 0.52 : 0.72) * (1 - bare) - st.zoomFactor * 0.22,
+      ((hasManivela ? -0.14 : -0.18) + reelEase * (hasManivela ? 0.02 : 0.05)) * (1 - bare) + 0.02 * bare,
       0,
       'YXZ',
     );
+    const carPalmPitch = hasManivela ? 0.10 : 0.12;
+    const carPalmYaw = hasManivela ? -0.24 : -0.56;
+    const carPalmRoll = hasManivela ? Math.PI * 0.43 : 0.26;
     this.leftPalmGroup.rotation.set(
-      0.10 * (1 - bare) + (0.18 + st.giveLineBlend * 0.08) * bare,
-      -0.14 * (1 - bare) + -0.26 * bare,
-      Math.PI * (0.35 * (1 - bare) + 0.44 * bare),
+      carPalmPitch * (1 - bare) + (0.18 + st.giveLineBlend * 0.08) * bare,
+      carPalmYaw * (1 - bare) + -0.26 * bare,
+      carPalmRoll * (1 - bare) + Math.PI * 0.44 * bare,
       'YXZ',
     );
 
-    // Left fingers: grip black cylinder when carretilha is active, natural line pinch when bare-handed
+    // Left fingers: grip thicker ergonomic wooden cylinder cleanly (without clipping) or manivela horizontal bar, natural line pinch when bare-handed
     const bareLeftOpen = st.giveLineBlend * 0.26;
     for (let i = 0; i < this.leftFingers.length; i++) {
       const f = this.leftFingers[i];
-      const carProx = -1.06 - i * 0.025;
-      const carMid = -1.20;
-      const carDist = -0.68;
+      const carProx = hasManivela ? -1.04 - i * 0.025 : -0.86 - i * 0.02;
+      const carMid = hasManivela ? -1.18 : -1.05;
+      const carDist = hasManivela ? -0.68 : -0.66;
 
       const bareProx = i === 0 ? -(0.54 - bareLeftOpen) : -(0.86 - bareLeftOpen + i * 0.05);
       const bareMid = i === 0 ? -(0.62 - bareLeftOpen) : -(0.96 - bareLeftOpen);
@@ -1997,17 +1873,53 @@ export class FirstPersonRig {
       f.distal.rotation.x = carDist * (1 - bare) + bareDist * bare;
     }
     this.leftThumb.root.rotation.set(
-      -0.18 * (1 - bare) - 0.22 * bare,
-      -0.56 * (1 - bare) - (0.36 - bareLeftOpen * 0.6) * bare,
-      0.26 * (1 - bare) + 0.18 * bare,
+      (hasManivela ? -0.16 : -0.22) * (1 - bare) - 0.22 * bare,
+      (hasManivela ? -0.58 : -0.44) * (1 - bare) - (0.36 - bareLeftOpen * 0.6) * bare,
+      (hasManivela ? 0.22 : 0.24) * (1 - bare) + 0.18 * bare,
       'YXZ',
     );
-    this.leftThumb.proximal.rotation.x = -0.48 * (1 - bare) - 0.42 * bare;
-    this.leftThumb.middle.rotation.x = -0.44 * (1 - bare) - 0.36 * bare;
+    this.leftThumb.proximal.rotation.x = (hasManivela ? -0.46 : -0.38) * (1 - bare) - 0.42 * bare;
+    this.leftThumb.middle.rotation.x = (hasManivela ? -0.42 : -0.36) * (1 - bare) - 0.36 * bare;
     this.leftThumb.distal.rotation.x = -0.22 * (1 - bare) - 0.18 * bare;
 
-    // Spin red 5-hole wheel around its local +X axis
-    this.carretilha.spoolGroup.rotation.x = st.spoolAngle;
+    // Orient carretilha or manivela upright in leftArmGroup/torso space (compensating leftPalmGroup roll!)
+    // and lock handle grip cleanly inside the curled left fist pocket.
+    if (this.manivela) {
+      _tmpEuler.set(0.04, -0.52, 0.04, 'YXZ');
+      _tmpQuatA.setFromEuler(_tmpEuler);
+      _tmpQuatB.copy(this.leftPalmGroup.quaternion).invert();
+      this.manivela.group.quaternion.copy(_tmpQuatB).multiply(_tmpQuatA);
+      _tmpV1
+        .copy(this.manivela.manoplaLocalCenter)
+        .multiplyScalar(this.manivela.group.scale.x)
+        .applyQuaternion(this.manivela.group.quaternion);
+      this.manivela.group.position.set(
+        0.004 - _tmpV1.x,
+        -0.028 - _tmpV1.y,
+        -0.048 - _tmpV1.z,
+      );
+    } else {
+      _tmpEuler.set(0.06, -0.62, 0.04, 'YXZ');
+      _tmpQuatA.setFromEuler(_tmpEuler);
+      _tmpQuatB.copy(this.leftPalmGroup.quaternion).invert();
+      this.carretilha.group.quaternion.copy(_tmpQuatB).multiply(_tmpQuatA);
+      _tmpV1
+        .copy(this.carretilha.manoplaLocalCenter)
+        .multiplyScalar(this.carretilha.group.scale.x)
+        .applyQuaternion(this.carretilha.group.quaternion);
+      this.carretilha.group.position.set(
+        0.002 - _tmpV1.x,
+        -0.027 - _tmpV1.y,
+        -0.052 - _tmpV1.z,
+      );
+    }
+
+    // Spin ONLY the rotating wheel (never the stationary frame / left-hand handle!)
+    if (this.manivela) {
+      this.manivela.wheelGroup.rotation.x = st.spoolAngle;
+    } else {
+      this.carretilha.spoolGroup.rotation.x = st.spoolAngle;
+    }
 
     // 2. Right Hand Pose:
     //    - reelEase = 0: Natural upright-tilted thumb-index pinch (or Dando Linha conchinha / Desbique flick)
@@ -2043,10 +1955,10 @@ export class FirstPersonRig {
     const normalYaw = 0.18 - st.giveLineBlend * 0.18 + st.puxaoBlend * 0.06;
     const normalRoll = baseSideTilt + st.rightPalmRollRad;
 
-    // Cranking orientation aims right index finger straight into the camera-facing red 5-hole disc
-    const crankPitch = 0.08 - st.zoomFactor * 0.25;
-    const crankYaw = 0.08;
-    const crankRoll = -Math.PI * 0.36;
+    // Cranking orientation aims right index finger cleanly onto the carretilha dedeira pin or onto the radial manivela wheel
+    const crankPitch = (hasManivela ? 0.04 : 0.10) - st.zoomFactor * 0.25;
+    const crankYaw = hasManivela ? 0.40 : 0.14;
+    const crankRoll = hasManivela ? -Math.PI * 0.42 : -Math.PI * 0.36;
 
     this.rightPalmGroup.rotation.set(
       normalPitch * (1 - reelEase) + crankPitch * reelEase,
@@ -2077,14 +1989,14 @@ export class FirstPersonRig {
     this.rightPinky.middle.rotation.x = threeCurlMid - 0.06;
     this.rightPinky.distal.rotation.x = threeCurlDist;
 
-    // Index finger: relaxed curl forming soft O-pinch with thumb normally, extends straight into Hole #0 while cranking!
+    // Index finger: relaxed curl forming soft O-pinch with thumb normally, reaches cleanly onto dedeira pin while cranking!
     const normalIdxProx = -(0.72 + pinchTight * 0.65 - cup * 0.35 - desbiqueRelax * 0.28);
     const normalIdxMid = -(0.86 + pinchTight * 0.55 - cup * 0.45 - desbiqueRelax * 0.22);
     const normalIdxDist = -(0.46 + pinchTight * 0.40 - cup * 0.24);
 
-    const crankIdxProx = -0.14;
-    const crankIdxMid = -0.16;
-    const crankIdxDist = -0.08;
+    const crankIdxProx = hasManivela ? -0.14 : -0.22;
+    const crankIdxMid = hasManivela ? -0.16 : -0.26;
+    const crankIdxDist = hasManivela ? -0.08 : -0.14;
 
     this.rightIndex.root.rotation.set(0, (0.08 * cup + 0.04) * (1 - reelEase), 0);
     this.rightIndex.proximal.rotation.x = normalIdxProx * (1 - reelEase) + crankIdxProx * reelEase;
@@ -2109,15 +2021,24 @@ export class FirstPersonRig {
       -0.052 + cup * 0.022,
     );
 
-    // 3. Exact Finger-In-Hole Circular Cranking Solver (locks index fingertip inside Hole #0!)
+    // 3. Exact Finger-On-Dedeira / Finger-On-Wheel Circular Cranking Solver
     if (reelEase > 0.005 && !st.bareHandMode) {
       this.rootGroup.updateMatrixWorld(true);
-      this.carretilha.crankHoleAnchor.getWorldPosition(_tmpHoleWorld);
-      this.rightIndexTipMarker.getWorldPosition(_tmpTipWorld);
-      // Offset fingertip slightly inward (-X in carretilha space) so tip enters inside the red hole rim
-      this.carretilha.group.getWorldQuaternion(_tmpQuatA);
-      _tmpV1.set(-0.004, 0, 0).applyQuaternion(_tmpQuatA);
-      _tmpHoleWorld.add(_tmpV1);
+      if (this.manivela) {
+        this.manivela.crankAnchor.getWorldPosition(_tmpHoleWorld);
+        this.rightIndexTipMarker.getWorldPosition(_tmpTipWorld);
+        // Touch front face of rotating wheel cleanly without penetrating wood (Image 4)
+        this.manivela.group.getWorldQuaternion(_tmpQuatA);
+        _tmpV1.set(0.005, 0, 0).applyQuaternion(_tmpQuatA);
+        _tmpHoleWorld.add(_tmpV1);
+      } else {
+        this.carretilha.crankHoleAnchor.getWorldPosition(_tmpHoleWorld);
+        this.rightIndexTipMarker.getWorldPosition(_tmpTipWorld);
+        // Rest fingertip cleanly against outer camera-facing side of the rotating dedeira pin without clipping wood
+        this.carretilha.group.getWorldQuaternion(_tmpQuatA);
+        _tmpV1.set(0.004, 0, 0).applyQuaternion(_tmpQuatA);
+        _tmpHoleWorld.add(_tmpV1);
+      }
       _tmpTipWorld.subVectors(_tmpHoleWorld, _tmpTipWorld); // delta needed in world space
       // Convert world delta to torsoPivot local space & apply proportional to reelEase
       this.torsoPivot.getWorldQuaternion(_tmpQuatB).invert();
@@ -2168,6 +2089,7 @@ export class FirstPersonRig {
             : 0,
       });
     this.carretilha.setWoundFillRatio(fill);
+    this.manivela?.setWoundFillRatio(fill);
 
     if (isDrivingCar && extraRigState?.carDrive) {
       this.state.bodyYaw = player.yaw;
@@ -2227,6 +2149,8 @@ export class FirstPersonRig {
         windingSpeed: reelAnchor?.windingSpeed ?? 0,
         isRetracting: reelAnchor?.isRetracting ?? false,
         bareHandLineMode,
+        isManivelaEquipped: this.manivela !== null,
+        isCarretilhaEquipped: !bareHandLineMode && this.manivela === null && this.currentCarretilhaId !== null,
         knotTieAlpha: extraRigState?.knotTieAlpha ?? 0,
         isZooming,
         zoomLevel,
@@ -2243,12 +2167,19 @@ export class FirstPersonRig {
       this.rootGroup.updateMatrixWorld(true);
     }
 
-    this.carretilha.spoolExitAnchor.getWorldPosition(_tmpV1);
-    this.carretilha.cupLipAnchor.getWorldPosition(_tmpV2);
+    if (this.manivela) {
+      this.manivela.spoolExitAnchor.getWorldPosition(_tmpV1);
+      this.manivela.guideAnchor.getWorldPosition(_tmpV2);
+      _tmpV4.copy(this.manivela.manoplaLocalCenter).applyMatrix4(this.manivela.group.matrixWorld);
+      this.manivela.crankAnchor.getWorldPosition(_tmpHoleWorld);
+    } else {
+      this.carretilha.spoolExitAnchor.getWorldPosition(_tmpV1);
+      this.carretilha.cupLipAnchor.getWorldPosition(_tmpV2);
+      _tmpV4.copy(this.carretilha.manoplaLocalCenter).applyMatrix4(this.carretilha.group.matrixWorld);
+      this.carretilha.crankHoleAnchor.getWorldPosition(_tmpHoleWorld);
+    }
     this.rightLineAnchor.getWorldPosition(_tmpV3);
     this.leftLineAnchor.getWorldPosition(_tmpV5);
-    _tmpV4.copy(this.carretilha.manoplaLocalCenter).applyMatrix4(this.carretilha.group.matrixWorld);
-    this.carretilha.crankHoleAnchor.getWorldPosition(_tmpHoleWorld);
     this.rightIndexTipMarker.getWorldPosition(_tmpTipWorld);
 
     this.lastSnapshot = {
@@ -2266,6 +2197,7 @@ export class FirstPersonRig {
       zoomDropY: Math.round(this.state.zoomDropY * 1000) / 1000,
       spoolAngle: Math.round(this.state.spoolAngle * 100) / 100,
       bareHandMode: this.state.bareHandMode,
+      hasManivela: this.manivela !== null,
       isRidingBike,
       visible,
     };
@@ -2274,6 +2206,9 @@ export class FirstPersonRig {
   }
 
   public setCarretilhaVariant(shopCarretilhaId: string | null): void {
+    if (shopCarretilhaId !== null && this.currentManivelaId !== null) {
+      this.setManivelaVariant(null);
+    }
     if (this.currentCarretilhaId === shopCarretilhaId) return;
     this.currentCarretilhaId = shopCarretilhaId;
 
@@ -2298,9 +2233,7 @@ export class FirstPersonRig {
       this.currentCarretilhaWheelScale = variant.wheelRadiusScale ?? 1.0;
     }
 
-    this.carretilha.group.scale.setScalar(0.76);
-    this.carretilha.group.position.set(0.047, -0.022, -0.038);
-    this.carretilha.group.rotation.set(0.14, -0.68, -0.04, 'YXZ');
+    this.carretilha.group.scale.setScalar(0.86);
     this.carretilha.setLineColor?.(this.currentLineColorHex);
     if (this.currentWoundLayers.length > 0) {
       this.carretilha.setWoundSegments?.(this.currentWoundLayers);
@@ -2309,17 +2242,52 @@ export class FirstPersonRig {
     this.applyPoseToMeshes();
   }
 
+  public setManivelaVariant(shopManivelaId: string | null): void {
+    if (shopManivelaId !== null && this.currentCarretilhaId !== null) {
+      this.setCarretilhaVariant(null);
+    }
+    if (this.currentManivelaId === shopManivelaId) return;
+    this.currentManivelaId = shopManivelaId;
+
+    if (this.manivela) {
+      this.leftPalmGroup.remove(this.manivela.group);
+      this.manivela = null;
+    }
+    this.manivelaDisposables.forEach((d) => d.dispose());
+    this.manivelaDisposables = [];
+
+    if (shopManivelaId !== null) {
+      const spec = getManivelaShopSpecById(shopManivelaId);
+      if (spec) {
+        const instance = buildCustomManivela(spec, this.manivelaDisposables, this.manivelaScale);
+        instance.setLineColor(this.currentLineColorHex);
+        if (this.currentWoundLayers.length > 0) {
+          instance.setWoundSegments?.(this.currentWoundLayers);
+        }
+        this.manivela = instance;
+        this.leftPalmGroup.add(instance.group);
+      } else {
+        this.currentManivelaId = null;
+      }
+    }
+
+    this.applyPoseToMeshes();
+  }
+
   public setLineColor(colorHex: number): void {
     this.currentLineColorHex = colorHex;
     this.carretilha.setLineColor?.(colorHex);
+    this.manivela?.setLineColor(colorHex);
     if (this.currentWoundLayers.length > 0) {
       this.carretilha.setWoundSegments?.(this.currentWoundLayers);
+      this.manivela?.setWoundSegments?.(this.currentWoundLayers);
     }
   }
 
   public setWoundSegments(layers: ReadonlyArray<SpoolWoundLayerVisual>): void {
     this.currentWoundLayers = layers.map((l) => ({ ...l }));
     this.carretilha.setWoundSegments?.(this.currentWoundLayers);
+    this.manivela?.setWoundSegments?.(this.currentWoundLayers);
   }
 
   public getSnapshot(): FirstPersonRigSnapshot {
@@ -2329,6 +2297,8 @@ export class FirstPersonRig {
   public dispose(): void {
     this.carretilhaDisposables.forEach((d) => d.dispose());
     this.carretilhaDisposables = [];
+    this.manivelaDisposables.forEach((d) => d.dispose());
+    this.manivelaDisposables = [];
     this.disposables.forEach((d) => d.dispose());
     this.textures.dispose();
   }

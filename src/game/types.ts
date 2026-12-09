@@ -352,6 +352,7 @@ export interface HudSnapshot {
   cutRewardCoins?: number | null;
   cutRewardMessage?: string | null;
   equippedCarretilhaName?: string | null;
+  equippedManivelaName?: string | null;
   equippedLinhaName?: string | null;
   nearBambooShopCounter?: boolean;
   nearPlayerCar?: boolean;

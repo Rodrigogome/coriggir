@@ -12,6 +12,11 @@ import {
 } from '../game/kiteCustomization';
 import { getLineTypeSpec } from '../game/kiteLineTypes';
 import { buildBrazilianKite, type BrazilianKiteInstance } from '../game/kiteModel';
+import {
+  getManivelaShopSpecById,
+  MANIVELA_SHOP_CATALOG,
+} from '../game/manivelaCatalog';
+import { buildCustomManivela } from '../game/manivelaModels';
 import { getBambooSpecById, getSedaSpecById, type BambooId } from '../game/shopCatalog';
 
 interface KitePreview3DProps {
@@ -19,8 +24,9 @@ interface KitePreview3DProps {
   frameOnly: boolean;
   whiteSilkPreview: boolean;
   highlightStick: StickId | null;
-  previewMode?: 'kite' | 'carretilha' | 'linha' | 'bamboo';
+  previewMode?: 'kite' | 'carretilha' | 'manivela' | 'linha' | 'bamboo';
   carretilhaVariantId?: string | null;
+  manivelaId?: string | null;
   lineTypeId?: string | null;
   bambooId?: BambooId | null;
 }
@@ -47,6 +53,7 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
   highlightStick,
   previewMode = 'kite',
   carretilhaVariantId = null,
+  manivelaId = null,
   lineTypeId = null,
   bambooId = null,
 }) => {
@@ -208,9 +215,23 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
       const reel = buildCustomCarretilha(variant, disposables, previewScale, () => renderNow());
       // Orient front wheel cleanly toward default viewer camera while preserving Frente/Verso/Lado
       reel.group.rotation.set(0.08, -Math.PI * 0.42, 0, 'YXZ');
-      reel.setWoundFillRatio(0.9);
+      reel.setWoundFillRatio(0.78);
       scene.add(reel.group);
       propGroupRef.current = reel.group;
+      propDisposablesRef.current = disposables;
+      renderNow();
+      return;
+    }
+
+    if (previewMode === 'manivela') {
+      const disposables: Array<{ dispose: () => void }> = [];
+      const spec = getManivelaShopSpecById(manivelaId) ?? MANIVELA_SHOP_CATALOG[0];
+      const manivela = buildCustomManivela(spec, disposables, 3.85, () => renderNow());
+      // Orient front illustrated disc (+X normal) toward viewer camera cleanly
+      manivela.group.rotation.set(0.06, -Math.PI * 0.44, 0, 'YXZ');
+      manivela.setWoundFillRatio(0.92);
+      scene.add(manivela.group);
+      propGroupRef.current = manivela.group;
       propDisposablesRef.current = disposables;
       renderNow();
       return;
@@ -324,7 +345,7 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
       nightMix: studioLightingRef.current === 'noite' ? 1 : 0,
     });
     renderNow();
-  }, [config, frameOnly, whiteSilkPreview, highlightStick, previewMode, carretilhaVariantId, lineTypeId, bambooId]);
+  }, [config, frameOnly, whiteSilkPreview, highlightStick, previewMode, carretilhaVariantId, manivelaId, lineTypeId, bambooId]);
 
   // Apply Dia / Noite studio lighting and animate luminous silks smoothly
   useEffect(() => {
@@ -454,6 +475,8 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
         <div className="px-2.5 py-1 rounded bg-[#0F172A]/85 border border-[#EAB308]/50 text-[11px] font-bold text-[#FDE68A]">
           {previewMode === 'carretilha'
             ? 'Carretilha 3D'
+            : previewMode === 'manivela'
+            ? 'Manivela 3D'
             : previewMode === 'linha'
             ? 'Linha 3D'
             : previewMode === 'bamboo'

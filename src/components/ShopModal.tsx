@@ -37,6 +37,10 @@ import {
 } from '../game/kiteInventory';
 import { LINE_SHOP_ORDER, LINE_TYPE_CATALOG } from '../game/kiteLineTypes';
 import {
+  getManivelaShopSpecById,
+  MANIVELA_SHOP_CATALOG,
+} from '../game/manivelaCatalog';
+import {
   BAMBOO_CATALOG,
   CARRETILHA_SHOP_CATALOG,
   getBambooSpecById,
@@ -56,12 +60,14 @@ export interface ShopModalProps {
   onApplySedaToKite: (instanceId: string, sedaId: string) => ApplySedaResult;
   onUnequipSedaFromKite: (instanceId: string) => ApplySedaResult;
   onBuyCarretilha: (carretilhaId: string) => BuyGearResult;
+  onBuyManivela: (manivelaId: string) => BuyGearResult;
   onBuyLinha: (lineId: string) => BuyGearResult;
   onBuyRodFinish: (finishId: RodFinishId) => BuyRodFinishResult;
   onBuyBamboo: (bambooId: BambooId) => BuyBambooResult;
   onEquipBamboo: (bambooId: BambooId | null) => void;
   onEquipGear: (gearId: string) => void;
   onUnequipCarretilha?: () => void;
+  onUnequipManivela?: () => void;
   onEquipKite: (instanceId: string) => void;
   onUnequipKite: () => void;
   onSellKite: (instanceId: string) => SellKiteResult;
@@ -72,6 +78,7 @@ export interface ShopModalProps {
 type ShopTab =
   | 'sedas'
   | 'carretilhas'
+  | 'manivelas'
   | 'linhas'
   | 'varetas'
   | 'bambus'
@@ -81,6 +88,7 @@ type ShopTab =
 type PreviewSubject =
   | { mode: 'kite'; modelId?: KiteModelId | null; sedaId?: string | null }
   | { mode: 'carretilha'; variantId: string; lineColorHex?: number }
+  | { mode: 'manivela'; manivelaId: string }
   | { mode: 'linha'; lineTypeId: string }
   | { mode: 'bamboo'; bambooId: BambooId };
 
@@ -95,6 +103,7 @@ const QUICK_COLORS = [...PERSONALIZAR_QUICK_COLORS];
 const CATEGORY_TABS: Array<{ id: ShopTab; label: string }> = [
   { id: 'sedas', label: 'Sedas' },
   { id: 'carretilhas', label: 'Carretilhas' },
+  { id: 'manivelas', label: 'Manivelas' },
   { id: 'linhas', label: 'Linhas' },
   { id: 'varetas', label: 'Varetas' },
   { id: 'bambus', label: 'Bambus' },
@@ -129,12 +138,14 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   onApplySedaToKite,
   onUnequipSedaFromKite,
   onBuyCarretilha,
+  onBuyManivela,
   onBuyLinha,
   onBuyRodFinish,
   onBuyBamboo,
   onEquipBamboo,
   onEquipGear,
   onUnequipCarretilha,
+  onUnequipManivela,
   onEquipKite,
   onUnequipKite,
   onSellKite,
@@ -249,6 +260,13 @@ export const ShopModal: React.FC<ShopModalProps> = ({
         variantId: eqSpec.variantId,
         lineColorHex:
           LINE_TYPE_CATALOG[inventory.equippedLinhaId || 'linha-krypton-x']?.colorHex,
+      });
+    } else if (tab === 'manivelas') {
+      const eqSpec =
+        getManivelaShopSpecById(inventory.equippedManivelaId) ?? MANIVELA_SHOP_CATALOG[0];
+      setPreviewSubject({
+        mode: 'manivela',
+        manivelaId: eqSpec.id,
       });
     } else if (tab === 'linhas') {
       setPreviewSubject({
@@ -424,6 +442,27 @@ export const ShopModal: React.FC<ShopModalProps> = ({
       res.alreadyOwned
         ? `${spec?.name ?? 'Carretilha'} equipada na mão!`
         : `${spec?.name ?? 'Carretilha'} comprada e equipada!`,
+      'ok',
+    );
+  };
+
+  const handleBuyManivela = (manivelaId: string) => {
+    const spec = getManivelaShopSpecById(manivelaId);
+    if (spec) {
+      setPreviewSubject({
+        mode: 'manivela',
+        manivelaId: spec.id,
+      });
+    }
+    const res = onBuyManivela(manivelaId);
+    if (res.error) {
+      showNotice(res.error, 'error');
+      return;
+    }
+    showNotice(
+      res.alreadyOwned
+        ? `${spec?.name ?? 'Manivela'} equipada na mão esquerda!`
+        : `${spec?.name ?? 'Manivela'} comprada e equipada!`,
       'ok',
     );
   };
@@ -835,6 +874,9 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                 carretilhaVariantId={
                   previewSubject.mode === 'carretilha' ? previewSubject.variantId : undefined
                 }
+                manivelaId={
+                  previewSubject.mode === 'manivela' ? previewSubject.manivelaId : undefined
+                }
                 lineTypeId={
                   previewSubject.mode === 'linha' ? previewSubject.lineTypeId : undefined
                 }
@@ -846,6 +888,8 @@ export const ShopModal: React.FC<ShopModalProps> = ({
             <div className="px-3 py-1.5 rounded-lg bg-[#0F1826] border border-[#1E3A5F] text-[11px] text-[#94A3B8] text-center">
               {previewSubject.mode === 'carretilha'
                 ? 'Visualizando Carretilha 3D · Arraste para girar 360°, aproxime e veja frente, verso e lado'
+                : previewSubject.mode === 'manivela'
+                ? 'Visualizando Manivela Radial 3D · Arraste para girar 360° e veja roda, cabo fixo e guia inferior'
                 : previewSubject.mode === 'linha'
                 ? 'Visualizando Carretel de Linha 3D · Arraste para girar 360°'
                 : previewSubject.mode === 'bamboo'
@@ -1270,6 +1314,166 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                                 data-testid={`buy-carretilha-${carretilha.id}`}
                                 disabled={!canAfford}
                                 onClick={() => handleBuyCarretilha(carretilha.id)}
+                                className="px-3 py-1.5 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] disabled:bg-[#334155] disabled:text-[#94A3B8] text-[#052E16] text-xs font-black uppercase tracking-wider cursor-pointer disabled:cursor-not-allowed"
+                              >
+                                Comprar
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* =======================================================
+                TAB 2B: MANIVELAS (OVERSIZED RADIAL WHEELS)
+               ======================================================= */}
+            {activeTab === 'manivelas' && (
+              <section data-testid="panel-manivelas" className="space-y-3">
+                <div className="rounded-xl p-3 bg-[#1E160B] border border-[#F59E0B]/70 shadow-[0_0_16px_rgba(245,158,11,0.16)] flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-black uppercase tracking-wider text-[#FCD34D]">
+                      Manivelas Grandes de Roda Radial
+                    </h3>
+                    <p className="text-xs text-[#CBD5E1]">
+                      Roda giratória com guia inferior para linha e cabo fixo. Quanto maior o nível, mais rápido o recolhimento e os puxões!
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-[#0B131E] border border-[#F59E0B]/50 text-xs font-bold text-[#FDE68A]">
+                    {inventory.gear.filter((g) => g.category === 'manivelas').length} /{' '}
+                    {MANIVELA_SHOP_CATALOG.length} suas
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {MANIVELA_SHOP_CATALOG.map((manivela) => {
+                    const isOwned = inventory.gear.some((g) => g.id === manivela.id);
+                    const isEquipped = inventory.equippedManivelaId === manivela.id;
+                    const canAfford = inventory.coins >= manivela.price;
+                    const isPreviewing =
+                      previewSubject.mode === 'manivela' &&
+                      previewSubject.manivelaId === manivela.id;
+                    const speedBonusPct = Math.round((manivela.reelSpeedMultiplier - 1) * 100);
+                    const pullBonusPct = Math.round((manivela.pullResponseMultiplier - 1) * 100);
+
+                    return (
+                      <div
+                        key={manivela.id}
+                        data-testid={`manivela-card-${manivela.id}`}
+                        className={`rounded-xl p-3 bg-[#121D2E] border transition flex flex-col justify-between gap-2.5 ${
+                          isPreviewing
+                            ? 'border-[#FACC15] shadow-[0_0_16px_rgba(250,204,21,0.22)]'
+                            : isEquipped
+                            ? 'border-[#22C55E]'
+                            : 'border-[#543E19] hover:border-[#F59E0B]'
+                        }`}
+                      >
+                        <div className="flex items-start gap-3">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewSubject({
+                                mode: 'manivela',
+                                manivelaId: manivela.id,
+                              })
+                            }
+                            aria-label={`Visualizar ${manivela.name} em 3D`}
+                            className="shrink-0 w-20 h-20 rounded-lg bg-[#0A111B] border border-[#334155] p-1 flex items-center justify-center cursor-pointer hover:border-[#FACC15]"
+                          >
+                            <img
+                              src={manivela.thumbnailUrl}
+                              alt={manivela.name}
+                              className="w-full h-full object-contain"
+                            />
+                          </button>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-start justify-between gap-1.5">
+                              <h4 className="text-[13px] font-black text-white leading-tight">
+                                {manivela.name}
+                              </h4>
+                              <span className="shrink-0 px-2 py-0.5 rounded bg-[#0A131E] border border-[#22C55E]/40 text-[#4ADE80] text-xs font-black tabular-nums">
+                                R$ {manivela.price}
+                              </span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              <span className="px-1.5 py-0.5 rounded bg-[#2F210A] text-[#FDE68A] text-[10px] font-bold">
+                                Recolher +{speedBonusPct}%
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-[#082F49] text-[#7DD3FC] text-[10px] font-bold">
+                                Puxão +{pullBonusPct}%
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-[#0F172A] text-[#CBD5E1] text-[10px] font-bold">
+                                {manivela.colorTag}
+                              </span>
+                            </div>
+                            <p className="mt-1.5 text-[11px] text-[#94A3B8] leading-snug">
+                              {manivela.description}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1E3048]">
+                          <span className="text-[11px] font-bold text-[#CBD5E1]">
+                            {isEquipped ? (
+                              <strong className="text-[#4ADE80]">Equipada (1ª pessoa)</strong>
+                            ) : isOwned ? (
+                              <span className="text-[#38BDF8]">No inventário: 1</span>
+                            ) : (
+                              <span className="text-[#94A3B8]">No inventário: 0</span>
+                            )}
+                          </span>
+
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              data-testid={`preview-manivela-${manivela.id}`}
+                              onClick={() =>
+                                setPreviewSubject({
+                                  mode: 'manivela',
+                                  manivelaId: manivela.id,
+                                })
+                              }
+                              className="px-2.5 py-1.5 rounded-lg bg-[#0F1926] hover:bg-[#1E293B] border border-[#EAB308]/70 text-[11px] font-bold text-[#FDE047] cursor-pointer"
+                            >
+                              Ver 3D
+                            </button>
+
+                            {isOwned ? (
+                              isEquipped ? (
+                                <button
+                                  type="button"
+                                  data-testid={`unequip-manivela-${manivela.id}`}
+                                  onClick={() => {
+                                    onUnequipManivela?.();
+                                    showNotice(`${manivela.name} desequipada.`, 'ok');
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg bg-[#334155] hover:bg-[#475569] text-white text-xs font-black uppercase tracking-wider cursor-pointer"
+                                >
+                                  Desequipar
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  data-testid={`equip-manivela-${manivela.id}`}
+                                  onClick={() => {
+                                    onEquipGear(manivela.id);
+                                    showNotice(`${manivela.name} equipada!`, 'ok');
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0EA5E9] text-white text-xs font-black uppercase tracking-wider cursor-pointer"
+                                >
+                                  Equipar
+                                </button>
+                              )
+                            ) : (
+                              <button
+                                type="button"
+                                data-testid={`buy-manivela-${manivela.id}`}
+                                disabled={!canAfford}
+                                onClick={() => handleBuyManivela(manivela.id)}
                                 className="px-3 py-1.5 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] disabled:bg-[#334155] disabled:text-[#94A3B8] text-[#052E16] text-xs font-black uppercase tracking-wider cursor-pointer disabled:cursor-not-allowed"
                               >
                                 Comprar

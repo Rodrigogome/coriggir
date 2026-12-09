@@ -20,6 +20,9 @@ export interface CustomManivelaInstance {
   manoplaLocalCenter: THREE.Vector3;
   setWoundFillRatio: (fillRatio: number) => void;
   setLineColor: (hex: number) => void;
+  setWoundSegments?: (
+    layers: ReadonlyArray<{ colorHex: number; fillFraction: number }>,
+  ) => void;
   dispose: () => void;
 }
 
@@ -112,6 +115,24 @@ function buildSingleRadialBladeGeometry(
       baseHalfW,
       rInner,
     );
+    shape.closePath();
+  } else if (style === 'katana') {
+    // Katana handle silhouette: subtle tsuba guard flare near inner hub, slender wrapped tsuka, kashira pommel notch
+    const tsubaR = rInner + (rOuter - rInner) * 0.14;
+    shape.moveTo(-baseHalfW * 1.1, rInner);
+    shape.lineTo(-baseHalfW * 1.38, tsubaR - 0.004);
+    shape.lineTo(-baseHalfW * 1.38, tsubaR + 0.004);
+    shape.lineTo(-baseHalfW * 0.96, tsubaR + 0.008);
+    shape.lineTo(-tipHalfW * 0.96, rOuter - 0.0015);
+    shape.lineTo(-notchHalfW, rOuter);
+    shape.lineTo(-notchHalfW * 0.78, rOuter - notchDepth);
+    shape.lineTo(notchHalfW * 0.78, rOuter - notchDepth);
+    shape.lineTo(notchHalfW, rOuter);
+    shape.lineTo(tipHalfW * 0.96, rOuter - 0.0015);
+    shape.lineTo(baseHalfW * 0.96, tsubaR + 0.008);
+    shape.lineTo(baseHalfW * 1.38, tsubaR + 0.004);
+    shape.lineTo(baseHalfW * 1.38, tsubaR - 0.004);
+    shape.lineTo(baseHalfW * 1.1, rInner);
     shape.closePath();
   } else {
     // Crisp straight radial wooden slat with authentic outer line-rest notch
@@ -255,69 +276,87 @@ export function buildCustomManivela(
   );
 
   // =========================================================================
-  // 1. STATIONARY FRAME ("Estrutura fixa de apoio + Guia Inferior", Imagens 3 & 5)
+  // 1. STATIONARY FRAME ("Estrutura fixa de apoio + Guia Inferior", Referência Real + Imagens 3 & 5)
   // =========================================================================
-  // Straight support arm running behind the wheel at X = -0.022 from upper-forward
-  // down-back to the ergonomic left-hand handle bar (manoplaLocalCenter).
-  // Angle in YZ plane: runs diagonally along dir (0, -0.58, +0.815) toward left palm.
-  const barDir = new THREE.Vector3(0, -0.58, 0.815).normalize();
+  // Horizontal fore-aft central support beam behind the wheel at X = -0.044
+  // (provides generous knuckle clearance behind the rotating blades so fingers never clip spokes).
+  const spineX = -0.044;
+  const barDir = new THREE.Vector3(0, -0.07, 0.9975).normalize();
   const barQuat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), barDir);
 
-  // Upper-to-lower main wooden spine behind the wheel hub
-  const spineLen = 0.345;
-  const spineGeo = new THREE.BoxGeometry(0.014, spineLen, 0.024);
+  // Straight horizontal wooden center beam extending past both front and rear rims
+  const spineLen = 0.405;
+  const spineGeo = new THREE.BoxGeometry(0.015, spineLen, 0.025);
   const spineMesh = new THREE.Mesh(spineGeo, handleMat);
   spineMesh.quaternion.copy(barQuat);
-  // Shift along barDir so handle end extends to +0.215m (toward left palm) and upper tip reaches -0.130m
-  spineMesh.position.set(-0.022, 0, 0).addScaledVector(barDir, 0.042);
+  spineMesh.position.set(spineX, 0, 0);
   stationaryGroup.add(spineMesh);
   disposables.push(spineGeo);
 
-  // Tapered grip handle wrap ("cabo reto segurado pela mão esquerda", Imagem 5)
-  const gripLen = 0.135;
-  const gripGeo = new THREE.CylinderGeometry(0.0135, 0.0125, gripLen, 14);
+  // Black ergonomic central-rear grip wrap held firmly by the left hand
+  const gripLen = 0.128;
+  const gripGeo = new THREE.CylinderGeometry(0.0138, 0.0128, gripLen, 14);
   const gripMesh = new THREE.Mesh(gripGeo, gripWrapMat);
   gripMesh.quaternion.copy(barQuat);
-  const manoplaDist = 0.128;
-  const manoplaLocalCenter = new THREE.Vector3(-0.022, 0, 0).addScaledVector(barDir, manoplaDist);
+  const manoplaDist = 0.068;
+  const manoplaLocalCenter = new THREE.Vector3(spineX, 0, 0).addScaledVector(barDir, manoplaDist);
   gripMesh.position.copy(manoplaLocalCenter);
   stationaryGroup.add(gripMesh);
   disposables.push(gripGeo);
 
-  // Pommel cap at handle tail
-  const pommelGeo = new THREE.BoxGeometry(0.015, 0.026, 0.028);
+  // Front & rear trim caps at ends of horizontal wooden beam
+  const pommelGeo = new THREE.BoxGeometry(0.016, 0.022, 0.028);
   const pommelMesh = new THREE.Mesh(pommelGeo, handleMat);
   pommelMesh.quaternion.copy(barQuat);
-  pommelMesh.position.set(-0.022, 0, 0).addScaledVector(barDir, 0.218);
+  pommelMesh.position.set(spineX, 0, 0).addScaledVector(barDir, 0.205);
   stationaryGroup.add(pommelMesh);
   disposables.push(pommelGeo);
 
-  // Stationary steel axle spindle connecting frame to rotating wheel hub
-  const axleGeo = new THREE.CylinderGeometry(0.0085, 0.0085, 0.044, 16);
+  // Stationary steel axle spindle + wooden/brass bearing spacer connecting horizontal beam to wheel hub
+  const axleGeo = new THREE.CylinderGeometry(0.0082, 0.0082, 0.062, 16);
   axleGeo.rotateZ(-Math.PI / 2);
   const axleMesh = new THREE.Mesh(axleGeo, metalMat);
-  axleMesh.position.set(-0.006, 0, 0);
+  axleMesh.position.set(-0.022, 0, 0);
   stationaryGroup.add(axleMesh);
   disposables.push(axleGeo);
 
-  // Lower Stationary Line Guide / Limiter ("Guia / Limitador Inferior", Imagem 5):
-  // Drops straight down from stationary frame arm below the rotating wheel rim so the line
-  // exits the outer notched coil cleanly through the fixed guide eyelet without clipping wood.
-  const guideMountPos = new THREE.Vector3(-0.022, -0.068, -0.058);
-  const guideTipPos = new THREE.Vector3(0.012, -0.172, -0.056);
-  const strutDelta = guideTipPos.clone().sub(guideMountPos);
-  const strutLen = strutDelta.length();
-  const strutGeo = new THREE.BoxGeometry(0.010, strutLen, 0.016);
-  const strutMesh = new THREE.Mesh(strutGeo, handleMat);
-  strutMesh.position.copy(guideMountPos).addScaledVector(strutDelta, 0.5);
-  strutMesh.quaternion.setFromUnitVectors(
-    new THREE.Vector3(0, 1, 0),
-    strutDelta.clone().normalize(),
-  );
-  stationaryGroup.add(strutMesh);
-  disposables.push(strutGeo);
+  const spacerGeo = new THREE.CylinderGeometry(0.016, 0.018, 0.032, 18);
+  spacerGeo.rotateZ(-Math.PI / 2);
+  const spacerMesh = new THREE.Mesh(spacerGeo, handleMat);
+  spacerMesh.position.set(-0.026, 0, 0);
+  stationaryGroup.add(spacerMesh);
+  disposables.push(spacerGeo);
 
-  // Metal/brass closed ring eyelet at the lower guide tip
+  // Lower Stationary Line Guide / Limiter ("Guia / Limitador Inferior", Imagem 5):
+  // Drops down behind the wheel (X = -0.044, clear of rotating blades & left grip)
+  // to below the outer rim (r = 0.192 > 0.168), then turns forward with a closed brass eyelet guide.
+  const guideMountPos = new THREE.Vector3(spineX, -0.012, -0.032);
+  const guideElbowPos = new THREE.Vector3(spineX, -0.178, -0.072);
+  const guideTipPos = new THREE.Vector3(0.018, -0.178, -0.072);
+
+  const dropDelta = guideElbowPos.clone().sub(guideMountPos);
+  const dropGeo = new THREE.BoxGeometry(0.009, dropDelta.length(), 0.015);
+  const dropMesh = new THREE.Mesh(dropGeo, handleMat);
+  dropMesh.position.copy(guideMountPos).addScaledVector(dropDelta, 0.5);
+  dropMesh.quaternion.setFromUnitVectors(
+    new THREE.Vector3(0, 1, 0),
+    dropDelta.clone().normalize(),
+  );
+  stationaryGroup.add(dropMesh);
+  disposables.push(dropGeo);
+
+  const footDelta = guideTipPos.clone().sub(guideElbowPos);
+  const footGeo = new THREE.BoxGeometry(0.009, footDelta.length(), 0.014);
+  const footMesh = new THREE.Mesh(footGeo, handleMat);
+  footMesh.position.copy(guideElbowPos).addScaledVector(footDelta, 0.5);
+  footMesh.quaternion.setFromUnitVectors(
+    new THREE.Vector3(0, 1, 0),
+    footDelta.clone().normalize(),
+  );
+  stationaryGroup.add(footMesh);
+  disposables.push(footGeo);
+
+  // Metal/brass closed ring eyelet + limiter collar at the lower guide tip
   const guideEyeGeo = new THREE.TorusGeometry(0.011, 0.0028, 10, 20);
   guideEyeGeo.rotateY(Math.PI / 2);
   const guideEyeMesh = new THREE.Mesh(guideEyeGeo, brassMat);
@@ -328,7 +367,7 @@ export function buildCustomManivela(
   // Anchors on stationaryGroup for continuous physical kite line routing:
   // outer rim departure -> lower guide eyelet -> right hand -> sky
   const spoolExitAnchor = new THREE.Object3D();
-  spoolExitAnchor.position.set(0.004, -0.156, -0.020);
+  spoolExitAnchor.position.set(0.004, -0.146, -0.058);
   stationaryGroup.add(spoolExitAnchor);
 
   const guideAnchor = new THREE.Object3D();
@@ -442,13 +481,13 @@ export function buildCustomManivela(
   knobGroup.add(knobBolt);
   disposables.push(knobShaftGeo, knobBulbGeo, knobBoltGeo);
 
-  // Crank contact point for right index fingertip on the inner-mid spoke ring (facing camera/right hand, Image 4)
+  // Crank contact point for right index fingertip on the radial wheel slats (aligned with spoke 13)
   const crankAnchor = new THREE.Object3D();
   const crankDriveR = 0.088;
   crankAnchor.position.set(
-    0.018,
-    0,
-    -crankDriveR,
+    0.009,
+    Math.cos(crankTheta) * crankDriveR,
+    Math.sin(crankTheta) * crankDriveR,
   );
   wheelGroup.add(crankAnchor);
 
@@ -466,17 +505,26 @@ export function buildCustomManivela(
   for (let t = 0; t < coilTiers; t++) {
     const rRing = notchCoilRadius - 0.0018 + t * 0.0014;
     const xOffset = (t - (coilTiers - 1) * 0.5) * 0.0018;
+    const tierMat =
+      t === 0
+        ? lineRollMat
+        : new THREE.MeshStandardMaterial({
+            color: 0x38bdf8,
+            roughness: 0.65,
+            metalness: 0.05,
+          });
+    if (t > 0) disposables.push(tierMat);
+    layerMatList.push(tierMat);
     // 16 tubular segments exactly matching the 16 radial blade notches -> crisp polygon wrap!
     const ringGeo = new THREE.TorusGeometry(rRing, 0.0022, 6, 16);
     ringGeo.rotateY(Math.PI / 2);
     // Align vertex corners with the 16 blade angles (11.25 + k * 22.5 deg)
     ringGeo.rotateX((11.25 * Math.PI) / 180);
-    const ringMesh = new THREE.Mesh(ringGeo, lineRollMat);
+    const ringMesh = new THREE.Mesh(ringGeo, tierMat);
     ringMesh.position.x = xOffset;
     lineRollGroup.add(ringMesh);
     disposables.push(ringGeo);
   }
-  void layerMatList;
 
   const setWoundFillRatio = (fillRatio: number) => {
     const rScale = woundFillToRadialScale(fillRatio);
@@ -486,7 +534,21 @@ export function buildCustomManivela(
   };
 
   const setLineColor = (hex: number) => {
-    lineRollMat.color.setHex(hex);
+    for (const mat of layerMatList) {
+      mat.color.setHex(hex);
+    }
+  };
+
+  const setWoundSegments = (
+    layers: ReadonlyArray<{ colorHex: number; fillFraction: number }>,
+  ) => {
+    const visibleLayers = layers.filter((l) => l.fillFraction > 0.001);
+    if (visibleLayers.length === 0) return;
+    const baseHex = visibleLayers[0].colorHex;
+    for (let t = 0; t < layerMatList.length; t++) {
+      const layer = visibleLayers[Math.min(t, visibleLayers.length - 1)];
+      layerMatList[t].color.setHex(layer?.colorHex ?? baseHex);
+    }
   };
 
   return {
@@ -500,6 +562,7 @@ export function buildCustomManivela(
     manoplaLocalCenter,
     setWoundFillRatio,
     setLineColor,
+    setWoundSegments,
     dispose: () => {},
   };
 }

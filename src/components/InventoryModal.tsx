@@ -24,6 +24,7 @@ import {
   type BambooPoleSpec,
   type SedaCatalogSpec,
 } from '../game/shopCatalog';
+import { getManivelaShopSpecById } from '../game/manivelaCatalog';
 import { KiteThumbnail } from './KiteThumbnail';
 
 interface InventoryModalProps {
@@ -32,6 +33,7 @@ interface InventoryModalProps {
   onUnequipKite: () => void;
   onEquipGear: (gearId: string) => void;
   onUnequipCarretilha?: () => void;
+  onUnequipManivela?: () => void;
   onAddRabiolaMeter: (instanceId: string) => void;
   onApplySedaToKite?: (instanceId: string, sedaId: string) => ApplySedaResult;
   onUnequipSedaFromKite?: (instanceId: string) => ApplySedaResult;
@@ -44,6 +46,7 @@ const TABS: Array<{ id: InventoryTabId; label: string }> = [
   { id: 'raias', label: 'Raias' },
   { id: 'sedas', label: 'Sedas' },
   { id: 'carretilhas', label: 'Carretilhas' },
+  { id: 'manivelas', label: 'Manivelas' },
   { id: 'linhas', label: 'Linhas' },
   { id: 'rabiolas', label: 'Rabiolas' },
   { id: 'bambus', label: 'Bambus' },
@@ -79,6 +82,17 @@ function renderTabIcon(tab: InventoryTabId): React.ReactNode {
           <path d="M5 7 V17 C5 18.8 8.1 20.2 12 20.2 C15.9 20.2 19 18.8 19 17 V7" fill="#CBD5E1" />
           <ellipse cx="12" cy="7" rx="3" ry="1.4" fill="#1E293B" />
           <circle cx="19" cy="14" r="2.1" fill="#FFFFFF" stroke="#1E293B" strokeWidth="1.2" />
+        </svg>
+      );
+    case 'manivelas':
+      return (
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <line x1="12" y1="2" x2="12" y2="22" stroke="#FDE047" strokeWidth="1.5" strokeLinecap="round" />
+          <line x1="2" y1="12" x2="22" y2="12" stroke="#FDE047" strokeWidth="1.5" strokeLinecap="round" />
+          <line x1="4.9" y1="4.9" x2="19.1" y2="19.1" stroke="#FDE047" strokeWidth="1.5" strokeLinecap="round" />
+          <line x1="19.1" y1="4.9" x2="4.9" y2="19.1" stroke="#FDE047" strokeWidth="1.5" strokeLinecap="round" />
+          <line x1="3" y1="21" x2="12" y2="12" stroke="#FFFFFF" strokeWidth="2.5" strokeLinecap="round" />
+          <circle cx="12" cy="12" r="4.2" fill="#38BDF8" stroke="#FFFFFF" strokeWidth="1.4" />
         </svg>
       );
     case 'linhas':
@@ -122,6 +136,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   onUnequipKite,
   onEquipGear,
   onUnequipCarretilha,
+  onUnequipManivela,
   onAddRabiolaMeter,
   onApplySedaToKite,
   onUnequipSedaFromKite,
@@ -133,7 +148,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     () => inventory.equippedKiteInstanceId ?? inventory.kites[0]?.instanceId ?? null,
   );
   const [selectedGearId, setSelectedGearId] = useState<string | null>(
-    () => inventory.equippedCarretilhaId,
+    () => inventory.equippedManivelaId ?? inventory.equippedCarretilhaId,
   );
   const [selectedSedaId, setSelectedSedaId] = useState<string | null>(null);
   const [selectedBambooId, setSelectedBambooId] = useState<BambooId | null>(
@@ -164,6 +179,10 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   );
   const carretilhasList = useMemo(
     () => inventory.gear.filter((g) => g.category === 'carretilhas'),
+    [inventory.gear],
+  );
+  const manivelasList = useMemo(
+    () => inventory.gear.filter((g) => g.category === 'manivelas'),
     [inventory.gear],
   );
   const linhasList = useMemo(
@@ -209,6 +228,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
       setSelectedSedaId(equippedSedaId ?? sedasList[0]?.spec.id ?? null);
     } else if (tab === 'carretilhas') {
       setSelectedGearId(inventory.equippedCarretilhaId || carretilhasList[0]?.id || null);
+    } else if (tab === 'manivelas') {
+      setSelectedGearId(inventory.equippedManivelaId || manivelasList[0]?.id || null);
     } else if (tab === 'linhas') {
       setSelectedGearId(inventory.equippedLinhaId || linhasList[0]?.id || null);
     } else if (tab === 'bambus') {
@@ -223,6 +244,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   const activeGearList: OwnedGearItem[] =
     activeTab === 'carretilhas'
       ? carretilhasList
+      : activeTab === 'manivelas'
+      ? manivelasList
       : activeTab === 'linhas'
       ? linhasList
       : [];
@@ -518,6 +541,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                     const isEquipped =
                       gear.category === 'carretilhas'
                         ? inventory.equippedCarretilhaId === gear.id
+                        : gear.category === 'manivelas'
+                        ? inventory.equippedManivelaId === gear.id
                         : inventory.equippedLinhaId === gear.id;
                     const isSelected = selectedGear?.id === gear.id;
                     return (
@@ -608,43 +633,68 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                 </div>
               )}
 
-              {(activeTab === 'carretilhas' || activeTab === 'linhas') && selectedGear && (
+              {(activeTab === 'carretilhas' || activeTab === 'manivelas' || activeTab === 'linhas') && (
                 <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#1B202B] border border-[#2C3340]">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <img
-                      src={selectedGear.imageUrl}
-                      alt={selectedGear.name}
-                      className="w-12 h-12 rounded-lg bg-[#11141B] p-1 object-contain border border-[#2C3340]"
-                    />
-                    <div className="min-w-0">
-                      <div className="text-sm font-extrabold text-white truncate">
-                        {selectedGear.name}
+                  {selectedGear ? (
+                    <>
+                      <div className="flex items-center gap-3 min-w-0">
+                        <img
+                          src={selectedGear.imageUrl}
+                          alt={selectedGear.name}
+                          className="w-12 h-12 rounded-lg bg-[#11141B] p-1 object-contain border border-[#2C3340]"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-extrabold text-white truncate">
+                            {selectedGear.name}
+                          </div>
+                          <div className="text-xs text-[#94A3B8]">
+                            {selectedGear.category === 'manivelas'
+                              ? (() => {
+                                  const spec = getManivelaShopSpecById(selectedGear.id);
+                                  return spec
+                                    ? `Recolhimento +${Math.round((spec.reelSpeedMultiplier - 1) * 100)}% · Puxão +${Math.round((spec.pullResponseMultiplier - 1) * 100)}%`
+                                    : selectedGear.subtitle;
+                                })()
+                              : selectedGear.subtitle}
+                          </div>
+                        </div>
                       </div>
-                      <div className="text-xs text-[#94A3B8]">{selectedGear.subtitle}</div>
-                    </div>
-                  </div>
-                  {selectedGear.category === 'carretilhas' &&
-                  inventory.equippedCarretilhaId === selectedGear.id ? (
-                    <button
-                      type="button"
-                      data-testid="inv-unequip-gear-btn"
-                      onClick={() => onUnequipCarretilha?.()}
-                      className="px-4 py-2 rounded-lg bg-[#334155] hover:bg-[#475569] text-white text-xs font-black uppercase tracking-wider cursor-pointer"
-                    >
-                      Desequipar
-                    </button>
+                      {(selectedGear.category === 'carretilhas' &&
+                        inventory.equippedCarretilhaId === selectedGear.id) ||
+                      (selectedGear.category === 'manivelas' &&
+                        inventory.equippedManivelaId === selectedGear.id) ? (
+                        <button
+                          type="button"
+                          data-testid="inv-unequip-gear-btn"
+                          onClick={() => {
+                            if (selectedGear.category === 'manivelas') {
+                              onUnequipManivela?.();
+                            } else {
+                              onUnequipCarretilha?.();
+                            }
+                          }}
+                          className="px-4 py-2 rounded-lg bg-[#334155] hover:bg-[#475569] text-white text-xs font-black uppercase tracking-wider cursor-pointer"
+                        >
+                          Desequipar
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid="inv-equip-gear-btn"
+                          onClick={() => onEquipGear(selectedGear.id)}
+                          className="px-4 py-2 rounded-lg bg-[#22C55E] hover:bg-[#4ADE80] text-[#052E16] text-xs font-black uppercase tracking-wider cursor-pointer"
+                        >
+                          {selectedGear.category === 'linhas' &&
+                          inventory.equippedLinhaId === selectedGear.id
+                            ? 'Em Uso'
+                            : 'Equipar'}
+                        </button>
+                      )}
+                    </>
                   ) : (
-                    <button
-                      type="button"
-                      data-testid="inv-equip-gear-btn"
-                      onClick={() => onEquipGear(selectedGear.id)}
-                      className="px-4 py-2 rounded-lg bg-[#22C55E] hover:bg-[#4ADE80] text-[#052E16] text-xs font-black uppercase tracking-wider cursor-pointer"
-                    >
-                      {selectedGear.category === 'linhas' &&
-                      inventory.equippedLinhaId === selectedGear.id
-                        ? 'Em Uso'
-                        : 'Equipar'}
-                    </button>
+                    <div className="text-xs text-[#94A3B8]">
+                      Você ainda não possui nenhuma Manivela. Visite a Loja do Seu Zé (aba Manivelas)!
+                    </div>
                   )}
                 </div>
               )}

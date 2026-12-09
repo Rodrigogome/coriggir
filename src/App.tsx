@@ -121,6 +121,7 @@ const INITIAL_HUD: HudSnapshot = {
   cutRewardCoins: null,
   cutRewardMessage: null,
   equippedCarretilhaName: 'Carretilha Simples Vermelha',
+  equippedManivelaName: null,
   equippedLinhaName: 'Linha Pura Branca 55m',
   nearBambooShopCounter: false,
   nearPlayerCar: false,
@@ -1321,6 +1322,7 @@ export default function App() {
           onUnequipKite={() => engineRef.current?.unequipCurrentKite()}
           onEquipGear={(gearId) => engineRef.current?.equipGearById(gearId)}
           onUnequipCarretilha={() => engineRef.current?.unequipCarretilha()}
+          onUnequipManivela={() => engineRef.current?.unequipManivela()}
           onAddRabiolaMeter={(instanceId) =>
             engineRef.current?.addRabiolaMeterToItem(instanceId)
           }
@@ -1404,6 +1406,17 @@ export default function App() {
             }
             return engineRef.current.buyCarretilha(carretilhaId);
           }}
+          onBuyManivela={(manivelaId) => {
+            if (!engineRef.current) {
+              return {
+                state: inventory,
+                boughtGearId: null,
+                alreadyOwned: false,
+                error: 'Jogo ainda inicializando.',
+              };
+            }
+            return engineRef.current.buyManivela(manivelaId);
+          }}
           onBuyLinha={(lineId) => {
             if (!engineRef.current) {
               return {
@@ -1440,6 +1453,7 @@ export default function App() {
           onEquipBamboo={(bambooId) => engineRef.current?.equipBambooById(bambooId)}
           onEquipGear={(gearId) => engineRef.current?.equipGearById(gearId)}
           onUnequipCarretilha={() => engineRef.current?.unequipCarretilha()}
+          onUnequipManivela={() => engineRef.current?.unequipManivela()}
           onEquipKite={(instanceId) => engineRef.current?.equipKiteById(instanceId)}
           onUnequipKite={() => engineRef.current?.unequipCurrentKite()}
           onSellKite={(instanceId) => {

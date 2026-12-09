@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as THREE from 'three';
 import {
   buildAluminumCarretilha,
   buildClothSleeveGeometry,
@@ -9,7 +10,7 @@ import {
   stepFirstPersonRigState,
 } from './firstPersonRig';
 import { KiteLineSimulation } from './kiteLine';
-import { createInitialKiteState, loseKite } from './kitePhysics';
+import { createInitialKiteState, loseKite, stepKitePhysics } from './kitePhysics';
 import { createInitialPlayerState } from './physics';
 
 test('1. seamless arm+palm geometry has continuous lofted rings behind eye plane and cloth sleeve cuff/folds', () => {
@@ -474,4 +475,275 @@ test('8. oversized new carretilhas scale up cleanly in first person, preserve fi
   assert.ok(Number.isFinite(unequippedSnap.rightHandLineWorld.x));
   rig.dispose();
 });
+
+test('9. carretilha stands upright in first person (never meio deitada), clears left hand cleanly, and spools both reeling in and letting out', () => {
+  const player = createInitialPlayerState();
+  const kite = createInitialKiteState(player);
+  const rig = new FirstPersonRig(1);
+
+  for (const variantId of ['carretilha-vermelha', 'carretilha-brasil-diagonal', 'carretilha-tubarao-oceano-g']) {
+    rig.setCarretilhaVariant(variantId);
+    for (let i = 0; i < 16; i++) {
+      kite.reelVelocity = 0;
+      rig.update(player, kite, null, false, true, i * 0.03, 0.03);
+    }
+
+    rig.carretilha.group.updateMatrixWorld(true);
+    const worldQuat = new THREE.Quaternion();
+    rig.carretilha.group.getWorldQuaternion(worldQuat);
+    const worldUp = new THREE.Vector3(0, 1, 0).applyQuaternion(worldQuat).normalize();
+    const worldAxis = new THREE.Vector3(1, 0, 0).applyQuaternion(worldQuat).normalize();
+
+    assert.ok(
+      worldUp.y > 0.92,
+      `${variantId} carretilha must stand upright in first person (worldUp.y=${worldUp.y.toFixed(3)})`,
+    );
+    assert.ok(
+      Math.abs(worldAxis.y) < 0.22 && worldAxis.x > 0.65 && worldAxis.z > 0.45,
+      `${variantId} spool axis must point horizontally right & toward camera (axis=${worldAxis.x.toFixed(2)},${worldAxis.y.toFixed(2)},${worldAxis.z.toFixed(2)})`,
+    );
+
+    // Verify rear wooden handle peg clears the rear wooden disc comfortably so left hand never clips wood
+    const rearDiscBackLocal = new THREE.Box3()
+      .setFromObject(rig.carretilha.spoolGroup)
+      .min.x;
+    const pegClearanceWorld =
+      (rearDiscBackLocal - rig.carretilha.manoplaLocalCenter.x) * rig.carretilha.group.scale.x;
+    assert.ok(
+      pegClearanceWorld > 0.025,
+      `${variantId} left-hand peg must clear rear flange cleanly, got ${pegClearanceWorld.toFixed(4)}m`,
+    );
+  }
+
+  // Verify reeling in vs letting out both update spoolAngle and preserve upright orientation
+  rig.setCarretilhaVariant('carretilha-vermelha');
+  kite.reelVelocity = -8.5;
+  for (let i = 0; i < 16; i++) {
+    rig.update(
+      player,
+      kite,
+      {
+        exitPosition: { x: 0, y: 1.3, z: 0 },
+        forwardDir: { x: 0, y: 0.4, z: -1 },
+        connectedToKite: true,
+        isRetracting: false,
+        isWinding: true,
+        windingDirection: -1,
+        windingSpeed: -10,
+        windingPhase: -i * 0.35,
+        tension: 0.2,
+        remainingLength: 16 + i * 0.2,
+      },
+      false,
+      true,
+      i * 0.03,
+      0.03,
+    );
+  }
+  const letOutSnap = rig.getSnapshot();
+  assert.ok(letOutSnap.spoolAngle < -1.0, `Letting out must spin spool reverse, got ${letOutSnap.spoolAngle}`);
+  assert.ok(letOutSnap.cuppedAmount > 0.7, 'Right hand opens into conchinha while letting out line');
+
+  kite.reelVelocity = 9.0;
+  for (let i = 0; i < 20; i++) {
+    rig.update(
+      player,
+      kite,
+      {
+        exitPosition: { x: 0, y: 1.3, z: 0 },
+        forwardDir: { x: 0, y: 0.4, z: -1 },
+        connectedToKite: true,
+        isRetracting: false,
+        isWinding: true,
+        windingDirection: 1,
+        windingSpeed: 10,
+        windingPhase: i * 0.4,
+        tension: 0.4,
+        remainingLength: 14 - i * 0.2,
+      },
+      false,
+      true,
+      1.0 + i * 0.03,
+      0.03,
+    );
+  }
+  const reelInSnap = rig.getSnapshot();
+  assert.ok(reelInSnap.spoolAngle > 1.0, `Reeling in must advance spool forward, got ${reelInSnap.spoolAngle}`);
+
+  rig.dispose();
+});
+
+test('10. enlarged & raised carretilha cranks dedeira pin on LMB hold, reels line in genuinely, and returns smoothly on release', () => {
+  const player = createInitialPlayerState();
+  const kite = createInitialKiteState(player);
+  const rig = new FirstPersonRig(1);
+  rig.setCarretilhaVariant('carretilha-sorriso-ouro');
+
+  assert.ok(
+    rig.carretilha.group.scale.x >= 0.84,
+    `Expected moderately larger carretilha scale >= 0.84, got ${rig.carretilha.group.scale.x}`,
+  );
+
+  // Measure raised resting carretilha center height relative to eye level
+  for (let i = 0; i < 12; i++) {
+    rig.update(player, kite, null, false, true, i * 0.03, 0.03);
+  }
+  const restSnap = rig.getSnapshot();
+  const eyeY = player.y + 1.62;
+  assert.ok(
+    restSnap.spoolWorld.y - eyeY > -0.175,
+    `Expected carretilha slightly raised above bottom HUD bar, got relY=${(restSnap.spoolWorld.y - eyeY).toFixed(4)}`,
+  );
+
+  // Holding LMB with Carretilha equipped genuinely reels line in via kitePhysics + cranks dedeira pin
+  const startLen = kite.lineLength;
+  const sim = new KiteLineSimulation(31);
+  sim.resetConnected(
+    restSnap.rightHandLineWorld,
+    { x: kite.x, y: kite.y, z: kite.z },
+    0.25,
+    [restSnap.spoolWorld, restSnap.cupLipWorld],
+  );
+  for (let i = 0; i < 24; i++) {
+    stepKitePhysics(
+      kite,
+      player,
+      {
+        isPulling: true,
+        isSpinning: false,
+        reelInSteps: 0,
+        letOutSteps: 0,
+        isCarretilhaEquipped: true,
+      },
+      0.4 + i * 0.03,
+      0.03,
+      () => 0,
+    );
+    const snapNow = rig.getSnapshot();
+    sim.step({
+      reelExit: snapNow.rightHandLineWorld,
+      guidePoints: [snapNow.spoolWorld, snapNow.cupLipWorld],
+      kiteAttach: { x: kite.x, y: kite.y, z: kite.z },
+      connectedToKite: true,
+      lineLength: kite.lineLength,
+      tension: kite.tension,
+      desbiqueActive: kite.desbiqueActive,
+      desbiqueSlack: kite.desbiqueSlack,
+      desbiquePulse: kite.desbiquePulse,
+      isPulling: kite.isPulling,
+      letOutSlack: kite.letOutSlack,
+      reelVelocity: kite.reelVelocity,
+      windX: kite.windX,
+      windY: kite.windY,
+      windZ: kite.windZ,
+      kiteVx: kite.vx,
+      kiteVy: kite.vy,
+      kiteVz: kite.vz,
+      elapsedTime: 0.4 + i * 0.03,
+      dt: 0.03,
+      groundHeightFn: () => 0,
+      isCarretilhaEquipped: true,
+    });
+    rig.update(
+      player,
+      kite,
+      {
+        exitPosition: snapNow.rightHandLineWorld,
+        forwardDir: { x: 0, y: 0.4, z: -1 },
+        connectedToKite: true,
+        isRetracting: false,
+        isWinding: Math.abs(sim.windingSpeed) > 0.05,
+        windingDirection: sim.windingDirection,
+        windingSpeed: sim.windingSpeed,
+        windingPhase: sim.windingPhase,
+        tension: kite.tension,
+        remainingLength: kite.lineLength,
+      },
+      false,
+      true,
+      0.4 + i * 0.03,
+      0.03,
+    );
+  }
+
+  assert.ok(kite.lineLength < startLen - 1.5, `Expected LMB crank pull to reel line in, got ${startLen.toFixed(2)} -> ${kite.lineLength.toFixed(2)}`);
+  const crankSnap = rig.getSnapshot();
+  assert.ok(crankSnap.reelInBlend > 0.85, `Expected finger cranking dedeira pin during LMB hold, got reelInBlend=${crankSnap.reelInBlend}`);
+  assert.ok(crankSnap.spoolAngle > 1.0, `Expected rotating carretilha spool on LMB hold, got spoolAngle=${crankSnap.spoolAngle}`);
+  const tipDist = Math.hypot(
+    crankSnap.rightIndexTipWorld.x - crankSnap.crankHoleWorld.x,
+    crankSnap.rightIndexTipWorld.y - crankSnap.crankHoleWorld.y,
+    crankSnap.rightIndexTipWorld.z - crankSnap.crankHoleWorld.z,
+  );
+  assert.ok(tipDist < 0.015, `Right index tip must follow dedeira crank pin, got ${tipDist.toFixed(4)}m`);
+
+  // Releasing LMB smoothly returns right hand to resting line-holding pose
+  for (let i = 0; i < 20; i++) {
+    stepKitePhysics(
+      kite,
+      player,
+      {
+        isPulling: false,
+        isSpinning: false,
+        reelInSteps: 0,
+        letOutSteps: 0,
+        isCarretilhaEquipped: true,
+      },
+      1.2 + i * 0.03,
+      0.03,
+      () => 0,
+    );
+    const snapNow = rig.getSnapshot();
+    sim.step({
+      reelExit: snapNow.rightHandLineWorld,
+      guidePoints: [snapNow.spoolWorld, snapNow.cupLipWorld],
+      kiteAttach: { x: kite.x, y: kite.y, z: kite.z },
+      connectedToKite: true,
+      lineLength: kite.lineLength,
+      tension: kite.tension,
+      desbiqueActive: kite.desbiqueActive,
+      desbiqueSlack: kite.desbiqueSlack,
+      desbiquePulse: kite.desbiquePulse,
+      isPulling: kite.isPulling,
+      letOutSlack: kite.letOutSlack,
+      reelVelocity: kite.reelVelocity,
+      windX: kite.windX,
+      windY: kite.windY,
+      windZ: kite.windZ,
+      kiteVx: kite.vx,
+      kiteVy: kite.vy,
+      kiteVz: kite.vz,
+      elapsedTime: 1.2 + i * 0.03,
+      dt: 0.03,
+      groundHeightFn: () => 0,
+      isCarretilhaEquipped: true,
+    });
+    rig.update(
+      player,
+      kite,
+      {
+        exitPosition: snapNow.rightHandLineWorld,
+        forwardDir: { x: 0, y: 0.4, z: -1 },
+        connectedToKite: true,
+        isRetracting: false,
+        isWinding: Math.abs(sim.windingSpeed) > 0.05,
+        windingDirection: sim.windingDirection,
+        windingSpeed: sim.windingSpeed,
+        windingPhase: sim.windingPhase,
+        tension: kite.tension,
+        remainingLength: kite.lineLength,
+      },
+      false,
+      true,
+      1.2 + i * 0.03,
+      0.03,
+    );
+  }
+  const releasedSnap = rig.getSnapshot();
+  assert.ok(releasedSnap.reelInBlend < 0.15, `Right hand must return to rest after releasing LMB, got ${releasedSnap.reelInBlend}`);
+
+  rig.dispose();
+});
+
+
 

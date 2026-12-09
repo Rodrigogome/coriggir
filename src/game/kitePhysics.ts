@@ -66,6 +66,8 @@ export interface KiteControlInput {
   lineObstacleContact?: LineObstacleContact | null;
   reelSpeedMultiplier?: number; // e.g. 1.18..1.80 from equipped Manivela
   pullResponseMultiplier?: number; // e.g. 1.12..1.60 from equipped Manivela
+  isManivelaEquipped?: boolean; // true when an equipped Manivela enables LMB-hold crank pulling
+  isCarretilhaEquipped?: boolean; // true when an equipped Carretilha enables LMB-hold dedeira crank pulling
 }
 
 export const KITE_PHYSICS_CONSTANTS = {
@@ -555,6 +557,30 @@ export function stepKitePhysics(
       : 1.0;
   const wheelStep = KITE_PHYSICS_CONSTANTS.reelStepMeters * longLineScale * (0.6 + 0.4 * reelSpeedMult);
 
+  const isManivelaCrankPull =
+    Boolean(input.isManivelaEquipped) &&
+    Boolean(input.isPulling) &&
+    !input.titleTour &&
+    input.letOutSteps <= 0;
+  const isCarretilhaCrankPull =
+    !isManivelaCrankPull &&
+    Boolean(input.isCarretilhaEquipped) &&
+    Boolean(input.isPulling) &&
+    !input.titleTour &&
+    input.letOutSteps <= 0;
+
+  if (isManivelaCrankPull || isCarretilhaCrankPull) {
+    // Holding LMB with a Manivela or Carretilha cranks line in continuously through the single reeling solver
+    const longLineCrankScale = Math.min(2.8, Math.sqrt(longLineScale));
+    const crankMetersPerSec =
+      (isManivelaCrankPull ? 6.2 : 4.2) * reelSpeedMult * longLineCrankScale;
+    const baseTarget = Math.min(kite.targetLineLength, kite.lineLength);
+    kite.targetLineLength = Math.max(
+      effectiveMinLine,
+      baseTarget - crankMetersPerSec * dt,
+    );
+  }
+
   if (input.reelInSteps > 0) {
     const baseTarget = Math.min(kite.targetLineLength, kite.lineLength);
     kite.targetLineLength = Math.max(
@@ -857,24 +883,33 @@ export function stepKitePhysics(
   let activePullScale = 0;
   let targetSlack = 0;
 
+  const activeManivelaCrankPull = Boolean(input.isManivelaEquipped) && kite.isPulling && !input.titleTour;
+  const activeCarretilhaCrankPull =
+    !activeManivelaCrankPull && Boolean(input.isCarretilhaEquipped) && kite.isPulling && !input.titleTour;
+
   if (kite.isPulling) {
     // PUXÃO: Stretch line taut & accelerate powerfully straight along the locked bico direction
     if (enteredPuxao) {
       // Immediate crisp impulse when clicking/pressing LMB
-      const clickImpulse = 8.4 * pullResponseMult;
+      const clickImpulse =
+        8.4 *
+        pullResponseMult *
+        (activeManivelaCrankPull ? 1.12 : activeCarretilhaCrankPull ? 1.05 : 1.0);
       kite.vx += kite.bicoDirX * clickImpulse;
       kite.vy += kite.bicoDirY * clickImpulse;
       kite.vz += kite.bicoDirZ * clickImpulse;
     }
 
-    const puxaoThrust = 64.0 * pullResponseMult;
-    const tautLinePull = (kite.bicoDirY < -0.2 ? 5.2 : 9.8) * (0.75 + 0.25 * pullResponseMult);
+    const crankPower = activeManivelaCrankPull ? 1.20 : activeCarretilhaCrankPull ? 1.08 : 1.0;
+    const puxaoThrust = 64.0 * pullResponseMult * crankPower;
+    const tautLinePull =
+      (kite.bicoDirY < -0.2 ? 5.2 : 9.8) * (0.75 + 0.25 * pullResponseMult) * crankPower;
 
     ax += kite.bicoDirX * puxaoThrust - dirX * tautLinePull;
     ay += kite.bicoDirY * puxaoThrust - dirY * (tautLinePull * 0.45);
     az += kite.bicoDirZ * puxaoThrust - dirZ * tautLinePull;
 
-    activePullScale = 0.88;
+    activePullScale = activeManivelaCrankPull ? 0.96 : activeCarretilhaCrankPull ? 0.92 : 0.88;
     targetSlack = 0;
   } else if (kite.desbiqueActive) {
     // DESBIQUE: Line loses tension (folga), no forward pull impulse
@@ -899,7 +934,11 @@ export function stepKitePhysics(
   kite.vz += az * dt;
 
   const speed = Math.hypot(kite.vx, kite.vy, kite.vz);
-  const maxSpeed = kite.isPulling ? 39.0 * (0.75 + 0.25 * pullResponseMult) : 19.0;
+  const maxSpeed = kite.isPulling
+    ? 39.0 *
+      (0.75 + 0.25 * pullResponseMult) *
+      (activeManivelaCrankPull ? 1.14 : activeCarretilhaCrankPull ? 1.05 : 1.0)
+    : 19.0;
   if (speed > maxSpeed) {
     const inv = maxSpeed / speed;
     kite.vx *= inv;

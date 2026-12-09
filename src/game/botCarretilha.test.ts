@@ -326,3 +326,131 @@ test('All 53 shop carretilhas (21 classic + 32 oversized new) link to unique car
 
   disposables.forEach((d) => d.dispose());
 });
+
+test('Carretilha artwork stays strictly on front face, rear/drum/peg are wood, and wound line coils strictly between both flanges', () => {
+  const disposables: Array<{ dispose: () => void }> = [];
+
+  for (const variantId of [
+    'simples-vermelha',
+    'carretilha-sorriso-ouro',
+    'carretilha-brasil-diagonal',
+    'carretilha-tubarao-oceano-g',
+  ]) {
+    const variant = getBotCarretilhaVariantById(variantId);
+    const inst = buildCustomCarretilha(variant, disposables, 1.0);
+    const wheelMesh = inst.spoolGroup.children.find(
+      (ch): ch is THREE.Mesh => ch instanceof THREE.Mesh,
+    );
+    assert.ok(wheelMesh, `${variantId} missing wheelMesh`);
+    assert.equal(Array.isArray(wheelMesh.material), true);
+
+    const mats = wheelMesh.material as THREE.MeshStandardMaterial[];
+    assert.equal(mats.length, 2);
+    const woodBackMat = mats[1];
+    assert.ok(woodBackMat.roughness >= 0.6 && woodBackMat.metalness <= 0.05, `${variantId} back/edges must use wood material`);
+
+    // Every triangle in materialIndex=0 must face +X (front cap); none in materialIndex=1 may be front cap
+    const posAttr = wheelMesh.geometry.attributes.position;
+    for (const grp of wheelMesh.geometry.groups) {
+      for (let idx = grp.start; idx < grp.start + grp.count; idx += 3) {
+        const ux = posAttr.getX(idx + 1) - posAttr.getX(idx);
+        const uy = posAttr.getY(idx + 1) - posAttr.getY(idx);
+        const uz = posAttr.getZ(idx + 1) - posAttr.getZ(idx);
+        const vx = posAttr.getX(idx + 2) - posAttr.getX(idx);
+        const vy = posAttr.getY(idx + 2) - posAttr.getY(idx);
+        const vz = posAttr.getZ(idx + 2) - posAttr.getZ(idx);
+        const nx = uy * vz - uz * vy;
+        const ny = uz * vx - ux * vz;
+        const nz = ux * vy - uy * vx;
+        const len = Math.hypot(nx, ny, nz) || 1;
+        if (grp.materialIndex === 0) {
+          assert.ok(nx / len > 0.92, `${variantId} materialIndex=0 leaked off +X front face`);
+        }
+      }
+    }
+
+    // Wooden central drum, rear disc, rear rim collar are attached to wheelMesh and use wood materials
+    assert.ok(wheelMesh.children.length >= 3, `${variantId} should attach central wood drum & rear wood flange`);
+    for (const child of wheelMesh.children) {
+      if (child instanceof THREE.Mesh) {
+        const m = child.material as THREE.MeshStandardMaterial;
+        assert.ok(m.roughness >= 0.6 && m.metalness <= 0.05, `${variantId} inner/rear structure must be wood`);
+      }
+    }
+
+    // Wound line cylinder must sit radially strictly outside wooden core and inside outer flange edges
+    inst.group.updateMatrixWorld(true);
+    const wScale = variant.wheelRadiusScale ?? 1.0;
+    const outerRadius = 0.086 * wScale;
+    const rearOuterRadius = outerRadius * 0.96;
+    const woodDrum = wheelMesh.children[0] as THREE.Mesh;
+    const woodBox = new THREE.Box3().setFromObject(woodDrum);
+    const woodDrumRadius = (woodBox.max.y - woodBox.min.y) * 0.5;
+
+    for (const fill of [0.0, 0.5, 1.0]) {
+      inst.setWoundFillRatio(fill);
+      inst.group.updateMatrixWorld(true);
+      const lineBox = new THREE.Box3().setFromObject(inst.lineRollGroup);
+      const lineRadius = (lineBox.max.y - lineBox.min.y) * 0.5;
+      assert.ok(
+        lineRadius > woodDrumRadius && lineRadius < rearOuterRadius,
+        `${variantId} fill=${fill} wound line radius ${lineRadius.toFixed(4)} must fit cleanly between wood drum (${woodDrumRadius.toFixed(4)}) and rear flange (${rearOuterRadius.toFixed(4)})`,
+      );
+      assert.ok(
+        lineBox.min.x > woodBox.min.x - 0.002 && lineBox.max.x < woodBox.max.x + 0.002,
+        `${variantId} wound line X=[${lineBox.min.x.toFixed(4)}, ${lineBox.max.x.toFixed(4)}] must stay strictly between both flanges [${woodBox.min.x.toFixed(4)}, ${woodBox.max.x.toFixed(4)}]`,
+      );
+    }
+
+    inst.dispose();
+  }
+
+  disposables.forEach((d) => d.dispose());
+});
+
+test('Chilean wood carretilha features thicker ergonomic manopla, stationary central bearing, and rotating dedeira crank pin', () => {
+  const disposables: Array<{ dispose: () => void }> = [];
+  const variant = getBotCarretilhaVariantById('carretilha-sorriso-ouro');
+  const inst = buildCustomCarretilha(variant, disposables, 1.0);
+  inst.group.updateMatrixWorld(true);
+
+  const wheelMesh = inst.spoolGroup.children[1] as THREE.Mesh;
+  const dedeira = wheelMesh.getObjectByName('carretilha_dedeira_pin') as THREE.Mesh | undefined;
+  assert.ok(dedeira, 'Expected rotating carretilha_dedeira_pin attached to wheelMesh');
+  const dedeiraMat = dedeira.material as THREE.MeshStandardMaterial;
+  assert.ok(dedeiraMat.roughness >= 0.6 && dedeiraMat.metalness <= 0.05, 'Dedeira pin must use wood finish');
+
+  // Verify thicker ergonomic wooden handle radius (>= 0.020m, >4cm diameter)
+  const handleMesh = inst.group.children[0] as THREE.Mesh;
+  const handleBox = new THREE.Box3().setFromObject(handleMesh);
+  const handleRadius = (handleBox.max.y - handleBox.min.y) * 0.5;
+  assert.ok(
+    handleRadius >= 0.020 && handleRadius <= 0.026,
+    `Expected thicker ergonomic wooden grip radius 0.020..0.026m, got ${handleRadius.toFixed(4)}m`,
+  );
+
+  // Verify crankHoleAnchor rotates 1:1 with spoolGroup at the dedeira pin on outer rear disc edge
+  const pinStart = new THREE.Vector3();
+  dedeira.getWorldPosition(pinStart);
+  const anchorStart = new THREE.Vector3();
+  inst.crankHoleAnchor.getWorldPosition(anchorStart);
+  assert.ok(pinStart.distanceTo(anchorStart) < 0.022, 'crankHoleAnchor must align with rotating dedeira pin');
+
+  inst.spoolGroup.rotation.x = Math.PI * 0.5;
+  inst.group.updateMatrixWorld(true);
+  const pinRotated = new THREE.Vector3();
+  dedeira.getWorldPosition(pinRotated);
+  const anchorRotated = new THREE.Vector3();
+  inst.crankHoleAnchor.getWorldPosition(anchorRotated);
+  assert.ok(pinRotated.distanceTo(pinStart) > 0.08, 'Dedeira pin must orbit with rotating spool');
+  assert.ok(pinRotated.distanceTo(anchorRotated) < 0.022, 'crankHoleAnchor stays locked to dedeira after rotation');
+
+  // Verify stationary handle & bearing do NOT rotate when spool spins
+  const handleBoxAfter = new THREE.Box3().setFromObject(handleMesh);
+  assert.ok(Math.abs(handleBoxAfter.max.y - handleBox.max.y) < 1e-6, 'Wooden grip stays stationary during spool spin');
+
+  inst.dispose();
+  disposables.forEach((d) => d.dispose());
+});
+
+
