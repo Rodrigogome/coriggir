@@ -486,16 +486,7 @@ export interface KiteSpatialVoiceParams {
   pan: number;
 }
 
-export function resolveKiteAudioCategory(modelId: string): KiteAudioCategory {
-  if (
-    modelId === 'raia' ||
-    modelId === 'raia_azul' ||
-    modelId === 'raia_veloster' ||
-    modelId === 'peixinho' ||
-    modelId === 'flechinha'
-  ) {
-    return 'raia';
-  }
+export function resolveKiteAudioCategory(_modelId: string): KiteAudioCategory {
   return 'pipa';
 }
 
@@ -504,9 +495,6 @@ export function resolveKiteActionAudioUrl(
   action: Exclude<KiteAudioAction, 'none'>,
 ): { category: KiteAudioCategory; trackKey: KiteAudioTrackKey; url: string } {
   const category = resolveKiteAudioCategory(modelId);
-  if (category === 'raia') {
-    return { category, trackKey: 'raia', url: RAIA_AUDIO_URL };
-  }
   if (action === 'desbique') {
     return { category, trackKey: 'pipa_desbique', url: PIPA_DESBIQUE_AUDIO_URL };
   }
@@ -691,7 +679,7 @@ export function computeKiteSpatialVoiceParams(
   const category = resolveKiteAudioCategory(input.modelId);
   const resolved =
     action === 'none'
-      ? { trackKey: (category === 'raia' ? 'raia' : 'pipa_puxao') as KiteAudioTrackKey }
+      ? { trackKey: 'pipa_puxao' as KiteAudioTrackKey }
       : resolveKiteActionAudioUrl(input.modelId, action);
   const maxDistM = attenuationConfig?.maxDistM ?? DEFAULT_KITE_AUDIO_ATTENUATION.maxDistM;
   const distGain = computeKiteAudioDistanceGain(input.distanceM, attenuationConfig ?? DEFAULT_KITE_AUDIO_ATTENUATION);
@@ -721,7 +709,7 @@ export function computeKiteSpatialVoiceParams(
   );
 
   const distNorm = Math.max(0, Math.min(1, input.distanceM / Math.max(1, maxDistM)));
-  const baseLevel = category === 'raia' ? 0.38 : 0.40;
+  const baseLevel = 0.40;
   const gain = Math.min(0.46, distGain * (0.14 + activity * baseLevel));
   const filterFreqHz = (1850 + activity * 2650) * (1 - distNorm * 0.54);
   const playbackRate = Math.max(
@@ -988,7 +976,6 @@ export class ProceduralAudio {
         this.kiteAudioLoadStarted = true;
         void this.loadKiteAudioUrl('pipa_desbique', PIPA_DESBIQUE_AUDIO_URL);
         void this.loadKiteAudioUrl('pipa_puxao', PIPA_PUXAO_AUDIO_URL);
-        void this.loadKiteAudioUrl('raia', RAIA_AUDIO_URL);
       }
     }
     if (autoResume && this.ctx.state === 'suspended') {
@@ -1762,11 +1749,8 @@ export class ProceduralAudio {
       return false;
     }
 
-    const { category, trackKey } = resolveKiteActionAudioUrl(modelId, 'desbique');
-    const buf =
-      category === 'raia'
-        ? this.kiteRaiaRawBuffer ?? this.kiteWavBuffers.raia
-        : this.kiteWavBuffers.pipa_desbique;
+    const { trackKey } = resolveKiteActionAudioUrl(modelId, 'desbique');
+    const buf = this.kiteWavBuffers[trackKey];
     if (!buf) return false;
 
     this.kiteLastDesbiqueSec.set(id, now);
@@ -1802,25 +1786,14 @@ export class ProceduralAudio {
     panner.pan.setValueAtTime(Math.max(-0.85, Math.min(0.85, Number.isFinite(pan) ? pan : 0)), now);
 
     const gain = this.ctx.createGain();
-    const isRaiaBurst = category === 'raia';
-    // Balance pipa_tenteio (~-19dB) vs raia_puxao (~-12.6dB)
-    const baseGain = isRaiaBurst ? 0.36 : 0.56;
+    const baseGain = 0.56;
     const targetGain = Math.min(0.62, distGain * baseGain);
-    const playDur = isRaiaBurst ? Math.min(0.42, Math.max(0.24, buf.duration - 0.05)) : buf.duration;
-    const startOffset =
-      isRaiaBurst && buf.duration > playDur + 0.1
-        ? (Math.random() * Math.max(0.05, buf.duration - playDur - 0.05))
-        : 0;
+    const playDur = buf.duration;
 
     gain.gain.setValueAtTime(0.0001, now);
     gain.gain.linearRampToValueAtTime(targetGain, now + 0.006);
-    if (isRaiaBurst) {
-      gain.gain.setValueAtTime(targetGain, now + Math.max(0.02, playDur - 0.09));
-      gain.gain.exponentialRampToValueAtTime(0.0005, now + playDur);
-    } else {
-      gain.gain.setValueAtTime(targetGain, now + Math.max(0.02, playDur - 0.035));
-      gain.gain.linearRampToValueAtTime(0.0001, now + playDur);
-    }
+    gain.gain.setValueAtTime(targetGain, now + Math.max(0.02, playDur - 0.035));
+    gain.gain.linearRampToValueAtTime(0.0001, now + playDur);
 
     src.connect(filter);
     filter.connect(panner);
@@ -1851,11 +1824,7 @@ export class ProceduralAudio {
       }
     };
 
-    if (isRaiaBurst) {
-      src.start(now, startOffset, playDur + 0.015);
-    } else {
-      src.start(now, 0);
-    }
+    src.start(now, 0);
     return true;
   }
 

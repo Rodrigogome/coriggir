@@ -30,6 +30,9 @@ import {
 } from './characterAppearance';
 import { buildBrazilianKite, type BrazilianKiteInstance } from './kiteModel';
 import type { KiteCustomizationConfig } from './kiteCustomization';
+import type { OwnedMarimbaItem } from './kiteInventory';
+import { buildMarimbaModel, type MarimbaModelInstance } from './marimbaModels';
+import type { MarimbaPhysicsState } from './marimbaPhysics';
 import { naturalizeFabricColor } from './materialShaders';
 import type { PlayerState } from './types';
 
@@ -1476,6 +1479,8 @@ export interface FirstPersonRigSnapshot {
   holdTubinho: boolean;
   hasManivela: boolean;
   isRidingBike: boolean;
+  holdingMarimba?: boolean;
+  marimbaExitWorld?: { x: number; y: number; z: number };
   visible: boolean;
 }
 
@@ -1548,6 +1553,9 @@ export class FirstPersonRig {
   private readonly heldKiteMount = new THREE.Group();
   private heldKiteInstance: { sig: string; kite: BrazilianKiteInstance } | null = null;
   private activeHeldKiteMode: 'none' | 'launch' | 'collect' | 'pickup' = 'none';
+  private marimbaModel: MarimbaModelInstance | null = null;
+  private marimbaDisposables: Array<{ dispose: () => void }> = [];
+  private currentMarimbaSig = '';
 
   private lastSnapshot: FirstPersonRigSnapshot = {
     spoolWorld: { x: 0, y: 1.3, z: 0 },
@@ -1877,6 +1885,7 @@ export class FirstPersonRig {
   ): void {
     this.carretilha.group.visible = false;
     if (this.manivela) this.manivela.group.visible = false;
+    if (this.marimbaModel) this.marimbaModel.group.visible = false;
     this.bambooRig.group.visible = false;
     this.carCockpit.group.visible = false;
     this.bikeHandlebar.group.visible = true;
@@ -1953,6 +1962,7 @@ export class FirstPersonRig {
   ): void {
     this.carretilha.group.visible = false;
     if (this.manivela) this.manivela.group.visible = false;
+    if (this.marimbaModel) this.marimbaModel.group.visible = false;
     this.bikeHandlebar.group.visible = false;
     this.bambooRig.group.visible = false;
     this.carCockpit.group.visible = true;
@@ -2002,6 +2012,7 @@ export class FirstPersonRig {
   ): void {
     this.carretilha.group.visible = false;
     if (this.manivela) this.manivela.group.visible = false;
+    if (this.marimbaModel) this.marimbaModel.group.visible = false;
     this.bikeHandlebar.group.visible = false;
     this.carCockpit.group.visible = false;
     this.bambooRig.group.visible = true;
@@ -2084,7 +2095,160 @@ export class FirstPersonRig {
     this.leftArmGroup.position.add(_tmpV1);
   }
 
+  private ensureMarimbaModel(item: OwnedMarimbaItem): MarimbaModelInstance {
+    const sig = `${item.specId}:${item.colorId}`;
+    if (this.marimbaModel && this.currentMarimbaSig === sig) {
+      return this.marimbaModel;
+    }
+    if (this.marimbaModel) {
+      this.leftPalmGroup.remove(this.marimbaModel.group);
+      this.marimbaModel.dispose();
+      this.marimbaModel = null;
+    }
+    this.marimbaDisposables.forEach((d) => d.dispose());
+    this.marimbaDisposables = [];
+
+    const built = buildMarimbaModel({
+      specId: item.specId,
+      colorId: item.colorId,
+      scale: 0.84,
+      showHangingTip: true,
+      disposables: this.marimbaDisposables,
+    });
+    this.marimbaModel = built;
+    this.currentMarimbaSig = sig;
+    this.leftPalmGroup.add(built.group);
+    return built;
+  }
+
+  private applyMarimbaPoseToMeshes(
+    item: OwnedMarimbaItem,
+    mState: MarimbaPhysicsState,
+    elapsedTime: number,
+    walkDistance: number,
+    horizSpeed: number,
+  ): void {
+    this.carretilha.group.visible = false;
+    if (this.manivela) this.manivela.group.visible = false;
+    this.tubinho.group.visible = false;
+    this.bikeHandlebar.group.visible = false;
+    this.bambooRig.group.visible = false;
+    this.carCockpit.group.visible = false;
+
+    const model = this.ensureMarimbaModel(item);
+    model.group.visible = true;
+    model.setWoundFillRatio(mState.woundFillRatio);
+    const tipAtHand = mState.phase === 'idle' || mState.phase === 'charging';
+    model.setShowHangingTip(tipAtHand);
+
+    const bobScale = Math.min(1, horizSpeed * 0.35);
+    const walkBobX = Math.sin(walkDistance * 2.1) * 0.008 * bobScale;
+    const walkBobY = Math.abs(Math.cos(walkDistance * 2.1)) * -0.006 * bobScale;
+    const charge = mState.phase === 'charging' ? clamp(mState.chargeAlpha, 0, 1) : 0;
+    const throwWave =
+      mState.phase === 'flying' && mState.throwAnimTimer > 0
+        ? Math.sin(clamp(1 - mState.throwAnimTimer / 0.34, 0, 1) * Math.PI)
+        : 0;
+    const isReeling =
+      mState.phase === 'reeling' || mState.phase === 'snagged_target';
+    const reelPull = isReeling ? Math.sin(mState.reelPhase) : 0;
+    const reelLift = isReeling ? Math.cos(mState.reelPhase) : 0;
+
+    if (tipAtHand && model.restingTipGroup) {
+      model.restingTipGroup.rotation.z =
+        Math.sin(elapsedTime * 3.8) * 0.07 + charge * 0.34;
+    }
+
+    // Left arm cradles the marimba lata/carretel stably inside view
+    this.leftArmGroup.position.set(
+      -0.145 + walkBobX * 0.6 + (isReeling ? reelPull * -0.012 : 0),
+      -0.170 + walkBobY + charge * 0.014,
+      -0.415 - throwWave * 0.018,
+    );
+    this.leftArmGroup.rotation.set(
+      0.06 + charge * 0.08 - throwWave * 0.06,
+      -0.14,
+      0,
+      'YXZ',
+    );
+    this.leftPalmGroup.rotation.set(0.16, -0.32, Math.PI * 0.40, 'YXZ');
+
+    for (let i = 0; i < this.leftFingers.length; i++) {
+      const f = this.leftFingers[i];
+      f.root.rotation.set(0, 0, 0);
+      f.proximal.rotation.x = -(0.88 + i * 0.03);
+      f.middle.rotation.x = -1.12;
+      f.distal.rotation.x = -0.66;
+    }
+    this.leftThumb.root.position.set(0.031, -0.004, -0.010);
+    this.leftThumb.root.rotation.set(-0.14, -0.58, 0.16, 'YXZ');
+    this.leftThumb.proximal.rotation.x = -0.46;
+    this.leftThumb.middle.rotation.x = -0.42;
+    this.leftThumb.distal.rotation.x = -0.22;
+
+    // Counter-rotate marimba upright relative to torso so spool/can & nylon coils stay legible
+    _tmpEuler.set(0.18, 0.30, -0.10, 'YXZ');
+    _tmpQuatA.setFromEuler(_tmpEuler);
+    _tmpQuatB.copy(this.leftPalmGroup.quaternion).invert();
+    model.group.quaternion.copy(_tmpQuatB).multiply(_tmpQuatA);
+    model.group.position.set(0.004, -0.022, -0.044);
+
+    // Right arm: holds & winds back rubber tip during charge, whips forward on throw, pulls nylon on reel
+    const rightX =
+      0.165 +
+      walkBobX * 0.4 +
+      charge * 0.095 -
+      throwWave * 0.085 +
+      (isReeling ? -0.035 + reelPull * 0.014 : 0);
+    const rightY =
+      -0.162 +
+      walkBobY +
+      charge * 0.115 +
+      throwWave * 0.095 +
+      (isReeling ? 0.022 + reelLift * 0.024 : 0);
+    const rightZ =
+      -0.385 +
+      charge * 0.145 -
+      throwWave * 0.155 +
+      (isReeling ? -0.025 + reelPull * 0.048 : 0);
+
+    this.rightArmGroup.position.set(rightX, rightY, rightZ);
+    this.rightArmGroup.rotation.set(
+      charge * 0.32 - throwWave * 0.28,
+      0.12 - charge * 0.46 + throwWave * 0.24,
+      -charge * 0.18,
+      'YXZ',
+    );
+    this.rightPalmGroup.rotation.set(
+      0.14 + charge * 0.38 - throwWave * 0.44 + (isReeling ? reelPull * 0.14 : 0),
+      0.18 - charge * 0.24,
+      -Math.PI * 0.38 + charge * 0.25,
+      'YXZ',
+    );
+
+    const openThrow = throwWave * 0.55;
+    const pinchHold = charge * 0.25 + (isReeling ? 0.22 : 0);
+    for (const f of [this.rightMiddle, this.rightRing, this.rightPinky]) {
+      f.root.rotation.set(0, 0, 0);
+      f.proximal.rotation.x = -(0.95 + pinchHold - openThrow);
+      f.middle.rotation.x = -(1.08 + pinchHold * 0.7 - openThrow);
+      f.distal.rotation.x = -0.64 + openThrow * 0.4;
+    }
+    this.rightIndex.root.rotation.set(0, 0.04, 0);
+    this.rightIndex.proximal.rotation.x = -(0.72 + pinchHold - openThrow * 0.8);
+    this.rightIndex.middle.rotation.x = -(0.86 + pinchHold * 0.6 - openThrow * 0.7);
+    this.rightIndex.distal.rotation.x = -0.46 + openThrow * 0.35;
+
+    this.rightThumb.root.rotation.set(-0.22, -0.44 + openThrow * 0.4, -0.1, 'YXZ');
+    this.rightThumb.proximal.rotation.x = -(0.46 + pinchHold * 0.4 - openThrow * 0.3);
+    this.rightThumb.middle.rotation.x = -0.42;
+    this.rightThumb.distal.rotation.x = -0.22;
+
+    this.rightLineAnchor.position.set(-0.017, -0.018, -0.052);
+  }
+
   private applyPoseToMeshes(): void {
+    if (this.marimbaModel) this.marimbaModel.group.visible = false;
     this.bikeHandlebar.group.visible = false;
     this.bambooRig.group.visible = false;
     this.carCockpit.group.visible = false;
@@ -2554,6 +2718,7 @@ export class FirstPersonRig {
       groundPickupProgress?: number;
       heldKiteConfig?: KiteCustomizationConfig | null;
       holdTubinho?: boolean;
+      marimba?: { item: OwnedMarimbaItem; state: MarimbaPhysicsState } | null;
     } | null,
   ): FirstPersonRigSnapshot {
     const isRidingBike = Boolean(bikeRide?.ride.isRiding);
@@ -2580,6 +2745,14 @@ export class FirstPersonRig {
     const bambooSpec = !isRidingBike && !isDrivingCar && kite.mode !== 'flying'
       ? (extraRigState?.bambooSpec ?? null)
       : null;
+    const activeMarimba =
+      !isRidingBike &&
+      !isDrivingCar &&
+      kite.mode !== 'flying' &&
+      !bambooSpec &&
+      activeHeldMode === 'none'
+        ? (extraRigState?.marimba ?? null)
+        : null;
 
     this.rootGroup.visible = visible;
     this.lastSnapshot.visible = visible;
@@ -2638,6 +2811,20 @@ export class FirstPersonRig {
         extraRigState?.bambooSwingAlpha ?? 0,
         elapsedTime,
         bPhys,
+      );
+      this.rootGroup.updateMatrixWorld(true);
+    } else if (activeMarimba) {
+      this.state.bodyYaw = player.yaw;
+      this.state.armPitch = clamp(player.pitch * 0.78, -0.55, 0.82);
+      this.rootGroup.position.set(player.x, player.y + PLAYER_EYE_HEIGHT, player.z);
+      this.rootGroup.rotation.set(0, this.state.bodyYaw, 0, 'YXZ');
+      this.torsoPivot.rotation.set(this.state.armPitch, 0, 0, 'YXZ');
+      this.applyMarimbaPoseToMeshes(
+        activeMarimba.item,
+        activeMarimba.state,
+        elapsedTime,
+        player.walkDistance,
+        Math.hypot(player.vx, player.vz),
       );
       this.rootGroup.updateMatrixWorld(true);
     } else {
@@ -2703,6 +2890,13 @@ export class FirstPersonRig {
     this.leftLineAnchor.getWorldPosition(_tmpV5);
     this.rightIndexTipMarker.getWorldPosition(_tmpTipWorld);
 
+    let marimbaExitWorld: { x: number; y: number; z: number } | undefined;
+    if (this.marimbaModel && this.marimbaModel.group.visible) {
+      this.marimbaModel.lineExitAnchor.getWorldPosition(_tmpTipWorld);
+      marimbaExitWorld = { x: _tmpTipWorld.x, y: _tmpTipWorld.y, z: _tmpTipWorld.z };
+      this.rightIndexTipMarker.getWorldPosition(_tmpTipWorld);
+    }
+
     this.lastSnapshot = {
       spoolWorld: { x: _tmpV1.x, y: _tmpV1.y, z: _tmpV1.z },
       cupLipWorld: { x: _tmpV2.x, y: _tmpV2.y, z: _tmpV2.z },
@@ -2721,6 +2915,8 @@ export class FirstPersonRig {
       holdTubinho: this.holdTubinhoMode && this.tubinho.group.visible,
       hasManivela: this.manivela !== null,
       isRidingBike,
+      holdingMarimba: Boolean(activeMarimba),
+      marimbaExitWorld,
       visible,
     };
 
@@ -2832,6 +3028,13 @@ export class FirstPersonRig {
     this.carretilhaDisposables = [];
     this.manivelaDisposables.forEach((d) => d.dispose());
     this.manivelaDisposables = [];
+    if (this.marimbaModel) {
+      this.leftPalmGroup.remove(this.marimbaModel.group);
+      this.marimbaModel.dispose();
+      this.marimbaModel = null;
+    }
+    this.marimbaDisposables.forEach((d) => d.dispose());
+    this.marimbaDisposables = [];
     this.tubinho.dispose();
     this.disposables.forEach((d) => d.dispose());
     this.textures.dispose();

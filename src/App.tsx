@@ -1331,6 +1331,8 @@ export default function App() {
               isRidingBike={hud.isRidingBike}
               isSpinning={hud.isSpinning}
               equippedBambooName={hud.equippedBambooName}
+              equippedMarimbaName={hud.equippedMarimbaName}
+              marimbaPhase={hud.marimbaPhase}
               nearbyCutKiteName={hud.nearbyCutKiteName}
               nearbyGrabbableLineKiteName={hud.nearbyGrabbableLineKiteName}
               canTieRecoveredLine={Boolean(hud.isHoldingRecoveredLine && !hud.recoveredLineTied)}
@@ -1343,6 +1345,8 @@ export default function App() {
               onGrabTrailingLine={() => engineRef.current?.triggerTouchGrabLine()}
               onTieRecoveredLine={() => engineRef.current?.triggerTouchTieLine()}
               onBambooPoke={() => engineRef.current?.triggerTouchBambooPoke()}
+              onMarimbaPressStart={() => engineRef.current?.triggerTouchMarimbaStart()}
+              onMarimbaPressEnd={() => engineRef.current?.triggerTouchMarimbaEnd()}
               onOpenShop={() => engineRef.current?.triggerTouchShopInteract()}
               onToggleCar={() => engineRef.current?.togglePlayerCar()}
               onSwitchCarSeat={() => engineRef.current?.switchCarSeat()}
@@ -1416,6 +1420,8 @@ export default function App() {
             return engineRef.current.unequipSedaFromKite(instanceId);
           }}
           onEquipBamboo={(bambooId) => engineRef.current?.equipBambooById(bambooId)}
+          onEquipMarimba={(instanceId) => engineRef.current?.equipMarimbaById(instanceId)}
+          onUnequipMarimba={() => engineRef.current?.unequipMarimba()}
           onClose={handleResume}
         />
       )}
@@ -1531,7 +1537,19 @@ export default function App() {
             }
             return engineRef.current.buyBamboo(bambooId);
           }}
+          onBuyMarimba={(specId, colorId) => {
+            if (!engineRef.current) {
+              return {
+                state: inventory,
+                boughtItem: null,
+                error: 'Jogo ainda inicializando.',
+              };
+            }
+            return engineRef.current.buyMarimba(specId, colorId);
+          }}
           onEquipBamboo={(bambooId) => engineRef.current?.equipBambooById(bambooId)}
+          onEquipMarimba={(instanceId) => engineRef.current?.equipMarimbaById(instanceId)}
+          onUnequipMarimba={() => engineRef.current?.unequipMarimba()}
           onEquipGear={(gearId) => engineRef.current?.equipGearById(gearId)}
           onUnequipCarretilha={() => engineRef.current?.unequipCarretilha()}
           onUnequipManivela={() => engineRef.current?.unequipManivela()}

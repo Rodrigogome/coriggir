@@ -20,6 +20,7 @@ import { buildBrazilianKite, type BrazilianKiteInstance } from './kiteModel';
 import type { KitePhysicsState } from './kitePhysics';
 import { KiteRabiola } from './kiteRabiola';
 import { buildManualXepeiroActor, type ManualXepeiroActor } from './manualNpcVisuals';
+import type { MarimbaCharacterObstacle } from './marimbaPhysics';
 import { resolvePlayerCollision } from './physics';
 import type {
   BoxCollider,
@@ -1776,6 +1777,40 @@ export class KiteHunterWorldManager {
       if (s.kiteSim && s.kiteSim.kite.mode === 'flying') count++;
     }
     return count;
+  }
+
+  public getCharacterObstacles(
+    out: MarimbaCharacterObstacle[] = [],
+  ): MarimbaCharacterObstacle[] {
+    if (this.isManualMode) {
+      for (let i = 0; i < this.manualSims.length; i++) {
+        const s = this.manualSims[i];
+        out.push({
+          id: s.id,
+          x: s.x,
+          y: s.y,
+          z: s.z,
+          radius: s.transport === 'bike' ? 0.45 : 0.36,
+          height: 1.78,
+        });
+      }
+      return out;
+    }
+    if (this.simState) {
+      for (let i = 0; i < this.simState.hunters.length; i++) {
+        const s = this.simState.hunters[i];
+        if (!s.active) continue;
+        out.push({
+          id: s.id,
+          x: s.x,
+          y: s.y,
+          z: s.z,
+          radius: s.transport === 'bike' ? 0.45 : 0.36,
+          height: 1.78,
+        });
+      }
+    }
+    return out;
   }
 
   public getCountsSnapshot(): HunterCountsSnapshot {

@@ -377,6 +377,15 @@ export interface HudSnapshot {
   bambooInFoliage?: boolean;
   forestKiteHint?: string | null;
   recoveredForestKitesCount?: number;
+  equippedMarimbaName?: string | null;
+  equippedMarimbaColorName?: string | null;
+  equippedMarimbaColorCss?: string | null;
+  equippedMarimbaMaxRangeM?: number;
+  marimbaPhase?: string;
+  marimbaChargePct?: number;
+  marimbaDeployedM?: number;
+  marimbaHookedKiteName?: string | null;
+  marimbaUntanglePct?: number;
   cameraMode?: 'first_person' | 'third_person';
   fps?: number;
 }
@@ -393,6 +402,7 @@ export interface KeyBindingsConfig {
   carToggle: string;
   bikeToggle: string;
   bambooPoke: string;
+  marimbaUse: string;
   pullLine: string;
   zoomIn: string;
   zoomOut: string;

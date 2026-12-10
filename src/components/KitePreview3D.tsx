@@ -19,6 +19,14 @@ import {
 } from '../game/manivelaCatalog';
 import { buildCustomManivela } from '../game/manivelaModels';
 import { KiteRabiola } from '../game/kiteRabiola';
+import {
+  DEFAULT_MARIMBA_COLOR_ID,
+  getMarimbaColorById,
+  getMarimbaSpecById,
+  type MarimbaColorId,
+  type MarimbaId,
+} from '../game/marimbaCatalog';
+import { buildMarimbaModel } from '../game/marimbaModels';
 import { getBambooSpecById, getSedaSpecById, type BambooId } from '../game/shopCatalog';
 
 interface KitePreview3DProps {
@@ -26,12 +34,14 @@ interface KitePreview3DProps {
   frameOnly: boolean;
   whiteSilkPreview: boolean;
   highlightStick: StickId | null;
-  previewMode?: 'kite' | 'carretilha' | 'manivela' | 'linha' | 'bamboo' | 'rabiola';
+  previewMode?: 'kite' | 'carretilha' | 'manivela' | 'linha' | 'bamboo' | 'rabiola' | 'marimba';
   carretilhaVariantId?: string | null;
   manivelaId?: string | null;
   lineTypeId?: string | null;
   bambooId?: BambooId | null;
   rabiolaPalette?: readonly string[] | null;
+  marimbaSpecId?: MarimbaId | null;
+  marimbaColorId?: MarimbaColorId | null;
 }
 
 function detectSoftwareGl(): boolean {
@@ -60,6 +70,8 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
   lineTypeId = null,
   bambooId = null,
   rabiolaPalette = null,
+  marimbaSpecId = null,
+  marimbaColorId = null,
 }) => {
   const rabiolaPaletteKey = rabiolaPalette ? rabiolaPalette.join(',') : '';
   const mountRef = useRef<HTMLDivElement>(null);
@@ -294,6 +306,30 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
       return;
     }
 
+    if (previewMode === 'marimba') {
+      const disposables: Array<{ dispose: () => void }> = [];
+      const spec = getMarimbaSpecById(marimbaSpecId || 'marimba-lata-simples');
+      const resolvedSpecId = spec?.id ?? 'marimba-lata-simples';
+      const color = getMarimbaColorById(marimbaColorId || DEFAULT_MARIMBA_COLOR_ID);
+      const marimba = buildMarimbaModel({
+        specId: resolvedSpecId,
+        colorId: color.id,
+        scale: 5.4,
+        showHangingTip: true,
+        disposables,
+      });
+      const pivot = new THREE.Group();
+      pivot.name = `preview_marimba_${resolvedSpecId}_${color.id}`;
+      marimba.group.position.set(0, 0.14, 0);
+      pivot.add(marimba.group);
+      pivot.rotation.set(0.22, 0.42, -0.14, 'YXZ');
+      scene.add(pivot);
+      propGroupRef.current = pivot;
+      propDisposablesRef.current = disposables;
+      renderNow();
+      return;
+    }
+
     if (previewMode === 'rabiola') {
       const palette =
         rabiolaPalette && rabiolaPalette.length > 0
@@ -366,7 +402,7 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
       nightMix: studioLightingRef.current === 'noite' ? 1 : 0,
     });
     renderNow();
-  }, [config, frameOnly, whiteSilkPreview, highlightStick, previewMode, carretilhaVariantId, manivelaId, lineTypeId, bambooId, rabiolaPaletteKey]);
+  }, [config, frameOnly, whiteSilkPreview, highlightStick, previewMode, carretilhaVariantId, manivelaId, lineTypeId, bambooId, rabiolaPaletteKey, marimbaSpecId, marimbaColorId]);
 
   // Apply Dia / Noite studio lighting and animate luminous silks smoothly
   useEffect(() => {
@@ -504,6 +540,8 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
             ? `${getBambooSpecById(bambooId || 'bambu-pequeno')?.shortLabel ?? 'Bambu 3D'}`
             : previewMode === 'rabiola'
             ? 'Rabiola 3D'
+            : previewMode === 'marimba'
+            ? `Marimba 3D · ${getMarimbaColorById(marimbaColorId || DEFAULT_MARIMBA_COLOR_ID).name}`
             : frameOnly
             ? getModelId(config) === 'tradicional'
               ? 'Armação 3D (3 Varetas)'

@@ -378,3 +378,124 @@ test('severed player and bot kites preserve exact original line color and rabiol
   assert.deepEqual(cutBot.rabiolaPalette, ['#dc2626', '#111827']);
   assert.equal(cutBot.kiteScale, bot.kiteScale);
 });
+
+test('Bot Pipa Latão-Festival and Bot Pipa Aleatória confront with real physics puxões, tenteios, soltar linha, and aparo', () => {
+  const rng = makeSeededRng(4242);
+  const specLatao = createBotFromPreset('pipao_latao', 0, 2220, 0);
+  const specAleatorio = createBotFromPreset('aleatorio', 24, 2225, 0);
+  assert.equal(specLatao.personality, 'agressivo');
+  assert.equal(specAleatorio.personality, 'agressivo');
+
+  const [botLatao, botRand] = createBotSimsFromPlacements([specLatao, specAleatorio], rng);
+  let sawEngage = false;
+  let sawPull = false;
+  let sawSpin = false;
+  let sawLetOut = false;
+
+  let prevLenL = botLatao.kite.targetLineLength;
+  let prevLenR = botRand.kite.targetLineLength;
+  let elapsed = 0;
+
+  for (let i = 0; i < 360; i++) {
+    const dt = 1 / 30;
+    elapsed += dt;
+    const prevLX = botLatao.kite.x;
+    const prevLY = botLatao.kite.y;
+    const prevLZ = botLatao.kite.z;
+
+    const opps =
+      botLatao.kite.mode === 'flying' && botRand.kite.mode === 'flying'
+        ? [
+            {
+              id: botLatao.id,
+              kiteX: botLatao.kite.x,
+              kiteY: botLatao.kite.y,
+              kiteZ: botLatao.kite.z,
+              kiteVx: botLatao.kite.vx,
+              kiteVy: botLatao.kite.vy,
+              kiteVz: botLatao.kite.vz,
+              lineLength: botLatao.kite.lineLength,
+              lineId: botLatao.lineId,
+              isPulling: botLatao.kite.isPulling,
+              tension: botLatao.kite.tension,
+              playerX: botLatao.player.x,
+              playerY: botLatao.player.y,
+              playerZ: botLatao.player.z,
+            },
+            {
+              id: botRand.id,
+              kiteX: botRand.kite.x,
+              kiteY: botRand.kite.y,
+              kiteZ: botRand.kite.z,
+              kiteVx: botRand.kite.vx,
+              kiteVy: botRand.kite.vy,
+              kiteVz: botRand.kite.vz,
+              lineLength: botRand.kite.lineLength,
+              lineId: botRand.lineId,
+              isPulling: botRand.kite.isPulling,
+              tension: botRand.kite.tension,
+              playerX: botRand.player.x,
+              playerY: botRand.player.y,
+              playerZ: botRand.player.z,
+            },
+          ]
+        : [];
+
+    stepBotSim(botLatao, elapsed, dt, false, surfaceHeightAt, [], rng, { opponents: opps });
+    stepBotSim(botRand, elapsed, dt, false, surfaceHeightAt, [], rng, { opponents: opps });
+
+    if (botLatao.kite.mode === 'flying' && i > 120) {
+      const stepDist = Math.hypot(
+        botLatao.kite.x - prevLX,
+        botLatao.kite.y - prevLY,
+        botLatao.kite.z - prevLZ,
+      );
+      assert.ok(stepDist < 2.2, `Expected real physics motion without teleportation, got ${stepDist.toFixed(2)}m`);
+    }
+
+    if (botLatao.aiMode === 'hunting_cruzo' || botLatao.aiMode === 'attacking_cruzo') sawEngage = true;
+    if (botLatao.kite.isPulling || botRand.kite.isPulling) sawPull = true;
+    if (botLatao.kite.isSpinning || botRand.kite.isSpinning) sawSpin = true;
+    if (
+      botLatao.kite.targetLineLength > prevLenL + 0.01 ||
+      botRand.kite.targetLineLength > prevLenR + 0.01
+    ) {
+      sawLetOut = true;
+    }
+    prevLenL = botLatao.kite.targetLineLength;
+    prevLenR = botRand.kite.targetLineLength;
+  }
+
+  assert.equal(sawEngage, true, 'Bots must detect each other and engage in combat');
+  assert.equal(sawPull, true, 'Bots must execute repeated puxões during confrontation');
+  assert.equal(sawSpin, true, 'Bots must execute lateral tenteios during confrontation');
+  assert.equal(sawLetOut, true, 'Bots must let out line (soltar linha) during confrontation');
+
+  // Verify Aparo pursuit & reel-in once a severed kite is hooked onto the bot's line
+  const lenBeforeHook = botLatao.kite.targetLineLength;
+  stepBotSim(botLatao, elapsed + 0.04, 1 / 30, false, surfaceHeightAt, [], rng, {
+    opponents: [],
+    aparoTargets: [
+      {
+        cutId: 'voada-hooked',
+        botId: botRand.id,
+        kiteX: botLatao.kite.x - 4,
+        kiteY: botLatao.kite.y - 3,
+        kiteZ: botLatao.kite.z - 2,
+        vx: 0.5,
+        vy: -0.3,
+        vz: 0.4,
+        hasLanded: false,
+        collected: false,
+        hookedToPlayer: false,
+        hookedToBotId: botLatao.id,
+      },
+    ],
+  });
+  assert.equal(botLatao.aiMode, 'hunting_aparo');
+  assert.ok(
+    botLatao.kite.targetLineLength < lenBeforeHook,
+    'Bot must reel in line via real controls when completing an aparo catch',
+  );
+});
+

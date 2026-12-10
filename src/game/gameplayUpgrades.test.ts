@@ -135,74 +135,78 @@ test('Kites have snappy duel puxão/tenteio speed and rabiola spine stays behind
   rab.dispose();
 });
 
-test('Bot AI has varied personalities, reacts tactically to opponents, and enters cut_shock on severBotKite', () => {
+test('Bot AI uses single unified combat personality, attacks opponents, evades only severe outmatched saw, and enters cut_shock on severBotKite', () => {
   const bots = createInitialBotSims();
+  assert.equal(BOT_PERSONALITIES.length, 1);
   const seenPersonalities = new Set<BotPersonality>(bots.map((b) => b.personality));
-  for (const p of BOT_PERSONALITIES) {
-    assert.equal(seenPersonalities.has(p), true, `Missing bot personality ${p}`);
-  }
+  assert.equal(seenPersonalities.size, 1);
+  assert.equal(seenPersonalities.has(BOT_PERSONALITIES[0]), true);
 
-  const aggrBot = bots.find((b) => b.personality === 'agressivo')!;
-  const defBot = bots.find((b) => b.personality === 'defensivo')!;
-  aggrBot.kite.mode = 'flying';
-  aggrBot.launchPhaseActive = false;
-  defBot.kite.mode = 'flying';
-  defBot.launchPhaseActive = false;
+  const botA = bots[0];
+  const botB = bots[1];
+  botA.kite.mode = 'flying';
+  botA.launchPhaseActive = false;
+  botB.kite.mode = 'flying';
+  botB.launchPhaseActive = false;
 
   const targetOpp = {
     id: 'opp-1',
-    kiteX: aggrBot.kite.x + 12,
-    kiteY: aggrBot.kite.y + 3,
-    kiteZ: aggrBot.kite.z - 6,
+    kiteX: botA.kite.x + 12,
+    kiteY: botA.kite.y + 3,
+    kiteZ: botA.kite.z - 6,
     kiteVx: 0,
     kiteVy: 0,
     kiteVz: 0,
-    lineLength: aggrBot.kite.lineLength,
+    lineLength: botA.kite.lineLength,
     lineId: 'linha-comum',
     isPulling: false,
     tension: 0.5,
   };
   for (let i = 0; i < 6; i++) {
-    stepBotSim(aggrBot, 10 + i * 0.04, 0.04, false, flatGround, [], undefined, {
+    stepBotSim(botA, 10 + i * 0.04, 0.04, false, flatGround, [], undefined, {
       opponents: [targetOpp],
       rabiolaSnagged: false,
     });
   }
   assert.equal(
-    aggrBot.aiMode === 'hunting_cruzo' || aggrBot.aiMode === 'attacking_cruzo',
+    botA.aiMode === 'hunting_cruzo' || botA.aiMode === 'attacking_cruzo',
     true,
-    `Aggressive bot should hunt/attack nearby opponent, got ${aggrBot.aiMode}`,
+    `Bot should hunt/attack nearby opponent, got ${botA.aiMode}`,
   );
-  assert.equal(aggrBot.aiTargetId, 'opp-1');
+  assert.equal(botA.aiTargetId, 'opp-1');
 
+  // Brief tactical largada when severely outmatched in active cruzo under heavy opponent pull at low own tension
+  botB.lineId = 'linha-comum';
+  botB.kite.tension = 0.14;
   const threatOpp = {
     id: 'opp-threat',
-    kiteX: defBot.kite.x + 5,
-    kiteY: defBot.kite.y + 1,
-    kiteZ: defBot.kite.z + 2,
+    kiteX: botB.kite.x + 5,
+    kiteY: botB.kite.y + 1,
+    kiteZ: botB.kite.z + 2,
     kiteVx: -2,
     kiteVy: 0,
     kiteVz: 0,
-    lineLength: defBot.kite.lineLength,
+    lineLength: botB.kite.lineLength,
     lineId: 'linha-chilena',
     isPulling: true,
     tension: 0.9,
+    inCruzoWithMe: true,
   };
-  stepBotSim(defBot, 10, 0.04, false, flatGround, [], undefined, {
+  stepBotSim(botB, 10, 0.04, true, flatGround, [], undefined, {
     opponents: [threatOpp],
     rabiolaSnagged: false,
   });
-  assert.equal(defBot.aiMode, 'defending_evade', 'Defensive bot should evade close aggressive threat');
+  assert.equal(botB.aiMode, 'defending_evade', 'Outmatched bot at low tension should execute brief tactical largada');
 
   // Severing bot kite triggers cut_shock reaction timer and stops autonomous flight
-  severBotKite(aggrBot, 55);
-  assert.equal(aggrBot.kite.mode, 'lost');
-  assert.equal(aggrBot.aiMode, 'cut_shock');
-  assert.ok(aggrBot.cutReactionTimer > 2.0);
+  severBotKite(botA, 55);
+  assert.equal(botA.kite.mode, 'lost');
+  assert.equal(botA.aiMode, 'cut_shock');
+  assert.ok(botA.cutReactionTimer > 2.0);
   for (let i = 0; i < 12; i++) {
-    stepBotSim(aggrBot, 11 + i * 0.05, 0.05, false, flatGround, [], undefined);
+    stepBotSim(botA, 11 + i * 0.05, 0.05, false, flatGround, [], undefined);
   }
-  assert.ok(aggrBot.cutReactionTimer < 2.0 && aggrBot.cutReactionTimer > 1.4);
+  assert.ok(botA.cutReactionTimer < 2.0 && botA.cutReactionTimer > 1.4);
 });
 
 test('Wire decorations restore all 5 types anchored cleanly on power lines and poles without duplicates', () => {

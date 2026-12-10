@@ -13,6 +13,8 @@ interface MobileControlsProps {
   isRidingBike?: boolean;
   isSpinning?: boolean;
   equippedBambooName?: string | null;
+  equippedMarimbaName?: string | null;
+  marimbaPhase?: string;
   nearbyCutKiteName?: string | null;
   nearbyGrabbableLineKiteName?: string | null;
   canTieRecoveredLine?: boolean;
@@ -25,6 +27,8 @@ interface MobileControlsProps {
   onGrabTrailingLine?: () => void;
   onTieRecoveredLine?: () => void;
   onBambooPoke?: () => void;
+  onMarimbaPressStart?: () => void;
+  onMarimbaPressEnd?: () => void;
   onOpenShop: () => void;
   onToggleCar?: () => void;
   onSwitchCarSeat?: () => void;
@@ -47,6 +51,8 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   isRidingBike = false,
   isSpinning = false,
   equippedBambooName = null,
+  equippedMarimbaName = null,
+  marimbaPhase = 'idle',
   nearbyCutKiteName = null,
   nearbyGrabbableLineKiteName = null,
   canTieRecoveredLine = false,
@@ -59,6 +65,8 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onGrabTrailingLine,
   onTieRecoveredLine,
   onBambooPoke,
+  onMarimbaPressStart,
+  onMarimbaPressEnd,
   onOpenShop,
   onToggleCar,
   onSwitchCarSeat,
@@ -186,6 +194,37 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
       {/* Bottom-Right Kite & Jump Action Cluster (Solto = Desbique, Segurar PUXAR = Puxão) */}
       <div className="fixed bottom-4 right-3 flex items-end gap-2 pointer-events-auto">
         <div className="flex flex-col gap-1.5">
+          {equippedMarimbaName &&
+            onMarimbaPressStart &&
+            onMarimbaPressEnd &&
+            kiteMode !== 'flying' &&
+            !isRidingBike &&
+            !isDrivingCar && (
+              <button
+                type="button"
+                data-testid="mobile-marimba-btn"
+                onTouchStart={(e) => {
+                  e.preventDefault();
+                  onMarimbaPressStart();
+                }}
+                onTouchEnd={(e) => {
+                  e.preventDefault();
+                  onMarimbaPressEnd();
+                }}
+                onTouchCancel={onMarimbaPressEnd}
+                onMouseDown={onMarimbaPressStart}
+                onMouseUp={onMarimbaPressEnd}
+                className="w-full h-9 rounded-lg bg-[#F59E0B] active:bg-[#FBBF24] border-2 border-[#131E29] text-[#131E29] font-black text-[11px] tracking-wide shadow-md touch-none"
+              >
+                {marimbaPhase === 'charging'
+                  ? 'SOLTAR MARIMBA!'
+                  : marimbaPhase === 'flying' ||
+                      marimbaPhase === 'snagged_target' ||
+                      marimbaPhase === 'reeling'
+                    ? 'RECOLHER MARIMBA (H)'
+                    : 'ARREMESSAR MARIMBA (H)'}
+              </button>
+            )}
           {equippedBambooName && onBambooPoke && kiteMode !== 'flying' && !isRidingBike && (
             <button
               type="button"

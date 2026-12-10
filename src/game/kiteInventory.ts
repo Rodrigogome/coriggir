@@ -49,6 +49,17 @@ import {
   RABIOLA_STYLE_CATALOG,
 } from './rabiolaCatalog';
 
+import {
+  DEFAULT_MARIMBA_COLOR_ID,
+  getMarimbaColorById,
+  getMarimbaSpecById,
+  isValidMarimbaColorId,
+  isValidMarimbaId,
+  type MarimbaColorId,
+  type MarimbaId,
+  type MarimbaSpec,
+} from './marimbaCatalog';
+
 export type InventoryTabId =
   | 'pipas'
   | 'raias'
@@ -57,7 +68,8 @@ export type InventoryTabId =
   | 'manivelas'
   | 'linhas'
   | 'rabiolas'
-  | 'bambus';
+  | 'bambus'
+  | 'marimbas';
 
 export interface KiteCatalogSpec {
   modelId: KiteModelId;
@@ -179,6 +191,14 @@ export interface OwnedGearItem {
   imageUrl: string;
 }
 
+export interface OwnedMarimbaItem {
+  instanceId: string;
+  specId: MarimbaId;
+  colorId: MarimbaColorId;
+  name: string;
+  subtitle: string;
+}
+
 export interface InventoryState {
   coins: number;
   kites: OwnedKiteItem[];
@@ -189,6 +209,8 @@ export interface InventoryState {
   equippedBikeId: BikeId | null;
   ownedBamboos: BambooId[];
   equippedBambooId: BambooId | null;
+  ownedMarimbas: OwnedMarimbaItem[];
+  equippedMarimbaInstanceId: string | null;
   rabiolaStockMeters: number;
   ownedRabiolaStyles: string[];
   equippedRabiolaStyleId: string;
@@ -237,6 +259,8 @@ export function createInitialInventoryState(): InventoryState {
     equippedBikeId: null,
     ownedBamboos: [],
     equippedBambooId: null,
+    ownedMarimbas: [],
+    equippedMarimbaInstanceId: null,
     rabiolaStockMeters: INITIAL_RABIOLA_STOCK_METERS,
     ownedRabiolaStyles: [DEFAULT_RABIOLA_STYLE_ID],
     equippedRabiolaStyleId: DEFAULT_RABIOLA_STYLE_ID,
@@ -263,6 +287,8 @@ export function cloneInventoryState(state: InventoryState): InventoryState {
     equippedBikeId: state.equippedBikeId,
     ownedBamboos: [...(state.ownedBamboos || [])],
     equippedBambooId: state.equippedBambooId ?? null,
+    ownedMarimbas: (state.ownedMarimbas ?? []).map((m) => ({ ...m })),
+    equippedMarimbaInstanceId: state.equippedMarimbaInstanceId ?? null,
     rabiolaStockMeters: state.rabiolaStockMeters ?? INITIAL_RABIOLA_STOCK_METERS,
     ownedRabiolaStyles: [...(state.ownedRabiolaStyles || [DEFAULT_RABIOLA_STYLE_ID])],
     equippedRabiolaStyleId: state.equippedRabiolaStyleId ?? DEFAULT_RABIOLA_STYLE_ID,
@@ -391,6 +417,101 @@ export function toggleEquipBamboo(state: InventoryState, bambooId: BambooId): In
   return {
     ...state,
     equippedBambooId: state.equippedBambooId === bambooId ? null : bambooId,
+  };
+}
+
+export interface BuyMarimbaResult {
+  state: InventoryState;
+  boughtItem: OwnedMarimbaItem | null;
+  error: string | null;
+}
+
+export function getEquippedMarimba(state: InventoryState): OwnedMarimbaItem | null {
+  if (!state.equippedMarimbaInstanceId) return null;
+  return (
+    (state.ownedMarimbas ?? []).find((m) => m.instanceId === state.equippedMarimbaInstanceId) ??
+    null
+  );
+}
+
+export function getEquippedMarimbaSpec(state: InventoryState): MarimbaSpec | null {
+  const item = getEquippedMarimba(state);
+  return item ? getMarimbaSpecById(item.specId) : null;
+}
+
+export function buyMarimbaFromShop(
+  state: InventoryState,
+  specId: MarimbaId,
+  colorId: MarimbaColorId = DEFAULT_MARIMBA_COLOR_ID,
+  customInstanceId?: string,
+): BuyMarimbaResult {
+  if (!isValidMarimbaId(specId)) {
+    return { state, boughtItem: null, error: 'Modelo de marimba inválido.' };
+  }
+  if (!isValidMarimbaColorId(colorId)) {
+    return { state, boughtItem: null, error: 'Cor da linha de nylon inválida.' };
+  }
+  const spec = getMarimbaSpecById(specId);
+  if (!spec) {
+    return { state, boughtItem: null, error: 'Modelo de marimba inválido.' };
+  }
+  const colorSpec = getMarimbaColorById(colorId);
+  if (state.coins < spec.price) {
+    return {
+      state,
+      boughtItem: null,
+      error: `Saldo insuficiente! ${spec.name} custa R$ ${spec.price}.`,
+    };
+  }
+  const instanceId = customInstanceId ?? `${spec.id}-${colorSpec.id}-${Date.now()}-${itemSeq++}`;
+  const boughtItem: OwnedMarimbaItem = {
+    instanceId,
+    specId: spec.id,
+    colorId: colorSpec.id,
+    name: spec.name,
+    subtitle: `${spec.tierLabel} · Nylon ${colorSpec.name} (${spec.maxRangeMeters}m)`,
+  };
+  return {
+    state: {
+      ...state,
+      coins: state.coins - spec.price,
+      ownedMarimbas: [...(state.ownedMarimbas ?? []), boughtItem],
+      equippedMarimbaInstanceId: boughtItem.instanceId,
+    },
+    boughtItem,
+    error: null,
+  };
+}
+
+export function equipMarimba(state: InventoryState, instanceId: string | null): InventoryState {
+  if (!instanceId) {
+    return unequipMarimba(state);
+  }
+  const owned = state.ownedMarimbas ?? [];
+  const exists = owned.some((m) => m.instanceId === instanceId);
+  if (!exists) return state;
+  if (state.equippedMarimbaInstanceId === instanceId) return state;
+  return {
+    ...state,
+    equippedMarimbaInstanceId: instanceId,
+  };
+}
+
+export function unequipMarimba(state: InventoryState): InventoryState {
+  if (state.equippedMarimbaInstanceId === null) return state;
+  return {
+    ...state,
+    equippedMarimbaInstanceId: null,
+  };
+}
+
+export function toggleEquipMarimba(state: InventoryState, instanceId: string): InventoryState {
+  const owned = state.ownedMarimbas ?? [];
+  if (!owned.some((m) => m.instanceId === instanceId)) return state;
+  return {
+    ...state,
+    equippedMarimbaInstanceId:
+      state.equippedMarimbaInstanceId === instanceId ? null : instanceId,
   };
 }
 
@@ -1531,6 +1652,39 @@ export function loadSavedInventory(): InventoryState {
         ? parsed.equippedBambooId
         : null;
 
+    const ownedMarimbas: OwnedMarimbaItem[] = [];
+    const seenMarimbaInstanceIds = new Set<string>();
+    if (Array.isArray(parsed.ownedMarimbas)) {
+      for (const rawM of parsed.ownedMarimbas) {
+        if (
+          rawM &&
+          typeof rawM.instanceId === 'string' &&
+          rawM.instanceId.length > 0 &&
+          !seenMarimbaInstanceIds.has(rawM.instanceId) &&
+          isValidMarimbaId(rawM.specId) &&
+          isValidMarimbaColorId(rawM.colorId)
+        ) {
+          seenMarimbaInstanceIds.add(rawM.instanceId);
+          const mSpec = getMarimbaSpecById(rawM.specId);
+          const cSpec = getMarimbaColorById(rawM.colorId);
+          if (mSpec) {
+            ownedMarimbas.push({
+              instanceId: rawM.instanceId,
+              specId: mSpec.id,
+              colorId: cSpec.id,
+              name: mSpec.name,
+              subtitle: `${mSpec.tierLabel} · Nylon ${cSpec.name} (${mSpec.maxRangeMeters}m)`,
+            });
+          }
+        }
+      }
+    }
+    const equippedMarimbaInstanceId: string | null =
+      typeof parsed.equippedMarimbaInstanceId === 'string' &&
+      ownedMarimbas.some((m) => m.instanceId === parsed.equippedMarimbaInstanceId)
+        ? parsed.equippedMarimbaInstanceId
+        : null;
+
     const equippedManivelaId =
       typeof parsed.equippedManivelaId === 'string' &&
       gear.some((g) => g.id === parsed.equippedManivelaId && g.category === 'manivelas')
@@ -1587,6 +1741,8 @@ export function loadSavedInventory(): InventoryState {
       equippedBikeId,
       ownedBamboos,
       equippedBambooId,
+      ownedMarimbas,
+      equippedMarimbaInstanceId,
       rabiolaStockMeters,
       ownedRabiolaStyles,
       equippedRabiolaStyleId,

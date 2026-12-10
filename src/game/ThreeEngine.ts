@@ -63,6 +63,7 @@ import {
   buyKiteFromShop,
   buyLinhaFromShop,
   buyManivelaFromShop,
+  buyMarimbaFromShop,
   buyRabiolaPack,
   buyRodFinishFromShop,
   buySedaFromShop,
@@ -73,6 +74,7 @@ import {
   equipBike,
   equipGearItem,
   equipKite,
+  equipMarimba,
   equipRabiolaStyle,
   getBaseRabiolaMeters,
   getClampedRabiolaMetersForStock,
@@ -80,6 +82,8 @@ import {
   getEquippedBambooSpec,
   getEquippedBikeSpec,
   getEquippedKite,
+  getEquippedMarimba,
+  getEquippedMarimbaSpec,
   getInventoryTotalCount,
   KITE_CATALOG,
   kiteHasRabiola,
@@ -90,6 +94,7 @@ import {
   unequipCarretilha,
   unequipKite,
   unequipManivela,
+  unequipMarimba,
   unequipSedaFromKite,
   updateOwnedKiteCustomization,
   type AddRabiolaResult,
@@ -98,12 +103,37 @@ import {
   type BuyBikeResult,
   type BuyGearResult,
   type BuyKiteResult,
+  type BuyMarimbaResult,
   type BuyRabiolaPackResult,
   type BuyRodFinishResult,
   type BuySedaResult,
   type InventoryState,
+  type OwnedMarimbaItem,
   type SellKiteResult,
 } from './kiteInventory';
+import {
+  getMarimbaColorById,
+  getMarimbaSpecById,
+  isValidMarimbaColorId,
+  isValidMarimbaId,
+  type MarimbaColorId,
+  type MarimbaId,
+} from './marimbaCatalog';
+import {
+  buildMarimbaProjectileVisual,
+  type MarimbaProjectileVisual,
+} from './marimbaModels';
+import {
+  createMarimbaPhysicsState,
+  MARIMBA_ROPE_NODE_COUNT,
+  releaseMarimbaThrow,
+  resetMarimbaPhysicsState,
+  startMarimbaCharge,
+  startMarimbaReel,
+  stepMarimbaPhysics,
+  type MarimbaCharacterObstacle,
+  type MarimbaPhysicsState,
+} from './marimbaPhysics';
 import { getRabiolaStyleSpecById } from './rabiolaCatalog';
 import { computeReelWoundFillRatio, type SpoolWoundLayerVisual } from './botCarretilha';
 import { getLineTypeSpec } from './kiteLineTypes';
@@ -134,7 +164,11 @@ import {
 } from './manivelaCatalog';
 import { KiteBotWorldManager } from './kiteBots';
 import { KiteHunterWorldManager } from './kiteHunters';
-import type { CruzoStepResult, RabiolaSnagResult } from './kiteCruzo';
+import type {
+  CruzoStepResult,
+  CutKiteEntityState,
+  RabiolaSnagResult,
+} from './kiteCruzo';
 import {
   buildFavelaKiteShopBuilding,
   buildKiteShopBuilding,
@@ -168,6 +202,7 @@ import {
   findNearestCollectibleForestKite,
   findNearestForestKiteLine,
   ForestKiteManager,
+  type ForestKiteState,
 } from './forestKites';
 import {
   BAIRRO_Z_END,
@@ -492,6 +527,21 @@ export class ThreeEngine {
   private bambooBlockedKind: string | null = null;
   private bambooInFoliage = false;
   private forestKiteHintText: string | null = null;
+
+  private marimbaPhysics: MarimbaPhysicsState = createMarimbaPhysicsState();
+  private marimbaLineGeo: THREE.BufferGeometry | null = null;
+  private marimbaLineMat: THREE.LineBasicMaterial | null = null;
+  private marimbaLinePositions: Float32Array | null = null;
+  private marimbaLineColors: Float32Array | null = null;
+  private marimbaLineMesh: THREE.Line | null = null;
+  private marimbaTipVisual: MarimbaProjectileVisual | null = null;
+  private marimbaTipSig = '';
+  private marimbaHeldFromKey = false;
+  private marimbaHeldFromMouse = false;
+  private marimbaHeldFromTouch = false;
+  private marimbaReelPulseQueued = false;
+  private preferredFootTool: 'bamboo' | 'marimba' | null = null;
+  private marimbaCharObstaclesScratch: MarimbaCharacterObstacle[] = [];
 
   private botManager: KiteBotWorldManager | null = null;
   private hunterManager: KiteHunterWorldManager | null = null;
@@ -1424,6 +1474,27 @@ export class ThreeEngine {
     this.cabrestoMesh.frustumCulled = false;
     this.scene.add(this.cabrestoMesh);
 
+    this.marimbaLinePositions = new Float32Array(MARIMBA_ROPE_NODE_COUNT * 3);
+    this.marimbaLineColors = new Float32Array(MARIMBA_ROPE_NODE_COUNT * 3);
+    this.marimbaLineGeo = new THREE.BufferGeometry();
+    this.marimbaLineGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(this.marimbaLinePositions, 3),
+    );
+    this.marimbaLineGeo.setAttribute(
+      'color',
+      new THREE.BufferAttribute(this.marimbaLineColors, 3),
+    );
+    this.marimbaLineMat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.94,
+    });
+    this.marimbaLineMesh = new THREE.Line(this.marimbaLineGeo, this.marimbaLineMat);
+    this.marimbaLineMesh.frustumCulled = false;
+    this.marimbaLineMesh.visible = false;
+    this.scene.add(this.marimbaLineMesh);
+
     this.syncKiteVisuals(0.016, true);
 
     this.lobbyShowcase = new LobbyShowcaseDiorama(res, maxAniso, castShadows);
@@ -1471,6 +1542,16 @@ export class ThreeEngine {
       this.physicalLine?.dispose();
       this.cabrestoGeo?.dispose();
       cabrestoMat.dispose();
+      this.marimbaLineGeo?.dispose();
+      this.marimbaLineMat?.dispose();
+      this.marimbaLineGeo = null;
+      this.marimbaLineMat = null;
+      this.marimbaLineMesh = null;
+      this.marimbaLinePositions = null;
+      this.marimbaLineColors = null;
+      this.marimbaTipVisual?.dispose();
+      this.marimbaTipVisual = null;
+      this.marimbaTipSig = '';
       res.dispose();
       textures.dispose();
     };
@@ -3419,6 +3500,11 @@ export class ThreeEngine {
             this.inventoryState = toggleEquipBamboo(this.inventoryState, spec.id);
             saveInventoryToStorage(this.inventoryState);
             const nowEq = getEquippedBambooSpec(this.inventoryState);
+            this.preferredFootTool = nowEq
+              ? 'bamboo'
+              : getEquippedMarimba(this.inventoryState)
+                ? 'marimba'
+                : null;
             this.setKiteHint(
               nowEq
                 ? `${nowEq.name} na mão! [F] ou Clique para cutucar galhos.`
@@ -3438,7 +3524,51 @@ export class ThreeEngine {
         return;
       }
       if (e.code === kb.bambooPoke && !e.repeat) {
+        if (getEquippedBambooSpec(this.inventoryState)) {
+          this.preferredFootTool = 'bamboo';
+        }
         this.triggerBambooPoke();
+        return;
+      }
+      if (e.code === kb.marimbaUse) {
+        if (
+          !this.isDrivingCar &&
+          !this.bikeRideState.isRiding &&
+          this.kitePhysics.mode !== 'flying' &&
+          !this.groundPickupAnim &&
+          !this.kiteLaunchAnim &&
+          !this.kiteCollectAnim
+        ) {
+          const equippedMarimba = getEquippedMarimba(this.inventoryState);
+          if (!equippedMarimba) {
+            if (!e.repeat) {
+              this.setKiteHint(
+                'Compre ou equipe uma Marimba na Loja do Seu Zé / Inventário [I]!',
+                2.6,
+              );
+              this.pushHudSnapshot(true);
+            }
+          } else {
+            this.preferredFootTool = 'marimba';
+            this.marimbaHeldFromKey = true;
+            if (this.marimbaPhysics.phase === 'idle') {
+              if (!e.repeat) {
+                startMarimbaCharge(this.marimbaPhysics);
+                this.pushHudSnapshot(true);
+              }
+            } else if (
+              this.marimbaPhysics.phase === 'flying' ||
+              this.marimbaPhysics.phase === 'snagged_target' ||
+              this.marimbaPhysics.phase === 'reeling'
+            ) {
+              if (!e.repeat) {
+                this.marimbaReelPulseQueued = true;
+              }
+              startMarimbaReel(this.marimbaPhysics);
+              this.pushHudSnapshot(true);
+            }
+          }
+        }
         return;
       }
       if (e.code === kb.pullLine && !e.repeat) {
@@ -3472,6 +3602,12 @@ export class ThreeEngine {
 
   private onKeyUp = (e: KeyboardEvent): void => {
     this.heldKeys.delete(e.code);
+    if (e.code === this.settings.keybinds.marimbaUse && this.marimbaHeldFromKey) {
+      this.marimbaHeldFromKey = false;
+      if (this.phase === 'playing' && this.marimbaPhysics.phase === 'charging') {
+        this.releasePlayerMarimbaThrow();
+      }
+    }
   };
 
   private onWindowBlur = (): void => {
@@ -3550,13 +3686,36 @@ export class ThreeEngine {
         return;
       }
       this.autoCollectingKite = false;
-      // If holding a Bamboo pole (and not flying/driving/biking), poke upward branches!
-      if (
+      const equippedBamboo = getEquippedBambooSpec(this.inventoryState);
+      const equippedMarimba = getEquippedMarimba(this.inventoryState);
+      const onFootReady =
         this.kitePhysics.mode !== 'flying' &&
         !this.isDrivingCar &&
-        !this.bikeRideState.isRiding &&
-        getEquippedBambooSpec(this.inventoryState)
-      ) {
+        !this.bikeRideState.isRiding;
+      const useMarimbaMouse =
+        onFootReady &&
+        Boolean(equippedMarimba) &&
+        (this.marimbaPhysics.phase !== 'idle' ||
+          !equippedBamboo ||
+          this.preferredFootTool === 'marimba');
+
+      if (useMarimbaMouse) {
+        this.preferredFootTool = 'marimba';
+        this.marimbaHeldFromMouse = true;
+        if (this.marimbaPhysics.phase === 'idle') {
+          startMarimbaCharge(this.marimbaPhysics);
+          this.pushHudSnapshot(true);
+        } else if (
+          this.marimbaPhysics.phase === 'flying' ||
+          this.marimbaPhysics.phase === 'snagged_target' ||
+          this.marimbaPhysics.phase === 'reeling'
+        ) {
+          this.marimbaReelPulseQueued = true;
+          startMarimbaReel(this.marimbaPhysics);
+          this.pushHudSnapshot(true);
+        }
+      } else if (onFootReady && equippedBamboo) {
+        this.preferredFootTool = 'bamboo';
         this.triggerBambooPoke();
       } else {
         // Left mouse button pressed -> Puxão on hold / Desbique on click
@@ -3668,6 +3827,12 @@ export class ThreeEngine {
     }
 
     if (e.button === 0) {
+      if (this.marimbaHeldFromMouse) {
+        this.marimbaHeldFromMouse = false;
+        if (this.marimbaPhysics.phase === 'charging') {
+          this.releasePlayerMarimbaThrow();
+        }
+      }
       if (this.settings.pullMode !== 'toggle') {
         this.lmbDown = false;
         this.kiteInputAudio.onPressEnd(this.kitePhysics.mode === 'flying');
@@ -3686,6 +3851,10 @@ export class ThreeEngine {
     this.editorRotating = false;
     this.lmbDown = false;
     this.rmbDown = false;
+    this.marimbaHeldFromKey = false;
+    this.marimbaHeldFromMouse = false;
+    this.marimbaHeldFromTouch = false;
+    this.marimbaReelPulseQueued = false;
     this.kiteInputAudio.reset();
     this.cameraZoom = createInitialCameraZoomState();
     this.reelInAccum = 0;
@@ -3755,6 +3924,8 @@ export class ThreeEngine {
       if (this.physicalLine) this.physicalLine.lineMesh.visible = false;
       if (this.cabrestoMesh) this.cabrestoMesh.visible = false;
       if (this.firstPersonRig) this.firstPersonRig.rootGroup.visible = false;
+      if (this.marimbaLineMesh) this.marimbaLineMesh.visible = false;
+      if (this.marimbaTipVisual) this.marimbaTipVisual.group.visible = false;
     }
 
     if (this.skyDomeMat) {
@@ -4005,6 +4176,12 @@ export class ThreeEngine {
       }
       if (this.playerBikeVisual) {
         this.playerBikeVisual.group.visible = false;
+      }
+      if (this.marimbaLineMesh) {
+        this.marimbaLineMesh.visible = false;
+      }
+      if (this.marimbaTipVisual) {
+        this.marimbaTipVisual.group.visible = false;
       }
       this.syncShowcaseVisibilityAndSky();
       this.syncCameraForPhase();
@@ -5007,6 +5184,7 @@ export class ThreeEngine {
     const res = buyBambooFromShop(this.inventoryState, bambooId);
     if (!res.error && res.boughtBambooId) {
       this.inventoryState = res.state;
+      this.preferredFootTool = 'bamboo';
       saveInventoryToStorage(this.inventoryState);
       this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
       this.setKiteHint(
@@ -5026,6 +5204,11 @@ export class ThreeEngine {
     resetBambooRigPhysicsState(this.bambooRigPhysics);
     saveInventoryToStorage(this.inventoryState);
     const equipped = getEquippedBambooSpec(this.inventoryState);
+    this.preferredFootTool = equipped
+      ? 'bamboo'
+      : getEquippedMarimba(this.inventoryState)
+        ? 'marimba'
+        : null;
     this.setKiteHint(
       equipped
         ? `${equipped.name} na mão! [F] ou Clique para cutucar galhos.`
@@ -5033,6 +5216,67 @@ export class ThreeEngine {
       2.4,
     );
     this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+    this.pushHudSnapshot(true);
+  }
+
+  public buyMarimba(specId: MarimbaId, colorId: MarimbaColorId): BuyMarimbaResult {
+    if (!isValidMarimbaId(specId) || !isValidMarimbaColorId(colorId)) {
+      return { state: this.inventoryState, error: 'Marimba ou cor inválida.', boughtItem: null };
+    }
+    const res = buyMarimbaFromShop(this.inventoryState, specId, colorId);
+    if (!res.error && res.boughtItem) {
+      this.inventoryState = res.state;
+      this.preferredFootTool = 'marimba';
+      resetMarimbaPhysicsState(this.marimbaPhysics);
+      saveInventoryToStorage(this.inventoryState);
+      const spec = getMarimbaSpecById(res.boughtItem.specId);
+      const color = getMarimbaColorById(res.boughtItem.colorId);
+      this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+      const useKeyLabel = this.settings.keybinds.marimbaUse.replace(/^Key/, '');
+      this.setKiteHint(
+        `${spec?.name ?? res.boughtItem.name} (Nylon ${color.name}) equipada! Segure [${useKeyLabel}] ou Clique para arremessar.`,
+        3.4,
+      );
+      this.syncKiteVisuals(0.016, false);
+      this.pushHudSnapshot(true);
+    }
+    return res;
+  }
+
+  public equipMarimbaById(instanceId: string | null): void {
+    this.inventoryState = equipMarimba(this.inventoryState, instanceId);
+    resetMarimbaPhysicsState(this.marimbaPhysics);
+    saveInventoryToStorage(this.inventoryState);
+    const equipped = getEquippedMarimba(this.inventoryState);
+    this.preferredFootTool = equipped
+      ? 'marimba'
+      : getEquippedBambooSpec(this.inventoryState)
+        ? 'bamboo'
+        : null;
+    const useKeyLabel = this.settings.keybinds.marimbaUse.replace(/^Key/, '');
+    if (equipped) {
+      const spec = getMarimbaSpecById(equipped.specId);
+      const color = getMarimbaColorById(equipped.colorId);
+      this.setKiteHint(
+        `${spec?.name ?? equipped.name} (${color.name}) equipada! Segure [${useKeyLabel}] ou Clique para arremessar.`,
+        2.8,
+      );
+    } else {
+      this.setKiteHint('Marimba guardada no inventário.', 2.2);
+    }
+    this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+    this.syncKiteVisuals(0.016, false);
+    this.pushHudSnapshot(true);
+  }
+
+  public unequipMarimba(): void {
+    this.inventoryState = unequipMarimba(this.inventoryState);
+    resetMarimbaPhysicsState(this.marimbaPhysics);
+    saveInventoryToStorage(this.inventoryState);
+    this.preferredFootTool = getEquippedBambooSpec(this.inventoryState) ? 'bamboo' : null;
+    this.setKiteHint('Marimba guardada no inventário.', 2.2);
+    this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+    this.syncKiteVisuals(0.016, false);
     this.pushHudSnapshot(true);
   }
 
@@ -5233,7 +5477,346 @@ export class ThreeEngine {
   }
 
   public triggerTouchBambooPoke(): void {
+    if (getEquippedBambooSpec(this.inventoryState)) {
+      this.preferredFootTool = 'bamboo';
+    }
     this.triggerBambooPoke();
+  }
+
+  public triggerTouchMarimbaStart(): void {
+    if (
+      this.phase !== 'playing' ||
+      this.isDrivingCar ||
+      this.bikeRideState.isRiding ||
+      this.kitePhysics.mode === 'flying' ||
+      this.groundPickupAnim ||
+      this.kiteLaunchAnim ||
+      this.kiteCollectAnim
+    ) {
+      return;
+    }
+    const equipped = getEquippedMarimba(this.inventoryState);
+    if (!equipped) {
+      this.setKiteHint('Compre ou equipe uma Marimba na Loja / Inventário!', 2.4);
+      this.pushHudSnapshot(true);
+      return;
+    }
+    this.preferredFootTool = 'marimba';
+    this.marimbaHeldFromTouch = true;
+    if (this.marimbaPhysics.phase === 'idle') {
+      startMarimbaCharge(this.marimbaPhysics);
+      this.pushHudSnapshot(true);
+    } else if (
+      this.marimbaPhysics.phase === 'flying' ||
+      this.marimbaPhysics.phase === 'snagged_target' ||
+      this.marimbaPhysics.phase === 'reeling'
+    ) {
+      this.marimbaReelPulseQueued = true;
+      startMarimbaReel(this.marimbaPhysics);
+      this.pushHudSnapshot(true);
+    }
+  }
+
+  public triggerTouchMarimbaEnd(): void {
+    if (!this.marimbaHeldFromTouch) return;
+    this.marimbaHeldFromTouch = false;
+    if (this.phase === 'playing' && this.marimbaPhysics.phase === 'charging') {
+      this.releasePlayerMarimbaThrow();
+    }
+  }
+
+  private getPlayerMarimbaOriginAndAim(): {
+    handOrigin: { x: number; y: number; z: number };
+    aimDir: { x: number; y: number; z: number };
+  } {
+    const rigSnap = this.firstPersonRig?.getSnapshot();
+    const use1p =
+      this.cameraMode === 'first_person' &&
+      !this.isDrivingCar &&
+      Boolean(rigSnap?.holdingMarimba && rigSnap.marimbaExitWorld);
+    const use3p =
+      this.cameraMode === 'third_person' &&
+      !this.isDrivingCar &&
+      Boolean(this.playerCharacterRig);
+
+    const handOrigin =
+      use1p && rigSnap?.marimbaExitWorld
+        ? {
+            x: rigSnap.marimbaExitWorld.x,
+            y: rigSnap.marimbaExitWorld.y,
+            z: rigSnap.marimbaExitWorld.z,
+          }
+        : use3p
+          ? {
+              x: this.playerCharacterRig!.marimbaExitWorld.x,
+              y: this.playerCharacterRig!.marimbaExitWorld.y,
+              z: this.playerCharacterRig!.marimbaExitWorld.z,
+            }
+          : {
+              x: this.player.x - Math.sin(this.player.yaw) * 0.34 - Math.cos(this.player.yaw) * 0.22,
+              y: this.player.y + 1.38,
+              z: this.player.z - Math.cos(this.player.yaw) * 0.34 + Math.sin(this.player.yaw) * 0.22,
+            };
+
+    const cosP = Math.cos(this.player.pitch);
+    const aimDir = {
+      x: -Math.sin(this.player.yaw) * cosP,
+      y: Math.sin(this.player.pitch),
+      z: -Math.cos(this.player.yaw) * cosP,
+    };
+    return { handOrigin, aimDir };
+  }
+
+  private releasePlayerMarimbaThrow(): void {
+    const equipped = getEquippedMarimba(this.inventoryState);
+    if (!equipped) return;
+    const spec = getMarimbaSpecById(equipped.specId);
+    if (!spec) return;
+    const { handOrigin, aimDir } = this.getPlayerMarimbaOriginAndAim();
+    const thrown = releaseMarimbaThrow(
+      this.marimbaPhysics,
+      spec,
+      handOrigin,
+      aimDir,
+      { x: this.player.vx, y: this.player.vy, z: this.player.vz },
+    );
+    if (thrown) {
+      this.audio.playKiteLaunch();
+      this.syncKiteVisuals(0.016, false);
+      this.pushHudSnapshot(true);
+    }
+  }
+
+  private handleMarimbaArrivedCutKite(cutState: CutKiteEntityState): void {
+    if (
+      this.collectedCutIdsGuard.has(cutState.cutId) ||
+      this.inventoryState.kites.some((k) => k.capturedCutId === cutState.cutId)
+    ) {
+      return;
+    }
+
+    const canHandFly = !this.recoveredVoada && cutState.y > this.player.y + 0.9;
+    if (canHandFly && this.botManager) {
+      const extracted = this.botManager.extractCutKiteForHandFlight(
+        cutState.cutId,
+        this.rabiola,
+      );
+      if (extracted) {
+        const st = extracted.state;
+        const kiteScale = st.kiteScale ?? 2.2;
+        this.kiteVisualScale = kiteScale;
+        this.rebuildKiteMeshFromConfig(st.customization, kiteScale);
+        if (this.rabiola) {
+          if (kiteHasRabiola(st.modelId)) {
+            this.rabiola.setTotalLengthMeters(st.rabiolaMeters);
+            this.rabiola.setVisible(true);
+          } else {
+            this.rabiola.setVisible(false);
+          }
+        }
+        const capturedSegment = createCapturedSegmentFromCutKite(
+          st,
+          extracted.trailingLengthMeters,
+        );
+        this.recoveredVoada = {
+          cutId: st.cutId,
+          modelId: st.modelId,
+          kiteName: st.kiteName,
+          fromPlayer: Boolean(st.fromPlayer),
+          customization: cloneCustomization(st.customization),
+          rabiolaMeters: st.rabiolaMeters,
+          kiteScale,
+          capturedSegment,
+          isTiedToCarretilha: false,
+          tiedSegmentId: null,
+          knotTieAnimTimer: 0,
+          knotTieAnimDuration: KNOT_TIE_ANIM_DURATION_SEC,
+        };
+        this.playerCutDetached = false;
+        this.spinToggled = false;
+        this.lmbDown = false;
+        this.reelInHoldTimer = 0;
+        initKitePhysicsFromRecoveredVoada(
+          this.kitePhysics,
+          this.player,
+          st,
+          extracted.trailingLengthMeters,
+          surfaceHeightAt,
+        );
+        if (this.physicalLine) {
+          const reelExit = getPlayerReelExitPosition(this.player, this.customReelExitOverride);
+          this.physicalLine.resetFromTrailingLine(
+            reelExit,
+            { x: st.x, y: st.y, z: st.z },
+            extracted.trailingPositions,
+            extracted.trailingNodeCount,
+          );
+        }
+        this.audio.playKiteCollect();
+        this.syncPlayerLineAndSpoolVisuals();
+        this.syncKiteVisuals(0.016, false);
+        this.setKiteHint(
+          `Puxou "${st.kiteName}" com a Marimba (${capturedSegment.lengthMeters.toFixed(1)}m)! Desbique/Puxão ou [B] para amarrar.`,
+          3.4,
+        );
+        this.pushHudSnapshot(true);
+        return;
+      }
+    }
+
+    if (getInventoryTotalCount(this.inventoryState) >= this.inventoryState.maxSlots) {
+      this.setKiteHint('Inventário cheio! Não foi possível guardar a pipa puxada.', 2.6);
+      this.pushHudSnapshot(true);
+      return;
+    }
+
+    const addRes = addCapturedKiteToInventory(this.inventoryState, {
+      cutId: cutState.cutId,
+      modelId: cutState.modelId,
+      name: cutState.kiteName,
+      extraRabiolaMeters: cutState.rabiolaMeters,
+      customization: cloneCustomization(cutState.customization),
+    });
+    if (addRes.error) {
+      this.setKiteHint(addRes.error, 2.5);
+      this.pushHudSnapshot(true);
+      return;
+    }
+
+    this.collectedCutIdsGuard.add(cutState.cutId);
+    this.botManager?.markCutKiteCollected(cutState.cutId);
+    this.inventoryState = addRes.state;
+    saveInventoryToStorage(this.inventoryState);
+    this.audio.playKiteCollect();
+    this.setKiteHint(
+      `Recuperou "${cutState.kiteName}" com a Marimba! Guardada no inventário.`,
+      3.2,
+    );
+    this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+    this.pushHudSnapshot(true);
+  }
+
+  private handleMarimbaArrivedForestKite(fk: ForestKiteState): void {
+    if (fk.status === 'collected') return;
+    if (getInventoryTotalCount(this.inventoryState) >= this.inventoryState.maxSlots) {
+      this.setKiteHint('Inventário cheio! Não foi possível guardar a pipa da mata.', 2.6);
+      this.pushHudSnapshot(true);
+      return;
+    }
+    const custom = createDefaultCustomizationForModel(fk.modelId);
+    custom.silkBaseColor = fk.colorHex;
+    const addRes = addCapturedKiteToInventory(this.inventoryState, {
+      cutId: fk.id,
+      modelId: fk.modelId,
+      name: fk.name,
+      extraRabiolaMeters: 2,
+      customization: custom,
+    });
+    if (addRes.error) {
+      this.setKiteHint(addRes.error, 2.5);
+      this.pushHudSnapshot(true);
+      return;
+    }
+    this.inventoryState = creditCoins(addRes.state, 8);
+    saveInventoryToStorage(this.inventoryState);
+    this.forestKiteManager?.markCollected(fk.id);
+    this.audio.playKiteCollect();
+    this.forestKiteHintText = `${fk.name} recuperada da mata com a Marimba! + R$ 8`;
+    this.setKiteHint(this.forestKiteHintText, 3.2);
+    this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+    this.pushHudSnapshot(true);
+  }
+
+  private syncMarimbaWorldVisuals(
+    activeItem: OwnedMarimbaItem | null,
+    hand1pExitWorld: { x: number; y: number; z: number } | null,
+  ): void {
+    const ph = this.marimbaPhysics.phase;
+    const activeInAir =
+      Boolean(activeItem) &&
+      (ph === 'flying' || ph === 'snagged_target' || ph === 'reeling');
+
+    if (!activeItem || !activeInAir) {
+      if (this.marimbaLineMesh) this.marimbaLineMesh.visible = false;
+      if (this.marimbaTipVisual) this.marimbaTipVisual.group.visible = false;
+      return;
+    }
+
+    const sig = `${activeItem.specId}:${activeItem.colorId}`;
+    if (!this.marimbaTipVisual || this.marimbaTipSig !== sig) {
+      if (this.marimbaTipVisual) {
+        this.scene.remove(this.marimbaTipVisual.group);
+        this.marimbaTipVisual.dispose();
+        this.marimbaTipVisual = null;
+      }
+      this.marimbaTipVisual = buildMarimbaProjectileVisual(
+        activeItem.specId,
+        activeItem.colorId,
+      );
+      this.marimbaTipVisual.group.frustumCulled = false;
+      this.scene.add(this.marimbaTipVisual.group);
+      this.marimbaTipSig = sig;
+    }
+
+    this.marimbaTipVisual.group.visible = true;
+    this.marimbaTipVisual.group.position.set(
+      this.marimbaPhysics.tipPos.x,
+      this.marimbaPhysics.tipPos.y,
+      this.marimbaPhysics.tipPos.z,
+    );
+    this.marimbaTipVisual.group.rotation.set(
+      this.marimbaPhysics.tipSpinAngle,
+      0.35 * this.marimbaPhysics.tipSpinAngle,
+      this.marimbaPhysics.tipSpinAngle * 0.7,
+    );
+
+    if (
+      this.marimbaLineMesh &&
+      this.marimbaLineGeo &&
+      this.marimbaLinePositions &&
+      this.marimbaLineColors
+    ) {
+      const origin =
+        hand1pExitWorld ??
+        (this.cameraMode === 'third_person' && this.playerCharacterRig
+          ? this.playerCharacterRig.marimbaExitWorld
+          : this.marimbaPhysics.nodePositions[0]);
+      const nodes = this.marimbaPhysics.nodePositions;
+      const colorSpec = getMarimbaColorById(activeItem.colorId);
+      const count = Math.min(MARIMBA_ROPE_NODE_COUNT, nodes.length);
+      const solidColor = new THREE.Color(colorSpec.cssHex);
+      const stopColorA = new THREE.Color();
+      const stopColorB = new THREE.Color();
+
+      for (let i = 0; i < count; i++) {
+        const px = i === 0 ? origin.x : nodes[i].x;
+        const py = i === 0 ? origin.y : nodes[i].y;
+        const pz = i === 0 ? origin.z : nodes[i].z;
+        this.marimbaLinePositions[i * 3] = px;
+        this.marimbaLinePositions[i * 3 + 1] = py;
+        this.marimbaLinePositions[i * 3 + 2] = pz;
+
+        if (colorSpec.isMulticolor && colorSpec.bandCssHexes && colorSpec.bandCssHexes.length >= 2) {
+          const pal = colorSpec.bandCssHexes;
+          const u = (i / Math.max(1, count - 1)) * (pal.length - 1);
+          const idx0 = Math.min(pal.length - 1, Math.floor(u));
+          const idx1 = Math.min(pal.length - 1, idx0 + 1);
+          const frac = u - idx0;
+          stopColorA.set(pal[idx0]).lerp(stopColorB.set(pal[idx1]), frac);
+          this.marimbaLineColors[i * 3] = stopColorA.r;
+          this.marimbaLineColors[i * 3 + 1] = stopColorA.g;
+          this.marimbaLineColors[i * 3 + 2] = stopColorA.b;
+        } else {
+          this.marimbaLineColors[i * 3] = solidColor.r;
+          this.marimbaLineColors[i * 3 + 1] = solidColor.g;
+          this.marimbaLineColors[i * 3 + 2] = solidColor.b;
+        }
+      }
+
+      (this.marimbaLineGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      (this.marimbaLineGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+      this.marimbaLineMesh.visible = true;
+    }
   }
 
   public triggerTouchShopInteract(): void {
@@ -5424,9 +6007,36 @@ export class ThreeEngine {
     const forestKiteHint = this.forestKiteHintText;
     const recoveredForestKitesCount = this.forestKiteManager?.recoveredCount ?? 0;
 
+    const equippedMarimba = getEquippedMarimba(this.inventoryState);
+    const equippedMarimbaSpec = equippedMarimba
+      ? getMarimbaSpecById(equippedMarimba.specId)
+      : null;
+    const equippedMarimbaColor = equippedMarimba
+      ? getMarimbaColorById(equippedMarimba.colorId)
+      : null;
+    const equippedMarimbaName = equippedMarimbaSpec?.name ?? null;
+    const equippedMarimbaColorName = equippedMarimbaColor?.name ?? null;
+    const equippedMarimbaColorCss = equippedMarimbaColor?.swatchCss ?? null;
+    const equippedMarimbaMaxRangeM = equippedMarimbaSpec?.maxRangeMeters ?? 0;
+    const marimbaPhase = equippedMarimba ? this.marimbaPhysics.phase : 'idle';
+    const marimbaChargePct = equippedMarimba
+      ? Math.round(this.marimbaPhysics.chargeAlpha * 100)
+      : 0;
+    const marimbaDeployedM =
+      equippedMarimba && this.marimbaPhysics.phase !== 'idle'
+        ? Math.round(this.marimbaPhysics.deployedLengthMeters * 10) / 10
+        : 0;
+    const marimbaHookedKiteName = equippedMarimba
+      ? this.marimbaPhysics.hookedKiteName
+      : null;
+    const marimbaUntanglePct =
+      equippedMarimba && this.marimbaPhysics.phase === 'snagged_target'
+        ? this.bambooUntanglePct
+        : 0;
+
     const lineSegSig = lineSegments.map((s) => `${s.label}:${s.colorHex}:${s.lengthMeters}`).join(',');
     const fpsVal = this.settings.showFps ? this.currentFps : undefined;
-    const key = `${zone}|${compass.deg}|${alt}|${this.player.isGrounded}|${this.player.isSprinting}|${this.pointerLocked}|${this.cameraMode}|${this.kitePhysics.mode}|${lineLen}|${maxLineLength}|${tensionPct}|${this.kitePhysics.windSpeedKmh}|${kiteAlt}|${canCollect}|${hint}|${this.kitePhysics.isPulling}|${this.spinToggled}|${this.kitePhysics.desbiqueActive}|${bicoAngleDeg}|${lineSlackM}|${nearShopCounter}|${nearBikeShopCounter}|${nearBambooShopCounter}|${nearCarSpawner}|${nearPlayerCar}|${isDrivingCar}|${carSpeedKmh}|${carSeatIndex}|${carGear}|${Math.round(carRpm / 100)}|${carColorHex}|${equippedBambooId}|${bambooSwingActive}|${bambooTouchingKiteName}|${bambooUntanglePct}|${bambooLineTautInBranches}|${bambooBlockedKind}|${bambooInFoliage}|${forestKiteHint}|${recoveredForestKitesCount}|${isZooming}|${zoomMultiplier}|${rigPalmRollDeg}|${rigCupped}|${rigZoomDropY}|${rigReelBlend}|${equippedKiteName}|${equippedKiteModelId}|${isHoldingRecoveredLine}|${recoveredKiteName}|${recoveredLineTied}|${isTyingKnot}|${lineSegSig}|${equippedHasRabiola}|${equippedRabiolaMeters}|${coins}|${ownedBikesCount}|${equippedBikeName}|${isRidingBike}|${bikeSpeedKmh}|${activeBairroHunters}|${activeFavelaHunters}|${cutRewardCoins}|${cutRewardMessage}|${carretilhaSpec?.id ?? 'none'}|${manivelaSpec?.id ?? 'none'}|${lineSpec.id}|${fpsVal ?? ''}`;
+    const key = `${zone}|${compass.deg}|${alt}|${this.player.isGrounded}|${this.player.isSprinting}|${this.pointerLocked}|${this.cameraMode}|${this.kitePhysics.mode}|${lineLen}|${maxLineLength}|${tensionPct}|${this.kitePhysics.windSpeedKmh}|${kiteAlt}|${canCollect}|${hint}|${this.kitePhysics.isPulling}|${this.spinToggled}|${this.kitePhysics.desbiqueActive}|${bicoAngleDeg}|${lineSlackM}|${nearShopCounter}|${nearBikeShopCounter}|${nearBambooShopCounter}|${nearCarSpawner}|${nearPlayerCar}|${isDrivingCar}|${carSpeedKmh}|${carSeatIndex}|${carGear}|${Math.round(carRpm / 100)}|${carColorHex}|${equippedBambooId}|${bambooSwingActive}|${bambooTouchingKiteName}|${bambooUntanglePct}|${bambooLineTautInBranches}|${bambooBlockedKind}|${bambooInFoliage}|${forestKiteHint}|${recoveredForestKitesCount}|${equippedMarimba?.instanceId ?? 'none'}|${marimbaPhase}|${marimbaChargePct}|${marimbaDeployedM}|${marimbaHookedKiteName ?? ''}|${marimbaUntanglePct}|${isZooming}|${zoomMultiplier}|${rigPalmRollDeg}|${rigCupped}|${rigZoomDropY}|${rigReelBlend}|${equippedKiteName}|${equippedKiteModelId}|${isHoldingRecoveredLine}|${recoveredKiteName}|${recoveredLineTied}|${isTyingKnot}|${lineSegSig}|${equippedHasRabiola}|${equippedRabiolaMeters}|${coins}|${ownedBikesCount}|${equippedBikeName}|${isRidingBike}|${bikeSpeedKmh}|${activeBairroHunters}|${activeFavelaHunters}|${cutRewardCoins}|${cutRewardMessage}|${carretilhaSpec?.id ?? 'none'}|${manivelaSpec?.id ?? 'none'}|${lineSpec.id}|${fpsVal ?? ''}`;
     if (!force && key === this.lastHudKey) return;
     this.lastHudKey = key;
 
@@ -5518,6 +6128,15 @@ export class ThreeEngine {
       bambooInFoliage,
       forestKiteHint,
       recoveredForestKitesCount,
+      equippedMarimbaName,
+      equippedMarimbaColorName,
+      equippedMarimbaColorCss,
+      equippedMarimbaMaxRangeM,
+      marimbaPhase,
+      marimbaChargePct,
+      marimbaDeployedM,
+      marimbaHookedKiteName,
+      marimbaUntanglePct,
       cameraMode: this.cameraMode,
       fps: fpsVal,
     });
@@ -5639,9 +6258,28 @@ export class ThreeEngine {
       this.kiteCollectAnim?.customization ??
       this.groundPickupAnim?.customization ??
       null;
-    const suppressBambooForAnim = Boolean(
+    const suppressFootToolsForAnim = Boolean(
       this.kiteLaunchAnim || this.kiteCollectAnim || this.groundPickupAnim,
     );
+    const rawEquippedBamboo = suppressFootToolsForAnim
+      ? null
+      : getEquippedBambooSpec(this.inventoryState);
+    const rawEquippedMarimba =
+      suppressFootToolsForAnim ||
+      !isPlaying ||
+      this.isDrivingCar ||
+      Boolean(activeBikeSpec) ||
+      kp.mode === 'flying'
+        ? null
+        : getEquippedMarimba(this.inventoryState);
+    const useMarimbaActiveTool = Boolean(
+      rawEquippedMarimba &&
+        (this.marimbaPhysics.phase !== 'idle' ||
+          (!rawEquippedBamboo && this.bambooSwingTimer <= 0) ||
+          (this.preferredFootTool === 'marimba' && this.bambooSwingTimer <= 0)),
+    );
+    const activeRigBambooSpec = useMarimbaActiveTool ? null : rawEquippedBamboo;
+    const activeRigMarimba = useMarimbaActiveTool ? rawEquippedMarimba : null;
 
     const rigSnap = this.firstPersonRig?.update(
       this.player,
@@ -5656,7 +6294,7 @@ export class ThreeEngine {
       playerWoundFill,
       zoomLevel,
       {
-        bambooSpec: suppressBambooForAnim ? null : getEquippedBambooSpec(this.inventoryState),
+        bambooSpec: activeRigBambooSpec,
         bambooSwingAlpha:
           this.bambooSwingTimer > 0 ? 1 - this.bambooSwingTimer / 0.38 : 0,
         bambooPhysics: this.bambooRigPhysics,
@@ -5667,15 +6305,16 @@ export class ThreeEngine {
         heldKiteConfig: activeAnimHeldConfig,
         holdTubinho: holdTubinhoMode,
         carDrive: null,
+        marimba: activeRigMarimba
+          ? { item: activeRigMarimba, state: this.marimbaPhysics }
+          : null,
       },
     );
 
     const showSeatedCarOccupant = isPlaying && this.isDrivingCar;
     const showThirdPersonPlayer =
       (isPlaying && this.cameraMode === 'third_person') || showSeatedCarOccupant;
-    const equippedBambooSpec = suppressBambooForAnim
-      ? null
-      : getEquippedBambooSpec(this.inventoryState);
+    const equippedBambooSpec = activeRigBambooSpec;
     if (this.playerCharacterRig) {
       this.playerCharacterRig.group.visible = showThirdPersonPlayer;
       if (showThirdPersonPlayer) {
@@ -5728,6 +6367,7 @@ export class ThreeEngine {
           this.playerCharacterRig.setHeldHandKite(null, false);
           this.playerCharacterRig.carretilha.group.visible = false;
           this.playerCharacterRig.tubinho.group.visible = false;
+          this.playerCharacterRig.setMarimbaAppearance(null, 'preta', false, 1);
           this.playerCharacterRig.setBackKiteVisible(false);
         } else {
           this.playerCharacterRig.headGroup.visible = true;
@@ -5754,17 +6394,24 @@ export class ThreeEngine {
                   ? 'kite_collecting'
                   : !this.player.isGrounded
                     ? 'airborne'
-                    : equippedBambooSpec && kp.mode !== 'flying'
-                      ? 'bamboo'
-                      : kp.mode === 'lost'
-                        ? 'kite_reeling_broken'
-                        : kp.mode === 'flying'
-                          ? 'kite_flying'
-                          : speedMag > 0.25
-                            ? this.player.isSprinting
-                              ? 'run'
-                              : 'walk'
-                            : 'idle';
+                    : activeRigMarimba && kp.mode !== 'flying'
+                      ? 'marimba'
+                      : equippedBambooSpec && kp.mode !== 'flying'
+                        ? 'bamboo'
+                        : kp.mode === 'lost'
+                          ? 'kite_reeling_broken'
+                          : kp.mode === 'flying'
+                            ? 'kite_flying'
+                            : speedMag > 0.25
+                              ? this.player.isSprinting
+                                ? 'run'
+                                : 'walk'
+                              : 'idle';
+
+          const marimbaThrowAlpha =
+            this.marimbaPhysics.throwAnimTimer > 0
+              ? 1 - this.marimbaPhysics.throwAnimTimer / 0.34
+              : 0;
 
           applyHumanCharacterAnimation(this.playerCharacterRig, {
             mode: animMode,
@@ -5784,6 +6431,10 @@ export class ThreeEngine {
             steerAngle: this.bikeRideState.steerAngle,
             bambooSwingAlpha:
               this.bambooSwingTimer > 0 ? 1 - this.bambooSwingTimer / 0.38 : 0,
+            marimbaPhase: this.marimbaPhysics.phase,
+            marimbaChargeAlpha: this.marimbaPhysics.chargeAlpha,
+            marimbaThrowAlpha,
+            marimbaReelPhase: this.marimbaPhysics.reelPhase,
           });
 
           const show3pHeldLaunch = launchProg > 0 && launchProg < 0.44;
@@ -5799,16 +6450,32 @@ export class ThreeEngine {
             this.playerCharacterRig.setHeldHandKite(null, false);
           }
 
+          if (activeRigMarimba && kp.mode !== 'flying' && !activeBikeSpec && pickupProg === 0) {
+            const showTipResting =
+              this.marimbaPhysics.phase === 'idle' ||
+              this.marimbaPhysics.phase === 'charging';
+            this.playerCharacterRig.setMarimbaAppearance(
+              activeRigMarimba.specId,
+              activeRigMarimba.colorId,
+              showTipResting,
+              this.marimbaPhysics.woundFillRatio,
+            );
+          } else {
+            this.playerCharacterRig.setMarimbaAppearance(null, 'preta', false, 1);
+          }
+
           this.playerCharacterRig.carretilha.group.visible =
             (kp.mode === 'flying' || kp.mode === 'lost' || launchProg > 0) &&
             !bareHandLineMode &&
             !activeBikeSpec &&
+            !activeRigMarimba &&
             !(equippedBambooSpec && kp.mode !== 'flying') &&
             pickupProg === 0;
           this.playerCharacterRig.tubinho.group.visible =
             (kp.mode === 'flying' || kp.mode === 'lost' || launchProg > 0) &&
             holdTubinhoMode &&
             !activeBikeSpec &&
+            !activeRigMarimba &&
             !(equippedBambooSpec && kp.mode !== 'flying') &&
             pickupProg === 0;
           if (this.playerCharacterRig.carretilha.group.visible) {
@@ -5820,12 +6487,17 @@ export class ThreeEngine {
             this.playerCharacterRig.tubinho.setWoundFillRatio(playerWoundFill);
           }
           this.syncPlayerBackKiteVisual();
-          if (kp.mode === 'flying' || kp.mode === 'lost') {
+          if (kp.mode === 'flying' || kp.mode === 'lost' || activeRigMarimba) {
             this.playerCharacterRig.updateAnchorMatrices(false);
           }
         }
       }
     }
+
+    this.syncMarimbaWorldVisuals(
+      isPlaying ? activeRigMarimba : null,
+      rigSnap?.holdingMarimba && rigSnap.marimbaExitWorld ? rigSnap.marimbaExitWorld : null,
+    );
 
     if (showThirdPersonPlayer && activeBikeSpec) {
       if (
@@ -6978,6 +7650,97 @@ export class ThreeEngine {
         this.bambooLineTautInBranches = false;
         this.bambooBlockedKind = null;
         this.bambooInFoliage = false;
+      }
+
+      const activeMarimba =
+        !this.isDrivingCar &&
+        !this.bikeRideState.isRiding &&
+        this.kitePhysics.mode !== 'flying' &&
+        !this.kiteLaunchAnim &&
+        !this.kiteCollectAnim &&
+        !this.groundPickupAnim
+          ? getEquippedMarimba(this.inventoryState)
+          : null;
+
+      const mSpec = activeMarimba ? getMarimbaSpecById(activeMarimba.specId) : null;
+      if (activeMarimba && mSpec) {
+        const { handOrigin, aimDir } = this.getPlayerMarimbaOriginAndAim();
+        const isChargeHeld =
+          this.marimbaHeldFromKey ||
+          this.marimbaHeldFromMouse ||
+          this.marimbaHeldFromTouch;
+        const isReelHeld =
+          isChargeHeld &&
+          (this.marimbaPhysics.phase === 'flying' ||
+            this.marimbaPhysics.phase === 'snagged_target' ||
+            this.marimbaPhysics.phase === 'reeling');
+        const pulseTrig = this.marimbaReelPulseQueued;
+        this.marimbaReelPulseQueued = false;
+
+        this.marimbaCharObstaclesScratch.length = 0;
+        this.botManager?.getCharacterObstacles(this.marimbaCharObstaclesScratch);
+        this.hunterManager?.getCharacterObstacles(this.marimbaCharObstaclesScratch);
+
+        const mRes = stepMarimbaPhysics(this.marimbaPhysics, {
+          spec: mSpec,
+          handOrigin,
+          aimDir,
+          isChargingHeld: isChargeHeld && this.marimbaPhysics.phase === 'charging',
+          isReelingHeld: isReelHeld,
+          reelPulseTriggered: pulseTrig,
+          trees: this.worldData.trees,
+          boxColliders: this.worldData.boxColliders,
+          cylinderColliders: this.worldData.cylinderColliders,
+          characters: this.marimbaCharObstaclesScratch,
+          cutKites: this.botManager?.getMarimbaCutKiteCandidates(),
+          forestKites: this.forestKiteManager?.kites,
+          groundHeightFn: surfaceHeightAt,
+          dt,
+        });
+
+        if (mRes.justHitObstacle) {
+          if (mRes.hitKind === 'tree_wood' || mRes.hitKind === 'structure') {
+            this.audio.playBambooWoodHit();
+          } else {
+            this.audio.playBambooRustle();
+          }
+        }
+        if (mRes.justHookedKiteName) {
+          this.audio.playKiteLaunch();
+          this.setKiteHint(
+            mRes.statusMessage ??
+              `Laçou ${mRes.justHookedKiteName} com a Marimba! Segure para recolher.`,
+            3.0,
+          );
+        } else if (mRes.freedSnaggedCutKite || mRes.freedSnaggedForestKite) {
+          this.audio.playKiteLaunch();
+          const freedName =
+            mRes.freedSnaggedCutKite?.kiteName ??
+            mRes.freedSnaggedForestKite?.name ??
+            'a pipa';
+          this.setKiteHint(
+            `Desenroscou ${freedName} dos galhos com a Marimba! Recolha trazendo até você.`,
+            3.2,
+          );
+        } else if (mRes.slippedOff && mRes.statusMessage) {
+          this.setKiteHint(mRes.statusMessage, 2.4);
+        } else if (mRes.statusMessage && this.marimbaPhysics.phase === 'snagged_target') {
+          this.bambooUntanglePct = mRes.untangleProgressPct;
+        }
+
+        if (mRes.arrivedCutKite) {
+          this.handleMarimbaArrivedCutKite(mRes.arrivedCutKite);
+        } else if (mRes.arrivedForestKite) {
+          this.handleMarimbaArrivedForestKite(mRes.arrivedForestKite);
+        }
+      } else {
+        this.marimbaHeldFromKey = false;
+        this.marimbaHeldFromMouse = false;
+        this.marimbaHeldFromTouch = false;
+        this.marimbaReelPulseQueued = false;
+        if (this.marimbaPhysics.phase !== 'idle') {
+          resetMarimbaPhysicsState(this.marimbaPhysics);
+        }
       }
 
       const prevZoom = this.cameraZoom.currentZoom;

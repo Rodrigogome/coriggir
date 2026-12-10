@@ -15,7 +15,6 @@ import { ROD_FINISH_LABELS, type RodFinishId } from '../game/kiteCustomization';
 import { kiteHasRabiola } from '../game/kiteInventory';
 import type {
   BotPlacementSpec,
-  BotPersonality,
   HouseSpec,
   PoleSpec,
   RoadSegmentSpec,
@@ -1677,24 +1676,18 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
                     </label>
                     <select
                       data-testid="bot-personality-select"
-                      value={selectedBot.personality ?? ''}
-                      onChange={(e) =>
+                      value="agressivo"
+                      onChange={() =>
                         updateSelectedEntity(
                           (d) => (d.bots ?? []).find((b) => b.id === selectedBot.id),
                           (b) => {
-                            const val = e.target.value as BotPersonality | '';
-                            b.personality = val ? val : undefined;
+                            b.personality = 'agressivo';
                           },
                         )
                       }
                       className="w-full px-2 py-1 rounded bg-[#162230] border border-[#334155] text-white"
                     >
-                      <option value="">Automática (Equilibrada)</option>
-                      <option value="agressivo">Agressivo (Busca corte e ataque)</option>
-                      <option value="estrategico">Estratégico (Observa e escolhe momento)</option>
-                      <option value="habilidoso">Habilidoso (Tenteio rápido e mira)</option>
-                      <option value="defensivo">Defensivo (Evita confronto e protege linha)</option>
-                      <option value="iniciante">Iniciante (Comete erros de controle)</option>
+                      <option value="agressivo">IA Única · Combate, Corte e Aparo</option>
                     </select>
                   </div>
                   <div>

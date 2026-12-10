@@ -29,6 +29,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   const kCar = formatKeyCodeLabel(settings.keybinds.carToggle);
   const kBike = formatKeyCodeLabel(settings.keybinds.bikeToggle);
   const kBamboo = formatKeyCodeLabel(settings.keybinds.bambooPoke);
+  const kMarimba = formatKeyCodeLabel(settings.keybinds.marimbaUse);
   const kPull = formatKeyCodeLabel(settings.keybinds.pullLine);
   const kZoomIn = formatKeyCodeLabel(settings.keybinds.zoomIn);
   const kZoomOut = formatKeyCodeLabel(settings.keybinds.zoomOut);
@@ -239,6 +240,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <li><strong className="text-white">G (Loja / Bike / Barraca / Garagem):</strong> Comprar ou Spawnar Carro</li>
             <li><strong className="text-white">Tecla {kCar}:</strong> Entrar / Sair do Carro · <strong className="text-white">G / 1-4:</strong> Trocar Banco</li>
             <li><strong className="text-white">Teclas 1 / 2 / 3 (a pé):</strong> Equipar Bambu · <strong className="text-white">{kBamboo} / Clique:</strong> Cutucar galhos</li>
+            <li><strong className="text-white">Tecla {kMarimba} / Clique (a pé):</strong> Arremessar e recolher Marimba</li>
             <li><strong className="text-white">{kPull} (Pipa Voada):</strong> Pegar linha caída</li>
             <li><strong className="text-white">B (com linha pega):</strong> Amarrar na carretilha</li>
             <li><strong className="text-white">Tecla {kBike}:</strong> Subir / Descer da Bicicleta</li>
@@ -284,6 +286,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         data-bamboo-untangle={hud.bambooUntanglePct ?? 0}
         data-bamboo-blocked={hud.bambooBlockedKind ?? ''}
         data-recovered-forest-kites={hud.recoveredForestKitesCount ?? 0}
+        data-equipped-marimba={hud.equippedMarimbaName ?? ''}
+        data-marimba-phase={hud.marimbaPhase ?? 'idle'}
+        data-marimba-deployed={hud.marimbaDeployedM ?? 0}
         className={
           isTouchLayout
             ? 'fixed bottom-[102px] left-3 px-2.5 py-1.5 rounded-lg bg-[#162230]/90 border-2 border-[#EAB308]/75 shadow-[0_4px_12px_rgba(0,0,0,0.32)] text-[#FFFBEB] w-60'
@@ -558,6 +563,65 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           </div>
         )}
 
+        {hud.equippedMarimbaName && !hud.isDrivingCar && !hud.isRidingBike && hud.kiteMode !== 'flying' && (
+          <div
+            data-testid="hud-marimba-status"
+            className="mt-1.5 border-t border-white/10 pt-1.5 space-y-1"
+          >
+            <div className="flex items-center justify-between text-[11px] font-bold text-[#FDE68A] tabular-nums gap-1.5">
+              <span className="flex items-center gap-1.5 min-w-0 truncate">
+                {hud.equippedMarimbaColorCss && (
+                  <span
+                    className="w-2.5 h-2.5 rounded-full border border-white/70 shrink-0"
+                    style={{ background: hud.equippedMarimbaColorCss }}
+                  />
+                )}
+                <span className="truncate">
+                  {hud.equippedMarimbaName}
+                  {hud.equippedMarimbaColorName ? ` · ${hud.equippedMarimbaColorName}` : ''}
+                </span>
+              </span>
+              <span className="shrink-0 text-[#BAE6FD]">
+                {hud.marimbaPhase === 'charging'
+                  ? `Força ${hud.marimbaChargePct ?? 0}%`
+                  : hud.marimbaPhase === 'flying'
+                  ? `${(hud.marimbaDeployedM ?? 0).toFixed(1)}m · [${kMarimba}] Recolher`
+                  : hud.marimbaPhase === 'snagged_target'
+                  ? `Galho ${hud.marimbaUntanglePct ?? 0}%`
+                  : hud.marimbaPhase === 'reeling'
+                  ? `Puxando ${(hud.marimbaDeployedM ?? 0).toFixed(1)}m`
+                  : `${hud.equippedMarimbaMaxRangeM ?? 0}m · [${kMarimba}] Jogar`}
+              </span>
+            </div>
+            {(hud.marimbaPhase === 'charging' || hud.marimbaHookedKiteName) && (
+              <div className="rounded bg-[#0B131E]/90 border border-[#F59E0B]/70 px-2 py-1">
+                <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-[#FCD34D]">
+                  <span className="truncate">
+                    {hud.marimbaHookedKiteName
+                      ? `Laçada: ${hud.marimbaHookedKiteName}`
+                      : 'Preparando arremesso...'}
+                  </span>
+                  <span className="tabular-nums shrink-0 ml-1">
+                    {hud.marimbaPhase === 'charging'
+                      ? `${hud.marimbaChargePct ?? 0}%`
+                      : hud.marimbaPhase === 'snagged_target'
+                      ? `${hud.marimbaUntanglePct ?? 0}%`
+                      : `${(hud.marimbaDeployedM ?? 0).toFixed(1)}m`}
+                  </span>
+                </div>
+                {hud.marimbaPhase === 'charging' && (
+                  <div className="mt-1 h-1.5 w-full rounded-full bg-[#1E293B] overflow-hidden">
+                    <div
+                      className="h-full bg-[#F59E0B] transition-[width] duration-75"
+                      style={{ width: `${hud.marimbaChargePct ?? 0}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {(hud.kiteHint || hud.forestKiteHint || hud.canCollect || hud.kiteMode !== 'flying' || !hud.equippedKiteName) && (
           <div className="mt-1 text-[11px] font-bold text-[#FDE68A] leading-tight">
             {hud.kiteHint
@@ -673,8 +737,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             ? `W/S: Pedalar/Frear · A/D: Virar · Shift: Sprint · ${kBike}: Descer da Bike · Esc: Pausar`
             : hud.isHoldingRecoveredLine && !hud.recoveredLineTied
             ? `B: Amarrar na carretilha · Esq: Puxão/Desbique · Dir: Girar · Scroll: Enrolar/Dar linha · ${kReel}: Recolher`
+            : hud.equippedMarimbaName && !hud.equippedBambooName
+            ? `${kMarimba} / Clique (Segurar e soltar): Arremessar Marimba · ${kMarimba} / Clique: Recolher · ${kInv}: Inventário`
             : hud.equippedBambooName
-            ? `${kBamboo} ou Clique: Cutucar galho · 1/2/3: Trocar Bambu · ${kPull}: Pegar linha · ${kLaunch}: Pegar pipa · ${kInv}: Inventário`
+            ? `${kBamboo} ou Clique: Cutucar galho · 1/2/3: Trocar Bambu · ${kMarimba}: Marimba · ${kPull}: Pegar linha · ${kInv}: Inventário`
             : hud.pointerLocked
             ? `${kInv}: Inventário · C: Câmera · ${kCar}: Carro · ${kBike}: Bike · Esq: Puxão/Desbique · Dir: Girar · ${kZoomIn}/${kZoomOut}: Zoom`
             : `${kInv}: Inventário · C: Câmera · ${kCar}: Carro · ${kBike}: Bike · Esq: Puxão/Desbique · Dir: Girar · ${kLaunch}/${kReel}: Lançar/Pegar`}

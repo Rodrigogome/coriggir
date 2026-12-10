@@ -16,6 +16,8 @@ import {
   type TopStyleId,
 } from './characterAppearance';
 import { buildBrazilianKite, type BrazilianKiteInstance } from './kiteModel';
+import { buildMarimbaModel, type MarimbaModelInstance } from './marimbaModels';
+import type { MarimbaColorId, MarimbaId } from './marimbaCatalog';
 import { buildTubinhoSpool3D, type TubinhoSpoolInstance } from './tubinhoModel';
 import type { KiteCustomizationConfig } from './kiteCustomization';
 import { kiteHasRabiola } from './kiteInventory';
@@ -36,7 +38,8 @@ export interface HumanCharacterAnimationInput {
     | 'kite_reeling_broken'
     | 'kite_shocked'
     | 'recovering'
-    | 'bamboo';
+    | 'bamboo'
+    | 'marimba';
   elapsedTime: number;
   walkDistance: number;
   speedMps: number;
@@ -61,6 +64,11 @@ export interface HumanCharacterAnimationInput {
   headOffsetZ?: number;
   /** Bamboo poke alpha 0..1 */
   bambooSwingAlpha?: number;
+  /** Marimba phase & charge/reel kinematics */
+  marimbaPhase?: string;
+  marimbaChargeAlpha?: number;
+  marimbaThrowAlpha?: number;
+  marimbaReelPhase?: number;
 }
 
 interface SharedHumanGeometries {
@@ -1624,6 +1632,7 @@ export interface HumanCharacterRig {
   handLineWorld: THREE.Vector3;
   spoolWorld: THREE.Vector3;
   cupLipWorld: THREE.Vector3;
+  marimbaExitWorld: THREE.Vector3;
   backKiteMount: THREE.Group;
   setAppearance: (cfg: PlayerAppearanceConfig) => void;
   setBackKite: (
@@ -1636,6 +1645,12 @@ export interface HumanCharacterRig {
     config: KiteCustomizationConfig | null,
     visible: boolean,
     poseMode?: 'launch' | 'collect' | 'pickup',
+  ) => void;
+  setMarimbaAppearance: (
+    specId: MarimbaId | null,
+    colorId?: MarimbaColorId,
+    showRestingTip?: boolean,
+    woundFillRatio?: number,
   ) => void;
   updateAnchorMatrices: (includeCrank?: boolean) => void;
   dispose: () => void;
@@ -1996,6 +2011,16 @@ export function buildHumanCharacterRig(
   tubinho.group.visible = false;
   leftArmParts.handGroup.add(tubinho.group);
 
+  const marimbaMount = new THREE.Group();
+  marimbaMount.name = 'left_hand_marimba_mount';
+  marimbaMount.rotation.set(Math.PI * 0.42, 0.18, 0.06, 'YXZ');
+  marimbaMount.position.set(0.004, -0.058, -0.024);
+  marimbaMount.visible = false;
+  leftArmParts.handGroup.add(marimbaMount);
+  let currentMarimbaModel: MarimbaModelInstance | null = null;
+  let currentMarimbaSig = '';
+  let marimbaDisposables: Array<{ dispose: () => void }> = [];
+
   // Legs (left = -X, right = +X)
   interface LegRigParts {
     legPivot: THREE.Group;
@@ -2319,12 +2344,47 @@ export function buildHumanCharacterRig(
     heldHandKiteMount.visible = true;
   };
 
+  const setMarimbaAppearance = (
+    specId: MarimbaId | null,
+    colorId: MarimbaColorId = 'azul',
+    showRestingTip = true,
+    woundFillRatio = 1,
+  ) => {
+    if (!specId) {
+      marimbaMount.visible = false;
+      return;
+    }
+    const sig = `${specId}:${colorId}`;
+    if (!currentMarimbaModel || currentMarimbaSig !== sig) {
+      if (currentMarimbaModel) {
+        marimbaMount.remove(currentMarimbaModel.group);
+        currentMarimbaModel.dispose();
+        currentMarimbaModel = null;
+      }
+      marimbaDisposables.forEach((d) => d.dispose());
+      marimbaDisposables = [];
+      currentMarimbaModel = buildMarimbaModel({
+        specId,
+        colorId,
+        scale: 0.96,
+        showHangingTip: true,
+        disposables: marimbaDisposables,
+      });
+      marimbaMount.add(currentMarimbaModel.group);
+      currentMarimbaSig = sig;
+    }
+    currentMarimbaModel.setShowHangingTip(showRestingTip);
+    currentMarimbaModel.setWoundFillRatio(woundFillRatio);
+    marimbaMount.visible = true;
+  };
+
   setAppearance(opts.appearance);
 
   const handLineLocal = new THREE.Vector3(0, -0.072, -0.025);
   const handLineWorld = new THREE.Vector3();
   const spoolWorld = new THREE.Vector3();
   const cupLipWorld = new THREE.Vector3();
+  const marimbaExitWorld = new THREE.Vector3();
 
   const updateAnchorMatrices = (includeCrank = false) => {
     group.updateMatrix();
@@ -2382,6 +2442,17 @@ export function buildHumanCharacterRig(
       tubinho.group.matrix,
     );
     tubinho.lineExitAnchor.updateMatrixWorld(true);
+    marimbaMount.updateMatrix();
+    marimbaMount.matrixWorld.multiplyMatrices(
+      leftArmParts.handGroup.matrixWorld,
+      marimbaMount.matrix,
+    );
+    if (currentMarimbaModel && marimbaMount.visible) {
+      currentMarimbaModel.lineExitAnchor.updateMatrixWorld(true);
+      currentMarimbaModel.lineExitAnchor.getWorldPosition(marimbaExitWorld);
+    } else {
+      marimbaExitWorld.copy(handLineLocal).applyMatrix4(leftArmParts.handGroup.matrixWorld);
+    }
     handLineWorld.copy(handLineLocal).applyMatrix4(rightArmParts.handGroup.matrixWorld);
     if (tubinho.group.visible && !carretilha.group.visible) {
       tubinho.lineExitAnchor.getWorldPosition(spoolWorld);
@@ -2416,11 +2487,13 @@ export function buildHumanCharacterRig(
     handLineWorld,
     spoolWorld,
     cupLipWorld,
+    marimbaExitWorld,
     backKiteMount,
     setAppearance,
     setBackKite,
     setBackKiteVisible,
     setHeldHandKite,
+    setMarimbaAppearance,
     updateAnchorMatrices,
     dispose: () => {
       if (currentBackKite) {
@@ -2433,6 +2506,13 @@ export function buildHumanCharacterRig(
         currentHeldHandKite.dispose();
         currentHeldHandKite = null;
       }
+      if (currentMarimbaModel) {
+        marimbaMount.remove(currentMarimbaModel.group);
+        currentMarimbaModel.dispose();
+        currentMarimbaModel = null;
+      }
+      marimbaDisposables.forEach((d) => d.dispose());
+      marimbaDisposables = [];
       carretilha.dispose();
       tubinho.dispose();
       disposables.forEach((d) => d.dispose());
@@ -2578,6 +2658,48 @@ export function applyHumanCharacterAnimation(
     rig.rightForearm.rotation.set(0.55, 0, 0, 'YXZ');
     rig.leftArm.rotation.set(0.92 + poke * 0.45, -0.22, 0, 'YXZ');
     rig.leftForearm.rotation.set(0.35, 0, 0, 'YXZ');
+    return;
+  }
+
+  if (input.mode === 'marimba') {
+    const stride = input.speedMps > 0.2 ? Math.min(0.55, input.speedMps * 0.14) : 0;
+    if (stride > 0) applyGaitLegs(stride, input.walkDistance * 2.4);
+    else {
+      rig.leftLeg.rotation.set(0.08, 0, 0.03, 'YXZ');
+      rig.leftShin.rotation.set(-0.08, 0, 0, 'YXZ');
+      rig.rightLeg.rotation.set(-0.08, 0, -0.03, 'YXZ');
+      rig.rightShin.rotation.set(-0.05, 0, 0, 'YXZ');
+    }
+    const phase = input.marimbaPhase ?? 'idle';
+    const charge = Math.max(0, Math.min(1, input.marimbaChargeAlpha ?? 0));
+    const throwWave = Math.sin(Math.max(0, Math.min(1, input.marimbaThrowAlpha ?? 0)) * Math.PI);
+    const isReeling = phase === 'reeling' || phase === 'snagged_target';
+    const reelWave = isReeling ? Math.sin(input.marimbaReelPhase ?? t * 10) : 0;
+
+    rig.torsoPivot.rotation.set(
+      0.04 * charge - 0.12 * throwWave,
+      -0.28 * charge + 0.18 * throwWave,
+      0,
+      'YXZ',
+    );
+    rig.headGroup.rotation.set(headPitch, headYaw, 0, 'YXZ');
+    // Left arm holds marimba spool stably in front-left
+    rig.leftArm.rotation.set(0.62, -0.22, 0.06, 'YXZ');
+    rig.leftForearm.rotation.set(0.58, 0.06, 0, 'YXZ');
+
+    if (phase === 'charging') {
+      rig.rightArm.rotation.set(-0.55 * charge + 0.35, -0.35 * charge, -0.28 * charge, 'YXZ');
+      rig.rightForearm.rotation.set(0.95 * charge + 0.4, 0, 0, 'YXZ');
+    } else if (throwWave > 0.01) {
+      rig.rightArm.rotation.set(0.65 + 1.15 * throwWave, 0.2 * throwWave, -0.08, 'YXZ');
+      rig.rightForearm.rotation.set(0.6 - 0.35 * throwWave, 0, 0, 'YXZ');
+    } else if (isReeling) {
+      rig.rightArm.rotation.set(0.88 + reelWave * 0.32, 0.16, 0, 'YXZ');
+      rig.rightForearm.rotation.set(0.62 - reelWave * 0.28, 0, 0, 'YXZ');
+    } else {
+      rig.rightArm.rotation.set(0.45 + Math.sin(t * 2.2) * 0.04, 0.08, -0.06, 'YXZ');
+      rig.rightForearm.rotation.set(0.55, 0, 0, 'YXZ');
+    }
     return;
   }
 

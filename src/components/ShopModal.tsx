@@ -51,6 +51,15 @@ import {
   type LineTierId,
 } from '../game/kiteLineTypes';
 import {
+  DEFAULT_MARIMBA_COLOR_ID,
+  getMarimbaColorById,
+  getMarimbaSpecById,
+  MARIMBA_CATALOG,
+  MARIMBA_COLOR_CATALOG,
+  type MarimbaColorId,
+  type MarimbaId,
+} from '../game/marimbaCatalog';
+import {
   getManivelaShopSpecById,
   MANIVELA_SHOP_CATALOG,
 } from '../game/manivelaCatalog';
@@ -61,6 +70,7 @@ import {
   RABIOLA_PACK_CATALOG,
   RABIOLA_STYLE_CATALOG,
 } from '../game/rabiolaCatalog';
+import type { BuyMarimbaResult } from '../game/kiteInventory';
 import {
   BAMBOO_CATALOG,
   CARRETILHA_SHOP_CATALOG,
@@ -87,6 +97,9 @@ export interface ShopModalProps {
   onBuyRodFinish: (finishId: RodFinishId) => BuyRodFinishResult;
   onBuyBamboo: (bambooId: BambooId) => BuyBambooResult;
   onEquipBamboo: (bambooId: BambooId | null) => void;
+  onBuyMarimba: (specId: MarimbaId, colorId: MarimbaColorId) => BuyMarimbaResult;
+  onEquipMarimba?: (instanceId: string) => void;
+  onUnequipMarimba?: () => void;
   onEquipGear: (gearId: string) => void;
   onUnequipCarretilha?: () => void;
   onUnequipManivela?: () => void;
@@ -105,6 +118,7 @@ type ShopTab =
   | 'rabiolas'
   | 'varetas'
   | 'bambus'
+  | 'marimbas'
   | 'personalizar'
   | 'inventario';
 
@@ -114,6 +128,7 @@ type PreviewSubject =
   | { mode: 'manivela'; manivelaId: string }
   | { mode: 'linha'; lineTypeId: string }
   | { mode: 'bamboo'; bambooId: BambooId }
+  | { mode: 'marimba'; specId: MarimbaId; colorId: MarimbaColorId }
   | { mode: 'rabiola'; styleId: string; meters?: number };
 
 const STICK_META: Array<{ id: StickId; label: string; short: string }> = [
@@ -132,6 +147,7 @@ const CATEGORY_TABS: Array<{ id: ShopTab; label: string }> = [
   { id: 'rabiolas', label: 'Rabiolas' },
   { id: 'varetas', label: 'Varetas' },
   { id: 'bambus', label: 'Bambus' },
+  { id: 'marimbas', label: 'Marimbas' },
   { id: 'personalizar', label: 'Personalizar' },
   { id: 'inventario', label: 'Inventário' },
 ];
@@ -179,6 +195,9 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   onBuyRodFinish,
   onBuyBamboo,
   onEquipBamboo,
+  onBuyMarimba,
+  onEquipMarimba,
+  onUnequipMarimba,
   onEquipGear,
   onUnequipCarretilha,
   onUnequipManivela,
@@ -194,6 +213,12 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   const [sedaPreviewShape, setSedaPreviewShape] = useState<SedaPreviewShape>('auto');
   const [selectedRabiolaStyleId, setSelectedRabiolaStyleId] = useState<string>(
     () => inventory.equippedRabiolaStyleId || DEFAULT_RABIOLA_STYLE_ID,
+  );
+  const [selectedMarimbaSpecId, setSelectedMarimbaSpecId] = useState<MarimbaId>(
+    () => MARIMBA_CATALOG[0].id,
+  );
+  const [selectedMarimbaColorId, setSelectedMarimbaColorId] = useState<MarimbaColorId>(
+    DEFAULT_MARIMBA_COLOR_ID,
   );
   const [previewSubject, setPreviewSubject] = useState<PreviewSubject>({
     mode: 'kite',
@@ -326,6 +351,12 @@ export const ShopModal: React.FC<ShopModalProps> = ({
       setPreviewSubject({
         mode: 'bamboo',
         bambooId: inventory.equippedBambooId ?? 'bambu-pequeno',
+      });
+    } else if (tab === 'marimbas') {
+      setPreviewSubject({
+        mode: 'marimba',
+        specId: selectedMarimbaSpecId,
+        colorId: selectedMarimbaColorId,
       });
     } else {
       setPreviewSubject((prev) =>
@@ -611,6 +642,29 @@ export const ShopModal: React.FC<ShopModalProps> = ({
     }
     showNotice(
       `${spec?.name ?? bambooId} comprado por R$ ${spec?.price ?? 0} e equipado!`,
+      'ok',
+    );
+  };
+
+  const handleSelectMarimbaPreview = (specId: MarimbaId, colorId: MarimbaColorId) => {
+    setSelectedMarimbaSpecId(specId);
+    setSelectedMarimbaColorId(colorId);
+    setPreviewSubject({ mode: 'marimba', specId, colorId });
+  };
+
+  const handleBuyMarimba = (specId: MarimbaId) => {
+    const colorId = selectedMarimbaColorId;
+    setSelectedMarimbaSpecId(specId);
+    setPreviewSubject({ mode: 'marimba', specId, colorId });
+    const spec = getMarimbaSpecById(specId);
+    const colorSpec = getMarimbaColorById(colorId);
+    const res = onBuyMarimba(specId, colorId);
+    if (res.error) {
+      showNotice(res.error, 'error');
+      return;
+    }
+    showNotice(
+      `${spec?.name ?? 'Marimba'} (nylon ${colorSpec.name}) comprada${spec ? ` por R$ ${spec.price}` : ''} e equipada na mão! Use [H] ou Clique para lançar o peso e pescar pipas avoadas.`,
       'ok',
     );
   };
@@ -1008,6 +1062,12 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                     ? getRabiolaStyleSpecById(previewSubject.styleId).palette
                     : undefined
                 }
+                marimbaSpecId={
+                  previewSubject.mode === 'marimba' ? previewSubject.specId : undefined
+                }
+                marimbaColorId={
+                  previewSubject.mode === 'marimba' ? previewSubject.colorId : undefined
+                }
               />
             </div>
             <div className="px-3 py-1.5 rounded-lg bg-[#0F1826] border border-[#1E3A5F] text-[11px] text-[#94A3B8] text-center">
@@ -1019,6 +1079,8 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                 ? 'Visualizando Tubinho de Linha 3D · Arraste para girar 360° e conferir cor, espessura e tubo'
                 : previewSubject.mode === 'bamboo'
                 ? 'Visualizando Vara de Bambu 3D · Arraste para girar 360° e comparar tamanho e ponteira'
+                : previewSubject.mode === 'marimba'
+                ? `Visualizando ${getMarimbaSpecById(previewSubject.specId)?.name ?? 'Marimba'} 3D · Nylon ${getMarimbaColorById(previewSubject.colorId).name} e peso de borracha`
                 : previewSubject.mode === 'rabiola'
                 ? `Visualizando Rabiola 3D (${activeRabiolaStyle.name}) · Arraste para girar 360° e veja as fitinhas no vento`
                 : previewSubject.sedaId
@@ -2780,6 +2842,248 @@ export const ShopModal: React.FC<ShopModalProps> = ({
             )}
 
             {/* =======================================================
+                TAB 5B: MARIMBAS (Rél / Réu / Laça-Gato para Resgate)
+               ======================================================= */}
+            {activeTab === 'marimbas' && (
+              <section data-testid="panel-marimbas" className="space-y-3">
+                <div className="p-3 rounded-xl bg-[#0F1D28] border border-[#38BDF8]/50">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-black uppercase tracking-wider text-[#38BDF8]">
+                        MARIMBAS · Rél / Laça-Gato com Peso de Borracha
+                      </h3>
+                      <p className="text-xs text-[#CBD5E1] mt-0.5">
+                        Arremesse o peso de borracha para pescar a linha de pipas avoadas voando baixo ou desenroscar pipas presas. Não substitui sua carretilha nem o tubinho.
+                      </p>
+                    </div>
+                    <span className="px-2.5 py-1 rounded bg-[#0A111B] border border-[#38BDF8]/50 text-[11px] font-bold text-[#7DD3FC]">
+                      {(inventory.ownedMarimbas ?? []).length} comprada(s)
+                    </span>
+                  </div>
+                </div>
+
+                {/* Nylon Color Picker + Live Swatch Preview */}
+                <div className="p-3 rounded-xl bg-[#0D1624] border border-[#233754] space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-black uppercase tracking-wider text-[#FDE047]">
+                        Cor da Linha de Nylon
+                      </div>
+                      <div className="text-[11px] text-[#94A3B8]">
+                        Escolha a cor antes de comprar. Cada marimba comprada preserva sua própria cor de nylon.
+                      </div>
+                    </div>
+                    {(() => {
+                      const activeColor = getMarimbaColorById(selectedMarimbaColorId);
+                      return (
+                        <div
+                          data-testid="marimba-selected-color-preview"
+                          className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#08101A] border border-[#334155]"
+                        >
+                          <span
+                            className="w-5 h-5 rounded-full border border-white/50 shrink-0"
+                            style={{ background: activeColor.swatchCss }}
+                          />
+                          <div className="leading-tight">
+                            <div className="text-[11px] font-black text-white">
+                              {activeColor.name}
+                            </div>
+                            <div className="text-[9px] text-[#94A3B8]">Prévia ativa</div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                    {MARIMBA_COLOR_CATALOG.map((colorSpec) => {
+                      const active = selectedMarimbaColorId === colorSpec.id;
+                      return (
+                        <button
+                          key={colorSpec.id}
+                          type="button"
+                          data-testid={`shop-marimba-color-${colorSpec.id}`}
+                          aria-pressed={active}
+                          onClick={() =>
+                            handleSelectMarimbaPreview(selectedMarimbaSpecId, colorSpec.id)
+                          }
+                          className={`flex items-center gap-2 px-2 py-1.5 rounded-lg border text-left transition cursor-pointer ${
+                            active
+                              ? 'bg-[#162B45] border-[#FACC15] text-white ring-1 ring-[#FACC15]/60'
+                              : 'bg-[#0F1926] border-[#263852] text-[#CBD5E1] hover:border-[#38BDF8]'
+                          }`}
+                        >
+                          <span
+                            className="w-4 h-4 rounded-full border border-white/40 shrink-0"
+                            style={{ background: colorSpec.swatchCss }}
+                          />
+                          <span className="text-[11px] font-bold truncate">{colorSpec.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 4 Tiered Marimba Models */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {MARIMBA_CATALOG.map((spec) => {
+                    const canAfford = inventory.coins >= spec.price;
+                    const isPreviewed =
+                      previewSubject.mode === 'marimba' && previewSubject.specId === spec.id;
+                    const ownedCountWithColor = (inventory.ownedMarimbas ?? []).filter(
+                      (m) => m.specId === spec.id && m.colorId === selectedMarimbaColorId,
+                    ).length;
+                    const ownedTotalForModel = (inventory.ownedMarimbas ?? []).filter(
+                      (m) => m.specId === spec.id,
+                    ).length;
+                    const activeColor = getMarimbaColorById(selectedMarimbaColorId);
+
+                    return (
+                      <div
+                        key={spec.id}
+                        data-testid={`shop-marimba-card-${spec.id}`}
+                        onClick={() => handleSelectMarimbaPreview(spec.id, selectedMarimbaColorId)}
+                        className={`rounded-xl p-3 border flex flex-col justify-between gap-2.5 cursor-pointer transition ${
+                          isPreviewed
+                            ? 'bg-[#102033] border-[#38BDF8] shadow-[0_0_16px_rgba(56,189,248,0.18)]'
+                            : 'bg-[#0F1926] border-[#2B405E] hover:border-[#38BDF8]/70'
+                        }`}
+                      >
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-[10px] font-black uppercase tracking-wider text-[#38BDF8]">
+                              {spec.tierLabel} · {spec.spoolKind === 'lata' ? 'Lata' : 'Carretel'}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-[#0A111B] text-[#FACC15] text-xs font-black tabular-nums">
+                              R$ {spec.price}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="text-xs font-black text-white">{spec.name}</div>
+                            {ownedTotalForModel > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#14532D] text-[#BBF7D0] text-[9px] font-black">
+                                {ownedTotalForModel} no inv.
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="rounded bg-[#08101A] border border-[#1E293B] p-2 space-y-1 text-[10px] text-[#94A3B8]">
+                            <div className="flex justify-between">
+                              <span>Alcance nylon:</span>
+                              <strong className="text-[#4ADE80]">{spec.maxRangeMeters}m</strong>
+                            </div>
+                            <div className="flex justify-between">
+                              <span>Espessura:</span>
+                              <strong className="text-white">{spec.nylonThicknessMm.toFixed(2)}mm</strong>
+                            </div>
+                            <div className="flex justify-between">
+                              <span>Ponta:</span>
+                              <strong className="text-[#E2E8F0]">{spec.weightMaterialLabel}</strong>
+                            </div>
+                            <div className="flex items-center justify-between pt-0.5">
+                              <span>Cor selecionada:</span>
+                              <span className="inline-flex items-center gap-1.5 font-bold text-white">
+                                <span
+                                  className="w-3 h-3 rounded-full border border-white/40 inline-block"
+                                  style={{ background: activeColor.swatchCss }}
+                                />
+                                {activeColor.name}
+                              </span>
+                            </div>
+                          </div>
+
+                          <p className="text-[11px] text-[#94A3B8] leading-snug">
+                            {spec.description}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 pt-1 border-t border-[#1E293B]">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleSelectMarimbaPreview(spec.id, selectedMarimbaColorId);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-[#162336] border border-[#38BDF8]/50 text-[10px] font-bold text-[#BAE6FD] cursor-pointer"
+                          >
+                            Ver 3D
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`shop-marimba-buy-${spec.id}`}
+                            disabled={!canAfford}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleBuyMarimba(spec.id);
+                            }}
+                            className={`flex-1 py-1.5 px-2.5 rounded-lg text-[11px] font-black uppercase cursor-pointer ${
+                              canAfford
+                                ? 'bg-[#22C55E] hover:bg-[#16A34A] text-[#052E16]'
+                                : 'bg-[#1E293B] text-[#64748B] cursor-not-allowed'
+                            }`}
+                          >
+                            {canAfford
+                              ? ownedCountWithColor > 0
+                                ? `Comprar +1 (${activeColor.name})`
+                                : `Comprar · R$ ${spec.price}`
+                              : 'Sem Saldo'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Owned Marimbas Quick Strip */}
+                {(inventory.ownedMarimbas ?? []).length > 0 && (
+                  <div className="p-3 rounded-xl bg-[#0D1624] border border-[#233754] space-y-2">
+                    <div className="text-[11px] font-black uppercase tracking-wider text-[#CBD5E1]">
+                      Suas Marimbas Compradas ({inventory.ownedMarimbas.length})
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {inventory.ownedMarimbas.map((item) => {
+                        const isEq = inventory.equippedMarimbaInstanceId === item.instanceId;
+                        const cSpec = getMarimbaColorById(item.colorId);
+                        return (
+                          <button
+                            key={item.instanceId}
+                            type="button"
+                            onClick={() => {
+                              setPreviewSubject({
+                                mode: 'marimba',
+                                specId: item.specId,
+                                colorId: item.colorId,
+                              });
+                              if (isEq) onUnequipMarimba?.();
+                              else onEquipMarimba?.(item.instanceId);
+                            }}
+                            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                              isEq
+                                ? 'bg-[#22C55E] text-[#052E16] border-[#4ADE80]'
+                                : 'bg-[#101C2E] text-white border-[#334155] hover:border-[#38BDF8]'
+                            }`}
+                          >
+                            <span
+                              className="w-3 h-3 rounded-full border border-white/50 shrink-0"
+                              style={{ background: cSpec.swatchCss }}
+                            />
+                            <span>
+                              {item.name} ({cSpec.name})
+                            </span>
+                            <span className="text-[10px] opacity-80">
+                              · {isEq ? 'Equipada' : 'Equipar'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* =======================================================
                 TAB 6: PERSONALIZAR (Purchased Sedas + Color & Shapes)
                ======================================================= */}
             {activeTab === 'personalizar' && (
@@ -3557,6 +3861,54 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                             }`}
                           >
                             {bSpec.name} · {eq ? 'Em Mãos (Guardar)' : 'Equipar'}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* SECTION D: Marimbas no Inventário */}
+                <div className="rounded-xl p-3 bg-[#0F1D28] border border-[#38BDF8]/50 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-black uppercase tracking-wider text-[#38BDF8]">
+                      Suas Marimbas ({(inventory.ownedMarimbas ?? []).length})
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab('marimbas')}
+                      className="text-[11px] font-bold text-[#FDE047] hover:underline cursor-pointer"
+                    >
+                      Ver loja de Marimbas →
+                    </button>
+                  </div>
+                  {(inventory.ownedMarimbas ?? []).length === 0 ? (
+                    <p className="text-xs text-[#94A3B8]">
+                      Nenhuma marimba comprada ainda. Adquira uma na aba Marimbas para recuperar pipas avoadas!
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {(inventory.ownedMarimbas ?? []).map((item) => {
+                        const eq = inventory.equippedMarimbaInstanceId === item.instanceId;
+                        const cSpec = getMarimbaColorById(item.colorId);
+                        return (
+                          <button
+                            key={item.instanceId}
+                            type="button"
+                            onClick={() => (eq ? onUnequipMarimba?.() : onEquipMarimba?.(item.instanceId))}
+                            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                              eq
+                                ? 'bg-[#22C55E] text-[#052E16] border-[#4ADE80]'
+                                : 'bg-[#0F1926] text-white border-[#334155] hover:border-[#38BDF8]'
+                            }`}
+                          >
+                            <span
+                              className="w-3 h-3 rounded-full border border-white/50 shrink-0"
+                              style={{ background: cSpec.swatchCss }}
+                            />
+                            <span>
+                              {item.name} ({cSpec.name}) · {eq ? 'Em Mãos (Guardar)' : 'Equipar'}
+                            </span>
                           </button>
                         );
                       })}

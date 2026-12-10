@@ -338,10 +338,9 @@ test('Manual xepeiros: foot defaults to hibrido (flies kite + chases/recovers cu
   }
 });
 
-test('AI bots expose 5 distinct personalities with autonomous targeting, evasion, beginner lag, and instability recovery', () => {
-  for (const required of ['agressivo', 'defensivo', 'habilidoso', 'iniciante', 'estrategico'] as const) {
-    assert.ok(BOT_PERSONALITIES.includes(required), `Missing personality ${required}`);
-  }
+test('AI bots expose a single unified combat & aparo personality with tactical targeting, active puxão/tenteio/soltar linha, aparo seeking, and instability recovery', () => {
+  assert.equal(BOT_PERSONALITIES.length, 1);
+  assert.equal(BOT_PERSONALITIES[0], 'agressivo');
 
   const rng = makeRng(31415);
   const placements: BotPlacementSpec[] = [
@@ -352,35 +351,35 @@ test('AI bots expose 5 distinct personalities with autonomous targeting, evasion
     { ...SAMPLE_BOT_PLACEMENTS[2], id: 'p-hab', personality: 'habilidoso' },
   ];
   const sims = createBotSimsFromPlacements(placements, rng);
-  assert.deepEqual(
-    sims.map((s) => s.personality),
-    ['estrategico', 'defensivo', 'iniciante', 'agressivo', 'habilidoso'],
-  );
+  // Any legacy personality normalizes to the single unified AI personality
+  for (const sim of sims) {
+    assert.equal(sim.personality, 'agressivo');
+  }
 
-  // Put all test bots immediately into airborne flying state at comfortable height
+  // Put all test bots immediately into airborne flying state at natural downwind flight angle
   for (const sim of sims) {
     sim.launchDelay = 0;
     sim.launchPhaseActive = false;
     sim.kite.mode = 'flying';
     sim.kite.x = sim.player.x + 10;
-    sim.kite.y = sim.player.y + 32;
-    sim.kite.z = sim.player.z - 18;
+    sim.kite.y = sim.player.y + 24;
+    sim.kite.z = sim.player.z + 28;
     sim.kite.lineLength = 42;
     sim.kite.targetLineLength = 42;
     sim.kite.tension = 0.55;
-    sim.kite.bicoAngle = 0.05;
-    sim.kite.bicoDirY = 0.9;
+    sim.kite.bicoAngle = 0.45;
+    sim.kite.bicoDirY = 0.86;
   }
 
-  const [stratBot, defBot, begBot] = sims;
+  const [botA, botB, botC] = sims;
 
-  // 1) Estrategico evaluates opponents and prioritizes vulnerable slack opponent with weaker line over taut stronger opponent
+  // 1) Unified AI evaluates opponents (line cut power, tension, crossing angle) and prioritizes vulnerable opponent
   const opponents: BotAiOpponentInfo[] = [
     {
       id: 'opp-strong-taut',
-      kiteX: stratBot.kite.x + 12,
-      kiteY: stratBot.kite.y + 4,
-      kiteZ: stratBot.kite.z,
+      kiteX: botA.kite.x + 12,
+      kiteY: botA.kite.y + 4,
+      kiteZ: botA.kite.z,
       kiteVx: 1,
       kiteVy: 0,
       kiteVz: 0,
@@ -392,9 +391,9 @@ test('AI bots expose 5 distinct personalities with autonomous targeting, evasion
     },
     {
       id: 'opp-weak-slack',
-      kiteX: stratBot.kite.x + 16,
-      kiteY: stratBot.kite.y - 3,
-      kiteZ: stratBot.kite.z,
+      kiteX: botA.kite.x + 16,
+      kiteY: botA.kite.y - 3,
+      kiteZ: botA.kite.z,
       kiteVx: 0,
       kiteVy: 0,
       kiteVz: 0,
@@ -405,50 +404,82 @@ test('AI bots expose 5 distinct personalities with autonomous targeting, evasion
       inCruzoWithMe: false,
     },
   ];
-  stepBotSim(stratBot, 10, 0.03, false, () => 0, [], rng, { opponents });
-  assert.equal(stratBot.aiTargetId, 'opp-weak-slack');
-  assert.equal(stratBot.aiMode, 'hunting_cruzo');
+  stepBotSim(botA, 10, 0.03, false, () => 0, [], rng, { opponents });
+  assert.equal(botA.aiTargetId, 'opp-weak-slack');
+  assert.equal(botA.aiMode, 'hunting_cruzo');
 
-  // 2) Defensivo evades when a close opponent threatens or cruzo engages
-  stepBotSim(defBot, 10, 0.03, true, () => 0, [], rng, {
-    opponents: [
+  // 2) Active combat confrontation alternates between repeated puxões, lateral tenteios, and soltar linha
+  let sawPull = false;
+  let sawSpin = false;
+  let sawLetOut = false;
+  let lastTargetLen = botA.kite.targetLineLength;
+  for (let step = 0; step < 140; step++) {
+    const t = 10 + step * 0.04;
+    stepBotSim(botA, t, 0.04, true, () => 0, [], rng, {
+      opponents: [
+        {
+          id: 'duel-opp',
+          kiteX: botA.kite.x + 5,
+          kiteY: botA.kite.y + 1,
+          kiteZ: botA.kite.z + 4,
+          kiteVx: -1.2,
+          kiteVy: 0.2,
+          kiteVz: 0.8,
+          lineId: botA.lineId,
+          lineLength: 62,
+          tension: 0.55,
+          isPulling: true,
+          inCruzoWithMe: true,
+        },
+      ],
+    });
+    if (botA.kite.isPulling) sawPull = true;
+    if (botA.kite.isSpinning) sawSpin = true;
+    if (botA.kite.targetLineLength > lastTargetLen + 0.01) sawLetOut = true;
+    lastTargetLen = botA.kite.targetLineLength;
+  }
+  assert.equal(sawPull, true, 'Unified combat AI must execute repeated directed puxões');
+  assert.equal(sawSpin, true, 'Unified combat AI must execute lateral tenteios');
+  assert.equal(sawLetOut, true, 'Unified combat AI must let out line (soltar linha) when repositioning/matching depth');
+
+  // 3) Unified AI spots airborne drifting severed kites and enters hunting_aparo when opportune
+  stepBotSim(botB, 10, 0.03, false, () => 0, [], rng, {
+    opponents: [],
+    aparoTargets: [
       {
-        id: 'threat-1',
-        kiteX: defBot.kite.x + 6,
-        kiteY: defBot.kite.y,
-        kiteZ: defBot.kite.z,
-        kiteVx: 0,
-        kiteVy: 0,
-        kiteVz: 0,
-        lineId: 'linha-chilena',
-        lineLength: 42,
-        tension: 0.85,
-        isPulling: true,
-        inCruzoWithMe: true,
+        cutId: 'cut-voada-1',
+        botId: 'other-bot',
+        kiteX: botB.kite.x + 12,
+        kiteY: botB.kite.y - 4,
+        kiteZ: botB.kite.z + 6,
+        vx: 1.5,
+        vy: -0.6,
+        vz: 1.2,
+        hasLanded: false,
+        collected: false,
+        hookedToPlayer: false,
+        hookedToBotId: null,
       },
     ],
   });
-  assert.equal(defBot.aiMode, 'defending_evade');
-
-  // 3) Iniciante exhibits reactionDelayTimer caching during patrol rather than instant frame-by-frame switches
-  stepBotSim(begBot, 10, 0.03, false, () => 0, [], rng, { opponents: [] });
-  assert.ok((begBot.reactionDelayTimer ?? 0) > 0.25);
+  assert.equal(botB.aiMode, 'hunting_aparo');
+  assert.equal(botB.aiTargetId, 'cut-voada-1');
 
   // 4) Nose-down dive + branch snag triggers true physics recovery mode and steers bico upright
-  stratBot.kite.bicoAngle = Math.PI * 0.9;
-  stratBot.kite.bicoDirY = -0.75;
-  stratBot.kite.bicoAngVel = 0;
-  stepBotSim(stratBot, 11, 0.03, false, () => 0, [], rng, {
+  botC.kite.bicoAngle = Math.PI * 0.9;
+  botC.kite.bicoDirY = -0.75;
+  botC.kite.bicoAngVel = 0;
+  stepBotSim(botC, 11, 0.03, false, () => 0, [], rng, {
     opponents: [],
     lineObstacleContact: {
       collided: true,
       snagged: true,
-      snagPoint: { x: stratBot.kite.x, y: stratBot.kite.y - 6, z: stratBot.kite.z },
+      snagPoint: { x: botC.kite.x, y: botC.kite.y - 6, z: botC.kite.z },
       contactKind: 'tree_branch',
       dragStrength: 0.5,
     },
   });
-  assert.equal(stratBot.aiMode, 'reeling_recover');
-  assert.equal(stratBot.kite.isSpinning, true);
+  assert.equal(botC.aiMode, 'reeling_recover');
+  assert.equal(botC.kite.isSpinning, true);
 });
 

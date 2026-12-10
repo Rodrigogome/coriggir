@@ -132,7 +132,7 @@ test('mapEditor handles independent Bots and Xepeiros creation, picking, duplica
 
 test('mapEditor assigns default bot personality and preserves custom personalities through save/load validation', () => {
   const doc = buildDefaultWorldMap();
-  const bot = createBotFromPreset('bot_raia_verde', 16, 84, 0, 0.3);
+  const bot = createBotFromPreset('pipao_latao', 16, 84, 0, 0.3);
   assert.ok(bot.personality, 'Bot preset should assign a default AI personality');
 
   bot.personality = 'estrategico';
@@ -144,4 +144,23 @@ test('mapEditor assigns default bot personality and preserves custom personaliti
   assert.equal(validated.bots?.length, 1);
   assert.equal(validated.bots?.[0].personality, 'estrategico');
 });
+
+test('Bot editor tab exposes strictly Bot Pipa Latão-Festival and Bot Pipa Aleatória with unified AI personality', () => {
+  const botEntries = EDITOR_CATALOG.filter((item) => item.category === 'bots');
+  assert.equal(botEntries.length, 2);
+  assert.deepEqual(
+    botEntries.map((b) => b.presetKey),
+    ['pipao_latao', 'aleatorio'],
+  );
+  assert.equal(botEntries[0].label, 'Bot Pipa Latão-Festival');
+  assert.equal(botEntries[1].label, 'Bot Pipa Aleatória');
+
+  const latao = createBotFromPreset('pipao_latao', 10, 20, 0);
+  const rand = createBotFromPreset('aleatorio', 30, 40, 0);
+  assert.equal(latao.personality, 'agressivo');
+  assert.equal(rand.personality, 'agressivo');
+  assert.equal(latao.randomModel, false);
+  assert.equal(rand.randomModel, true);
+});
+
 

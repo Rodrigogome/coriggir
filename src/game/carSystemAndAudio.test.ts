@@ -663,34 +663,54 @@ test('3. Puxao with pipa tradicional uses pipa_pux_o WAV synced with holding LMB
   assert.equal(rt.createdSources.length, 1);
 });
 
-test('4 & 5. Desbique and Puxao with Raia, Peixinho, Flechinha, and Raia Veloster use raia_puxao WAV and never traditional pipa audio', () => {
-  const raiaAsset = path.resolve(process.cwd(), 'public', RAIA_AUDIO_URL.replace(/^\//, ''));
-  assert.equal(fs.existsSync(raiaAsset), true, `Missing ${raiaAsset}`);
+test('4 & 5. Desbique and Puxao with Raia, Peixinho, Flechinha, and Raia Veloster reuse pipa_tenteio and pipa_pux_o WAVs identically to pipa tradicional', () => {
+  const desbiqueAsset = path.resolve(process.cwd(), 'public', PIPA_DESBIQUE_AUDIO_URL.replace(/^\//, ''));
+  const puxaoAsset = path.resolve(process.cwd(), 'public', PIPA_PUXAO_AUDIO_URL.replace(/^\//, ''));
+  assert.equal(fs.existsSync(desbiqueAsset), true, `Missing ${desbiqueAsset}`);
+  assert.equal(fs.existsSync(puxaoAsset), true, `Missing ${puxaoAsset}`);
 
   const raiaModels = ['raia', 'raia_azul', 'peixinho', 'flechinha', 'raia_veloster'] as const;
   for (const modelId of raiaModels) {
-    assert.equal(resolveKiteAudioCategory(modelId), 'raia', `Expected ${modelId} -> raia`);
+    assert.equal(resolveKiteAudioCategory(modelId), 'pipa', `Expected ${modelId} -> pipa`);
 
     const desbiqueResolved = resolveKiteActionAudioUrl(modelId, 'desbique');
-    assert.equal(desbiqueResolved.trackKey, 'raia');
-    assert.equal(desbiqueResolved.url, RAIA_AUDIO_URL);
-    assert.notEqual(desbiqueResolved.url, PIPA_DESBIQUE_AUDIO_URL);
-    assert.notEqual(desbiqueResolved.url, PIPA_PUXAO_AUDIO_URL);
+    assert.equal(desbiqueResolved.trackKey, 'pipa_desbique');
+    assert.equal(desbiqueResolved.url, PIPA_DESBIQUE_AUDIO_URL);
+    assert.notEqual(desbiqueResolved.url, RAIA_AUDIO_URL);
 
     const puxaoResolved = resolveKiteActionAudioUrl(modelId, 'puxao');
-    assert.equal(puxaoResolved.trackKey, 'raia');
-    assert.equal(puxaoResolved.url, RAIA_AUDIO_URL);
-    assert.notEqual(puxaoResolved.url, PIPA_DESBIQUE_AUDIO_URL);
-    assert.notEqual(puxaoResolved.url, PIPA_PUXAO_AUDIO_URL);
+    assert.equal(puxaoResolved.trackKey, 'pipa_puxao');
+    assert.equal(puxaoResolved.url, PIPA_PUXAO_AUDIO_URL);
+    assert.notEqual(puxaoResolved.url, RAIA_AUDIO_URL);
 
-    // Desbique runtime playback uses raia buffer
+    // Passive flight (no click / no hold) produces zero audio
+    const tracker = new KiteInputAudioTracker();
+    for (let i = 0; i < 6; i++) {
+      const idleStep = tracker.step(0.016, true, false, 'hold');
+      assert.equal(idleStep.triggerDesbique, false);
+      assert.equal(idleStep.puxaoActive, false);
+    }
+
+    // LMB click triggers tenteio using pipa_tenteio buffer
+    tracker.onPressStart(true);
+    tracker.onPressEnd(true);
+    const clickStep = tracker.step(0.016, true, false, 'hold');
+    assert.equal(clickStep.triggerDesbique, true);
+    assert.equal(clickStep.puxaoActive, false);
+
     const rtDesbique = createMockAudioRuntime();
     assert.equal(rtDesbique.audio.playKiteDesbique('player_kite', modelId, 10, 0), true);
     assert.equal(rtDesbique.createdSources.length, 1);
-    assert.equal(rtDesbique.createdSources[0].buffer, rtDesbique.bufRaia);
+    assert.equal(rtDesbique.createdSources[0].buffer, rtDesbique.bufDesbique);
     assert.equal(rtDesbique.createdSources[0].loop, false);
 
-    // Puxão runtime playback uses raia buffer
+    // Holding LMB triggers puxão using pipa_pux_o buffer and stops cleanly on release
+    tracker.onPressStart(true);
+    assert.equal(tracker.step(0.08, true, true, 'hold').puxaoActive, false);
+    assert.equal(tracker.step(0.08, true, true, 'hold').puxaoActive, true);
+    tracker.onPressEnd(true);
+    assert.equal(tracker.step(0.016, true, false, 'hold').puxaoActive, false);
+
     const rtPuxao = createMockAudioRuntime();
     rtPuxao.audio.updateSpatialKitesAudio([
       {
@@ -707,7 +727,7 @@ test('4 & 5. Desbique and Puxao with Raia, Peixinho, Flechinha, and Raia Veloste
       },
     ]);
     assert.equal(rtPuxao.createdSources.length, 1);
-    assert.equal(rtPuxao.createdSources[0].buffer, rtPuxao.bufRaia);
+    assert.equal(rtPuxao.createdSources[0].buffer, rtPuxao.bufPuxao);
     assert.equal(rtPuxao.createdSources[0].loop, true);
   }
 });
@@ -827,7 +847,7 @@ test('6. Spatial distance volume attenuates gradually near->mid->far->inaudible,
   ]);
   assert.equal(voices.length, 1);
   assert.equal(voices[0].id, 'bot-1');
-  assert.equal(voices[0].trackKey, 'raia');
+  assert.equal(voices[0].trackKey, 'pipa_puxao');
 });
 
 test('7. Releasing pull, switching to passive flight, or silencing stops kite sounds cleanly without residual playback', () => {

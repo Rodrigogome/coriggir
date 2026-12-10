@@ -34,6 +34,11 @@ import {
 } from '../game/shopCatalog';
 import { getManivelaShopSpecById } from '../game/manivelaCatalog';
 import { getLineTypeSpec } from '../game/kiteLineTypes';
+import {
+  getMarimbaColorById,
+  getMarimbaSpecById,
+} from '../game/marimbaCatalog';
+import type { OwnedMarimbaItem } from '../game/kiteInventory';
 import { KiteThumbnail } from './KiteThumbnail';
 
 interface InventoryModalProps {
@@ -49,6 +54,8 @@ interface InventoryModalProps {
   onApplySedaToKite?: (instanceId: string, sedaId: string) => ApplySedaResult;
   onUnequipSedaFromKite?: (instanceId: string) => ApplySedaResult;
   onEquipBamboo?: (bambooId: BambooId | null) => void;
+  onEquipMarimba?: (instanceId: string) => void;
+  onUnequipMarimba?: () => void;
   onClose: () => void;
 }
 
@@ -61,6 +68,7 @@ const TABS: Array<{ id: InventoryTabId; label: string }> = [
   { id: 'linhas', label: 'Linhas' },
   { id: 'rabiolas', label: 'Rabiolas' },
   { id: 'bambus', label: 'Bambus' },
+  { id: 'marimbas', label: 'Marimbas' },
 ];
 
 function renderTabIcon(tab: InventoryTabId): React.ReactNode {
@@ -138,6 +146,17 @@ function renderTabIcon(tab: InventoryTabId): React.ReactNode {
           <line x1="13" y1="9" x2="15" y2="10.5" stroke="#365314" strokeWidth="1.6" />
         </svg>
       );
+    case 'marimbas':
+      return (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="4" y="6" width="9" height="12" rx="2" fill="#CBD5E1" stroke="#38BDF8" strokeWidth="1.4" />
+          <line x1="4" y1="9" x2="13" y2="9" stroke="#38BDF8" strokeWidth="1.8" />
+          <line x1="4" y1="12" x2="13" y2="12" stroke="#FACC15" strokeWidth="1.8" />
+          <line x1="4" y1="15" x2="13" y2="15" stroke="#38BDF8" strokeWidth="1.8" />
+          <path d="M13 11 C17 11, 18 14, 19 16" stroke="#38BDF8" strokeWidth="1.6" fill="none" />
+          <circle cx="19.5" cy="17.5" r="2.5" fill="#1F2937" stroke="#F8FAFC" strokeWidth="1.2" />
+        </svg>
+      );
   }
 }
 
@@ -154,6 +173,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   onApplySedaToKite,
   onUnequipSedaFromKite,
   onEquipBamboo,
+  onEquipMarimba,
+  onUnequipMarimba,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<InventoryTabId>('pipas');
@@ -166,6 +187,9 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   const [selectedSedaId, setSelectedSedaId] = useState<string | null>(null);
   const [selectedBambooId, setSelectedBambooId] = useState<BambooId | null>(
     () => inventory.equippedBambooId ?? inventory.ownedBamboos?.[0] ?? null,
+  );
+  const [selectedMarimbaId, setSelectedMarimbaId] = useState<string | null>(
+    () => inventory.equippedMarimbaInstanceId ?? inventory.ownedMarimbas?.[0]?.instanceId ?? null,
   );
   const [invFeedback, setInvFeedback] = useState<string | null>(null);
 
@@ -237,6 +261,10 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
       BAMBOO_CATALOG.filter((spec) => (inventory.ownedBamboos ?? []).includes(spec.id)),
     [inventory.ownedBamboos],
   );
+  const marimbasList: OwnedMarimbaItem[] = useMemo(
+    () => inventory.ownedMarimbas ?? [],
+    [inventory.ownedMarimbas],
+  );
 
   // Keep selected item synced cleanly when changing tabs
   const handleSelectTab = (tab: InventoryTabId) => {
@@ -262,6 +290,10 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
       setSelectedGearId(inventory.equippedLinhaId || linhasList[0]?.id || null);
     } else if (tab === 'bambus') {
       setSelectedBambooId(inventory.equippedBambooId ?? bamboosList[0]?.id ?? null);
+    } else if (tab === 'marimbas') {
+      setSelectedMarimbaId(
+        inventory.equippedMarimbaInstanceId ?? marimbasList[0]?.instanceId ?? null,
+      );
     }
   };
 
@@ -286,11 +318,20 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     sedasList.find((s) => s.spec.id === selectedSedaId) ?? sedasList[0] ?? null;
   const selectedBambooSpec: BambooPoleSpec | null =
     bamboosList.find((b) => b.id === selectedBambooId) ?? bamboosList[0] ?? null;
+  const selectedMarimba: OwnedMarimbaItem | null =
+    marimbasList.find((m) => m.instanceId === selectedMarimbaId) ?? marimbasList[0] ?? null;
 
   const slotCount = Math.max(
     18,
     Math.ceil(
-      Math.max(activeKiteList.length, activeGearList.length, sedasList.length, bamboosList.length, 1) / 6,
+      Math.max(
+        activeKiteList.length,
+        activeGearList.length,
+        sedasList.length,
+        bamboosList.length,
+        marimbasList.length,
+        1,
+      ) / 6,
     ) * 6,
   );
 
@@ -601,6 +642,72 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                           </div>
                           <span className="w-full text-[10px] font-bold text-[#E2E8F0] truncate text-center leading-tight">
                             {spec.shortLabel}
+                          </span>
+                        </button>
+                      );
+                    }
+
+                    if (activeTab === 'marimbas') {
+                      const item = marimbasList[idx];
+                      if (!item) {
+                        return (
+                          <div
+                            key={`empty-marimba-${idx}`}
+                            aria-hidden="true"
+                            className="aspect-square rounded-xl bg-[#181C24] border border-[#252B37]"
+                          />
+                        );
+                      }
+                      const mSpec = getMarimbaSpecById(item.specId);
+                      const cSpec = getMarimbaColorById(item.colorId);
+                      const isEquipped = inventory.equippedMarimbaInstanceId === item.instanceId;
+                      const isSelected = selectedMarimba?.instanceId === item.instanceId;
+                      return (
+                        <button
+                          key={item.instanceId}
+                          type="button"
+                          data-testid={`inv-marimba-${item.instanceId}`}
+                          aria-label={`${item.name} ${cSpec.name}${isEquipped ? ' (Equipada)' : ''}`}
+                          onClick={() => setSelectedMarimbaId(item.instanceId)}
+                          className={`relative aspect-square rounded-xl p-1.5 flex flex-col items-center justify-between border transition cursor-pointer overflow-hidden ${
+                            isSelected
+                              ? 'bg-[#1C2638] border-[#38BDF8] ring-2 ring-[#38BDF8]/60'
+                              : 'bg-[#1A1F29] hover:bg-[#222835] border-[#2E3544]'
+                          }`}
+                        >
+                          {isEquipped && (
+                            <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-[#22C55E] text-[#052E16] text-[9px] font-black uppercase leading-none">
+                              Na Mão
+                            </span>
+                          )}
+                          <span
+                            className="absolute top-1 right-1 w-3.5 h-3.5 rounded-full border border-white/60"
+                            style={{ background: cSpec.swatchCss }}
+                            title={`Nylon ${cSpec.name}`}
+                          />
+                          <svg
+                            viewBox="0 0 64 64"
+                            className="w-11 h-11 mt-2 pointer-events-none"
+                            aria-hidden="true"
+                          >
+                            <rect x="14" y="12" width="24" height="40" rx="5" fill="#94A3B8" stroke="#E2E8F0" strokeWidth="2" />
+                            <rect
+                              x="14"
+                              y="18"
+                              width="24"
+                              height="28"
+                              fill={cSpec.cssHex}
+                            />
+                            <path
+                              d="M38 30 C48 30, 50 40, 52 46"
+                              stroke={cSpec.cssHex}
+                              strokeWidth="2.2"
+                              fill="none"
+                            />
+                            <circle cx="52" cy="48" r="5" fill="#1F2937" stroke="#F8FAFC" strokeWidth="1.5" />
+                          </svg>
+                          <span className="w-full text-[10px] font-bold text-[#E2E8F0] truncate text-center leading-tight">
+                            {mSpec?.name ?? item.name} · {cSpec.name}
                           </span>
                         </button>
                       );
@@ -974,6 +1081,63 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                   ) : (
                     <div className="text-xs text-[#94A3B8]">
                       Nenhum bambu comprado ainda. Visite a Barraca de Bambu no Festival de Pipas ([G])!
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeTab === 'marimbas' && (
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#1B202B] border border-[#2C3340]">
+                  {selectedMarimba ? (
+                    (() => {
+                      const mSpec = getMarimbaSpecById(selectedMarimba.specId);
+                      const cSpec = getMarimbaColorById(selectedMarimba.colorId);
+                      const isEquipped =
+                        inventory.equippedMarimbaInstanceId === selectedMarimba.instanceId;
+                      return (
+                        <>
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span
+                              className="w-9 h-9 rounded-lg border border-white/30 shrink-0"
+                              style={{ background: cSpec.swatchCss }}
+                            />
+                            <div className="min-w-0">
+                              <div className="text-sm font-extrabold text-white truncate">
+                                {mSpec?.name ?? selectedMarimba.name} · Nylon {cSpec.name}
+                              </div>
+                              <div className="text-xs text-[#7DD3FC]">
+                                {mSpec
+                                  ? `${mSpec.tierLabel} · Alcance ${mSpec.maxRangeMeters}m · ${mSpec.nylonThicknessMm.toFixed(2)}mm · ${mSpec.weightMaterialLabel} · Segure [H] ou Clique para lançar`
+                                  : selectedMarimba.subtitle}
+                              </div>
+                            </div>
+                          </div>
+                          {(onEquipMarimba || onUnequipMarimba) && (
+                            <button
+                              type="button"
+                              data-testid="inv-marimba-equip-btn"
+                              onClick={() => {
+                                if (isEquipped) {
+                                  onUnequipMarimba?.();
+                                } else {
+                                  onEquipMarimba?.(selectedMarimba.instanceId);
+                                }
+                              }}
+                              className={`px-4 py-2 rounded-lg text-xs font-black uppercase tracking-wider cursor-pointer ${
+                                isEquipped
+                                  ? 'bg-[#334155] hover:bg-[#475569] text-white'
+                                  : 'bg-[#38BDF8] hover:bg-[#7DD3FC] text-[#082F49]'
+                              }`}
+                            >
+                              {isEquipped ? 'Guardar Marimba' : 'Equipar na Mão'}
+                            </button>
+                          )}
+                        </>
+                      );
+                    })()
+                  ) : (
+                    <div className="text-xs text-[#94A3B8]">
+                      Nenhuma marimba comprada ainda. Visite a Loja do Seu Zé na aba Marimbas!
                     </div>
                   )}
                 </div>
