@@ -2242,6 +2242,12 @@ export class KitePhysicalLine {
  * anchored to a cut kite's bridle knot (cabresto), with length determined by
  * the exact cut position along the original line.
  */
+export interface MarimbaTrailingLinePin {
+  paramU: number;
+  point: { x: number; y: number; z: number };
+  strength?: number;
+}
+
 export class CutTrailingLineSim {
   public readonly nodeCount: number;
   public readonly positions: Float32Array;
@@ -2335,6 +2341,10 @@ export class CutTrailingLineSim {
     this.initialized = true;
   }
 
+  public syncPrevPositions(): void {
+    this.prevPositions.set(this.positions);
+  }
+
   public step(
     bridleKnot: { x: number; y: number; z: number },
     wind: { x: number; y: number; z: number },
@@ -2343,6 +2353,7 @@ export class CutTrailingLineSim {
     groundHeightFn: (x: number, z: number) => number,
     kiteLanded = false,
     branchPin: { x: number; y: number; z: number } | null = null,
+    marimbaHookPin: MarimbaTrailingLinePin | null = null,
   ): void {
     const dt = Math.min(Math.max(rawDt, 0), 0.05);
     if (dt <= 0) return;
@@ -2354,6 +2365,18 @@ export class CutTrailingLineSim {
     const N = this.nodeCount;
     const segLen = Math.max(0.018, this.totalLengthMeters / (N - 1));
     const branchNode = branchPin ? Math.max(1, Math.min(N - 3, Math.floor((N - 1) * 0.42))) : -1;
+    let marimbaNode0 = -1;
+    let marimbaNode1 = -1;
+    let marimbaAlpha = 0;
+    let marimbaStrength = 0;
+    if (marimbaHookPin && N >= 2) {
+      const clampedU = Math.max(0, Math.min(1, marimbaHookPin.paramU));
+      const fNode = clampedU * (N - 1);
+      marimbaNode0 = Math.min(N - 2, Math.max(1, Math.floor(fNode)));
+      marimbaNode1 = Math.min(N - 1, marimbaNode0 + 1);
+      marimbaAlpha = Math.max(0, Math.min(1, fNode - marimbaNode0));
+      marimbaStrength = Math.max(0.1, Math.min(0.95, marimbaHookPin.strength ?? 0.68));
+    }
 
     // Pin node 0 strictly to the kite's bridle knot
     this.positions[0] = bridleKnot.x;
@@ -2454,6 +2477,20 @@ export class CutTrailingLineSim {
         this.positions[bi] += (branchPin.x - this.positions[bi]) * 0.55;
         this.positions[bi + 1] += (branchPin.y - this.positions[bi + 1]) * 0.55;
         this.positions[bi + 2] += (branchPin.z - this.positions[bi + 2]) * 0.55;
+      }
+      if (marimbaHookPin && marimbaNode0 >= 1) {
+        const w0 = (1 - marimbaAlpha) * marimbaStrength;
+        const w1 = marimbaAlpha * marimbaStrength;
+        const m0 = marimbaNode0 * 3;
+        const m1 = marimbaNode1 * 3;
+        this.positions[m0] += (marimbaHookPin.point.x - this.positions[m0]) * w0;
+        this.positions[m0 + 1] += (marimbaHookPin.point.y - this.positions[m0 + 1]) * w0;
+        this.positions[m0 + 2] += (marimbaHookPin.point.z - this.positions[m0 + 2]) * w0;
+        if (w1 > 0.001) {
+          this.positions[m1] += (marimbaHookPin.point.x - this.positions[m1]) * w1;
+          this.positions[m1 + 1] += (marimbaHookPin.point.y - this.positions[m1 + 1]) * w1;
+          this.positions[m1 + 2] += (marimbaHookPin.point.z - this.positions[m1 + 2]) * w1;
+        }
       }
 
       for (let i = 0; i < N - 1; i++) {
@@ -2572,8 +2609,18 @@ export class KiteTrailingLine {
     kiteLanded = false,
     branchPin: { x: number; y: number; z: number } | null = null,
     skipVisualUpload = false,
+    marimbaHookPin: MarimbaTrailingLinePin | null = null,
   ): void {
-    this.sim.step(bridleKnot, wind, elapsedTime, dt, groundHeightFn, kiteLanded, branchPin);
+    this.sim.step(
+      bridleKnot,
+      wind,
+      elapsedTime,
+      dt,
+      groundHeightFn,
+      kiteLanded,
+      branchPin,
+      marimbaHookPin,
+    );
     if (!skipVisualUpload) {
       (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     }

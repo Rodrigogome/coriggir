@@ -291,6 +291,105 @@ export const CANAVIAL_TRAILS: CaneTrailSpec[] = [
   },
 ];
 
+interface CarreadorBounds {
+  x0: number;
+  z0: number;
+  x1: number;
+  z1: number;
+  halfW: number;
+  caneClearDist: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+const CARREADOR_BOUNDS: CarreadorBounds[] = CANAVIAL_CARREADORES.map((c) => ({
+  x0: c.x0,
+  z0: c.z0,
+  x1: c.x1,
+  z1: c.z1,
+  halfW: c.width * 0.5,
+  caneClearDist: c.width * 0.5 + 1.9,
+  minX: Math.min(c.x0, c.x1),
+  maxX: Math.max(c.x0, c.x1),
+  minZ: Math.min(c.z0, c.z1),
+  maxZ: Math.max(c.z0, c.z1),
+}));
+
+interface TrailSegmentBounds {
+  x0: number;
+  z0: number;
+  x1: number;
+  z1: number;
+  vx: number;
+  vz: number;
+  invLenSq: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+interface TrailBounds {
+  spec: CaneTrailSpec;
+  trailIdx: number;
+  maxHalfW: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  segments: TrailSegmentBounds[];
+}
+
+const TRAIL_BOUNDS: TrailBounds[] = CANAVIAL_TRAILS.map((tr, trailIdx) => {
+  const pts = tr.points;
+  const maxHalfW = tr.baseHalfWidth + tr.widthVariation;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  const segments: TrailSegmentBounds[] = [];
+  for (let k = 0; k < pts.length - 1; k++) {
+    const p0 = pts[k];
+    const p1 = pts[k + 1];
+    const sMinX = p0.x < p1.x ? p0.x : p1.x;
+    const sMaxX = p0.x > p1.x ? p0.x : p1.x;
+    const sMinZ = p0.z < p1.z ? p0.z : p1.z;
+    const sMaxZ = p0.z > p1.z ? p0.z : p1.z;
+    if (sMinX < minX) minX = sMinX;
+    if (sMaxX > maxX) maxX = sMaxX;
+    if (sMinZ < minZ) minZ = sMinZ;
+    if (sMaxZ > maxZ) maxZ = sMaxZ;
+    const vx = p1.x - p0.x;
+    const vz = p1.z - p0.z;
+    const lenSq = vx * vx + vz * vz;
+    segments.push({
+      x0: p0.x,
+      z0: p0.z,
+      x1: p1.x,
+      z1: p1.z,
+      vx,
+      vz,
+      invLenSq: lenSq > 1e-6 ? 1 / lenSq : 0,
+      minX: sMinX,
+      maxX: sMaxX,
+      minZ: sMinZ,
+      maxZ: sMaxZ,
+    });
+  }
+  return {
+    spec: tr,
+    trailIdx,
+    maxHalfW,
+    minX,
+    maxX,
+    minZ,
+    maxZ,
+    segments,
+  };
+});
+
 function distToSegment(
   px: number,
   pz: number,
@@ -309,6 +408,23 @@ function distToSegment(
   const cx = x0 + vx * t;
   const cz = z0 + vz * t;
   return { dist: Math.hypot(px - cx, pz - cz), t };
+}
+
+function distSqToPrecomputedSegment(
+  px: number,
+  pz: number,
+  s: TrailSegmentBounds,
+): { distSq: number; t: number } {
+  if (s.invLenSq === 0) {
+    const dx = px - s.x0;
+    const dz = pz - s.z0;
+    return { distSq: dx * dx + dz * dz, t: 0 };
+  }
+  const rawT = ((px - s.x0) * s.vx + (pz - s.z0) * s.vz) * s.invLenSq;
+  const t = rawT < 0 ? 0 : rawT > 1 ? 1 : rawT;
+  const dx = px - (s.x0 + s.vx * t);
+  const dz = pz - (s.z0 + s.vz * t);
+  return { distSq: dx * dx + dz * dz, t };
 }
 
 function perpDistToHighway(x: number, z: number): number {
@@ -377,8 +493,11 @@ export function getPipaoRoadSurfaceAt(x: number, z: number): PipaoRoadSurfaceInf
   }
 
   // 2. Curved Red-Earth Turnaround / Patio (visual match to cana2.jpg)
-  const dTurn = Math.hypot(x - PIPAO_TURNAROUND_CENTER.x, z - PIPAO_TURNAROUND_CENTER.z);
-  if (dTurn <= PIPAO_TURNAROUND_CENTER.radius) {
+  const dTurnX = x - PIPAO_TURNAROUND_CENTER.x;
+  const dTurnZ = z - PIPAO_TURNAROUND_CENTER.z;
+  const dTurnSq = dTurnX * dTurnX + dTurnZ * dTurnZ;
+  if (dTurnSq <= PIPAO_TURNAROUND_CENTER.radius * PIPAO_TURNAROUND_CENTER.radius) {
+    const dTurn = Math.sqrt(dTurnSq);
     const edgeFactor = dTurn / PIPAO_TURNAROUND_CENTER.radius;
     const loopTrack = Math.exp(-Math.pow((dTurn - 22.0) / 2.2, 2));
     return {
@@ -393,38 +512,66 @@ export function getPipaoRoadSurfaceAt(x: number, z: number): PipaoRoadSurfaceInf
     return { kind: 'arena', edgeFactor: 0, tireTrackFactor: 0 };
   }
 
-  // 4. Carreadores (secondary dirt roads inside Canavial)
+  // 4. Carreadores (secondary dirt roads inside Canavial) with spatial AABB cull
   if (x >= 1110 && x <= 2580 && z >= 1495 && z <= 2740) {
-    for (let i = 0; i < CANAVIAL_CARREADORES.length; i++) {
-      const c = CANAVIAL_CARREADORES[i];
-      const hw = c.width * 0.5;
+    for (let i = 0; i < CARREADOR_BOUNDS.length; i++) {
+      const c = CARREADOR_BOUNDS[i];
+      if (
+        x < c.minX - c.halfW ||
+        x > c.maxX + c.halfW ||
+        z < c.minZ - c.halfW ||
+        z > c.maxZ + c.halfW
+      ) {
+        continue;
+      }
       const seg = distToSegment(x, z, c.x0, c.z0, c.x1, c.z1);
-      if (seg.dist <= hw) {
+      if (seg.dist <= c.halfW) {
         const track = Math.exp(-Math.pow((seg.dist - 1.35) / 0.65, 2));
         return {
           kind: 'carreador',
-          edgeFactor: seg.dist / hw,
+          edgeFactor: seg.dist / c.halfW,
           tireTrackFactor: clamp(track, 0, 1),
         };
       }
     }
 
-    // 5. Winding Cane Trails
-    for (let i = 0; i < CANAVIAL_TRAILS.length; i++) {
-      const tr = CANAVIAL_TRAILS[i];
-      const pts = tr.points;
-      for (let k = 0; k < pts.length - 1; k++) {
-        const p0 = pts[k];
-        const p1 = pts[k + 1];
-        const seg = distToSegment(x, z, p0.x, p0.z, p1.x, p1.z);
-        const u = (k + seg.t) / (pts.length - 1);
+    // 5. Winding Cane Trails with trail + segment AABB cull
+    for (let i = 0; i < TRAIL_BOUNDS.length; i++) {
+      const tb = TRAIL_BOUNDS[i];
+      const maxPad = tb.maxHalfW;
+      if (
+        x < tb.minX - maxPad ||
+        x > tb.maxX + maxPad ||
+        z < tb.minZ - maxPad ||
+        z > tb.maxZ + maxPad
+      ) {
+        continue;
+      }
+      const tr = tb.spec;
+      const segs = tb.segments;
+      const segCount = segs.length;
+      const maxPadSq = maxPad * maxPad;
+      for (let k = 0; k < segCount; k++) {
+        const s = segs[k];
+        if (
+          x < s.minX - maxPad ||
+          x > s.maxX + maxPad ||
+          z < s.minZ - maxPad ||
+          z > s.maxZ + maxPad
+        ) {
+          continue;
+        }
+        const { distSq, t } = distSqToPrecomputedSegment(x, z, s);
+        if (distSq > maxPadSq) continue;
+        const u = (k + t) / segCount;
         const localHalfW =
-          tr.baseHalfWidth + Math.sin(u * Math.PI * 5.0 + i * 1.7) * tr.widthVariation;
-        if (seg.dist <= localHalfW) {
+          tr.baseHalfWidth + Math.sin(u * Math.PI * 5.0 + tb.trailIdx * 1.7) * tr.widthVariation;
+        if (distSq <= localHalfW * localHalfW) {
+          const dist = Math.sqrt(distSq);
           return {
             kind: 'trail',
-            edgeFactor: seg.dist / Math.max(0.5, localHalfW),
-            tireTrackFactor: 0.25 * (1 - seg.dist / Math.max(0.5, localHalfW)),
+            edgeFactor: dist / Math.max(0.5, localHalfW),
+            tireTrackFactor: 0.25 * (1 - dist / Math.max(0.5, localHalfW)),
           };
         }
       }
@@ -441,61 +588,96 @@ export interface CaneVegetationInfo {
   bedVariant: number; // 0..1
 }
 
+const NO_CANE: CaneVegetationInfo = { inCane: false, heightM: 0, density: 0, bedVariant: 0 };
+
 /**
- * Analytic O(1) sugarcane field query used by both InstancedMesh chunk placement
+ * Spatial AABB-accelerated sugarcane field query used by both InstancedMesh chunk placement
  * and runtime cut-kite / kite-line cane snag & drag physics.
  */
 export function getCaneVegetationAt(x: number, z: number): CaneVegetationInfo {
-  const organicWestEdge =
-    CANAVIAL_BOUNDS.minX + Math.sin(z * 0.015) * 14 + Math.cos(z * 0.037) * 7;
   if (
-    x < organicWestEdge ||
+    x < CANAVIAL_BOUNDS.minX - 22 ||
     x > CANAVIAL_BOUNDS.maxX ||
     z < CANAVIAL_BOUNDS.minZ ||
     z > CANAVIAL_BOUNDS.maxZ
   ) {
-    return { inCane: false, heightM: 0, density: 0, bedVariant: 0 };
+    return NO_CANE;
+  }
+  const organicWestEdge =
+    CANAVIAL_BOUNDS.minX + Math.sin(z * 0.015) * 14 + Math.cos(z * 0.037) * 7;
+  if (x < organicWestEdge) {
+    return NO_CANE;
   }
 
   // Keep Arena + generous obstacle-free buffer completely clear of tall cane
   if (isInsidePipaoArena(x, z, ARENA_PIPAO_BOUNDS.bufferMeters)) {
-    return { inCane: false, heightM: 0, density: 0, bedVariant: 0 };
+    return NO_CANE;
   }
 
   // Keep highway shoulders clear
   if (perpDistToHighway(x, z) < 7.8) {
-    return { inCane: false, heightM: 0, density: 0, bedVariant: 0 };
+    return NO_CANE;
   }
 
   // Keep turnaround apron + rim clear
-  if (
-    Math.hypot(x - PIPAO_TURNAROUND_CENTER.x, z - PIPAO_TURNAROUND_CENTER.z) <
-    PIPAO_TURNAROUND_CENTER.radius + 2.6
-  ) {
-    return { inCane: false, heightM: 0, density: 0, bedVariant: 0 };
+  const dxTurn = x - PIPAO_TURNAROUND_CENTER.x;
+  const dzTurn = z - PIPAO_TURNAROUND_CENTER.z;
+  const turnClearR = PIPAO_TURNAROUND_CENTER.radius + 2.6;
+  if (dxTurn * dxTurn + dzTurn * dzTurn < turnClearR * turnClearR) {
+    return NO_CANE;
   }
 
-  // Keep carreadores + verge clear of overhanging cane blades
-  for (let i = 0; i < CANAVIAL_CARREADORES.length; i++) {
-    const c = CANAVIAL_CARREADORES[i];
-    if (distToSegment(x, z, c.x0, c.z0, c.x1, c.z1).dist < c.width * 0.5 + 1.9) {
-      return { inCane: false, heightM: 0, density: 0, bedVariant: 0 };
+  // Keep carreadores + verge clear of overhanging cane blades (AABB filtered)
+  for (let i = 0; i < CARREADOR_BOUNDS.length; i++) {
+    const c = CARREADOR_BOUNDS[i];
+    const clear = c.caneClearDist;
+    if (
+      x < c.minX - clear ||
+      x > c.maxX + clear ||
+      z < c.minZ - clear ||
+      z > c.maxZ + clear
+    ) {
+      continue;
+    }
+    if (distToSegment(x, z, c.x0, c.z0, c.x1, c.z1).dist < clear) {
+      return NO_CANE;
     }
   }
 
-  // Keep varied curved trails open so players can explore deep inside the canavial
-  for (let i = 0; i < CANAVIAL_TRAILS.length; i++) {
-    const tr = CANAVIAL_TRAILS[i];
-    const pts = tr.points;
-    for (let k = 0; k < pts.length - 1; k++) {
-      const p0 = pts[k];
-      const p1 = pts[k + 1];
-      const seg = distToSegment(x, z, p0.x, p0.z, p1.x, p1.z);
-      const u = (k + seg.t) / (pts.length - 1);
+  // Keep varied curved trails open so players can explore deep inside the canavial (AABB filtered)
+  for (let i = 0; i < TRAIL_BOUNDS.length; i++) {
+    const tb = TRAIL_BOUNDS[i];
+    const maxClear = tb.maxHalfW + 0.65;
+    if (
+      x < tb.minX - maxClear ||
+      x > tb.maxX + maxClear ||
+      z < tb.minZ - maxClear ||
+      z > tb.maxZ + maxClear
+    ) {
+      continue;
+    }
+    const tr = tb.spec;
+    const segs = tb.segments;
+    const segCount = segs.length;
+    const maxClearSq = maxClear * maxClear;
+    for (let k = 0; k < segCount; k++) {
+      const s = segs[k];
+      if (
+        x < s.minX - maxClear ||
+        x > s.maxX + maxClear ||
+        z < s.minZ - maxClear ||
+        z > s.maxZ + maxClear
+      ) {
+        continue;
+      }
+      const { distSq, t } = distSqToPrecomputedSegment(x, z, s);
+      if (distSq >= maxClearSq) continue;
+      const u = (k + t) / segCount;
       const localHalfW =
-        tr.baseHalfWidth + Math.sin(u * Math.PI * 5.0 + i * 1.7) * tr.widthVariation;
-      if (seg.dist < localHalfW + 0.65) {
-        return { inCane: false, heightM: 0, density: 0, bedVariant: 0 };
+        tr.baseHalfWidth + Math.sin(u * Math.PI * 5.0 + tb.trailIdx * 1.7) * tr.widthVariation;
+      const clearW = localHalfW + 0.65;
+      if (distSq < clearW * clearW) {
+        return NO_CANE;
       }
     }
   }

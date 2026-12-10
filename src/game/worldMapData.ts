@@ -1,5 +1,6 @@
 import { cloneCustomization, type RodFinishId } from './kiteCustomization.ts';
 import type {
+  BotCombatIntensity,
   BotPlacementSpec,
   BotPersonality,
   HouseSpec,
@@ -99,6 +100,7 @@ export function cloneWorldMapDocument(doc: WorldMapDocument): WorldMapDocument {
     ...(typeof doc.pipaoLayoutRevision === 'number'
       ? { pipaoLayoutRevision: doc.pipaoLayoutRevision }
       : {}),
+    ...(doc.botCombatIntensity ? { botCombatIntensity: doc.botCombatIntensity } : {}),
     houses: doc.houses.map((h) => ({ ...h })),
     trees: doc.trees.map((t) => ({ ...t })),
     poles: doc.poles.map((p) => ({ ...p })),
@@ -424,11 +426,18 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
       b.personality === 'oportunista'
         ? b.personality
         : undefined;
+    const combatIntensity: BotCombatIntensity | undefined =
+      b.combatIntensity === 'normal' ||
+      b.combatIntensity === 'intenso' ||
+      b.combatIntensity === 'extremo'
+        ? b.combatIntensity
+        : undefined;
     return {
       id: sanitizeStr(b.id, `bot-${idx}`),
       name: sanitizeStr(b.name, `Pipeiro ${idx + 1}`, 32),
       presetKey: sanitizeStr(b.presetKey, 'juninho', 32),
       personality,
+      ...(combatIntensity ? { combatIntensity } : {}),
       x: clampNum(b.x, -1200, 3200, 0),
       z: clampNum(b.z, -1200, 4200, 0),
       baseY: isFiniteNum(b.baseY) ? clampNum(b.baseY, -50, 300, 0) : undefined,
@@ -521,12 +530,20 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
     };
   });
 
+  const botCombatIntensity: BotCombatIntensity | undefined =
+    obj.botCombatIntensity === 'normal' ||
+    obj.botCombatIntensity === 'intenso' ||
+    obj.botCombatIntensity === 'extremo'
+      ? obj.botCombatIntensity
+      : undefined;
+
   return {
     version: 1,
     savedAt: sanitizeStr(obj.savedAt, new Date().toISOString(), 40),
     ...(isFiniteNum(obj.pipaoLayoutRevision)
       ? { pipaoLayoutRevision: Math.floor(obj.pipaoLayoutRevision) }
       : {}),
+    ...(botCombatIntensity ? { botCombatIntensity } : {}),
     houses,
     trees,
     poles,

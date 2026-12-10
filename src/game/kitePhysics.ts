@@ -72,6 +72,117 @@ export interface KiteControlInput {
   modelId?: KiteModelId; // aerodynamic profile tuning per kite geometry
 }
 
+/**
+ * Unified kite action interface bridging player controls and AI bots directly
+ * onto real KiteControlInput actions executed by stepKitePhysics (zero fake physics or key simulation).
+ */
+export interface KiteActionsInterface {
+  /** Executa puxão real (equivalente a segurar PUXAR / LMB). */
+  puxar(): void;
+  /** Solta o puxão entrando em desbique real e alternando o lado do tenteio. */
+  soltarTenteio(): void;
+  /** Ativa giro/direcionamento real do bico para um lado (-1/+1) quando em desbique. */
+  girarBico(direcao?: -1 | 1): void;
+  /** Interrompe o giro contínuo deixando o bico estabilizar naturalmente. */
+  pararGiro(): void;
+  /** Recolhe linha pela carretilha/manivela em passos reais. */
+  recolherLinha(steps: number): void;
+  /** Solta linha (largada/descarregar) em passos reais. */
+  soltarLinha(steps: number): void;
+  /** Zera comandos de variação de comprimento de linha para este frame. */
+  manterLinha(): void;
+  /** Configura estado de equipamento/contato real da linha para o frame. */
+  definirContexto(opts: {
+    modelId?: KiteModelId;
+    isCarretilhaEquipped?: boolean;
+    isManivelaEquipped?: boolean;
+    reelSpeedMultiplier?: number;
+    pullResponseMultiplier?: number;
+    lineObstacleContact?: LineObstacleContact | null;
+  }): void;
+  /** Retorna o KiteControlInput real consumido por stepKitePhysics. */
+  getControlInput(): KiteControlInput;
+  /** Reinicia o acumulador de ações para o próximo tick. */
+  resetStep(): void;
+}
+
+export function createKiteActionsController(
+  kite: KitePhysicsState,
+  initialModelId: KiteModelId = 'tradicional',
+): KiteActionsInterface {
+  const input: KiteControlInput = {
+    isPulling: false,
+    isSpinning: false,
+    reelInSteps: 0,
+    letOutSteps: 0,
+    lineObstacleContact: null,
+    modelId: initialModelId,
+  };
+
+  return {
+    puxar() {
+      input.isPulling = true;
+      input.isSpinning = false;
+    },
+    soltarTenteio() {
+      input.isPulling = false;
+    },
+    girarBico(direcao?: -1 | 1) {
+      if (direcao === -1 || direcao === 1) {
+        if (!kite.isPulling) {
+          kite.desbiqueSide = direcao;
+        }
+      }
+      input.isSpinning = true;
+    },
+    pararGiro() {
+      input.isSpinning = false;
+    },
+    recolherLinha(steps: number) {
+      if (steps > 0) {
+        input.reelInSteps += steps;
+      }
+    },
+    soltarLinha(steps: number) {
+      if (steps > 0) {
+        input.letOutSteps += steps;
+      }
+    },
+    manterLinha() {
+      input.reelInSteps = 0;
+      input.letOutSteps = 0;
+    },
+    definirContexto(opts) {
+      if (opts.modelId !== undefined) input.modelId = opts.modelId;
+      if (opts.isCarretilhaEquipped !== undefined) {
+        input.isCarretilhaEquipped = opts.isCarretilhaEquipped;
+      }
+      if (opts.isManivelaEquipped !== undefined) {
+        input.isManivelaEquipped = opts.isManivelaEquipped;
+      }
+      if (opts.reelSpeedMultiplier !== undefined) {
+        input.reelSpeedMultiplier = opts.reelSpeedMultiplier;
+      }
+      if (opts.pullResponseMultiplier !== undefined) {
+        input.pullResponseMultiplier = opts.pullResponseMultiplier;
+      }
+      if (opts.lineObstacleContact !== undefined) {
+        input.lineObstacleContact = opts.lineObstacleContact;
+      }
+    },
+    getControlInput() {
+      return input;
+    },
+    resetStep() {
+      input.isPulling = false;
+      input.isSpinning = false;
+      input.reelInSteps = 0;
+      input.letOutSteps = 0;
+      input.lineObstacleContact = null;
+    },
+  };
+}
+
 interface ModelFlightTuning {
   liftMult: number;
   dragMult: number;

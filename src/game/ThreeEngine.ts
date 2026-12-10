@@ -162,7 +162,10 @@ import {
   getEquippedReelPerformanceStats,
   getManivelaShopSpecById,
 } from './manivelaCatalog';
-import { KiteBotWorldManager } from './kiteBots';
+import {
+  KiteBotWorldManager,
+  normalizeBotCombatIntensity,
+} from './kiteBots';
 import { KiteHunterWorldManager } from './kiteHunters';
 import type {
   CruzoStepResult,
@@ -233,6 +236,7 @@ import {
   canCollectKite,
   collectKite,
   createInitialKiteState,
+  evaluateWindFieldAt,
   initKitePhysicsFromRecoveredVoada,
   KITE_PHYSICS_CONSTANTS,
   launchKite,
@@ -2158,7 +2162,7 @@ export class ThreeEngine {
   private computeNpcPlacementSignature(doc: WorldMapDocument): string {
     const bots = (doc.bots ?? []).map(
       (b) =>
-        `${b.id}:${b.x.toFixed(2)},${(b.baseY ?? 0).toFixed(2)},${b.z.toFixed(2)},${b.rotationY.toFixed(2)},${b.personality ?? ''},${b.modelId},${b.targetLineLength ?? ''},${b.carretilhaVariantId ?? ''},${b.randomModel ?? ''},${b.randomCustomization ?? ''},${b.randomRods ?? ''},${b.randomPattern ?? ''},${b.randomColors ?? ''},${b.randomRabiola ?? ''},${b.fixedPatternId ?? ''},${b.fixedPaletteId ?? ''},${b.fixedRodFinish ?? ''},${b.fixedRabiolaMeters ?? ''},${b.kiteScale ?? ''},${b.lineId ?? ''},${(b.rabiolaPalette ?? []).join('/')},${b.customization?.silkBaseColor ?? ''}`,
+        `${b.id}:${b.x.toFixed(2)},${(b.baseY ?? 0).toFixed(2)},${b.z.toFixed(2)},${b.rotationY.toFixed(2)},${b.personality ?? ''},${b.combatIntensity ?? ''},${b.modelId},${b.targetLineLength ?? ''},${b.carretilhaVariantId ?? ''},${b.randomModel ?? ''},${b.randomCustomization ?? ''},${b.randomRods ?? ''},${b.randomPattern ?? ''},${b.randomColors ?? ''},${b.randomRabiola ?? ''},${b.fixedPatternId ?? ''},${b.fixedPaletteId ?? ''},${b.fixedRodFinish ?? ''},${b.fixedRabiolaMeters ?? ''},${b.kiteScale ?? ''},${b.lineId ?? ''},${(b.rabiolaPalette ?? []).join('/')},${b.customization?.silkBaseColor ?? ''}`,
     );
     const xps = (doc.xepeiros ?? []).map(
       (x) =>
@@ -2188,6 +2192,9 @@ export class ThreeEngine {
     }
     const doc = this.worldData.mapDoc;
     const nextSig = this.computeNpcPlacementSignature(doc);
+    const globalIntensity = doc.botCombatIntensity
+      ? normalizeBotCombatIntensity(doc.botCombatIntensity)
+      : null;
     if (
       !forceRebuild &&
       this.botManager &&
@@ -2195,6 +2202,7 @@ export class ThreeEngine {
       nextSig === this.npcPlacementSig
     ) {
       this.botManager.setWorldTrees(doc.trees);
+      this.botManager.setCombatIntensity(globalIntensity);
       return;
     }
     this.disposeLiveNpcManagers();
@@ -2205,6 +2213,7 @@ export class ThreeEngine {
       this.castShadows,
       { manualPlacements: doc.bots ?? [], trees: doc.trees },
     );
+    this.botManager.setCombatIntensity(globalIntensity);
     this.botManager.prewarmShaders((obj) => {
       this.renderer.compile(obj, this.camera, this.scene);
     });
@@ -2295,6 +2304,11 @@ export class ThreeEngine {
     }
     this.rebuildEditableWorldLayers(rebuildTerrain);
     this.botManager?.setWorldTrees(cloned.trees);
+    this.botManager?.setCombatIntensity(
+      cloned.botCombatIntensity
+        ? normalizeBotCombatIntensity(cloned.botCombatIntensity)
+        : null,
+    );
     this.updateEditorGizmos();
     this.pushHudSnapshot(true);
   }
@@ -2382,6 +2396,59 @@ export class ThreeEngine {
     if (this.isSoftwareGl) {
       this.renderFrame();
     }
+  }
+
+  public getEditorFocusGroundPoint(): { x: number; y: number; z: number } {
+    if (this.editorLastHit) {
+      return { ...this.editorLastHit };
+    }
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      const hit = this.raycastEditorGround(
+        rect.left + rect.width * 0.5,
+        rect.top + rect.height * 0.56,
+      );
+      if (hit) {
+        return hit;
+      }
+    }
+    const fx = -Math.sin(this.editorCam.yaw);
+    const fz = -Math.cos(this.editorCam.yaw);
+    const x = Math.max(-400, Math.min(2760, this.editorCam.x + fx * 24));
+    const z = Math.max(-380, Math.min(3700, this.editorCam.z + fz * 24));
+    return { x, y: surfaceHeightAt(x, z), z };
+  }
+
+  public preparePlayerToObserveConfrontation(centerX: number, centerZ: number): void {
+    if (this.isDrivingCar) {
+      this.isDrivingCar = false;
+      this.playerCarState.speed = 0;
+    }
+    if (this.bikeRideState.isRiding) {
+      this.bikeRideState.isRiding = false;
+      this.bikeRideState.speedMps = 0;
+    }
+    const wind = evaluateWindFieldAt(centerX, centerZ, 0);
+    const wLen = Math.hypot(wind.windX, wind.windZ) || 1;
+    const wx = wind.windX / wLen;
+    const wz = wind.windZ / wLen;
+    const obsX = Math.max(-400, Math.min(2760, centerX - wx * 22));
+    const obsZ = Math.max(-380, Math.min(3700, centerZ - wz * 22));
+    const obsY = surfaceHeightAt(obsX, obsZ);
+
+    this.player.x = obsX;
+    this.player.z = obsZ;
+    this.player.y = obsY;
+    this.player.vx = 0;
+    this.player.vy = 0;
+    this.player.vz = 0;
+    this.player.isGrounded = true;
+
+    const skyTargetX = centerX + wx * 45;
+    const skyTargetZ = centerZ + wz * 45;
+    this.player.yaw = Math.atan2(-(skyTargetX - obsX), -(skyTargetZ - obsZ));
+    this.player.pitch = 0.24;
+    this.syncCameraForPhase();
   }
 
   private raycastEditorGround(clientX: number, clientY: number): { x: number; y: number; z: number } | null {
@@ -7698,6 +7765,24 @@ export class ThreeEngine {
           dt,
         });
 
+        this.botManager?.setMarimbaHookState(
+          this.marimbaPhysics.phase === 'snagged_target' &&
+            this.marimbaPhysics.hookedCutId &&
+            this.marimbaPhysics.hookedSegmentKind &&
+            this.marimbaPhysics.hookedParamU !== null
+            ? {
+                cutId: this.marimbaPhysics.hookedCutId,
+                segmentKind: this.marimbaPhysics.hookedSegmentKind,
+                paramU: this.marimbaPhysics.hookedParamU,
+                point: this.marimbaPhysics.tipPos,
+                activePull:
+                  isReelHeld ||
+                  pulseTrig ||
+                  this.marimbaPhysics.deployedLengthMeters >= mSpec.maxRangeMeters * 0.94,
+              }
+            : null,
+        );
+
         if (mRes.justHitObstacle) {
           if (mRes.hitKind === 'tree_wood' || mRes.hitKind === 'structure') {
             this.audio.playBambooWoodHit();
@@ -7738,6 +7823,7 @@ export class ThreeEngine {
         this.marimbaHeldFromMouse = false;
         this.marimbaHeldFromTouch = false;
         this.marimbaReelPulseQueued = false;
+        this.botManager?.setMarimbaHookState(null);
         if (this.marimbaPhysics.phase !== 'idle') {
           resetMarimbaPhysicsState(this.marimbaPhysics);
         }

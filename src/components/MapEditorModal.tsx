@@ -14,6 +14,7 @@ import {
 import { ROD_FINISH_LABELS, type RodFinishId } from '../game/kiteCustomization';
 import { kiteHasRabiola } from '../game/kiteInventory';
 import type {
+  BotCombatIntensity,
   BotPlacementSpec,
   HouseSpec,
   PoleSpec,
@@ -66,6 +67,8 @@ interface MapEditorModalProps {
   ) => void;
   onLogoutAdmin: () => void;
   onCloseEditor: () => void;
+  onStartBotConfrontation?: (count: number, intensity: BotCombatIntensity) => void;
+  onClearBotConfrontation?: () => void;
 }
 
 function degFromRad(rad: number): number {
@@ -97,9 +100,17 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
   onTeleport,
   onLogoutAdmin,
   onCloseEditor,
+  onStartBotConfrontation,
+  onClearBotConfrontation,
 }) => {
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confrontationBotCount, setConfrontationBotCount] = useState<number>(2);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const hasTestConfrontationBots = (doc.bots ?? []).some((b) =>
+    b.id.startsWith('bot-test-'),
+  );
+  const globalCombatIntensity: BotCombatIntensity = doc.botCombatIntensity ?? 'normal';
 
   const itemsInCategory = EDITOR_CATALOG.filter(
     (item) => item.category === tool.category,
@@ -647,6 +658,83 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
                 </button>
               );
             })
+          )}
+
+          {tool.category === 'bots' && (
+            <div className="p-2.5 rounded-lg bg-[#0F1823] border border-[#EAB308]/60 space-y-2">
+              <div className="text-[10px] font-black uppercase tracking-wider text-[#FACC15]">
+                Intensidade de Combate
+              </div>
+              <select
+                data-testid="global-bot-combat-intensity-select"
+                value={globalCombatIntensity}
+                onChange={(e) => {
+                  const next = e.target.value as BotCombatIntensity;
+                  onUpdateDocument(
+                    (d) => {
+                      d.botCombatIntensity = next;
+                    },
+                    true,
+                    false,
+                  );
+                }}
+                className="w-full px-2 py-1.5 rounded bg-[#162230] border border-[#334155] text-xs font-bold text-white cursor-pointer"
+              >
+                <option value="normal">Normal (Equilibrado)</option>
+                <option value="intenso">Intenso (Mais Tenteios e Puxões)</option>
+                <option value="extremo">Extremo (Combate Rápido p/ Teste)</option>
+              </select>
+
+              <div className="pt-1 border-t border-[#334155] space-y-1.5">
+                <div className="text-[10px] font-black uppercase tracking-wider text-[#38BDF8]">
+                  Teste de Confronto entre Bots
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-[#CBD5E1]">
+                    Quantidade
+                  </span>
+                  <select
+                    data-testid="confrontation-bot-count-select"
+                    value={confrontationBotCount}
+                    onChange={(e) =>
+                      setConfrontationBotCount(
+                        Math.max(2, Math.min(4, Number(e.target.value) || 2)),
+                      )
+                    }
+                    className="px-2 py-1 rounded bg-[#162230] border border-[#334155] text-xs font-bold text-white cursor-pointer"
+                  >
+                    <option value={2}>2 Bots (1v1)</option>
+                    <option value={3}>3 Bots (Arena)</option>
+                    <option value={4}>4 Bots (Festival)</option>
+                  </select>
+                </div>
+                {onStartBotConfrontation && (
+                  <button
+                    type="button"
+                    data-testid="start-bot-confrontation-btn"
+                    onClick={() =>
+                      onStartBotConfrontation(
+                        confrontationBotCount,
+                        globalCombatIntensity,
+                      )
+                    }
+                    className="w-full py-1.5 px-2.5 rounded-md bg-[#EAB308] hover:bg-[#FACC15] text-[#0F172A] text-xs font-black cursor-pointer transition-colors"
+                  >
+                    Iniciar Confronto de Teste
+                  </button>
+                )}
+                {hasTestConfrontationBots && onClearBotConfrontation && (
+                  <button
+                    type="button"
+                    data-testid="clear-bot-confrontation-btn"
+                    onClick={onClearBotConfrontation}
+                    className="w-full py-1 px-2 rounded-md bg-[#334155] hover:bg-[#475569] text-[#F1F5F9] text-[11px] font-bold cursor-pointer transition-colors"
+                  >
+                    Limpar Bots de Teste
+                  </button>
+                )}
+              </div>
+            </div>
           )}
 
           {tool.mode === 'build' && tool.entityKind === 'wire' && (
@@ -1688,6 +1776,33 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
                       className="w-full px-2 py-1 rounded bg-[#162230] border border-[#334155] text-white"
                     >
                       <option value="agressivo">IA Única · Combate, Corte e Aparo</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#94A3B8] font-bold mb-0.5">
+                      Intensidade de Combate
+                    </label>
+                    <select
+                      data-testid="bot-combat-intensity-select"
+                      value={selectedBot.combatIntensity ?? ''}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        updateSelectedEntity(
+                          (d) => (d.bots ?? []).find((b) => b.id === selectedBot.id),
+                          (b) => {
+                            b.combatIntensity =
+                              raw === 'normal' || raw === 'intenso' || raw === 'extremo'
+                                ? raw
+                                : undefined;
+                          },
+                        );
+                      }}
+                      className="w-full px-2 py-1 rounded bg-[#162230] border border-[#334155] text-white"
+                    >
+                      <option value="">Padrão do Mapa ({globalCombatIntensity})</option>
+                      <option value="normal">Normal</option>
+                      <option value="intenso">Intenso</option>
+                      <option value="extremo">Extremo (Teste Rápido)</option>
                     </select>
                   </div>
                   <div>

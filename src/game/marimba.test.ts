@@ -35,6 +35,9 @@ import {
   stepMarimbaPhysics,
 } from './marimbaPhysics.ts';
 import type { ForestKiteState } from './forestKites.ts';
+import { CutTrailingLineSim } from './kiteLine.ts';
+import { resolveTailConfig } from './tailConfig.ts';
+import { TailPhysics } from './TailPhysics.ts';
 import type { BoxCollider } from './types.ts';
 
 function createMemoryStorage(): Storage {
@@ -513,4 +516,564 @@ test('8. Salvamento e carregamento persistente das compras e marimba equipada no
       (globalThis as { window?: unknown }).window = prevWindow;
     }
   }
+});
+
+test('9 & 10 & 11. Linha principal atravessando à frente com pipa distante (>55m) e engate exato no meio da linha sem puxar para o cabresto', () => {
+  const spec = getMarimbaSpecById('marimba-lata-simples')!; // alcance 15m
+  const handOrigin = { x: 0, y: 1.4, z: 0 };
+
+  // Pipa a 60m de distância (muito além de maxRangeMeters + 16), linha de 56m atravessando na frente do jogador
+  const distantKite = createCutKite({
+    cutId: 'cut-distant-line-1',
+    kiteName: 'Pipa Distante Linha Longa',
+    x: -10,
+    y: 12.0,
+    z: -56, // ~58m da mão
+    trailingLineMeters: 56,
+  });
+
+  // Linha de 28 nós estendendo-se da pipa (-10, 12, -56) até (1.8, 1.4, -3)
+  // Cruzando exatamente na frente do jogador em z ≈ -9.5, x ≈ +0.3, y ≈ 2.68
+  const nodeCount = 28;
+  const trailing = new Float32Array(nodeCount * 3);
+  for (let i = 0; i < nodeCount; i++) {
+    const u = i / (nodeCount - 1);
+    trailing[i * 3] = -10 + 11.8 * u;
+    trailing[i * 3 + 1] = 12.0 - 10.6 * u;
+    trailing[i * 3 + 2] = -56 + 53 * u;
+  }
+
+  const phys = createMarimbaPhysicsState(handOrigin);
+  startMarimbaCharge(phys);
+  phys.chargeAlpha = 0.72;
+  releaseMarimbaThrow(phys, spec, handOrigin, { x: 0.03, y: 0.16, z: -1 });
+
+  let hooked = false;
+  for (let i = 0; i < 60; i++) {
+    const res = stepMarimbaPhysics(phys, {
+      spec,
+      handOrigin,
+      aimDir: { x: 0.03, y: 0.16, z: -1 },
+      isChargingHeld: false,
+      isReelingHeld: false,
+      reelPulseTriggered: false,
+      trees: [],
+      boxColliders: [],
+      cylinderColliders: [],
+      cutKites: [
+        {
+          cutState: distantKite,
+          trailingPositions: trailing,
+          trailingNodeCount: nodeCount,
+        },
+      ],
+      groundHeightFn: () => 0,
+      dt: 0.025,
+    });
+    if (res.justHookedKiteName) {
+      hooked = true;
+      break;
+    }
+  }
+
+  assert.equal(hooked, true, 'Marimba deve enganchar na linha que passa à frente mesmo com a pipa a 60m');
+  assert.equal(phys.hookedTargetKind, 'trailing_line');
+  assert.equal(phys.hookedSegmentKind, 'main_line');
+  assert.ok(phys.hookedParamU !== null && phys.hookedParamU > 0.35 && phys.hookedParamU < 0.95);
+
+  // Nos frames seguintes sem recolher: não deve escapar nem deslocar a ponteira para o cabresto
+  const initialTip = { ...phys.tipPos };
+  for (let i = 0; i < 15; i++) {
+    const res = stepMarimbaPhysics(phys, {
+      spec,
+      handOrigin,
+      aimDir: { x: 0.15, y: 0.12, z: -1 },
+      isChargingHeld: false,
+      isReelingHeld: false,
+      reelPulseTriggered: false,
+      trees: [],
+      boxColliders: [],
+      cylinderColliders: [],
+      cutKites: [
+        {
+          cutState: distantKite,
+          trailingPositions: trailing,
+          trailingNodeCount: nodeCount,
+        },
+      ],
+      groundHeightFn: () => 0,
+      dt: 0.025,
+    });
+    assert.equal(res.slippedOff, false, 'Não deve escapar quando o trecho enganchado está ao alcance');
+    assert.equal(phys.phase, 'snagged_target');
+  }
+
+  const driftFromHook = Math.hypot(
+    phys.tipPos.x - initialTip.x,
+    phys.tipPos.y - initialTip.y,
+    phys.tipPos.z - initialTip.z,
+  );
+  assert.ok(driftFromHook < 0.05, 'Engate no meio da linha não deve saltar em direção ao cabresto');
+
+  const distToCabresto = Math.hypot(
+    phys.tipPos.x - distantKite.x,
+    phys.tipPos.y - distantKite.y,
+    phys.tipPos.z - distantKite.z,
+  );
+  assert.ok(distToCabresto > 25, 'Ponteira deve permanecer no trecho atingido da linha longe do cabresto');
+
+  // Caso específico: enganchar exatamente no meio (u ≈ 0.5) da linha principal com 28 nós
+  const midKite = createCutKite({
+    cutId: 'cut-midline-1',
+    x: 0,
+    y: 18,
+    z: -32,
+    trailingLineMeters: 30,
+  });
+  const midLine = new Float32Array(nodeCount * 3);
+  for (let i = 0; i < nodeCount; i++) {
+    const u = i / (nodeCount - 1);
+    midLine[i * 3] = 0;
+    midLine[i * 3 + 1] = 18 - 16.5 * u;
+    midLine[i * 3 + 2] = -32 + 28 * u; // u=0.5 -> z=-18, y=9.75 | u=0.8 -> z=-9.6, y=4.8
+  }
+  const midSpec = getMarimbaSpecById('marimba-carretel-pro')!; // 28m
+  const midPhys = createMarimbaPhysicsState(handOrigin);
+  startMarimbaCharge(midPhys);
+  midPhys.chargeAlpha = 0.72;
+  releaseMarimbaThrow(midPhys, midSpec, handOrigin, { x: 0, y: 0.42, z: -1 });
+  let midHooked = false;
+  for (let i = 0; i < 70; i++) {
+    const res = stepMarimbaPhysics(midPhys, {
+      spec: midSpec,
+      handOrigin,
+      aimDir: { x: 0, y: 0.42, z: -1 },
+      isChargingHeld: false,
+      isReelingHeld: false,
+      reelPulseTriggered: false,
+      trees: [],
+      boxColliders: [],
+      cylinderColliders: [],
+      cutKites: [{ cutState: midKite, trailingPositions: midLine, trailingNodeCount: nodeCount }],
+      groundHeightFn: () => 0,
+      dt: 0.025,
+    });
+    if (res.justHookedKiteName) {
+      midHooked = true;
+      break;
+    }
+  }
+  assert.equal(midHooked, true);
+  assert.equal(midPhys.hookedSegmentKind, 'main_line');
+  assert.ok(midPhys.hookedParamU! > 0.35 && midPhys.hookedParamU! < 0.88);
+
+  // Caso adicional: a linha de nylon da marimba já estendida atravessa uma linha principal no meio do trajeto
+  const ropeKite = createCutKite({
+    cutId: 'cut-nylon-sweep-1',
+    x: -14,
+    y: 3.2,
+    z: -5.5,
+  });
+  const ropeLine = new Float32Array([
+    -14, 3.2, -5.5,
+    0, 2.2, -5.5,
+    14, 2.0, -5.5,
+  ]);
+  const ropePhys = createMarimbaPhysicsState(handOrigin);
+  startMarimbaCharge(ropePhys);
+  ropePhys.chargeAlpha = 0.85;
+  releaseMarimbaThrow(ropePhys, midSpec, handOrigin, { x: 0, y: 0.05, z: -1 });
+  // Avança primeiro 12 frames sem o alvo para que o peso já esteja além de z=-5.5 e o nylon cruze z=-5.5
+  for (let i = 0; i < 12; i++) {
+    stepMarimbaPhysics(ropePhys, {
+      spec: midSpec,
+      handOrigin,
+      aimDir: { x: 0, y: 0.05, z: -1 },
+      isChargingHeld: false,
+      isReelingHeld: false,
+      reelPulseTriggered: false,
+      trees: [],
+      boxColliders: [],
+      cylinderColliders: [],
+      groundHeightFn: () => 0,
+      dt: 0.025,
+    });
+  }
+  assert.ok(ropePhys.tipPos.z < -6.2);
+  const ropeRes = stepMarimbaPhysics(ropePhys, {
+    spec: midSpec,
+    handOrigin,
+    aimDir: { x: 0, y: 0.05, z: -1 },
+    isChargingHeld: false,
+    isReelingHeld: false,
+    reelPulseTriggered: false,
+    trees: [],
+    boxColliders: [],
+    cylinderColliders: [],
+    cutKites: [{ cutState: ropeKite, trailingPositions: ropeLine, trailingNodeCount: 3 }],
+    groundHeightFn: () => 0,
+    dt: 0.025,
+  });
+  assert.ok(ropeRes.justHookedKiteName, 'Linha de nylon da marimba estendida também deve detectar contato com a linha principal');
+});
+
+test('12 & 13. Captura da rabiola passando baixa e engate em diferentes segmentos da rabiola', () => {
+  const spec = getMarimbaSpecById('marimba-carretel-reforcado')!; // 21m
+  const handOrigin = { x: 0, y: 1.4, z: 0 };
+
+  const cutKite = createCutKite({
+    cutId: 'cut-rabiola-1',
+    kiteName: 'Peixinho com Rabiola',
+    x: 0,
+    y: 5.5,
+    z: -14, // pipa alta/distante da mira baixa
+    rabiolaMeters: 64,
+    trailingLineMeters: 0,
+  });
+
+  // Rabiola de 25 nós descendo de (0, 5.2, -14) até ponta baixa em (0, 0.7, -5.5)
+  const rCount = 25;
+  const rabiola = new Float32Array(rCount * 3);
+  for (let i = 0; i < rCount; i++) {
+    const u = i / (rCount - 1);
+    rabiola[i * 3] = 0;
+    rabiola[i * 3 + 1] = 5.2 - 4.5 * u;
+    rabiola[i * 3 + 2] = -14 + 8.5 * u;
+  }
+
+  // Arremesso 1: mira baixa na ponta da rabiola passando na frente (z ≈ -6.5)
+  const physTip = createMarimbaPhysicsState(handOrigin);
+  startMarimbaCharge(physTip);
+  physTip.chargeAlpha = 0.45;
+  releaseMarimbaThrow(physTip, spec, handOrigin, { x: 0, y: 0.02, z: -1 });
+
+  let hookedTip = false;
+  for (let i = 0; i < 60; i++) {
+    const res = stepMarimbaPhysics(physTip, {
+      spec,
+      handOrigin,
+      aimDir: { x: 0, y: 0.02, z: -1 },
+      isChargingHeld: false,
+      isReelingHeld: false,
+      reelPulseTriggered: false,
+      trees: [],
+      boxColliders: [],
+      cylinderColliders: [],
+      cutKites: [{ cutState: cutKite, rabiolaPositions: rabiola, rabiolaNodeCount: rCount }],
+      groundHeightFn: () => 0,
+      dt: 0.025,
+    });
+    if (res.justHookedKiteName) {
+      hookedTip = true;
+      break;
+    }
+  }
+  assert.equal(hookedTip, true, 'Marimba deve capturar a rabiola passando baixa');
+  assert.equal(physTip.hookedTargetKind, 'rabiola');
+  assert.equal(physTip.hookedSegmentKind, 'rabiola');
+  assert.ok(physTip.hookedParamU !== null && physTip.hookedParamU > 0.65);
+
+  // Arremesso 2: mira mais alta acertando trecho superior/intermediário da rabiola (z ≈ -11)
+  const physUpper = createMarimbaPhysicsState(handOrigin);
+  startMarimbaCharge(physUpper);
+  physUpper.chargeAlpha = 0.8;
+  releaseMarimbaThrow(physUpper, spec, handOrigin, { x: 0, y: 0.24, z: -1 });
+
+  let hookedUpper = false;
+  for (let i = 0; i < 60; i++) {
+    const res = stepMarimbaPhysics(physUpper, {
+      spec,
+      handOrigin,
+      aimDir: { x: 0, y: 0.24, z: -1 },
+      isChargingHeld: false,
+      isReelingHeld: false,
+      reelPulseTriggered: false,
+      trees: [],
+      boxColliders: [],
+      cylinderColliders: [],
+      cutKites: [{ cutState: cutKite, rabiolaPositions: rabiola, rabiolaNodeCount: rCount }],
+      groundHeightFn: () => 0,
+      dt: 0.025,
+    });
+    if (res.justHookedKiteName) {
+      hookedUpper = true;
+      break;
+    }
+  }
+  assert.equal(hookedUpper, true, 'Marimba deve enganchar também em segmentos superiores da rabiola');
+  assert.equal(physUpper.hookedTargetKind, 'rabiola');
+  assert.equal(physUpper.hookedSegmentKind, 'rabiola');
+  assert.ok(
+    physUpper.hookedParamU! < physTip.hookedParamU! - 0.18,
+    'Diferentes segmentos da rabiola devem registrar parâmetros distintos sem colapsar no mesmo ponto',
+  );
+});
+
+test('14. Arremesso rápido (dt grande e alta velocidade) não atravessa linha ou rabiola sem detectar', () => {
+  const spec = getMarimbaSpecById('marimba-mestra-cnc')!; // throwSpeedMps = 27
+  const handOrigin = { x: 0, y: 1.4, z: 0 };
+  const cutKite = createCutKite({
+    cutId: 'cut-ccd-fast',
+    x: -14,
+    y: 4.5,
+    z: -12,
+  });
+
+  // Linha fina transversal perpendicular ao arremesso em z = -8.0
+  const lineCross = new Float32Array([
+    -6, 2.35, -8.0,
+    0, 2.35, -8.0,
+    6, 2.35, -8.0,
+  ]);
+
+  const phys = createMarimbaPhysicsState(handOrigin);
+  startMarimbaCharge(phys);
+  phys.chargeAlpha = 1.0; // potência máxima (27 m/s -> ~1.35m por frame com dt=0.05)
+  releaseMarimbaThrow(phys, spec, handOrigin, { x: 0, y: 0.02, z: -1 });
+
+  let detected = false;
+  for (let i = 0; i < 30; i++) {
+    const res = stepMarimbaPhysics(phys, {
+      spec,
+      handOrigin,
+      aimDir: { x: 0, y: 0.02, z: -1 },
+      isChargingHeld: false,
+      isReelingHeld: false,
+      reelPulseTriggered: false,
+      trees: [],
+      boxColliders: [],
+      cylinderColliders: [],
+      cutKites: [{ cutState: cutKite, trailingPositions: lineCross, trailingNodeCount: 3 }],
+      groundHeightFn: () => 0,
+      dt: 0.05, // passo grande para estressar varredura contínua (CCD)
+    });
+    if (res.justHookedKiteName) {
+      detected = true;
+      break;
+    }
+  }
+  assert.equal(detected, true, 'Varredura contínua deve detectar arremesso rápido sem tunelamento');
+  assert.ok(Math.abs(phys.tipPos.z - -8.0) < 0.25, 'Engate deve ocorrer exatamente no plano da linha transversal');
+});
+
+test('15. Recolhimento físico após engate na linha distante e na rabiola com simulação real sem deformar estrutura', () => {
+  const spec = getMarimbaSpecById('marimba-mestra-cnc')!; // 35m
+  const handOrigin = { x: 0, y: 1.4, z: 0 };
+
+  // Parte A: Pipa distante (42m) enganchada na linha principal com CutTrailingLineSim real
+  const distantKite = createCutKite({
+    cutId: 'cut-reel-mainline',
+    kiteName: 'Raia Longa',
+    x: 0,
+    y: 7.0,
+    z: -42,
+    trailingLineMeters: 36,
+  });
+  const lineSim = new CutTrailingLineSim(28, 0);
+  lineSim.totalLengthMeters = 36;
+  lineSim.initialized = true;
+  for (let i = 0; i < lineSim.nodeCount; i++) {
+    const u = i / (lineSim.nodeCount - 1);
+    const idx = i * 3;
+    lineSim.positions[idx] = 0;
+    lineSim.positions[idx + 1] = 7.0 - 5.2 * u;
+    lineSim.positions[idx + 2] = -42 + 34 * u; // chega em z = -8, y = 1.8
+  }
+  lineSim.syncPrevPositions();
+
+  const physLine = createMarimbaPhysicsState(handOrigin);
+  startMarimbaCharge(physLine);
+  physLine.chargeAlpha = 0.52;
+  releaseMarimbaThrow(physLine, spec, handOrigin, { x: 0, y: 0.04, z: -1 });
+
+  let hookedMain = false;
+  for (let i = 0; i < 60; i++) {
+    const res = stepMarimbaPhysics(physLine, {
+      spec,
+      handOrigin,
+      aimDir: { x: 0, y: 0.04, z: -1 },
+      isChargingHeld: false,
+      isReelingHeld: false,
+      reelPulseTriggered: false,
+      trees: [],
+      boxColliders: [],
+      cylinderColliders: [],
+      cutKites: [
+        {
+          cutState: distantKite,
+          trailingPositions: lineSim.positions,
+          trailingNodeCount: lineSim.nodeCount,
+        },
+      ],
+      groundHeightFn: () => 0,
+      dt: 0.025,
+    });
+    if (res.justHookedKiteName) {
+      hookedMain = true;
+      break;
+    }
+  }
+  assert.equal(hookedMain, true);
+  const startU = physLine.hookedParamU!;
+  const startDist = Math.hypot(distantKite.x - handOrigin.x, distantKite.z - handOrigin.z);
+
+  let arrivedMain = false;
+  let prevDist = startDist;
+  for (let i = 0; i < 240; i++) {
+    lineSim.step(
+      { x: distantKite.x, y: distantKite.y, z: distantKite.z },
+      { x: 0, y: 0, z: 1.5 },
+      i * 0.03,
+      0.03,
+      () => 0,
+      false,
+      null,
+      physLine.hookedParamU !== null
+        ? { paramU: physLine.hookedParamU, point: physLine.tipPos, strength: 0.72 }
+        : null,
+    );
+    const res = stepMarimbaPhysics(physLine, {
+      spec,
+      handOrigin,
+      aimDir: { x: 0, y: 0.04, z: -1 },
+      isChargingHeld: false,
+      isReelingHeld: true,
+      reelPulseTriggered: false,
+      trees: [],
+      boxColliders: [],
+      cylinderColliders: [],
+      cutKites: [
+        {
+          cutState: distantKite,
+          trailingPositions: lineSim.positions,
+          trailingNodeCount: lineSim.nodeCount,
+        },
+      ],
+      groundHeightFn: () => 0,
+      dt: 0.03,
+    });
+    const curDist = Math.hypot(distantKite.x - handOrigin.x, distantKite.z - handOrigin.z);
+    assert.ok(curDist <= prevDist + 0.05, 'Recolhimento pela linha distante deve aproximar a pipa continuamente');
+    prevDist = curDist;
+    if (res.arrivedCutKite) {
+      arrivedMain = true;
+      break;
+    }
+  }
+  assert.equal(arrivedMain, true, 'Pipa distante deve completar o recolhimento sem escapar nem teleportar');
+  assert.ok(startU > 0.7, 'Deve ter iniciado no trecho avançado da linha');
+
+  // Parte B: Engate e recolhimento pela rabiola com TailPhysics real
+  const rabKite = createCutKite({
+    cutId: 'cut-reel-rabiola',
+    kiteName: 'Pipa com Rabiola Real',
+    x: 0,
+    y: 4.0,
+    z: -13,
+    rabiolaMeters: 60,
+  });
+  const tailCfg = resolveTailConfig({ tailLength: 7.5, cordSegments: 20, ribbonCount: 6 });
+  const tailSim = new TailPhysics(tailCfg);
+  tailSim.resetAt({ x: 0, y: 3.6, z: -13 }, { x: 0, y: -0.45, z: 0.9 });
+
+  const physRab = createMarimbaPhysicsState(handOrigin);
+  startMarimbaCharge(physRab);
+  physRab.chargeAlpha = 0.55;
+  releaseMarimbaThrow(physRab, spec, handOrigin, { x: 0, y: 0.08, z: -1 });
+
+  let hookedRab = false;
+  for (let i = 0; i < 60; i++) {
+    tailSim.step(
+      0.025,
+      {
+        tailAnchorWorld: { x: rabKite.x, y: rabKite.y - 0.3, z: rabKite.z },
+        kiteVelocity: { x: 0, y: 0, z: 0 },
+        elapsedTime: i * 0.025,
+      },
+      { x: 0, y: 0, z: 2.2 },
+      () => 0,
+      null,
+    );
+    const res = stepMarimbaPhysics(physRab, {
+      spec,
+      handOrigin,
+      aimDir: { x: 0, y: 0.08, z: -1 },
+      isChargingHeld: false,
+      isReelingHeld: false,
+      reelPulseTriggered: false,
+      trees: [],
+      boxColliders: [],
+      cylinderColliders: [],
+      cutKites: [
+        {
+          cutState: rabKite,
+          rabiolaPositions: tailSim.spinePos,
+          rabiolaNodeCount: tailSim.spineNodeCount,
+        },
+      ],
+      groundHeightFn: () => 0,
+      dt: 0.025,
+    });
+    if (res.justHookedKiteName) {
+      hookedRab = true;
+      break;
+    }
+  }
+  assert.equal(hookedRab, true);
+  assert.equal(physRab.hookedTargetKind, 'rabiola');
+
+  let arrivedRab = false;
+  for (let i = 0; i < 200; i++) {
+    tailSim.step(
+      0.03,
+      {
+        tailAnchorWorld: { x: rabKite.x, y: rabKite.y - 0.3, z: rabKite.z },
+        kiteVelocity: { x: rabKite.vx, y: rabKite.vy, z: rabKite.vz },
+        elapsedTime: 2 + i * 0.03,
+      },
+      { x: 0, y: 0, z: 2.0 },
+      () => 0,
+      physRab.hookedParamU !== null
+        ? {
+            paramU: physRab.hookedParamU,
+            contactPoint: physRab.tipPos,
+            hookNormal: { x: 0, y: 1, z: 0 },
+            hookOffset: 0.03,
+            strength: 0.86,
+            tangleTightness: 0.76,
+          }
+        : null,
+    );
+
+    // Garantir que nenhum nó da rabiola ficou NaN ou com alongamento absurdo
+    for (let k = 0; k < tailSim.spineNodeCount * 3; k++) {
+      assert.ok(Number.isFinite(tailSim.spinePos[k]), 'Rabiola não deve deformar/explodir durante o recolhimento');
+    }
+
+    const res = stepMarimbaPhysics(physRab, {
+      spec,
+      handOrigin,
+      aimDir: { x: 0, y: 0.08, z: -1 },
+      isChargingHeld: false,
+      isReelingHeld: true,
+      reelPulseTriggered: false,
+      trees: [],
+      boxColliders: [],
+      cylinderColliders: [],
+      cutKites: [
+        {
+          cutState: rabKite,
+          rabiolaPositions: tailSim.spinePos,
+          rabiolaNodeCount: tailSim.spineNodeCount,
+        },
+      ],
+      groundHeightFn: () => 0,
+      dt: 0.03,
+    });
+    if (res.arrivedCutKite) {
+      arrivedRab = true;
+      break;
+    }
+  }
+  assert.equal(arrivedRab, true, 'Recolhimento pela rabiola deve trazer a pipa até o jogador');
 });

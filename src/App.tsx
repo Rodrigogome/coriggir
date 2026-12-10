@@ -52,7 +52,9 @@ import {
 } from './game/mapEditor';
 import { ThreeEngine } from './game/ThreeEngine';
 import { DEFAULT_PLAYER_CAR_COLOR } from './game/trafficCars';
+import { buildBotConfrontationPlacements } from './game/kiteBots';
 import type {
+  BotCombatIntensity,
   GamePhase,
   GameSettings,
   HudSnapshot,
@@ -468,6 +470,51 @@ export default function App() {
     },
     [commitEditorDoc, flashEditorStatus],
   );
+
+  const handleStartBotConfrontation = useCallback(
+    (count: number, intensity: BotCombatIntensity) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      const current = engine.getWorldMapDocument();
+      const before = cloneWorldMapDocument(current);
+      const focus = engine.getEditorFocusGroundPoint();
+      const keptBots = (current.bots ?? []).filter(
+        (b) => !b.id.startsWith('bot-test-'),
+      );
+      const testBots = buildBotConfrontationPlacements({
+        centerX: focus.x,
+        centerZ: focus.z,
+        count,
+        intensity,
+      });
+      current.botCombatIntensity = intensity;
+      current.bots = [...keptBots, ...testBots];
+      setEditorSelection(null);
+      commitEditorDoc(current, { pushUndoFrom: before, rebuildTerrain: false });
+      engine.preparePlayerToObserveConfrontation(focus.x, focus.z);
+      setPhase('playing');
+    },
+    [commitEditorDoc],
+  );
+
+  const handleClearBotConfrontation = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const current = engine.getWorldMapDocument();
+    const prevCount = (current.bots ?? []).length;
+    const keptBots = (current.bots ?? []).filter(
+      (b) => !b.id.startsWith('bot-test-'),
+    );
+    if (keptBots.length === prevCount) {
+      flashEditorStatus('Nenhum bot de teste no mapa.');
+      return;
+    }
+    const before = cloneWorldMapDocument(current);
+    current.bots = keptBots;
+    setEditorSelection(null);
+    commitEditorDoc(current, { pushUndoFrom: before, rebuildTerrain: false });
+    flashEditorStatus('Bots de teste removidos.');
+  }, [commitEditorDoc, flashEditorStatus]);
 
   const executeSaveMapWithToken = useCallback(
     async (token: string, mapSnapshot: WorldMapDocument) => {
@@ -1659,6 +1706,8 @@ export default function App() {
                 : 'playing';
             setPhase(resumePhase);
           }}
+          onStartBotConfrontation={handleStartBotConfrontation}
+          onClearBotConfrontation={handleClearBotConfrontation}
         />
       )}
 

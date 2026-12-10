@@ -198,11 +198,14 @@ export type BotPersonality =
   | 'estrategico'
   | 'oportunista';
 
+export type BotCombatIntensity = 'normal' | 'intenso' | 'extremo';
+
 export interface BotPlacementSpec {
   id: string;
   name: string;
   presetKey: string;
   personality?: BotPersonality;
+  combatIntensity?: BotCombatIntensity;
   x: number;
   z: number;
   baseY?: number;
@@ -258,6 +261,7 @@ export interface WorldMapDocument {
   version: 1;
   savedAt: string;
   pipaoLayoutRevision?: number;
+  botCombatIntensity?: BotCombatIntensity;
   houses: HouseSpec[];
   trees: TreeSpec[];
   poles: PoleSpec[];
