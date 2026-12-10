@@ -34,6 +34,14 @@ import {
   getManivelaShopSpecById,
   MANIVELA_SHOP_CATALOG,
 } from './manivelaCatalog';
+import {
+  DEFAULT_RABIOLA_STYLE_ID,
+  getRabiolaPackSpecByMeters,
+  INITIAL_RABIOLA_STOCK_METERS,
+  isValidRabiolaStyleId,
+  MAX_EQUIPPABLE_RABIOLA_METERS,
+  RABIOLA_STYLE_CATALOG,
+} from './rabiolaCatalog';
 
 export type InventoryTabId =
   | 'pipas'
@@ -69,7 +77,7 @@ export const KITE_CATALOG: Record<KiteModelId, KiteCatalogSpec> = {
       'Peixinho clássico azul com corte ágil e rabiola. Varetas fixas na parte de trás e frente só no papel.',
     hasRabiola: true,
     baseRabiolaMeters: 5,
-    maxExtraRabiolaMeters: 10,
+    maxExtraRabiolaMeters: MAX_EQUIPPABLE_RABIOLA_METERS - 5,
     frameEditable: false,
   },
   raia: {
@@ -95,7 +103,7 @@ export const KITE_CATALOG: Record<KiteModelId, KiteCatalogSpec> = {
       'Modelo flechinha em formato afilado com rabiola. Varetas somente atrás e frente limpa para personalizar.',
     hasRabiola: true,
     baseRabiolaMeters: 6,
-    maxExtraRabiolaMeters: 10,
+    maxExtraRabiolaMeters: MAX_EQUIPPABLE_RABIOLA_METERS - 6,
     frameEditable: false,
   },
   tradicional: {
@@ -108,7 +116,7 @@ export const KITE_CATALOG: Record<KiteModelId, KiteCatalogSpec> = {
       'Pipa brasileira clássica de 3 varetas. Permite modificar varetas, bico e seda na oficina.',
     hasRabiola: true,
     baseRabiolaMeters: 10,
-    maxExtraRabiolaMeters: 10,
+    maxExtraRabiolaMeters: MAX_EQUIPPABLE_RABIOLA_METERS - 10,
     frameEditable: true,
   },
 };
@@ -147,6 +155,9 @@ export interface InventoryState {
   equippedBikeId: BikeId | null;
   ownedBamboos: BambooId[];
   equippedBambooId: BambooId | null;
+  rabiolaStockMeters: number;
+  ownedRabiolaStyles: string[];
+  equippedRabiolaStyleId: string;
   equippedKiteInstanceId: string | null;
   equippedCarretilhaId: string | null;
   equippedManivelaId: string | null;
@@ -192,6 +203,9 @@ export function createInitialInventoryState(): InventoryState {
     equippedBikeId: null,
     ownedBamboos: [],
     equippedBambooId: null,
+    rabiolaStockMeters: INITIAL_RABIOLA_STOCK_METERS,
+    ownedRabiolaStyles: [DEFAULT_RABIOLA_STYLE_ID],
+    equippedRabiolaStyleId: DEFAULT_RABIOLA_STYLE_ID,
     // Player always starts without an equipped kite and without flying automatically
     equippedKiteInstanceId: null,
     equippedCarretilhaId: starterCarretilha.id,
@@ -215,6 +229,9 @@ export function cloneInventoryState(state: InventoryState): InventoryState {
     equippedBikeId: state.equippedBikeId,
     ownedBamboos: [...(state.ownedBamboos || [])],
     equippedBambooId: state.equippedBambooId ?? null,
+    rabiolaStockMeters: state.rabiolaStockMeters ?? INITIAL_RABIOLA_STOCK_METERS,
+    ownedRabiolaStyles: [...(state.ownedRabiolaStyles || [DEFAULT_RABIOLA_STYLE_ID])],
+    equippedRabiolaStyleId: state.equippedRabiolaStyleId ?? DEFAULT_RABIOLA_STYLE_ID,
     equippedKiteInstanceId: state.equippedKiteInstanceId,
     equippedCarretilhaId: state.equippedCarretilhaId,
     equippedManivelaId: state.equippedManivelaId ?? null,
@@ -362,11 +379,39 @@ export function getEffectiveRabiolaMeters(item: OwnedKiteItem): number {
   return spec.baseRabiolaMeters + Math.max(0, item.extraRabiolaMeters);
 }
 
-export function getNextRabiolaMeters(item: OwnedKiteItem): number | null {
+export function getClampedRabiolaMetersForStock(
+  state: InventoryState,
+  item: OwnedKiteItem | null,
+): number {
+  if (!item) return 0;
+  const spec = KITE_CATALOG[item.modelId];
+  if (!spec.hasRabiola) return 0;
+  const stock = Math.max(0, state.rabiolaStockMeters ?? INITIAL_RABIOLA_STOCK_METERS);
+  return Math.min(getEffectiveRabiolaMeters(item), stock);
+}
+
+export function getMaxAllowedRabiolaMeters(
+  state: InventoryState,
+  item: OwnedKiteItem,
+): number {
+  const spec = KITE_CATALOG[item.modelId];
+  if (!spec.hasRabiola) return 0;
+  const stock = Math.max(0, state.rabiolaStockMeters ?? INITIAL_RABIOLA_STOCK_METERS);
+  return Math.min(spec.baseRabiolaMeters + spec.maxExtraRabiolaMeters, stock);
+}
+
+export function getNextRabiolaMeters(
+  item: OwnedKiteItem,
+  maxStockMeters?: number,
+): number | null {
   const spec = KITE_CATALOG[item.modelId];
   if (!spec.hasRabiola) return null;
   if (item.extraRabiolaMeters >= spec.maxExtraRabiolaMeters) return null;
-  return getEffectiveRabiolaMeters(item) + 1;
+  const next = getEffectiveRabiolaMeters(item) + 1;
+  if (typeof maxStockMeters === 'number' && next > maxStockMeters) {
+    return null;
+  }
+  return next;
 }
 
 export function equipKite(state: InventoryState, instanceId: string): InventoryState {
@@ -548,31 +593,49 @@ export interface AddRabiolaResult {
   state: InventoryState;
   added: boolean;
   newTotalMeters: number;
+  error?: string | null;
 }
 
-export function addRabiolaMeter(
+export function setKiteRabiolaMeters(
   state: InventoryState,
   instanceId: string,
+  targetTotalMeters: number,
 ): AddRabiolaResult {
   const idx = state.kites.findIndex((k) => k.instanceId === instanceId);
   if (idx < 0) {
-    return { state, added: false, newTotalMeters: 0 };
+    return { state, added: false, newTotalMeters: 0, error: 'Pipa não encontrada.' };
   }
   const target = state.kites[idx];
   const spec = KITE_CATALOG[target.modelId];
 
   // Raia has NO rabiola and must never receive rabiola length
   if (!spec.hasRabiola) {
-    return { state, added: false, newTotalMeters: 0 };
+    return { state, added: false, newTotalMeters: 0, error: 'Raia não possui rabiola.' };
   }
 
-  if (target.extraRabiolaMeters >= spec.maxExtraRabiolaMeters) {
-    return { state, added: false, newTotalMeters: getEffectiveRabiolaMeters(target) };
+  const currentMeters = getEffectiveRabiolaMeters(target);
+  const stock = Math.max(0, state.rabiolaStockMeters ?? INITIAL_RABIOLA_STOCK_METERS);
+  const maxAllowed = Math.min(spec.baseRabiolaMeters + spec.maxExtraRabiolaMeters, stock);
+  const minAllowed = Math.min(spec.baseRabiolaMeters, maxAllowed);
+
+  if (targetTotalMeters > stock) {
+    return {
+      state,
+      added: false,
+      newTotalMeters: Math.min(currentMeters, stock),
+      error: `Estoque insuficiente! Você possui ${stock}m de rabiola.`,
+    };
+  }
+
+  const clampedTarget = Math.max(minAllowed, Math.min(maxAllowed, Math.round(targetTotalMeters)));
+  const nextExtra = Math.max(0, clampedTarget - spec.baseRabiolaMeters);
+  if (nextExtra === target.extraRabiolaMeters) {
+    return { state, added: false, newTotalMeters: getEffectiveRabiolaMeters(target), error: null };
   }
 
   const updated: OwnedKiteItem = {
     ...target,
-    extraRabiolaMeters: target.extraRabiolaMeters + 1,
+    extraRabiolaMeters: nextExtra,
   };
   const nextKites = [...state.kites];
   nextKites[idx] = updated;
@@ -584,6 +647,117 @@ export function addRabiolaMeter(
     },
     added: true,
     newTotalMeters: getEffectiveRabiolaMeters(updated),
+    error: null,
+  };
+}
+
+export function adjustKiteRabiolaMeters(
+  state: InventoryState,
+  instanceId: string,
+  deltaMeters: number,
+): AddRabiolaResult {
+  const target = state.kites.find((k) => k.instanceId === instanceId);
+  if (!target) {
+    return { state, added: false, newTotalMeters: 0, error: 'Pipa não encontrada.' };
+  }
+  const spec = KITE_CATALOG[target.modelId];
+  if (!spec.hasRabiola) {
+    return { state, added: false, newTotalMeters: 0, error: 'Raia não possui rabiola.' };
+  }
+  const current = getEffectiveRabiolaMeters(target);
+  const stock = Math.max(0, state.rabiolaStockMeters ?? INITIAL_RABIOLA_STOCK_METERS);
+  const maxAllowed = Math.min(spec.baseRabiolaMeters + spec.maxExtraRabiolaMeters, stock);
+  if (deltaMeters > 0 && current >= stock) {
+    return {
+      state,
+      added: false,
+      newTotalMeters: current,
+      error: `Você atingiu seu estoque máximo de ${stock}m! Compre mais na Loja.`,
+    };
+  }
+  const desired =
+    deltaMeters > 0
+      ? Math.min(maxAllowed, current + deltaMeters)
+      : Math.max(spec.baseRabiolaMeters, current + deltaMeters);
+  return setKiteRabiolaMeters(state, instanceId, desired);
+}
+
+export function addRabiolaMeter(
+  state: InventoryState,
+  instanceId: string,
+): AddRabiolaResult {
+  return adjustKiteRabiolaMeters(state, instanceId, 1);
+}
+
+export interface BuyRabiolaPackResult {
+  state: InventoryState;
+  boughtMeters: number;
+  styleId: string | null;
+  newStockMeters: number;
+  error: string | null;
+}
+
+export function buyRabiolaPack(
+  state: InventoryState,
+  meters: number,
+  styleId: string,
+): BuyRabiolaPackResult {
+  const pack = getRabiolaPackSpecByMeters(meters);
+  if (!pack) {
+    return {
+      state,
+      boughtMeters: 0,
+      styleId: null,
+      newStockMeters: state.rabiolaStockMeters ?? INITIAL_RABIOLA_STOCK_METERS,
+      error: 'Pacote de rabiola inválido.',
+    };
+  }
+  if (!isValidRabiolaStyleId(styleId)) {
+    return {
+      state,
+      boughtMeters: 0,
+      styleId: null,
+      newStockMeters: state.rabiolaStockMeters ?? INITIAL_RABIOLA_STOCK_METERS,
+      error: 'Cor ou combinação de rabiola inválida.',
+    };
+  }
+  const currentStock = Math.max(0, state.rabiolaStockMeters ?? INITIAL_RABIOLA_STOCK_METERS);
+  if (state.coins < pack.price) {
+    return {
+      state,
+      boughtMeters: 0,
+      styleId: null,
+      newStockMeters: currentStock,
+      error: 'Saldo insuficiente para comprar esta rabiola.',
+    };
+  }
+  const prevStyles = state.ownedRabiolaStyles ?? [DEFAULT_RABIOLA_STYLE_ID];
+  const nextStyles = prevStyles.includes(styleId) ? [...prevStyles] : [...prevStyles, styleId];
+  const newStockMeters = currentStock + pack.meters;
+
+  return {
+    state: {
+      ...state,
+      coins: state.coins - pack.price,
+      rabiolaStockMeters: newStockMeters,
+      ownedRabiolaStyles: nextStyles,
+      equippedRabiolaStyleId: styleId,
+    },
+    boughtMeters: pack.meters,
+    styleId,
+    newStockMeters,
+    error: null,
+  };
+}
+
+export function equipRabiolaStyle(state: InventoryState, styleId: string): InventoryState {
+  if (!isValidRabiolaStyleId(styleId)) return state;
+  const owned = state.ownedRabiolaStyles ?? [DEFAULT_RABIOLA_STYLE_ID];
+  if (!owned.includes(styleId)) return state;
+  if (state.equippedRabiolaStyleId === styleId) return state;
+  return {
+    ...state,
+    equippedRabiolaStyleId: styleId,
   };
 }
 
@@ -949,7 +1123,7 @@ export function buyLinhaFromShop(state: InventoryState, lineId: string): BuyGear
     id: spec.id,
     category: 'linhas',
     name: spec.name,
-    subtitle: `${spec.typeName} · ${spec.maxLineMeters}m`,
+    subtitle: `${spec.tierLabel} · ${spec.thicknessMm.toFixed(2)}mm · ${spec.maxLineMeters}m`,
     imageUrl: spec.imageUrl,
   };
 
@@ -1314,6 +1488,30 @@ export function loadSavedInventory(): InventoryState {
         ? parsed.equippedLinhaId
         : def.equippedLinhaId;
 
+    const maxKiteRabiolaUsed = kites.reduce((maxM, k) => {
+      const m = kiteHasRabiola(k.modelId) ? getEffectiveRabiolaMeters(k) : 0;
+      return m > maxM ? m : maxM;
+    }, 0);
+    const rabiolaStockMeters =
+      typeof parsed.rabiolaStockMeters === 'number' && Number.isFinite(parsed.rabiolaStockMeters)
+        ? Math.max(0, Math.floor(parsed.rabiolaStockMeters))
+        : Math.max(INITIAL_RABIOLA_STOCK_METERS, maxKiteRabiolaUsed);
+
+    const styleSet = new Set<string>([DEFAULT_RABIOLA_STYLE_ID]);
+    if (Array.isArray(parsed.ownedRabiolaStyles)) {
+      for (const sid of parsed.ownedRabiolaStyles) {
+        if (isValidRabiolaStyleId(sid) || RABIOLA_STYLE_CATALOG.some((s) => s.id === sid)) {
+          styleSet.add(sid);
+        }
+      }
+    }
+    const ownedRabiolaStyles = Array.from(styleSet);
+    const equippedRabiolaStyleId =
+      typeof parsed.equippedRabiolaStyleId === 'string' &&
+      ownedRabiolaStyles.includes(parsed.equippedRabiolaStyleId)
+        ? parsed.equippedRabiolaStyleId
+        : DEFAULT_RABIOLA_STYLE_ID;
+
     return {
       coins: typeof parsed.coins === 'number' && Number.isFinite(parsed.coins) ? Math.max(0, Math.floor(parsed.coins)) : def.coins,
       kites,
@@ -1324,6 +1522,9 @@ export function loadSavedInventory(): InventoryState {
       equippedBikeId,
       ownedBamboos,
       equippedBambooId,
+      rabiolaStockMeters,
+      ownedRabiolaStyles,
+      equippedRabiolaStyleId,
       // Requirement: Player spawns on the map without any equipped/flying kite
       equippedKiteInstanceId: null,
       equippedCarretilhaId,

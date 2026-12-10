@@ -281,6 +281,15 @@ if (skySilhouette > 0.001) {
     this.group.add(this.ribbonMesh);
   }
 
+  public updatePalette(palette: readonly string[]): void {
+    if (this.disposed) return;
+    this.paletteColors = palette.map((hex) => new THREE.Color(hex));
+    if (this.paletteColors.length === 0) {
+      this.paletteColors.push(new THREE.Color(0x161920));
+    }
+    this.lastRibbonCount = -1;
+  }
+
   /**
    * Atualiza os buffers da linha central e da malha única das fitinhas a partir do estado físico.
    * Aplica LOD progressivo conforme distância da câmera sem alterar a simulação física.

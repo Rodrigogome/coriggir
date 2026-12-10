@@ -19,6 +19,8 @@ import type { ReelAnchorInfo } from './kiteLine';
 import type { KitePhysicsState } from './kitePhysics';
 import { getManivelaShopSpecById } from './manivelaCatalog';
 import { buildCustomManivela, type CustomManivelaInstance } from './manivelaModels';
+import type { LineTierId } from './kiteLineTypes';
+import { buildTubinhoSpool3D, type TubinhoSpoolInstance } from './tubinhoModel';
 import { PLAYER_EYE_HEIGHT } from './physics';
 import type { WoundSpoolLayer } from './recoveredLine';
 import {
@@ -1471,6 +1473,7 @@ export interface FirstPersonRigSnapshot {
   zoomDropY: number;
   spoolAngle: number;
   bareHandMode: boolean;
+  holdTubinho: boolean;
   hasManivela: boolean;
   isRidingBike: boolean;
   visible: boolean;
@@ -1515,6 +1518,7 @@ export class FirstPersonRig {
   private readonly leftLineAnchor = new THREE.Object3D();
   public carretilha: AluminumCarretilhaInstance;
   public manivela: CustomManivelaInstance | null = null;
+  public readonly tubinho: TubinhoSpoolInstance;
   public readonly bikeHandlebar: FirstPersonHandlebarInstance;
   private readonly bambooRig: FirstPersonBambooInstance;
   private readonly carCockpit: FirstPersonCarCockpitInstance;
@@ -1537,6 +1541,9 @@ export class FirstPersonRig {
   private currentCarretilhaBarrelScale = 1.0;
   private readonly manivelaScale = 0.82;
   private currentLineColorHex = 0xffffff;
+  private currentLineThicknessMm = 0.34;
+  private currentLineTier: LineTierId = 'simples';
+  private holdTubinhoMode = false;
   private currentWoundLayers: SpoolWoundLayerVisual[] = [];
   private readonly heldKiteMount = new THREE.Group();
   private heldKiteInstance: { sig: string; kite: BrazilianKiteInstance } | null = null;
@@ -1557,6 +1564,7 @@ export class FirstPersonRig {
     zoomDropY: 0,
     spoolAngle: 0,
     bareHandMode: false,
+    holdTubinho: false,
     hasManivela: false,
     isRidingBike: false,
     visible: false,
@@ -1775,6 +1783,18 @@ export class FirstPersonRig {
     this.carretilha = buildAluminumCarretilha(this.textures.metalMap, this.carretilhaDisposables);
     this.carretilha.group.scale.setScalar(0.86);
     this.leftPalmGroup.add(this.carretilha.group);
+
+    // 3D Tubinho de Linha held in left fist when flying without Carretilha or Manivela
+    this.tubinho = buildTubinhoSpool3D({
+      colorHex: this.currentLineColorHex,
+      thicknessMm: this.currentLineThicknessMm,
+      tier: this.currentLineTier,
+      scale: 0.98,
+      woundFillRatio: 0.86,
+      disposables: this.disposables,
+    });
+    this.tubinho.group.visible = false;
+    this.leftPalmGroup.add(this.tubinho.group);
 
     // First-person bicycle handlebar assembly (hidden until player mounts bicycle)
     this.bikeHandlebar = buildFirstPersonHandlebar(this.disposables);
@@ -2074,11 +2094,13 @@ export class FirstPersonRig {
     const reelEase = reel * reel * (3 - 2 * reel);
 
     const hasManivela = this.manivela !== null;
+    const holdTubinho = this.holdTubinhoMode && !hasManivela && this.currentCarretilhaId === null;
     // Never show carretilha or manivela when flying strictly by the line or when unequipped
     this.carretilha.group.visible = !st.bareHandMode && !hasManivela && this.currentCarretilhaId !== null;
     if (this.manivela) {
       this.manivela.group.visible = !st.bareHandMode;
     }
+    this.tubinho.group.visible = holdTubinho;
 
     // Alternating hand-over-hand line pull offsets when reeling in bare-handed
     const pullAmt = st.bareReelPullBlend * bare;
@@ -2107,10 +2129,19 @@ export class FirstPersonRig {
       ? -0.428 + st.zoomFactor * 0.08 + knotTie * 0.022
       : -0.446 - oversizeT * 0.040 + st.zoomFactor * 0.08 + knotTie * 0.022;
 
-    const bareLeftX = -0.092 - st.zoomFactor * 0.11 + st.walkBobX * 0.65 + st.puxaoBlend * 0.008;
+    const bareLeftX = holdTubinho
+      ? -0.122 - st.zoomFactor * 0.11 + st.walkBobX * 0.55 + st.puxaoBlend * 0.008
+      : -0.092 - st.zoomFactor * 0.11 + st.walkBobX * 0.65 + st.puxaoBlend * 0.008;
     const bareLeftY =
-      -0.168 + st.leftHandOffsetY + st.desbiqueBlend * Math.sin(st.desbiqueCyclePhase) * 0.006 + leftPullY;
-    const bareLeftZ = -0.360 + st.zoomFactor * 0.08 + st.puxaoBlend * 0.032 + leftPullZ;
+      (holdTubinho ? -0.156 : -0.168) +
+      st.leftHandOffsetY +
+      st.desbiqueBlend * Math.sin(st.desbiqueCyclePhase) * 0.006 +
+      leftPullY;
+    const bareLeftZ =
+      (holdTubinho ? -0.392 : -0.360) +
+      st.zoomFactor * 0.08 +
+      st.puxaoBlend * 0.032 +
+      leftPullZ;
 
     this.leftArmGroup.position.set(
       carLeftX * (1 - bare) + bareLeftX * bare,
@@ -2119,7 +2150,8 @@ export class FirstPersonRig {
     );
     this.leftArmGroup.rotation.set(
       st.carretilhaCounterPitch * (hasManivela ? 0.52 : 0.72) * (1 - bare) - st.zoomFactor * 0.22,
-      ((hasManivela ? -0.14 : -0.18) + reelEase * (hasManivela ? 0.02 : 0.05)) * (1 - bare) + 0.02 * bare,
+      ((hasManivela ? -0.14 : -0.18) + reelEase * (hasManivela ? 0.02 : 0.05)) * (1 - bare) +
+        (holdTubinho ? -0.14 : 0.02) * bare,
       0,
       'YXZ',
     );
@@ -2127,14 +2159,14 @@ export class FirstPersonRig {
     const carPalmYaw = hasManivela ? -0.24 : -1.22;
     const carPalmRoll = hasManivela ? Math.PI * 0.43 : 0.42;
     this.leftPalmGroup.rotation.set(
-      carPalmPitch * (1 - bare) + (0.18 + st.giveLineBlend * 0.08) * bare,
-      carPalmYaw * (1 - bare) + -0.26 * bare,
-      carPalmRoll * (1 - bare) + Math.PI * 0.44 * bare,
+      carPalmPitch * (1 - bare) + (holdTubinho ? 0.14 : 0.18 + st.giveLineBlend * 0.08) * bare,
+      carPalmYaw * (1 - bare) + (holdTubinho ? -0.34 : -0.26) * bare,
+      carPalmRoll * (1 - bare) + Math.PI * (holdTubinho ? 0.41 : 0.44) * bare,
       'YXZ',
     );
 
-    // Left fingers: curl cleanly around the recessed internal wooden cylinder through the open rear cavity
-    const bareLeftOpen = st.giveLineBlend * 0.26;
+    // Left fingers: curl cleanly around the recessed internal cylinder, or grip the Tubinho body cleanly
+    const bareLeftOpen = holdTubinho ? 0 : st.giveLineBlend * 0.26;
     const carFingerRootAngles: ReadonlyArray<[number, number]> = [
       [0.15, 0.30],
       [-0.08, 0.08],
@@ -2155,9 +2187,17 @@ export class FirstPersonRig {
       const carMid = hasManivela ? -1.18 : midCar;
       const carDist = hasManivela ? -0.68 : distCar;
 
-      const bareProx = i === 0 ? -(0.54 - bareLeftOpen) : -(0.86 - bareLeftOpen + i * 0.05);
-      const bareMid = i === 0 ? -(0.62 - bareLeftOpen) : -(0.96 - bareLeftOpen);
-      const bareDist = i === 0 ? -0.34 : -0.54;
+      const bareProx = holdTubinho
+        ? -(0.96 + i * 0.03)
+        : i === 0
+          ? -(0.54 - bareLeftOpen)
+          : -(0.86 - bareLeftOpen + i * 0.05);
+      const bareMid = holdTubinho
+        ? -1.14
+        : i === 0
+          ? -(0.62 - bareLeftOpen)
+          : -(0.96 - bareLeftOpen);
+      const bareDist = holdTubinho ? -0.66 : i === 0 ? -0.34 : -0.54;
 
       f.root.rotation.set(rootRx * (1 - bare), rootRy * (1 - bare), 0);
       f.proximal.rotation.x = carProx * (1 - bare) + bareProx * bare;
@@ -2172,17 +2212,25 @@ export class FirstPersonRig {
       carThumbZ * (1 - bare) - 0.010 * bare,
     );
     this.leftThumb.root.rotation.set(
-      (hasManivela ? -0.16 : -0.24) * (1 - bare) - 0.22 * bare,
-      (hasManivela ? -0.58 : 0.35) * (1 - bare) - (0.36 - bareLeftOpen * 0.6) * bare,
+      (hasManivela ? -0.16 : -0.24) * (1 - bare) - (holdTubinho ? 0.14 : 0.22) * bare,
+      (hasManivela ? -0.58 : 0.35) * (1 - bare) -
+        (holdTubinho ? 0.62 : 0.36 - bareLeftOpen * 0.6) * bare,
       (hasManivela ? 0.22 : 0.0) * (1 - bare) + 0.18 * bare,
       'YXZ',
     );
-    this.leftThumb.proximal.rotation.x = (hasManivela ? -0.46 : -0.68) * (1 - bare) - 0.42 * bare;
-    this.leftThumb.middle.rotation.x = (hasManivela ? -0.42 : -0.58) * (1 - bare) - 0.36 * bare;
-    this.leftThumb.distal.rotation.x = (hasManivela ? -0.22 : -0.27) * (1 - bare) - 0.18 * bare;
+    this.leftThumb.proximal.rotation.x = (hasManivela ? -0.46 : -0.68) * (1 - bare) - (holdTubinho ? 0.48 : 0.42) * bare;
+    this.leftThumb.middle.rotation.x = (hasManivela ? -0.42 : -0.58) * (1 - bare) - (holdTubinho ? 0.44 : 0.36) * bare;
+    this.leftThumb.distal.rotation.x = (hasManivela ? -0.22 : -0.27) * (1 - bare) - (holdTubinho ? 0.22 : 0.18) * bare;
 
-    // Orient carretilha or manivela upright in leftArmGroup/torso space (compensating leftPalmGroup roll!)
-    // and lock handle grip cleanly inside the curled left fist pocket.
+    // Orient carretilha, manivela, or tubinho upright in leftArmGroup/torso space (compensating leftPalmGroup roll!)
+    if (holdTubinho) {
+      _tmpEuler.set(0.16, 0.24, -0.08, 'YXZ');
+      _tmpQuatA.setFromEuler(_tmpEuler);
+      _tmpQuatB.copy(this.leftPalmGroup.quaternion).invert();
+      this.tubinho.group.quaternion.copy(_tmpQuatB).multiply(_tmpQuatA);
+      this.tubinho.group.position.set(0.004, -0.020, -0.038);
+    }
+
     if (this.manivela) {
       _tmpEuler.set(0.04, -0.52, 0.04, 'YXZ');
       _tmpQuatA.setFromEuler(_tmpEuler);
@@ -2505,10 +2553,18 @@ export class FirstPersonRig {
       collectProgress?: number;
       groundPickupProgress?: number;
       heldKiteConfig?: KiteCustomizationConfig | null;
+      holdTubinho?: boolean;
     } | null,
   ): FirstPersonRigSnapshot {
     const isRidingBike = Boolean(bikeRide?.ride.isRiding);
     const isDrivingCar = Boolean(extraRigState?.carDrive?.isDriving);
+    this.holdTubinhoMode = Boolean(
+      extraRigState?.holdTubinho &&
+        this.currentCarretilhaId === null &&
+        this.manivela === null &&
+        !isRidingBike &&
+        !isDrivingCar,
+    );
     const launchProg = clamp(extraRigState?.launchProgress ?? 0, 0, 1);
     const collectProg = clamp(extraRigState?.collectProgress ?? 0, 0, 1);
     const pickupProg = clamp(extraRigState?.groundPickupProgress ?? 0, 0, 1);
@@ -2542,6 +2598,7 @@ export class FirstPersonRig {
       });
     this.carretilha.setWoundFillRatio(fill);
     this.manivela?.setWoundFillRatio(fill);
+    this.tubinho.setWoundFillRatio(fill);
 
     if (isDrivingCar && extraRigState?.carDrive) {
       this.state.bodyYaw = player.yaw;
@@ -2631,6 +2688,11 @@ export class FirstPersonRig {
       this.manivela.guideAnchor.getWorldPosition(_tmpV2);
       _tmpV4.copy(this.manivela.manoplaLocalCenter).applyMatrix4(this.manivela.group.matrixWorld);
       this.manivela.crankAnchor.getWorldPosition(_tmpHoleWorld);
+    } else if (this.holdTubinhoMode && this.tubinho.group.visible) {
+      this.tubinho.lineExitAnchor.getWorldPosition(_tmpV1);
+      _tmpV2.copy(_tmpV1);
+      this.tubinho.group.getWorldPosition(_tmpV4);
+      _tmpHoleWorld.copy(_tmpV4);
     } else {
       this.carretilha.spoolExitAnchor.getWorldPosition(_tmpV1);
       this.carretilha.cupLipAnchor.getWorldPosition(_tmpV2);
@@ -2656,6 +2718,7 @@ export class FirstPersonRig {
       zoomDropY: Math.round(this.state.zoomDropY * 1000) / 1000,
       spoolAngle: Math.round(this.state.spoolAngle * 100) / 100,
       bareHandMode: this.state.bareHandMode,
+      holdTubinho: this.holdTubinhoMode && this.tubinho.group.visible,
       hasManivela: this.manivela !== null,
       isRidingBike,
       visible,
@@ -2736,10 +2799,13 @@ export class FirstPersonRig {
     this.applyPoseToMeshes();
   }
 
-  public setLineColor(colorHex: number): void {
+  public setLineColor(colorHex: number, thicknessMm?: number, tier?: LineTierId): void {
     this.currentLineColorHex = colorHex;
+    if (thicknessMm !== undefined) this.currentLineThicknessMm = thicknessMm;
+    if (tier !== undefined) this.currentLineTier = tier;
     this.carretilha.setLineColor?.(colorHex);
     this.manivela?.setLineColor(colorHex);
+    this.tubinho.setLineStyle(colorHex, this.currentLineThicknessMm, this.currentLineTier);
     if (this.currentWoundLayers.length > 0) {
       this.carretilha.setWoundSegments?.(this.currentWoundLayers);
       this.manivela?.setWoundSegments?.(this.currentWoundLayers);
@@ -2766,6 +2832,7 @@ export class FirstPersonRig {
     this.carretilhaDisposables = [];
     this.manivelaDisposables.forEach((d) => d.dispose());
     this.manivelaDisposables = [];
+    this.tubinho.dispose();
     this.disposables.forEach((d) => d.dispose());
     this.textures.dispose();
   }

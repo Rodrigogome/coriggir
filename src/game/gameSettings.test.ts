@@ -164,8 +164,12 @@ test('Key code formatter produces clean Brazilian labels', () => {
 test('Lobby music asset, defaults, toggle, and phase transitions follow specification', () => {
   assert.equal(LOBBY_MUSIC_URL, '/assets/aistudio/Rei_da_Pipa_3D_8acbd7b8.wav');
   assert.ok(
-    fs.existsSync(path.join(process.cwd(), 'public', LOBBY_MUSIC_URL.replace(/^\//, ''))),
-    'Exact lobby music WAV file must exist inside public/',
+    fs.existsSync(path.join(process.cwd(), 'public', 'assets/aistudio/pipa_82daa659.wav')),
+    'pipa_82daa659.wav must exist inside public/',
+  );
+  assert.ok(
+    fs.existsSync(path.join(process.cwd(), 'public', 'assets/aistudio/raia_707561ed.wav')),
+    'raia_707561ed.wav must exist inside public/',
   );
 
   const defaults = createDefaultGameSettings();

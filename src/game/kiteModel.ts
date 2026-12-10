@@ -4,9 +4,12 @@ import {
   computeRaiaLayout,
   createDefaultCustomization,
   getModelId,
+  isTwoStickEditableModel,
+  normalizeNoseOrnament,
   type ComputedFrameLayout,
   type KiteCustomizationConfig,
   type KiteModelId,
+  type NoseOrnamentConfig,
   type RaiaLayout,
   raiaHalfWidthAtY,
   type RodFinishId,
@@ -980,7 +983,7 @@ export const VARIANT_KITE_SPECS: Record<VariantModelId, VariantKiteDimensions> =
     hasCenterSpliceTape: false,
     hasRabiola: true,
   },
-  // Raia (Reference Image 1): thin dark fiberglass spine tip-to-tip & deeply curved in-plane fiberglass bow (zero -Z pullback), NO rabiola
+  // Raia Verde: thin dark fiberglass spine tip-to-tip & curved in-plane fiberglass bow (zero -Z pullback), NO rabiola
   raia: {
     yTop: 0.30,
     yBot: -0.30,
@@ -998,6 +1001,50 @@ export const VARIANT_KITE_SPECS: Record<VariantModelId, VariantKiteDimensions> =
     archEdgeEndFrac: 0.77,
     archCrossHandleFrac: 0.50,
     archEdgeApproachFrac: 0.27,
+    archOverSpine: true,
+    hasCenterSpliceTape: false,
+    hasRabiola: false,
+  },
+  // Raia Azul (Foto de Referência): plástico azul brilhante com varetas azuis claras e pontas levemente expostas, sem rabiola
+  raia_azul: {
+    yTop: 0.30,
+    yBot: -0.30,
+    yWaist: 0.016,
+    halfW: 0.29,
+    bowDepth: 0,
+    archHeight: 0.165,
+    upperConvex: 0.026,
+    lowerTaperPow: 0.96,
+    spineRadius: 0.0022,
+    archRadius: 0.0018,
+    spineColor: 0x38bdf8,
+    archColor: 0x38bdf8,
+    archCrossTopFrac: 0.255,
+    archEdgeEndFrac: 0.76,
+    archCrossHandleFrac: 0.49,
+    archEdgeApproachFrac: 0.28,
+    archOverSpine: true,
+    hasCenterSpliceTape: false,
+    hasRabiola: false,
+  },
+  // Raia Veloster: delta esportiva aerodinâmica com caimento afiado e resposta rápida em manobras, sem rabiola
+  raia_veloster: {
+    yTop: 0.29,
+    yBot: -0.29,
+    yWaist: 0.056,
+    halfW: 0.31,
+    bowDepth: 0,
+    archHeight: 0.155,
+    upperConvex: 0.024,
+    lowerTaperPow: 1.32,
+    spineRadius: 0.0021,
+    archRadius: 0.0017,
+    spineColor: 0x1b222a,
+    archColor: 0x1b222a,
+    archCrossTopFrac: 0.23,
+    archEdgeEndFrac: 0.74,
+    archCrossHandleFrac: 0.46,
+    archEdgeApproachFrac: 0.30,
     archOverSpine: true,
     hasCenterSpliceTape: false,
     hasRabiola: false,
@@ -1031,7 +1078,7 @@ export function variantHalfWidthAtY(
   yNorm: number,
   raiaLayout?: RaiaLayout | null,
 ): number {
-  if (modelId === 'raia' && raiaLayout) {
+  if (isTwoStickEditableModel(modelId) && raiaLayout) {
     return raiaHalfWidthAtY(raiaLayout, yNorm);
   }
   const spec = VARIANT_KITE_SPECS[modelId];
@@ -1050,10 +1097,11 @@ export function buildVariantSilkGeometry(
   raiaLayout?: RaiaLayout | null,
 ): THREE.BufferGeometry {
   const spec = VARIANT_KITE_SPECS[modelId];
-  const yTop = raiaLayout && modelId === 'raia' ? raiaLayout.yTop : spec.yTop;
-  const yBot = raiaLayout && modelId === 'raia' ? raiaLayout.yBot : spec.yBot;
-  const halfW = raiaLayout && modelId === 'raia' ? raiaLayout.halfW : spec.halfW;
-  const bowDepth = modelId === 'raia' ? 0 : spec.bowDepth;
+  const useRaia = Boolean(raiaLayout && isTwoStickEditableModel(modelId));
+  const yTop = useRaia && raiaLayout ? raiaLayout.yTop : spec.yTop;
+  const yBot = useRaia && raiaLayout ? raiaLayout.yBot : spec.yBot;
+  const halfW = useRaia && raiaLayout ? raiaLayout.halfW : spec.halfW;
+  const bowDepth = isTwoStickEditableModel(modelId) ? 0 : spec.bowDepth;
 
   const cols = 22;
   const rows = 26;
@@ -1341,6 +1389,191 @@ function createCleanVariantSilkTexture(
   return { tex, isShared: canCache };
 }
 
+/**
+ * Builds an optional vertical ornament mounted above the kite's top bico tip
+ * (e.g., Mini-Pipa Diamante with two taut cotton guy threads anchored to the upper corners).
+ */
+function buildNoseOrnamentGroup(
+  rawOrnament: Partial<NoseOrnamentConfig> | undefined,
+  anchors: KiteFramePoints,
+  scale: number,
+  disposables: Array<{ dispose: () => void }>,
+  silkMaps: SilkSurfaceMaps | null,
+  castShadow: boolean,
+): THREE.Group | null {
+  const ornament = normalizeNoseOrnament(rawOrnament);
+  if (ornament.modelId === 'none') return null;
+
+  const ornGroup = new THREE.Group();
+  ornGroup.name = `kite_nose_ornament_${ornament.modelId}`;
+
+  const mastBase = anchors.topTip;
+  const mastMat = new THREE.MeshStandardMaterial({
+    color: 0xc8a165,
+    roughness: 0.72,
+    metalness: 0.04,
+  });
+  const silkMat = new THREE.MeshStandardMaterial({
+    color: ornament.colorHex,
+    normalMap: silkMaps?.normalMap ?? null,
+    normalScale: new THREE.Vector2(0.32, 0.32),
+    roughnessMap: silkMaps?.roughnessMap ?? null,
+    roughness: 0.56,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
+  const threadMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    roughness: 0.85,
+    metalness: 0.02,
+  });
+  disposables.push(mastMat, silkMat, threadMat);
+
+  if (ornament.modelId === 'pipinha_diamante') {
+    const mastH = 0.21 * scale;
+    const miniH = 0.115 * scale;
+    const miniHalfW = 0.042 * scale;
+    const miniBaseY = mastBase.y + mastH * 0.62;
+    const miniMidY = miniBaseY + miniH * 0.45;
+    const miniTopY = miniBaseY + miniH;
+    const baseZ = mastBase.z;
+
+    const mastGeo = new THREE.CylinderGeometry(
+      0.0021 * scale,
+      0.0024 * scale,
+      mastH,
+      8,
+    );
+    const mastMesh = new THREE.Mesh(mastGeo, mastMat);
+    mastMesh.position.set(mastBase.x, mastBase.y + mastH * 0.5, baseZ);
+    mastMesh.castShadow = castShadow;
+    ornGroup.add(mastMesh);
+    disposables.push(mastGeo);
+
+    const shape = new THREE.Shape();
+    shape.moveTo(0, miniTopY);
+    shape.lineTo(miniHalfW, miniMidY);
+    shape.lineTo(0, miniBaseY);
+    shape.lineTo(-miniHalfW, miniMidY);
+    shape.closePath();
+
+    const miniGeo = new THREE.ShapeGeometry(shape);
+    const miniMesh = new THREE.Mesh(miniGeo, silkMat);
+    miniMesh.position.set(mastBase.x, 0, baseZ + 0.0025 * scale);
+    miniMesh.castShadow = castShadow;
+    ornGroup.add(miniMesh);
+    disposables.push(miniGeo);
+
+    // Mini cross stick on rear of mini kite
+    const crossGeo = new THREE.CylinderGeometry(
+      0.0014 * scale,
+      0.0014 * scale,
+      miniHalfW * 1.9,
+      6,
+    );
+    const crossMesh = new THREE.Mesh(crossGeo, mastMat);
+    crossMesh.rotation.z = Math.PI * 0.5;
+    crossMesh.position.set(mastBase.x, miniMidY, baseZ - 0.001 * scale);
+    ornGroup.add(crossMesh);
+    disposables.push(crossGeo);
+
+    // Two taut cotton threads from mini-kite lateral corners to kite upper shoulder corners
+    const leftTop = new THREE.Vector3(mastBase.x - miniHalfW, miniMidY, baseZ + 0.002 * scale);
+    const rightTop = new THREE.Vector3(mastBase.x + miniHalfW, miniMidY, baseZ + 0.002 * scale);
+    for (const [pA, pB] of [
+      [leftTop, anchors.upperLeft],
+      [rightTop, anchors.upperRight],
+    ] as const) {
+      const cordCurve = new THREE.LineCurve3(pA, pB);
+      const cordGeo = new THREE.TubeGeometry(cordCurve, 6, 0.00085 * scale, 5, false);
+      const cordMesh = new THREE.Mesh(cordGeo, threadMat);
+      ornGroup.add(cordGeo ? cordMesh : cordMesh);
+      disposables.push(cordGeo);
+    }
+  } else if (ornament.modelId === 'bandeirola_bico') {
+    const mastH = 0.175 * scale;
+    const mastGeo = new THREE.CylinderGeometry(0.0020 * scale, 0.0023 * scale, mastH, 8);
+    const mastMesh = new THREE.Mesh(mastGeo, mastMat);
+    mastMesh.position.set(mastBase.x, mastBase.y + mastH * 0.5, mastBase.z);
+    ornGroup.add(mastMesh);
+    disposables.push(mastGeo);
+
+    const pennantShape = new THREE.Shape();
+    const yApex = mastBase.y + mastH;
+    const wingW = 0.072 * scale;
+    const dropH = 0.075 * scale;
+    pennantShape.moveTo(0, yApex);
+    pennantShape.lineTo(wingW, yApex - dropH);
+    pennantShape.lineTo(0, yApex - dropH * 0.55);
+    pennantShape.lineTo(-wingW, yApex - dropH);
+    pennantShape.closePath();
+
+    const pGeo = new THREE.ShapeGeometry(pennantShape);
+    const pMesh = new THREE.Mesh(pGeo, silkMat);
+    pMesh.position.set(mastBase.x, 0, mastBase.z + 0.002 * scale);
+    pMesh.castShadow = castShadow;
+    ornGroup.add(pMesh);
+    disposables.push(pGeo);
+  } else if (ornament.modelId === 'estrela_bico') {
+    const mastH = 0.145 * scale;
+    const mastGeo = new THREE.CylinderGeometry(0.0020 * scale, 0.0023 * scale, mastH, 8);
+    const mastMesh = new THREE.Mesh(mastGeo, mastMat);
+    mastMesh.position.set(mastBase.x, mastBase.y + mastH * 0.5, mastBase.z);
+    ornGroup.add(mastMesh);
+    disposables.push(mastGeo);
+
+    const starShape = new THREE.Shape();
+    const outerR = 0.052 * scale;
+    const innerR = 0.022 * scale;
+    for (let i = 0; i < 10; i++) {
+      const ang = (i * Math.PI) / 5 + Math.PI / 2;
+      const r = i % 2 === 0 ? outerR : innerR;
+      const sx = Math.cos(ang) * r;
+      const sy = Math.sin(ang) * r;
+      if (i === 0) starShape.moveTo(sx, sy);
+      else starShape.lineTo(sx, sy);
+    }
+    starShape.closePath();
+    const sGeo = new THREE.ShapeGeometry(starShape);
+    const sMesh = new THREE.Mesh(sGeo, silkMat);
+    sMesh.position.set(mastBase.x, mastBase.y + mastH + outerR * 0.35, mastBase.z + 0.002 * scale);
+    sMesh.castShadow = castShadow;
+    ornGroup.add(sMesh);
+    disposables.push(sGeo);
+  } else if (ornament.modelId === 'coroa_pontas') {
+    const mastH = 0.14 * scale;
+    const spreadW = 0.075 * scale;
+    const yTip = mastBase.y + mastH;
+
+    for (const sx of [-1, 1]) {
+      const forkCurve = new THREE.LineCurve3(
+        new THREE.Vector3(mastBase.x, mastBase.y + 0.02 * scale, mastBase.z),
+        new THREE.Vector3(mastBase.x + sx * spreadW, yTip, mastBase.z),
+      );
+      const forkGeo = new THREE.TubeGeometry(forkCurve, 6, 0.0018 * scale, 6, false);
+      const forkMesh = new THREE.Mesh(forkGeo, mastMat);
+      ornGroup.add(forkMesh);
+      disposables.push(forkGeo);
+    }
+    const cShape = new THREE.Shape();
+    cShape.moveTo(-spreadW, yTip);
+    cShape.lineTo(-spreadW * 0.42, yTip - 0.045 * scale);
+    cShape.lineTo(0, yTip + 0.028 * scale);
+    cShape.lineTo(spreadW * 0.42, yTip - 0.045 * scale);
+    cShape.lineTo(spreadW, yTip);
+    cShape.lineTo(0, mastBase.y + 0.025 * scale);
+    cShape.closePath();
+    const cGeo = new THREE.ShapeGeometry(cShape);
+    const cMesh = new THREE.Mesh(cGeo, silkMat);
+    cMesh.position.set(mastBase.x, 0, mastBase.z + 0.002 * scale);
+    cMesh.castShadow = castShadow;
+    ornGroup.add(cMesh);
+    disposables.push(cGeo);
+  }
+
+  return ornGroup;
+}
+
 function buildVariantKite(
   modelId: VariantModelId,
   options: BuildKiteOptions,
@@ -1352,7 +1585,9 @@ function buildVariantKite(
   const frameOnly = options.frameOnly ?? false;
   const whiteSilkPreview = options.whiteSilkPreview ?? false;
   const spec = VARIANT_KITE_SPECS[modelId];
-  const raiaLayout = modelId === 'raia' ? computeRaiaLayout(config.frame) : null;
+  const raiaLayout = isTwoStickEditableModel(modelId)
+    ? computeRaiaLayout(config.frame, modelId)
+    : null;
   const yTop = raiaLayout ? raiaLayout.yTop : spec.yTop;
   const yBot = raiaLayout ? raiaLayout.yBot : spec.yBot;
   const yWaist = raiaLayout ? raiaLayout.yWaist : spec.yWaist;
@@ -1383,7 +1618,15 @@ function buildVariantKite(
 
   // Textures & cached materials (opaque paper, zero stick shadows painted on front)
   const defaultBase =
-    modelId === 'raia' ? '#59c800' : modelId === 'flechinha' ? '#e64005' : '#669ec2';
+    modelId === 'raia'
+      ? '#59c800'
+      : modelId === 'raia_azul'
+      ? '#1d4ed8'
+      : modelId === 'raia_veloster'
+      ? '#dc2626'
+      : modelId === 'flechinha'
+      ? '#e64005'
+      : '#669ec2';
 
   const uvAspect = (halfW * 2) / Math.max(0.01, yTop - yBot);
   let silkTex: THREE.CanvasTexture | null = null;
@@ -1426,14 +1669,31 @@ function buildVariantKite(
       : null;
   const isLuminousSilk = Boolean(silkSedaSpec?.isLuminous);
 
+  const silkRoughness = isLuminousSilk
+    ? 0.26
+    : modelId === 'raia_azul'
+    ? 0.28
+    : modelId === 'raia_veloster'
+    ? 0.34
+    : modelId === 'peixinho'
+    ? 0.62
+    : 0.46;
+  const silkMetalness = isLuminousSilk
+    ? 0.24
+    : modelId === 'raia_azul'
+    ? 0.14
+    : modelId === 'raia_veloster'
+    ? 0.08
+    : 0.02;
+
   const silkMat = new THREE.MeshStandardMaterial({
     color: silkTex ? 0xffffff : defaultBase,
     map: silkTex,
     normalMap: silkMaps?.normalMap ?? null,
     normalScale: new THREE.Vector2(isLuminousSilk ? 0.34 : 0.48, isLuminousSilk ? 0.34 : 0.48),
     roughnessMap: silkMaps?.roughnessMap ?? null,
-    roughness: isLuminousSilk ? 0.26 : modelId === 'peixinho' ? 0.62 : 0.46,
-    metalness: isLuminousSilk ? 0.24 : 0.02,
+    roughness: silkRoughness,
+    metalness: silkMetalness,
     side: THREE.DoubleSide,
     transparent: false,
     opacity: 1.0,
@@ -1490,14 +1750,17 @@ function buildVariantKite(
   const effSpineRadius = raiaLayout ? raiaLayout.spineRadius : spec.spineRadius * (0.78 + spineThickScale * 0.46);
   const effArchRadius = raiaLayout ? raiaLayout.archRadius : spec.archRadius * (0.78 + archThickScale * 0.46);
 
-  // Back Stick 1: Straight central axis tip-to-tip on the -Z side
+  // Back Stick 1: Straight central axis tip-to-tip on the -Z side (with slightly exposed ends on Raia Azul)
   const spineBackZNorm = spec.archOverSpine
     ? -(effSpineRadius + 0.0030)
     : -(effSpineRadius + effArchRadius * 2.0 + 0.0030);
   const spineBackZ = spineBackZNorm * scale;
+  const tipExt = raiaLayout?.exposedTipExt ?? 0;
+  const spineTopY = tipExt > 0 ? yTop + tipExt : yTop - 0.004;
+  const spineBotY = tipExt > 0 ? yBot - tipExt : yBot + 0.004;
   const spineCurve = new THREE.LineCurve3(
-    new THREE.Vector3(0, (yTop - 0.004) * scale, spineBackZ),
-    new THREE.Vector3(0, (yBot + 0.004) * scale, spineBackZ),
+    new THREE.Vector3(0, spineTopY * scale, spineBackZ),
+    new THREE.Vector3(0, spineBotY * scale, spineBackZ),
   );
   const spineGeo = new THREE.TubeGeometry(spineCurve, 18, effSpineRadius * scale, 8, false);
   const spineMesh = new THREE.Mesh(spineGeo, spineMat);
@@ -1583,6 +1846,18 @@ function buildVariantKite(
     const spliceMesh = new THREE.Mesh(spliceGeo, tapeMat);
     spliceMesh.position.set(0, 0, spineBackZ);
     group.add(spliceMesh);
+  }
+
+  if (!frameOnly) {
+    const ornGroup = buildNoseOrnamentGroup(
+      config.noseOrnament,
+      anchors,
+      scale,
+      disposables,
+      silkMaps,
+      castShadow,
+    );
+    if (ornGroup) group.add(ornGroup);
   }
 
   const maxHalfW = halfW * scale;
@@ -1871,6 +2146,18 @@ export function buildBrazilianKite(options: BuildKiteOptions = {}): BrazilianKit
   group.add(silkMesh);
   registerFlexGeo(silkGeo);
   disposables.push(silkGeo);
+
+  if (!frameOnly) {
+    const ornGroup = buildNoseOrnamentGroup(
+      config.noseOrnament,
+      anchors,
+      scale,
+      disposables,
+      silkMaps,
+      castShadow,
+    );
+    if (ornGroup) group.add(ornGroup);
+  }
 
   const maxHalfW = Math.max(layout.upperWidth / 2, layout.lowerWidth / 2, 0.1) * scale;
   let lastFlex = 0;

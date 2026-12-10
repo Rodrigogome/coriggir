@@ -1,7 +1,26 @@
+export type LineTierId = 'simples' | 'intermediaria' | 'profissional' | 'premium';
+
+export const LINE_TIER_LABELS: Record<LineTierId, string> = {
+  simples: 'Linha Simples',
+  intermediaria: 'Intermediária',
+  profissional: 'Profissional',
+  premium: 'Premium',
+};
+
+export const ALL_LINE_TIERS: readonly LineTierId[] = [
+  'simples',
+  'intermediaria',
+  'profissional',
+  'premium',
+];
+
 export interface LineTypeSpec {
   id: string;
   name: string;
   typeName: string;
+  tier: LineTierId;
+  tierLabel: string;
+  thicknessMm: number;
   colorName: string;
   cutPower: number; // Cutting power during cruzo (higher = cuts opponent faster)
   durability: number; // Resistance against being cut (higher = takes longer to sever)
@@ -15,14 +34,16 @@ export interface LineTypeSpec {
 }
 
 /**
- * 15 Real Linhas from the uploaded product sheets (7 sports spools + 8 pro cans).
- * All generic placeholder lines have been completely removed from the store catalog.
+ * 15 Real Linhas categorized into Simples, Intermediária, Profissional, and Premium.
  */
 export const LINE_TYPE_CATALOG: Record<string, LineTypeSpec> = {
   'linha-krypton-x': {
     id: 'linha-krypton-x',
     name: 'Linha Krypton X',
     typeName: 'Esportiva 500m',
+    tier: 'simples',
+    tierLabel: LINE_TIER_LABELS.simples,
+    thicknessMm: 0.28,
     colorName: 'Verde Esmeralda',
     cutPower: 1.0,
     durability: 1.05,
@@ -31,13 +52,16 @@ export const LINE_TYPE_CATALOG: Record<string, LineTypeSpec> = {
     price: 15,
     maxLineMeters: 500,
     resistanceStars: 3,
-    description: 'Carretel esportivo de 500m com ótimo equilíbrio para subir e cruzar.',
+    description: 'Tubinho esportivo de 500m com ótimo equilíbrio para subir e cruzar.',
     imageUrl: '/assets/shop/linhas/linha-krypton-x.png',
   },
   'linha-blazor': {
     id: 'linha-blazor',
     name: 'Linha Blazor',
     typeName: 'Trançada 600m',
+    tier: 'simples',
+    tierLabel: LINE_TIER_LABELS.simples,
+    thicknessMm: 0.30,
     colorName: 'Rosa Magenta',
     cutPower: 1.12,
     durability: 1.12,
@@ -46,13 +70,16 @@ export const LINE_TYPE_CATALOG: Record<string, LineTypeSpec> = {
     price: 18,
     maxLineMeters: 600,
     resistanceStars: 3,
-    description: 'Carretel de 600m em rosa vibrante com resposta rápida no desbique.',
+    description: 'Tubinho de 600m em rosa vibrante com resposta rápida no desbique.',
     imageUrl: '/assets/shop/linhas/linha-blazor.png',
   },
   'linha-furyon': {
     id: 'linha-furyon',
     name: 'Linha Furyon',
     typeName: 'Nylon Turbo 700m',
+    tier: 'simples',
+    tierLabel: LINE_TIER_LABELS.simples,
+    thicknessMm: 0.32,
     colorName: 'Roxo Violeta',
     cutPower: 1.24,
     durability: 1.2,
@@ -61,13 +88,16 @@ export const LINE_TYPE_CATALOG: Record<string, LineTypeSpec> = {
     price: 22,
     maxLineMeters: 700,
     resistanceStars: 3,
-    description: 'Carretel roxo de 700m com alta aderência para disputas em média altitude.',
+    description: 'Tubinho roxo de 700m com alta aderência para disputas em média altitude.',
     imageUrl: '/assets/shop/linhas/linha-furyon.png',
   },
   'linha-zorvex': {
     id: 'linha-zorvex',
     name: 'Linha Zorvex',
     typeName: 'Nylon CNC 800m',
+    tier: 'intermediaria',
+    tierLabel: LINE_TIER_LABELS.intermediaria,
+    thicknessMm: 0.34,
     colorName: 'Azul Cobalto',
     cutPower: 1.38,
     durability: 1.32,
@@ -83,6 +113,9 @@ export const LINE_TYPE_CATALOG: Record<string, LineTypeSpec> = {
     id: 'linha-omega-z',
     name: 'Linha Omega Z',
     typeName: 'Cerol Pro 900m',
+    tier: 'intermediaria',
+    tierLabel: LINE_TIER_LABELS.intermediaria,
+    thicknessMm: 0.36,
     colorName: 'Amarelo Ouro',
     cutPower: 1.52,
     durability: 1.42,
@@ -98,6 +131,9 @@ export const LINE_TYPE_CATALOG: Record<string, LineTypeSpec> = {
     id: 'linha-drako-z',
     name: 'Linha Drako Z',
     typeName: 'Chilena Pro 1000m',
+    tier: 'intermediaria',
+    tierLabel: LINE_TIER_LABELS.intermediaria,
+    thicknessMm: 0.38,
     colorName: 'Vermelho Carmim',
     cutPower: 1.66,
     durability: 1.52,
@@ -106,13 +142,16 @@ export const LINE_TYPE_CATALOG: Record<string, LineTypeSpec> = {
     price: 34,
     maxLineMeters: 1000,
     resistanceStars: 4,
-    description: '1000m em carretel de ataque com mordida forte nos cruzamentos aéreos.',
+    description: '1000m em tubinho de ataque com mordida forte nos cruzamentos aéreos.',
     imageUrl: '/assets/shop/linhas/linha-drako-z.png',
   },
   'linha-cyberfio': {
     id: 'linha-cyberfio',
     name: 'Linha Cyberfio',
     typeName: 'Chilena Neon 1000m',
+    tier: 'intermediaria',
+    tierLabel: LINE_TIER_LABELS.intermediaria,
+    thicknessMm: 0.39,
     colorName: 'Laranja Neon',
     cutPower: 1.72,
     durability: 1.58,
@@ -127,7 +166,10 @@ export const LINE_TYPE_CATALOG: Record<string, LineTypeSpec> = {
   'linha-viper-pro': {
     id: 'linha-viper-pro',
     name: 'Linha Viper Pro',
-    typeName: 'Lata Combate 2000m',
+    typeName: 'Combate 2000m',
+    tier: 'profissional',
+    tierLabel: LINE_TIER_LABELS.profissional,
+    thicknessMm: 0.41,
     colorName: 'Azul Royal',
     cutPower: 1.82,
     durability: 1.66,
@@ -136,13 +178,16 @@ export const LINE_TYPE_CATALOG: Record<string, LineTypeSpec> = {
     price: 45,
     maxLineMeters: 2000,
     resistanceStars: 4,
-    description: 'Lata pesada de 2000m azul royal preparada para longas batalhas.',
+    description: 'Tubinho pesado de 2000m azul royal preparado para longas batalhas.',
     imageUrl: '/assets/shop/linhas/linha-viper-pro.png',
   },
   'linha-nexus-line': {
     id: 'linha-nexus-line',
     name: 'Linha Nexus Line',
-    typeName: 'Lata Combate 2000m',
+    typeName: 'Combate 2000m',
+    tier: 'profissional',
+    tierLabel: LINE_TIER_LABELS.profissional,
+    thicknessMm: 0.42,
     colorName: 'Verde Esmeralda',
     cutPower: 1.86,
     durability: 1.7,
@@ -151,13 +196,16 @@ export const LINE_TYPE_CATALOG: Record<string, LineTypeSpec> = {
     price: 48,
     maxLineMeters: 2000,
     resistanceStars: 4,
-    description: 'Lata de 2000m verde com fio calibrado para segurar rajadas fortes.',
+    description: '2000m verde com fio calibrado para segurar rajadas fortes.',
     imageUrl: '/assets/shop/linhas/linha-nexus-line.png',
   },
   'linha-shadowx': {
     id: 'linha-shadowx',
     name: 'Linha ShadowX',
-    typeName: 'Lata Combate 2000m',
+    typeName: 'Combate 2000m',
+    tier: 'profissional',
+    tierLabel: LINE_TIER_LABELS.profissional,
+    thicknessMm: 0.43,
     colorName: 'Ouro Solar',
     cutPower: 1.9,
     durability: 1.74,
@@ -166,13 +214,16 @@ export const LINE_TYPE_CATALOG: Record<string, LineTypeSpec> = {
     price: 50,
     maxLineMeters: 2000,
     resistanceStars: 4,
-    description: 'Lata dourada de 2000m com alta velocidade de serra no puxão.',
+    description: 'Tubinho dourado de 2000m com alta velocidade de serra no puxão.',
     imageUrl: '/assets/shop/linhas/linha-shadowx.png',
   },
   'linha-vortexia': {
     id: 'linha-vortexia',
     name: 'Linha Vortexia',
-    typeName: 'Lata Master 2500m',
+    typeName: 'Master 2500m',
+    tier: 'profissional',
+    tierLabel: LINE_TIER_LABELS.profissional,
+    thicknessMm: 0.45,
     colorName: 'Roxo Escuro',
     cutPower: 2.02,
     durability: 1.84,
@@ -181,13 +232,16 @@ export const LINE_TYPE_CATALOG: Record<string, LineTypeSpec> = {
     price: 58,
     maxLineMeters: 2500,
     resistanceStars: 5,
-    description: 'Lata master de 2500m em roxo profundo com resistência superior.',
+    description: 'Tubinho master de 2500m em roxo profundo com resistência superior.',
     imageUrl: '/assets/shop/linhas/linha-vortexia.png',
   },
   'linha-hyperion': {
     id: 'linha-hyperion',
     name: 'Linha Hyperion',
-    typeName: 'Lata Master 2500m',
+    typeName: 'Master 2500m',
+    tier: 'premium',
+    tierLabel: LINE_TIER_LABELS.premium,
+    thicknessMm: 0.47,
     colorName: 'Ciano Elétrico',
     cutPower: 2.08,
     durability: 1.88,
@@ -202,7 +256,10 @@ export const LINE_TYPE_CATALOG: Record<string, LineTypeSpec> = {
   'linha-titanio-v9': {
     id: 'linha-titanio-v9',
     name: 'Linha Titânio V9',
-    typeName: 'Lata Suprema 3000m',
+    typeName: 'Suprema 3000m',
+    tier: 'premium',
+    tierLabel: LINE_TIER_LABELS.premium,
+    thicknessMm: 0.49,
     colorName: 'Vermelho Rubi',
     cutPower: 2.18,
     durability: 1.96,
@@ -217,7 +274,10 @@ export const LINE_TYPE_CATALOG: Record<string, LineTypeSpec> = {
   'linha-kronos-4d': {
     id: 'linha-kronos-4d',
     name: 'Linha Kronos 4D',
-    typeName: 'Lata Suprema 3000m',
+    typeName: 'Suprema 3000m',
+    tier: 'premium',
+    tierLabel: LINE_TIER_LABELS.premium,
+    thicknessMm: 0.50,
     colorName: 'Laranja Brasa',
     cutPower: 2.24,
     durability: 2.0,
@@ -232,7 +292,10 @@ export const LINE_TYPE_CATALOG: Record<string, LineTypeSpec> = {
   'linha-aetheron': {
     id: 'linha-aetheron',
     name: 'Linha Aetheron',
-    typeName: 'Lata Lendária 3000m',
+    typeName: 'Lendária 3000m',
+    tier: 'premium',
+    tierLabel: LINE_TIER_LABELS.premium,
+    thicknessMm: 0.52,
     colorName: 'Pink Neon',
     cutPower: 2.35,
     durability: 2.1,
@@ -241,7 +304,7 @@ export const LINE_TYPE_CATALOG: Record<string, LineTypeSpec> = {
     price: 85,
     maxLineMeters: 3000,
     resistanceStars: 5,
-    description: 'Edição lendária de 3000m em magenta neon com poder de corte máximo.',
+    description: 'Edição premium de 3000m em magenta neon com poder de corte máximo.',
     imageUrl: '/assets/shop/linhas/linha-aetheron.png',
   },
 };
@@ -272,6 +335,9 @@ const LEGACY_LINE_SPECS: Record<string, LineTypeSpec> = {
     id: 'linha-comum',
     name: 'Linha Comum Fio 10',
     typeName: 'Algodão Simples',
+    tier: 'simples',
+    tierLabel: LINE_TIER_LABELS.simples,
+    thicknessMm: 0.24,
     colorName: 'Branca Fosca',
     cutPower: 0.72,
     durability: 0.85,
@@ -287,6 +353,9 @@ const LEGACY_LINE_SPECS: Record<string, LineTypeSpec> = {
     id: 'linha-pura-55',
     name: 'Linha Pura Branca 55m',
     typeName: 'Pura Fio 10',
+    tier: 'simples',
+    tierLabel: LINE_TIER_LABELS.simples,
+    thicknessMm: 0.27,
     colorName: 'Branca Clássica',
     cutPower: 1.05,
     durability: 1.08,
@@ -302,6 +371,9 @@ const LEGACY_LINE_SPECS: Record<string, LineTypeSpec> = {
     id: 'linha-encerada',
     name: 'Linha Encerada Colorida',
     typeName: 'Encerada Reforçada',
+    tier: 'intermediaria',
+    tierLabel: LINE_TIER_LABELS.intermediaria,
+    thicknessMm: 0.34,
     colorName: 'Dourada',
     cutPower: 1.25,
     durability: 1.25,
@@ -317,6 +389,9 @@ const LEGACY_LINE_SPECS: Record<string, LineTypeSpec> = {
     id: 'linha-chilena',
     name: 'Linha Chilena Azul',
     typeName: 'Nylon Trançado',
+    tier: 'profissional',
+    tierLabel: LINE_TIER_LABELS.profissional,
+    thicknessMm: 0.40,
     colorName: 'Azul Elétrico',
     cutPower: 1.7,
     durability: 1.55,
@@ -332,6 +407,9 @@ const LEGACY_LINE_SPECS: Record<string, LineTypeSpec> = {
     id: 'linha-indiana',
     name: 'Linha Indiana Roxa',
     typeName: 'Fibra Indiana',
+    tier: 'premium',
+    tierLabel: LINE_TIER_LABELS.premium,
+    thicknessMm: 0.46,
     colorName: 'Roxa Neon',
     cutPower: 1.95,
     durability: 1.8,
@@ -376,7 +454,8 @@ export interface LineDuelRates {
 
 /**
  * Computes abrasion / cutting rates (damage per second, 1.0 = severed)
- * for both crossed lines based on line types, crossing angle, tension, pull state, and sawing speed.
+ * for both crossed lines based on line tier/thickness, crossing angle, tension, pull state, and sawing speed.
+ * Calibrated with soft diminishing returns so higher tiers grant clear advantage without making any line invincible.
  */
 export function computeLineDuelRates(input: LineDuelRateInput): LineDuelRates {
   const pSpec = getLineTypeSpec(input.playerLineId);
@@ -424,17 +503,21 @@ export function computeLineDuelRates(input: LineDuelRateInput): LineDuelRates {
     bDirGain *
     bTensionAdv;
 
-  const baseRate = 0.34; // ~1.4s - 3.2s depending on line type & maneuvers
+  // Calibrated thickness contribution with soft diminishing returns (higher mm resists wear better)
+  const pThickRes = 0.88 + Math.min(0.32, Math.max(0, (pSpec.thicknessMm - 0.24) * 0.9));
+  const bThickRes = 0.88 + Math.min(0.32, Math.max(0, (bSpec.thicknessMm - 0.24) * 0.9));
+  const pOffense = Math.pow(pSpec.cutPower * pSpec.frictionGrip, 0.82);
+  const bOffense = Math.pow(bSpec.cutPower * bSpec.frictionGrip, 0.82);
+
+  const baseRate = 0.36; // ~1.4s - 3.2s depending on line type & maneuvers
   const botDurability = Math.max(
-    0.25,
-    bSpec.durability * (input.botDurabilityMult ?? 1.0),
+    0.28,
+    bSpec.durability * bThickRes * (input.botDurabilityMult ?? 1.0),
   );
-  const botDamagePerSec =
-    (baseRate * pSpec.cutPower * pSpec.frictionGrip * playerAttack) /
-    botDurability;
-  const playerDamagePerSec =
-    (baseRate * 0.78 * bSpec.cutPower * bSpec.frictionGrip * botAttack) /
-    Math.max(0.35, pSpec.durability);
+  const playerDurability = Math.max(0.35, pSpec.durability * pThickRes);
+
+  const botDamagePerSec = (baseRate * pOffense * playerAttack) / botDurability;
+  const playerDamagePerSec = (baseRate * 0.78 * bOffense * botAttack) / playerDurability;
 
   return {
     botDamagePerSec,

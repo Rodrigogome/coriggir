@@ -28,8 +28,29 @@ export function shouldPlayLobbyMusic(
   return computeLobbyMusicVolume(settings) > 0.001;
 }
 
+// Soft warm Brazilian cavaquinho / choro loop progression for fallback when WAV is unavailable
+const FALLBACK_PROGRESSION: ReadonlyArray<{ bass: number; chord: readonly number[]; lead: number }> = [
+  { bass: 130.81, chord: [261.63, 329.63, 392.0, 493.88], lead: 523.25 },
+  { bass: 146.83, chord: [293.66, 349.23, 440.0, 523.25], lead: 587.33 },
+  { bass: 164.81, chord: [329.63, 392.0, 493.88, 587.33], lead: 659.25 },
+  { bass: 196.0, chord: [293.66, 349.23, 440.0, 493.88], lead: 587.33 },
+  { bass: 130.81, chord: [261.63, 329.63, 392.0, 440.0], lead: 659.25 },
+  { bass: 110.0, chord: [220.0, 261.63, 329.63, 392.0], lead: 523.25 },
+  { bass: 146.83, chord: [293.66, 349.23, 440.0, 523.25], lead: 440.0 },
+  { bass: 196.0, chord: [246.94, 293.66, 349.23, 493.88], lead: 392.0 },
+];
+
 class LobbyMusicController {
   private audio: HTMLAudioElement | null = null;
+  private wavProbeStarted = false;
+  private wavUnavailable = false;
+  private fallbackCtx: AudioContext | null = null;
+  private fallbackMasterGain: GainNode | null = null;
+  private fallbackTimerId: number | null = null;
+  private fallbackStep = 0;
+  private fallbackPlaying = false;
+  private currentGain = 0;
+
   private currentPhase: GamePhase = 'initial_loading';
   private currentSettings: GameSettings = createDefaultGameSettings();
   private targetPlaying = false;
@@ -45,18 +66,201 @@ class LobbyMusicController {
   private fadeToVolume = 0;
   private resetOnStop = false;
 
+  private probeWavAsset(): void {
+    if (this.wavProbeStarted || typeof window === 'undefined' || typeof fetch !== 'function') {
+      return;
+    }
+    this.wavProbeStarted = true;
+    void fetch(LOBBY_MUSIC_URL, { method: 'HEAD' })
+      .then((res) => {
+        if (!res.ok) {
+          this.handleWavError();
+        }
+      })
+      .catch(() => {
+        this.handleWavError();
+      });
+  }
+
+  private handleWavError(): void {
+    if (this.wavUnavailable) return;
+    this.wavUnavailable = true;
+    this.playPromiseInFlight = false;
+    if (this.audio) {
+      try {
+        this.audio.pause();
+      } catch {
+        // ignore
+      }
+    }
+    if (this.targetPlaying) {
+      this.startOrUpdateFallbackPlayback();
+    }
+  }
+
   private ensureAudioElement(): HTMLAudioElement | null {
-    if (typeof window === 'undefined' || typeof Audio === 'undefined') {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined' || this.wavUnavailable) {
       return null;
     }
+    this.probeWavAsset();
     if (!this.audio) {
       const el = new Audio(LOBBY_MUSIC_URL);
       el.loop = true;
       el.preload = 'auto';
       el.volume = 0;
+      el.addEventListener('error', () => {
+        this.handleWavError();
+      });
       this.audio = el;
     }
     return this.audio;
+  }
+
+  private ensureFallbackAudio(): boolean {
+    if (typeof window === 'undefined') return false;
+    if (!this.fallbackCtx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return false;
+      this.fallbackCtx = new AudioCtx();
+      this.fallbackMasterGain = this.fallbackCtx.createGain();
+      this.fallbackMasterGain.gain.value = 0;
+      this.fallbackMasterGain.connect(this.fallbackCtx.destination);
+    }
+    return Boolean(this.fallbackCtx && this.fallbackMasterGain);
+  }
+
+  private setOutputVolume(v: number): void {
+    const clamped = Math.max(0, Math.min(1, v));
+    this.currentGain = clamped;
+    if (this.audio && !this.wavUnavailable) {
+      this.audio.volume = clamped;
+    }
+    if (this.fallbackCtx && this.fallbackMasterGain) {
+      this.fallbackMasterGain.gain.setTargetAtTime(
+        clamped * 0.42,
+        this.fallbackCtx.currentTime,
+        0.03,
+      );
+    }
+  }
+
+  private scheduleFallbackStep(step: number): void {
+    if (!this.fallbackCtx || !this.fallbackMasterGain) return;
+    if (this.fallbackCtx.state !== 'running') return;
+    const now = this.fallbackCtx.currentTime;
+    const barIdx = Math.floor(step / 4) % FALLBACK_PROGRESSION.length;
+    const beat = step % 4;
+    const prog = FALLBACK_PROGRESSION[barIdx];
+
+    if (beat === 0 || beat === 2) {
+      const osc = this.fallbackCtx.createOscillator();
+      const filt = this.fallbackCtx.createBiquadFilter();
+      const gain = this.fallbackCtx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(beat === 0 ? prog.bass : prog.bass * 1.5, now);
+      filt.type = 'lowpass';
+      filt.frequency.setValueAtTime(520, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.22, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+      osc.connect(filt);
+      filt.connect(gain);
+      gain.connect(this.fallbackMasterGain);
+      osc.start(now);
+      osc.stop(now + 0.36);
+    }
+
+    if (beat === 1 || beat === 3) {
+      const notes = beat === 1 ? prog.chord.slice(0, 3) : prog.chord.slice(1, 4);
+      notes.forEach((freq, idx) => {
+        if (!this.fallbackCtx || !this.fallbackMasterGain) return;
+        const startT = now + idx * 0.014;
+        const osc = this.fallbackCtx.createOscillator();
+        const filt = this.fallbackCtx.createBiquadFilter();
+        const gain = this.fallbackCtx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, startT);
+        filt.type = 'lowpass';
+        filt.frequency.setValueAtTime(1650, startT);
+        filt.frequency.exponentialRampToValueAtTime(620, startT + 0.19);
+        gain.gain.setValueAtTime(0.0001, startT);
+        gain.gain.linearRampToValueAtTime(0.068, startT + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.001, startT + 0.21);
+        osc.connect(filt);
+        filt.connect(gain);
+        gain.connect(this.fallbackMasterGain);
+        osc.start(startT);
+        osc.stop(startT + 0.23);
+      });
+    }
+
+    if (beat === 0 && barIdx % 2 === 0) {
+      const osc = this.fallbackCtx.createOscillator();
+      const gain = this.fallbackCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(prog.lead, now + 0.03);
+      gain.gain.setValueAtTime(0.0001, now + 0.03);
+      gain.gain.linearRampToValueAtTime(0.06, now + 0.06);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+      osc.connect(gain);
+      gain.connect(this.fallbackMasterGain);
+      osc.start(now + 0.03);
+      osc.stop(now + 0.58);
+    }
+  }
+
+  private startFallbackLoop(): void {
+    if (typeof window === 'undefined' || this.fallbackTimerId !== null) return;
+    this.fallbackPlaying = true;
+    this.fallbackTimerId = window.setInterval(() => {
+      if (!this.fallbackPlaying || !this.targetPlaying || !this.fallbackCtx) return;
+      if (this.fallbackCtx.state !== 'running') return;
+      this.scheduleFallbackStep(this.fallbackStep);
+      this.fallbackStep = (this.fallbackStep + 1) % 32;
+    }, 240);
+  }
+
+  private stopFallbackLoop(resetStep: boolean): void {
+    this.fallbackPlaying = false;
+    if (this.fallbackTimerId !== null && typeof window !== 'undefined') {
+      window.clearInterval(this.fallbackTimerId);
+      this.fallbackTimerId = null;
+    }
+    if (resetStep) {
+      this.fallbackStep = 0;
+    }
+  }
+
+  private startOrUpdateFallbackPlayback(): void {
+    if (!this.ensureFallbackAudio() || !this.fallbackCtx) return;
+
+    if (this.fallbackCtx.state === 'suspended') {
+      void this.fallbackCtx
+        .resume()
+        .then(() => {
+          if (this.targetPlaying && this.wavUnavailable) {
+            this.awaitingGesture = false;
+            this.startFallbackLoop();
+            this.beginFade('in', this.currentGain, this.targetVolume, FADE_IN_MS, false);
+          }
+        })
+        .catch(() => {
+          this.awaitingGesture = true;
+        });
+      return;
+    }
+
+    this.awaitingGesture = false;
+    if (this.fallbackPlaying) {
+      if (this.fadeMode === 'out' || Math.abs(this.currentGain - this.targetVolume) > 0.005) {
+        this.beginFade('in', this.currentGain, this.targetVolume, FADE_IN_MS, false);
+      }
+      return;
+    }
+    this.startFallbackLoop();
+    this.beginFade('in', 0.02, this.targetVolume, FADE_IN_MS, false);
   }
 
   public preload(): void {
@@ -92,13 +296,17 @@ class LobbyMusicController {
 
   public unlockFromGesture(): void {
     if (!this.targetPlaying) return;
+    if (this.wavUnavailable) {
+      this.startOrUpdateFallbackPlayback();
+      return;
+    }
     const el = this.ensureAudioElement();
     if (!el) return;
     if (el.paused && !this.playPromiseInFlight) {
       this.awaitingGesture = false;
       if (el.error) {
-        el.src = LOBBY_MUSIC_URL;
-        el.load();
+        this.handleWavError();
+        return;
       }
       this.tryStartAudioElement(el);
     } else if (!el.paused && this.fadeMode !== 'out' && el.volume < this.targetVolume * 0.5) {
@@ -107,8 +315,17 @@ class LobbyMusicController {
   }
 
   private startOrUpdatePlayback(): void {
+    if (this.wavUnavailable) {
+      this.startOrUpdateFallbackPlayback();
+      return;
+    }
     const el = this.ensureAudioElement();
-    if (!el) return;
+    if (!el) {
+      if (this.wavUnavailable) {
+        this.startOrUpdateFallbackPlayback();
+      }
+      return;
+    }
 
     if (!el.paused) {
       // Already playing: never restart; smoothly adjust volume or reverse any active fade-out
@@ -122,7 +339,6 @@ class LobbyMusicController {
       return;
     }
 
-    // If user activation already happened earlier, do not stay blocked on awaitingGesture
     const hasActivation =
       typeof navigator !== 'undefined' &&
       Boolean((navigator as Navigator & { userActivation?: { hasBeenActive?: boolean } }).userActivation?.hasBeenActive);
@@ -131,18 +347,18 @@ class LobbyMusicController {
     }
 
     if (el.error) {
-      el.src = LOBBY_MUSIC_URL;
-      el.load();
+      this.handleWavError();
+      return;
     }
     this.tryStartAudioElement(el);
   }
 
   private tryStartAudioElement(el: HTMLAudioElement): void {
-    if (this.playPromiseInFlight || !this.targetPlaying) return;
+    if (this.playPromiseInFlight || !this.targetPlaying || this.wavUnavailable) return;
     this.cancelFade();
     el.loop = true;
     const initialVol = Math.min(0.08, this.targetVolume);
-    el.volume = initialVol;
+    this.setOutputVolume(initialVol);
     this.playPromiseInFlight = true;
 
     let playResult: Promise<void> | undefined;
@@ -183,7 +399,11 @@ class LobbyMusicController {
       },
       () => {
         this.playPromiseInFlight = false;
-        el.volume = 0;
+        this.setOutputVolume(0);
+        if (el.error) {
+          this.handleWavError();
+          return;
+        }
         if (this.targetPlaying) {
           this.awaitingGesture = true;
         }
@@ -193,18 +413,23 @@ class LobbyMusicController {
 
   private fadeOutAndStop(durationMs: number, resetPosition: boolean): void {
     const el = this.audio;
-    if (!el) return;
     this.resetOnStop = this.resetOnStop || resetPosition;
 
-    if (el.paused) {
+    const activeVolume = this.wavUnavailable ? this.currentGain : (el?.volume ?? 0);
+    const isStopped = this.wavUnavailable ? !this.fallbackPlaying : (!el || el.paused);
+
+    if (isStopped) {
       this.cancelFade();
-      el.volume = 0;
-      if (this.resetOnStop) {
+      this.setOutputVolume(0);
+      if (el && this.resetOnStop) {
         try {
           el.currentTime = 0;
         } catch {
           // Ignore seek errors before metadata loads
         }
+      }
+      if (this.resetOnStop) {
+        this.stopFallbackLoop(true);
       }
       return;
     }
@@ -213,12 +438,12 @@ class LobbyMusicController {
       return;
     }
 
-    if (el.volume <= 0.002) {
+    if (activeVolume <= 0.002) {
       this.finishStop(el);
       return;
     }
 
-    this.beginFade('out', el.volume, 0, durationMs, this.resetOnStop);
+    this.beginFade('out', activeVolume, 0, durationMs, this.resetOnStop);
   }
 
   private beginFade(
@@ -228,8 +453,8 @@ class LobbyMusicController {
     durationMs: number,
     resetPosition: boolean,
   ): void {
-    const el = this.audio;
-    if (!el || typeof window === 'undefined') return;
+    if (typeof window === 'undefined') return;
+    if (!this.wavUnavailable && !this.audio) return;
     this.cancelFade();
 
     const clampedFrom = Math.max(0, Math.min(1, fromVol));
@@ -243,22 +468,21 @@ class LobbyMusicController {
     this.resetOnStop = resetPosition;
 
     const finalize = () => {
-      if (this.fadeMode !== mode || !this.audio) return;
+      if (this.fadeMode !== mode) return;
       this.fadeRafId = null;
       this.fadeSafetyTimerId = null;
       this.fadeMode = 'none';
       if (mode === 'in' && this.targetPlaying) {
-        this.audio.volume = Math.max(0, Math.min(1, this.targetVolume));
+        this.setOutputVolume(this.targetVolume);
       } else if (mode === 'out' && !this.targetPlaying) {
         this.finishStop(this.audio);
       }
     };
 
-    // Safety timer guarantees target volume / pause completes even if rAF is throttled
     this.fadeSafetyTimerId = window.setTimeout(finalize, dur + 60);
 
     const tick = (now: number) => {
-      if (this.fadeMode !== mode || !this.audio) {
+      if (this.fadeMode !== mode) {
         this.fadeRafId = null;
         return;
       }
@@ -267,7 +491,7 @@ class LobbyMusicController {
       const eased = 0.5 - 0.5 * Math.cos(Math.PI * t);
       const targetEnd = mode === 'in' ? this.targetVolume : this.fadeToVolume;
       const nextVol = this.fadeFromVolume + (targetEnd - this.fadeFromVolume) * eased;
-      this.audio.volume = Math.max(0, Math.min(1, nextVol));
+      this.setOutputVolume(nextVol);
 
       if (t >= 1) {
         if (this.fadeSafetyTimerId !== null) {
@@ -284,18 +508,21 @@ class LobbyMusicController {
     this.fadeRafId = window.requestAnimationFrame(tick);
   }
 
-  private finishStop(el: HTMLAudioElement): void {
+  private finishStop(el: HTMLAudioElement | null): void {
     this.cancelFade();
-    el.volume = 0;
-    el.pause();
-    if (this.resetOnStop) {
-      try {
-        el.currentTime = 0;
-      } catch {
-        // Ignore seek errors before metadata loads
+    this.setOutputVolume(0);
+    if (el) {
+      el.pause();
+      if (this.resetOnStop) {
+        try {
+          el.currentTime = 0;
+        } catch {
+          // Ignore seek errors before metadata loads
+        }
       }
-      this.resetOnStop = false;
     }
+    this.stopFallbackLoop(this.resetOnStop);
+    this.resetOnStop = false;
   }
 
   private cancelFade(): void {
@@ -315,6 +542,14 @@ class LobbyMusicController {
     this.awaitingGesture = false;
     this.playPromiseInFlight = false;
     this.cancelFade();
+    this.stopFallbackLoop(true);
+    if (this.fallbackCtx) {
+      void this.fallbackCtx.close().catch(() => {
+        // ignore
+      });
+      this.fallbackCtx = null;
+      this.fallbackMasterGain = null;
+    }
     if (this.audio) {
       this.audio.pause();
       this.audio.removeAttribute('src');

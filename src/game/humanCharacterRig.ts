@@ -16,6 +16,7 @@ import {
   type TopStyleId,
 } from './characterAppearance';
 import { buildBrazilianKite, type BrazilianKiteInstance } from './kiteModel';
+import { buildTubinhoSpool3D, type TubinhoSpoolInstance } from './tubinhoModel';
 import type { KiteCustomizationConfig } from './kiteCustomization';
 import { kiteHasRabiola } from './kiteInventory';
 import { naturalizeFabricColor } from './materialShaders';
@@ -1618,6 +1619,7 @@ export interface HumanCharacterRig {
   rightShin: THREE.Group;
   rightFoot: THREE.Group;
   carretilha: CustomCarretilhaInstance;
+  tubinho: TubinhoSpoolInstance;
   handLineLocal: THREE.Vector3;
   handLineWorld: THREE.Vector3;
   spoolWorld: THREE.Vector3;
@@ -1979,6 +1981,20 @@ export function buildHumanCharacterRig(
     carretilha.group.visible = false;
   }
   leftArmParts.handGroup.add(carretilha.group);
+
+  const tubinho = buildTubinhoSpool3D({
+    colorHex: 0xffffff,
+    thicknessMm: 0.34,
+    tier: 'simples',
+    scale: 1.05,
+    woundFillRatio: 0.86,
+    radialSegments: 16,
+    disposables,
+  });
+  tubinho.group.rotation.set(Math.PI * 0.44, 0.18, 0.08, 'YXZ');
+  tubinho.group.position.set(0.004, -0.056, -0.022);
+  tubinho.group.visible = false;
+  leftArmParts.handGroup.add(tubinho.group);
 
   // Legs (left = -X, right = +X)
   interface LegRigParts {
@@ -2360,9 +2376,20 @@ export function buildHumanCharacterRig(
     if (includeCrank) {
       carretilha.crankHoleAnchor.updateMatrixWorld(true);
     }
+    tubinho.group.updateMatrix();
+    tubinho.group.matrixWorld.multiplyMatrices(
+      leftArmParts.handGroup.matrixWorld,
+      tubinho.group.matrix,
+    );
+    tubinho.lineExitAnchor.updateMatrixWorld(true);
     handLineWorld.copy(handLineLocal).applyMatrix4(rightArmParts.handGroup.matrixWorld);
-    carretilha.spoolExitAnchor.getWorldPosition(spoolWorld);
-    carretilha.cupLipAnchor.getWorldPosition(cupLipWorld);
+    if (tubinho.group.visible && !carretilha.group.visible) {
+      tubinho.lineExitAnchor.getWorldPosition(spoolWorld);
+      cupLipWorld.copy(spoolWorld);
+    } else {
+      carretilha.spoolExitAnchor.getWorldPosition(spoolWorld);
+      carretilha.cupLipAnchor.getWorldPosition(cupLipWorld);
+    }
   };
 
   return {
@@ -2384,6 +2411,7 @@ export function buildHumanCharacterRig(
     rightShin: rightLegParts.shinPivot,
     rightFoot: rightLegParts.footGroup,
     carretilha,
+    tubinho,
     handLineLocal,
     handLineWorld,
     spoolWorld,
@@ -2406,6 +2434,7 @@ export function buildHumanCharacterRig(
         currentHeldHandKite = null;
       }
       carretilha.dispose();
+      tubinho.dispose();
       disposables.forEach((d) => d.dispose());
     },
   };

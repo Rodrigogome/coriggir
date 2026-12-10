@@ -17,6 +17,7 @@ import {
   type HumanCharacterRig,
 } from './humanCharacterRig';
 import { getLineVisualProfile } from './recoveredLine';
+import type { KiteSpatialAudioInput } from './audio';
 import {
   attemptBambooFreeCutKite,
   canRecoverCutKite,
@@ -4200,6 +4201,41 @@ export class KiteBotWorldManager {
       if (cap > max) max = cap;
     }
     return { min: Math.round(min), max: Math.round(max) };
+  }
+
+  public collectAudioSources(
+    camX: number,
+    camY: number,
+    camZ: number,
+    camRightX: number,
+    camRightZ: number,
+    out: KiteSpatialAudioInput[],
+  ): void {
+    for (let i = 0; i < this.bots.length; i++) {
+      const sim = this.bots[i].sim;
+      const kp = sim.kite;
+      if (kp.mode !== 'flying') continue;
+      const dx = kp.x - camX;
+      const dy = kp.y - camY;
+      const dz = kp.z - camZ;
+      const distanceM = Math.hypot(dx, dy, dz);
+      if (distanceM >= 90) continue;
+      const horizDist = Math.max(0.5, Math.hypot(dx, dz));
+      const pan = Math.max(-0.85, Math.min(0.85, (dx * camRightX + dz * camRightZ) / horizDist));
+      out.push({
+        id: sim.id,
+        modelId: sim.modelId,
+        distanceM,
+        pan,
+        speedMps: Math.hypot(kp.vx, kp.vy, kp.vz),
+        windSpeedMps: Math.hypot(kp.windX, kp.windY, kp.windZ),
+        tension: kp.tension,
+        isPulling: kp.isPulling,
+        tenteioImpulse: kp.desbiquePulse,
+        angularSpeedRad: Math.abs(kp.bicoAngVel),
+        isPlayer: false,
+      });
+    }
   }
 
   private syncBotVisuals(

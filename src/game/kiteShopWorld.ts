@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { SharedBuilderResources } from './builders';
 import { buildBrazilianKite } from './kiteModel';
+import { buildTubinhoSpool3D } from './tubinhoModel';
 import {
   naturalizeArchitecturalColor,
   naturalizeFabricColor,
@@ -431,29 +432,26 @@ function buildCarretilha3D(
 }
 
 /**
- * Real 3D Line Spool / Tube (Lata/Cone de Linha).
+ * Real 3D Line Spool / Tube (Tubinho de Linha).
  */
 function buildLineSpool3D(
   lineColor: number,
   capColor: number,
   disposables: Array<{ dispose: () => void }>,
 ): THREE.Group {
-  const g = new THREE.Group();
-  const bodyGeo = new THREE.CylinderGeometry(0.055, 0.072, 0.19, 12);
-  const capGeo = new THREE.CylinderGeometry(0.064, 0.064, 0.022, 12);
-  const bodyMat = new THREE.MeshStandardMaterial({ color: lineColor, roughness: 0.65 });
-  const capMat = new THREE.MeshStandardMaterial({ color: capColor, roughness: 0.45 });
-
-  const body = new THREE.Mesh(bodyGeo, bodyMat);
-  body.position.y = 0.105;
-  const capBot = new THREE.Mesh(capGeo, capMat);
-  capBot.position.y = 0.011;
-  const capTop = new THREE.Mesh(capGeo, capMat);
-  capTop.position.y = 0.205;
-
-  g.add(body, capBot, capTop);
-  disposables.push(bodyGeo, capGeo, bodyMat, capMat);
-  return g;
+  const tubinho = buildTubinhoSpool3D({
+    colorHex: lineColor,
+    plasticColorHex: capColor,
+    thicknessMm: 0.34,
+    tier: 'intermediaria',
+    scale: 1.55,
+    woundFillRatio: 0.9,
+    radialSegments: 16,
+    disposables,
+  });
+  // Tube height = 0.136 * 1.55 = ~0.211m; raise half-height so base rim sits flush on counter/shelf
+  tubinho.group.position.y = 0.106;
+  return tubinho.group;
 }
 
 function buildShopVendorNpc(

@@ -188,9 +188,9 @@ export function resolveTailConfig(options: TailConfigOptions = {}): TailConfig {
 
   const lengthMeters =
     typeof options.totalLengthMeters === 'number' && Number.isFinite(options.totalLengthMeters)
-      ? Math.max(0.8, Math.min(90, options.totalLengthMeters))
+      ? Math.max(0.8, Math.min(100, options.totalLengthMeters))
       : options.tailLength !== undefined
-      ? Math.max(0.8, Math.min(90, options.tailLength))
+      ? Math.max(0.8, Math.min(100, options.tailLength))
       : base.tailLength;
 
   // Escala segmentos da linha central preservando 40-60 para rabiolas padrão (>= 4m)

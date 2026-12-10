@@ -179,6 +179,18 @@ export class TailPhysics {
     this.freeFallMode = enabled;
   }
 
+  public setColorPalette(palette: readonly string[]): void {
+    const safe = palette.length > 0 ? [...palette] : [...this.config.colorPalette];
+    this.config = {
+      ...this.config,
+      colorPalette: safe,
+    };
+    const count = safe.length;
+    for (let i = 0; i < this.ribbons.length; i++) {
+      this.ribbons[i].colorIndex = count <= 1 ? 0 : i % count;
+    }
+  }
+
   public allocateFromConfig(config: TailConfig): void {
     this.config = config;
     this.spineNodeCount = Math.max(4, config.cordSegments + 1);

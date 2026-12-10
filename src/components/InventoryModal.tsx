@@ -1,17 +1,25 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  getClampedRabiolaMetersForStock,
   getEffectiveRabiolaMeters,
   getEquippedKite,
   getInventoryTotalCount,
-  getNextRabiolaMeters,
+  getMaxAllowedRabiolaMeters,
   KITE_CATALOG,
   kiteHasRabiola,
+  type AddRabiolaResult,
   type ApplySedaResult,
   type InventoryState,
   type InventoryTabId,
   type OwnedGearItem,
   type OwnedKiteItem,
 } from '../game/kiteInventory';
+import {
+  DEFAULT_RABIOLA_STYLE_ID,
+  getRabiolaStyleSpecById,
+  INITIAL_RABIOLA_STOCK_METERS,
+  RABIOLA_STYLE_CATALOG,
+} from '../game/rabiolaCatalog';
 import {
   createDefaultCustomizationForModel,
   type KiteCustomizationConfig,
@@ -25,6 +33,7 @@ import {
   type SedaCatalogSpec,
 } from '../game/shopCatalog';
 import { getManivelaShopSpecById } from '../game/manivelaCatalog';
+import { getLineTypeSpec } from '../game/kiteLineTypes';
 import { KiteThumbnail } from './KiteThumbnail';
 
 interface InventoryModalProps {
@@ -34,7 +43,9 @@ interface InventoryModalProps {
   onEquipGear: (gearId: string) => void;
   onUnequipCarretilha?: () => void;
   onUnequipManivela?: () => void;
-  onAddRabiolaMeter: (instanceId: string) => void;
+  onAddRabiolaMeter: (instanceId: string) => AddRabiolaResult | void;
+  onAdjustRabiolaMeters?: (instanceId: string, deltaMeters: number) => AddRabiolaResult | void;
+  onEquipRabiolaStyle?: (styleId: string) => void;
   onApplySedaToKite?: (instanceId: string, sedaId: string) => ApplySedaResult;
   onUnequipSedaFromKite?: (instanceId: string) => ApplySedaResult;
   onEquipBamboo?: (bambooId: BambooId | null) => void;
@@ -138,6 +149,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   onUnequipCarretilha,
   onUnequipManivela,
   onAddRabiolaMeter,
+  onAdjustRabiolaMeters,
+  onEquipRabiolaStyle,
   onApplySedaToKite,
   onUnequipSedaFromKite,
   onEquipBamboo,
@@ -281,11 +294,62 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     ) * 6,
   );
 
-  // Rabiola visualization state for currently equipped kite
+  // Rabiola stock, owned styles & visualization state for currently equipped kite
+  const rabiolaStockMeters = Math.max(
+    0,
+    inventory.rabiolaStockMeters ?? INITIAL_RABIOLA_STOCK_METERS,
+  );
+  const ownedRabiolaStylesList = useMemo(() => {
+    const ownedSet = new Set<string>(
+      inventory.ownedRabiolaStyles && inventory.ownedRabiolaStyles.length > 0
+        ? inventory.ownedRabiolaStyles
+        : [DEFAULT_RABIOLA_STYLE_ID],
+    );
+    ownedSet.add(DEFAULT_RABIOLA_STYLE_ID);
+    return RABIOLA_STYLE_CATALOG.filter((style) => ownedSet.has(style.id));
+  }, [inventory.ownedRabiolaStyles]);
+  const activeRabiolaStyle = getRabiolaStyleSpecById(inventory.equippedRabiolaStyleId);
+
   const rabiolaSupported = equippedKite ? kiteHasRabiola(equippedKite.modelId) : false;
-  const currentRabiolaMeters = equippedKite ? getEffectiveRabiolaMeters(equippedKite) : 0;
-  const nextRabiolaMeters = equippedKite ? getNextRabiolaMeters(equippedKite) : null;
-  const rabiolaSegmentCount = Math.max(1, currentRabiolaMeters);
+  const currentRabiolaMeters = equippedKite
+    ? getClampedRabiolaMetersForStock(inventory, equippedKite)
+    : 0;
+  const maxAllowedRabiolaMeters = equippedKite
+    ? getMaxAllowedRabiolaMeters(inventory, equippedKite)
+    : 0;
+  const minAllowedRabiolaMeters = equippedKite
+    ? Math.min(KITE_CATALOG[equippedKite.modelId].baseRabiolaMeters, maxAllowedRabiolaMeters)
+    : 0;
+  const nextRabiolaMeters =
+    equippedKite && rabiolaSupported && currentRabiolaMeters < maxAllowedRabiolaMeters
+      ? currentRabiolaMeters + 1
+      : null;
+  const rabiolaSegmentCount = Math.min(20, Math.max(1, currentRabiolaMeters));
+  const remainingFreeRabiolaMeters = Math.max(
+    0,
+    rabiolaStockMeters - (rabiolaSupported ? currentRabiolaMeters : 0),
+  );
+
+  const handleRabiolaMeterStep = (deltaMeters: number) => {
+    if (!equippedKite) return;
+    if (onAdjustRabiolaMeters) {
+      const res = onAdjustRabiolaMeters(equippedKite.instanceId, deltaMeters);
+      if (res && res.error) {
+        setInvFeedback(res.error);
+      } else {
+        setInvFeedback(null);
+      }
+      return;
+    }
+    if (deltaMeters > 0) {
+      const res = onAddRabiolaMeter(equippedKite.instanceId);
+      if (res && typeof res === 'object' && 'error' in res && res.error) {
+        setInvFeedback(res.error);
+      } else {
+        setInvFeedback(null);
+      }
+    }
+  };
 
   return (
     <div
@@ -670,6 +734,11 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                                     ? `Recolhimento +${Math.round((spec.reelSpeedMultiplier - 1) * 100)}% · Puxão +${Math.round((spec.pullResponseMultiplier - 1) * 100)}%`
                                     : selectedGear.subtitle;
                                 })()
+                              : selectedGear.category === 'linhas'
+                              ? (() => {
+                                  const lSpec = getLineTypeSpec(selectedGear.id);
+                                  return `${lSpec.tierLabel} · ${lSpec.thicknessMm.toFixed(2)}mm · ${'★'.repeat(lSpec.resistanceStars)} · Corte ${lSpec.cutPower.toFixed(2)}x · ${lSpec.maxLineMeters}m`;
+                                })()
                               : selectedGear.subtitle}
                           </div>
                         </div>
@@ -850,18 +919,113 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
               )}
             </>
           ) : (
-            /* 5. RABIOLAS TAB — Two-Part Visual +1m Rabiola Length System */
+            /* 5. RABIOLAS TAB — Cumulative Stock, Owned Colors/Combinations & Kite Rabiola Length */
             <div
               data-testid="panel-rabiolas"
-              className="rounded-xl bg-[#11141B] border border-[#232833] p-4 space-y-4 min-h-[300px] flex flex-col justify-between"
+              className="rounded-xl bg-[#11141B] border border-[#232833] p-3 space-y-2.5 max-h-[540px] overflow-y-auto"
             >
+              {/* Always-visible Stock + Owned Colors/Combinations Panel */}
+              <div
+                data-testid="inv-rabiola-stock-section"
+                className="rounded-xl bg-[#161B26] border border-[#2C3340] p-3 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div>
+                    <div className="text-sm font-extrabold text-white">
+                      Estoque de Rabiola &amp; Cores Disponíveis
+                    </div>
+                    <div className="text-[11px] text-[#94A3B8]">
+                      As compras feitas na Loja do Seu Zé somam ao estoque existente e liberam novas cores para equipar.
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 tabular-nums">
+                    <div className="px-3 py-1.5 rounded-lg bg-[#0F172A] border border-[#38BDF8]/50 text-center">
+                      <div className="text-[10px] uppercase tracking-wider text-[#7DD3FC]">
+                        Estoque total
+                      </div>
+                      <div
+                        data-testid="inv-rabiola-stock"
+                        className="text-sm font-black text-white"
+                      >
+                        {rabiolaStockMeters}m
+                      </div>
+                    </div>
+                    <div className="px-3 py-1.5 rounded-lg bg-[#0F172A] border border-[#2C3340] text-center">
+                      <div className="text-[10px] uppercase tracking-wider text-[#94A3B8]">
+                        Em uso
+                      </div>
+                      <div className="text-sm font-black text-[#4ADE80]">
+                        {rabiolaSupported ? currentRabiolaMeters : 0}m
+                      </div>
+                    </div>
+                    <div className="px-3 py-1.5 rounded-lg bg-[#0F172A] border border-[#2C3340] text-center">
+                      <div className="text-[10px] uppercase tracking-wider text-[#94A3B8]">
+                        Disponível
+                      </div>
+                      <div className="text-sm font-black text-[#FACC15]">
+                        {remainingFreeRabiolaMeters}m
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-[#CBD5E1]">
+                    <span>
+                      Cores e combinações adquiridas ({ownedRabiolaStylesList.length})
+                    </span>
+                    <span className="text-[#38BDF8]">
+                      Equipada: {activeRabiolaStyle.name}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {ownedRabiolaStylesList.map((style) => {
+                      const isActive = activeRabiolaStyle.id === style.id;
+                      return (
+                        <button
+                          key={style.id}
+                          type="button"
+                          data-testid={`inv-rabiola-style-${style.id}`}
+                          aria-pressed={isActive}
+                          onClick={() => {
+                            onEquipRabiolaStyle?.(style.id);
+                            setInvFeedback(`Rabiola "${style.name}" equipada!`);
+                          }}
+                          className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-bold transition cursor-pointer ${
+                            isActive
+                              ? 'bg-[#0A84FF]/25 border-[#38BDF8] text-white ring-1 ring-[#38BDF8]/50'
+                              : 'bg-[#1D222D] hover:bg-[#252C3A] border-[#2E3646] text-[#CBD5E1]'
+                          }`}
+                        >
+                          <span className="flex items-center rounded overflow-hidden border border-white/25 w-6 h-3 shrink-0">
+                            {style.palette.slice(0, 4).map((hex, cIdx) => (
+                              <span
+                                key={`${style.id}-sw-${cIdx}`}
+                                className="flex-1 h-full"
+                                style={{ backgroundColor: hex }}
+                              />
+                            ))}
+                          </span>
+                          <span>{style.name}</span>
+                          {isActive && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#22C55E] text-[#052E16] text-[9px] font-black uppercase leading-none">
+                              Em uso
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
               {!equippedKite ? (
-                <div className="flex-1 flex flex-col items-center justify-center text-center py-10 space-y-3">
+                <div className="flex flex-col items-center justify-center text-center py-6 space-y-3 rounded-xl bg-[#161A22] border border-[#242A36]">
                   <div className="text-sm font-bold text-[#E2E8F0]">
                     Nenhuma pipa equipada no momento.
                   </div>
                   <p className="text-xs text-[#94A3B8] max-w-md">
-                    Equipe uma pipa na aba Pipas primeiro para visualizar e ajustar o tamanho da rabiola.
+                    Equipe uma pipa na aba Pipas primeiro para visualizar e ajustar o tamanho da rabiola usando seu estoque de {rabiolaStockMeters}m.
                   </p>
                   <button
                     type="button"
@@ -875,13 +1039,13 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                 /* Rule: Raia has NO rabiola and NO rabiola options appear for it */
                 <div
                   data-testid="raia-no-rabiola-notice"
-                  className="flex-1 flex flex-col items-center justify-center text-center py-10 space-y-2"
+                  className="flex flex-col items-center justify-center text-center py-6 space-y-2 rounded-xl bg-[#161A22] border border-[#242A36]"
                 >
                   <KiteThumbnail
                     modelId={equippedKite.modelId}
                     customization={equippedKite.customization}
                     alt={equippedKite.name}
-                    className="w-20 h-20 object-contain mb-1"
+                    className="w-16 h-16 object-contain mb-1"
                   />
                   <div className="text-base font-extrabold text-white">
                     {equippedKite.name} não possui rabiola
@@ -891,8 +1055,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                   </p>
                 </div>
               ) : (
-                /* Supported kites (Peixinho, Flechinha, Tradicional): Two-Part Interactive Rabiola */
-                <div className="space-y-4">
+                /* Supported kites (Peixinho, Flechinha, Tradicional): Interactive Rabiola Length + Palette Preview */
+                <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
                       <KiteThumbnail
@@ -903,10 +1067,10 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                       />
                       <div>
                         <div className="text-sm font-extrabold text-white">
-                          Rabiola de {equippedKite.name}
+                          Rabiola de {equippedKite.name} · {activeRabiolaStyle.name}
                         </div>
                         <div className="text-xs text-[#94A3B8]">
-                          Clique na parte transparente à direita para equipar +1 metro na rabiola
+                          Ajuste a metragem respeitando o seu estoque ({rabiolaStockMeters}m disponíveis)
                         </div>
                       </div>
                     </div>
@@ -937,18 +1101,81 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                     </div>
                   </div>
 
+                  {/* Quick Meter Controls */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#161B26] border border-[#2C3340]">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="rabiola-sub-5-btn"
+                        disabled={currentRabiolaMeters <= minAllowedRabiolaMeters}
+                        onClick={() => handleRabiolaMeterStep(-5)}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#1E2534] hover:bg-[#2A3347] disabled:opacity-40 disabled:cursor-not-allowed border border-[#334155] text-xs font-black text-white cursor-pointer"
+                      >
+                        -5m
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="rabiola-sub-1-btn"
+                        disabled={currentRabiolaMeters <= minAllowedRabiolaMeters}
+                        onClick={() => handleRabiolaMeterStep(-1)}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#1E2534] hover:bg-[#2A3347] disabled:opacity-40 disabled:cursor-not-allowed border border-[#334155] text-xs font-black text-white cursor-pointer"
+                      >
+                        -1m
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="rabiola-add-1-btn"
+                        disabled={nextRabiolaMeters === null}
+                        onClick={() => handleRabiolaMeterStep(1)}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#0A84FF] hover:bg-[#38BDF8] hover:text-[#082F49] disabled:opacity-40 disabled:cursor-not-allowed text-xs font-black text-white cursor-pointer"
+                      >
+                        +1m
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="rabiola-add-5-btn"
+                        disabled={nextRabiolaMeters === null}
+                        onClick={() => handleRabiolaMeterStep(5)}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#0A84FF] hover:bg-[#38BDF8] hover:text-[#082F49] disabled:opacity-40 disabled:cursor-not-allowed text-xs font-black text-white cursor-pointer"
+                      >
+                        +5m
+                      </button>
+                    </div>
+                    <div className="text-[11px] font-semibold text-[#94A3B8]">
+                      {invFeedback ? (
+                        <span className="text-[#FACC15]">{invFeedback}</span>
+                      ) : nextRabiolaMeters === null && currentRabiolaMeters >= rabiolaStockMeters ? (
+                        <span className="text-[#FBBF24]">
+                          Limite do estoque ({rabiolaStockMeters}m) atingido · Compre mais na Loja!
+                        </span>
+                      ) : (
+                        <span>
+                          Mín {minAllowedRabiolaMeters}m · Máx permitido {maxAllowedRabiolaMeters}m
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
                   {/* Visual Two-Part Representation of the Entire Rabiola */}
-                  <div className="p-4 rounded-xl bg-[#181C24] border border-[#2C3340] space-y-2.5 overflow-x-auto">
+                  <div className="p-3 rounded-xl bg-[#181C24] border border-[#2C3340] space-y-1.5 overflow-x-auto">
                     <div className="flex items-center justify-between text-[11px] text-[#CBD5E1] font-semibold">
-                      <span>Parte clara: rabiola equipada ({currentRabiolaMeters}m)</span>
-                      {nextRabiolaMeters !== null && (
+                      <span>
+                        Parte clara: rabiola equipada ({currentRabiolaMeters}m · {activeRabiolaStyle.name})
+                      </span>
+                      {nextRabiolaMeters !== null ? (
                         <span className="text-[#7DD3FC]">
                           Parte transparente: clique para +1m
+                        </span>
+                      ) : (
+                        <span className="text-[#FBBF24]">
+                          {currentRabiolaMeters >= rabiolaStockMeters
+                            ? 'Sem estoque extra disponível'
+                            : 'Limite máximo da pipa (100m)'}
                         </span>
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1 min-h-[76px] py-2">
+                    <div className="flex items-center gap-1 min-h-[52px] py-1">
                       {/* Kite tail anchor dot */}
                       <div
                         className="shrink-0 w-3.5 h-3.5 rounded-full bg-[#38BDF8] border-2 border-white"
@@ -960,28 +1187,38 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                         data-testid="rabiola-bright-part"
                         className="flex items-center rounded-lg bg-[#1E293B] border border-[#E2E8F0]/60 px-2 py-2.5 gap-1.5 shadow-inner"
                       >
-                        {Array.from({ length: rabiolaSegmentCount }).map((_, idx) => (
-                          <div
-                            key={`seg-bright-${idx}`}
-                            className="flex items-center gap-1 shrink-0"
-                          >
-                            <div className="w-4 h-[2px] bg-white rounded-full" />
-                            <svg
-                              width="16"
-                              height="22"
-                              viewBox="0 0 16 22"
-                              aria-hidden="true"
-                              className="shrink-0"
+                        {Array.from({ length: rabiolaSegmentCount }).map((_, idx) => {
+                          const fillColor =
+                            activeRabiolaStyle.palette[idx % activeRabiolaStyle.palette.length];
+                          const strokeColor =
+                            fillColor.toLowerCase() === '#0b0d11' ||
+                            fillColor.toLowerCase() === '#0f172a' ||
+                            fillColor.toLowerCase() === '#171b22'
+                              ? '#E2E8F0'
+                              : '#0F172A';
+                          return (
+                            <div
+                              key={`seg-bright-${idx}`}
+                              className="flex items-center gap-1 shrink-0"
                             >
-                              <polygon
-                                points="1,3 15,8 1,19 15,14"
-                                fill="#0B0F17"
-                                stroke="#E2E8F0"
-                                strokeWidth="1.2"
-                              />
-                            </svg>
-                          </div>
-                        ))}
+                              <div className="w-3.5 h-[2px] bg-white rounded-full" />
+                              <svg
+                                width="16"
+                                height="22"
+                                viewBox="0 0 16 22"
+                                aria-hidden="true"
+                                className="shrink-0"
+                              >
+                                <polygon
+                                  points="1,3 15,8 1,19 15,14"
+                                  fill={fillColor}
+                                  stroke={strokeColor}
+                                  strokeWidth="1.2"
+                                />
+                              </svg>
+                            </div>
+                          );
+                        })}
                         <span className="ml-1.5 text-xs font-black text-white tabular-nums whitespace-nowrap">
                           {currentRabiolaMeters}m
                         </span>
@@ -993,7 +1230,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                           type="button"
                           data-testid="rabiola-add-meter-btn"
                           aria-label={`Aumentar rabiola em +1m (para ${nextRabiolaMeters}m)`}
-                          onClick={() => onAddRabiolaMeter(equippedKite.instanceId)}
+                          onClick={() => handleRabiolaMeterStep(1)}
                           className="flex items-center gap-1.5 px-3 py-2.5 rounded-lg border-2 border-dashed border-[#38BDF8]/65 bg-[#0A84FF]/15 opacity-45 hover:opacity-85 hover:bg-[#0A84FF]/30 transition cursor-pointer shrink-0"
                         >
                           <div className="w-4 h-[2px] bg-white/75 rounded-full" />
@@ -1006,7 +1243,11 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                           >
                             <polygon
                               points="1,3 15,8 1,19 15,14"
-                              fill="#0B0F17"
+                              fill={
+                                activeRabiolaStyle.palette[
+                                  rabiolaSegmentCount % activeRabiolaStyle.palette.length
+                                ]
+                              }
                               stroke="#93C5FD"
                               strokeWidth="1.2"
                             />

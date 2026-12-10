@@ -9,6 +9,7 @@ import {
   ProceduralAudio,
   stepCarGearbox,
   type CarGearboxState,
+  type KiteSpatialAudioInput,
   type SurfaceType,
 } from './audio';
 import {
@@ -53,7 +54,7 @@ import {
 } from './bikeShopWorld';
 import {
   addCapturedKiteToInventory,
-  addRabiolaMeter,
+  adjustKiteRabiolaMeters,
   applyOwnedSedaToKite,
   buyBambooFromShop,
   buyBikeFromShop,
@@ -61,6 +62,7 @@ import {
   buyKiteFromShop,
   buyLinhaFromShop,
   buyManivelaFromShop,
+  buyRabiolaPack,
   buyRodFinishFromShop,
   buySedaFromShop,
   cloneInventoryState,
@@ -70,7 +72,9 @@ import {
   equipBike,
   equipGearItem,
   equipKite,
+  equipRabiolaStyle,
   getBaseRabiolaMeters,
+  getClampedRabiolaMetersForStock,
   getEffectiveRabiolaMeters,
   getEquippedBambooSpec,
   getEquippedBikeSpec,
@@ -93,11 +97,13 @@ import {
   type BuyBikeResult,
   type BuyGearResult,
   type BuyKiteResult,
+  type BuyRabiolaPackResult,
   type BuyRodFinishResult,
   type BuySedaResult,
   type InventoryState,
   type SellKiteResult,
 } from './kiteInventory';
+import { getRabiolaStyleSpecById } from './rabiolaCatalog';
 import { computeReelWoundFillRatio, type SpoolWoundLayerVisual } from './botCarretilha';
 import { getLineTypeSpec } from './kiteLineTypes';
 import {
@@ -488,6 +494,7 @@ export class ThreeEngine {
 
   private botManager: KiteBotWorldManager | null = null;
   private hunterManager: KiteHunterWorldManager | null = null;
+  private _kiteAudioSourcesScratch: KiteSpatialAudioInput[] = [];
   private npcPlacementSig = '';
   private latestPlayerLinePin: LineCruzoPin | null = null;
   private latestPlayerRabiolaPin: RabiolaSnagPin | null = null;
@@ -1364,11 +1371,20 @@ export class ThreeEngine {
     });
     this.scene.add(this.kite.group);
 
+    const initRabiolaPalette = getRabiolaStyleSpecById(
+      this.inventoryState.equippedRabiolaStyleId,
+    ).palette;
     this.rabiola = new KiteRabiola(
       equippedAtInit && kiteHasRabiola(equippedAtInit.modelId)
-        ? { totalLengthMeters: getEffectiveRabiolaMeters(equippedAtInit) }
-        : undefined,
+        ? {
+            totalLengthMeters: getClampedRabiolaMetersForStock(this.inventoryState, equippedAtInit),
+            colorPalette: [...initRabiolaPalette],
+          }
+        : {
+            colorPalette: [...initRabiolaPalette],
+          },
     );
+    this.rabiola.setColorPalette(initRabiolaPalette);
     this.scene.add(this.rabiola.group);
 
     this.firstPersonRig = new FirstPersonRig(maxAniso);
@@ -2777,9 +2793,7 @@ export class ThreeEngine {
       const eq = getEquippedKite(this.inventoryState);
       if (eq) {
         this.rebuildKiteMeshFromConfig(eq.customization, 2.2);
-        if (this.rabiola && kiteHasRabiola(eq.modelId)) {
-          this.rabiola.setTotalLengthMeters(getEffectiveRabiolaMeters(eq));
-        }
+        this.syncPlayerRabiolaFromInventory();
       }
       this.syncPlayerLineAndSpoolVisuals();
       this.setKiteHint(
@@ -2922,7 +2936,12 @@ export class ThreeEngine {
           )
         : 0;
 
-    this.firstPersonRig?.setLineColor(baseSpec.colorHex);
+    this.firstPersonRig?.setLineColor(baseSpec.colorHex, baseSpec.thicknessMm, baseSpec.tier);
+    this.playerCharacterRig?.tubinho.setLineStyle(
+      baseSpec.colorHex,
+      baseSpec.thicknessMm,
+      baseSpec.tier,
+    );
     const woundVisuals: SpoolWoundLayerVisual[] = layout.woundLayers.map((l) => ({
       colorHex: l.segment.colorHex,
       fillFraction: l.fillFraction,
@@ -3160,9 +3179,13 @@ export class ThreeEngine {
     this.kiteVisualScale = 2.2;
     this.rebuildKiteMeshFromConfig(customToLaunch, 2.2);
     if (this.rabiola && kiteHasRabiola(modelToLaunch)) {
+      const stylePalette = getRabiolaStyleSpecById(
+        this.inventoryState.equippedRabiolaStyleId,
+      ).palette;
       const lenM = equipped
-        ? getEffectiveRabiolaMeters(equipped)
-        : getBaseRabiolaMeters(modelToLaunch);
+        ? getClampedRabiolaMetersForStock(this.inventoryState, equipped)
+        : Math.min(this.inventoryState.rabiolaStockMeters ?? 20, getBaseRabiolaMeters(modelToLaunch));
+      this.rabiola.setColorPalette(stylePalette);
       this.rabiola.setTotalLengthMeters(lenM);
     }
     if (launchKite(this.kitePhysics, this.player)) {
@@ -4617,9 +4640,7 @@ export class ThreeEngine {
     const equipped = getEquippedKite(this.inventoryState);
     if (equipped) {
       this.rebuildKiteMeshFromConfig(equipped.customization, 2.2);
-      if (this.rabiola && kiteHasRabiola(equipped.modelId)) {
-        this.rabiola.setTotalLengthMeters(getEffectiveRabiolaMeters(equipped));
-      }
+      this.syncPlayerRabiolaFromInventory();
       // Keep stowed until player presses [E] to launch
       this.kitePhysics.mode = 'stowed';
       this.playerCutDetached = false;
@@ -4660,8 +4681,13 @@ export class ThreeEngine {
     syncCarretilhaBaseLine(this.carretilhaLineChain, lineSpec.id);
     this.firstPersonRig?.setCarretilhaVariant(manivelaId ? null : carretilhaId);
     this.firstPersonRig?.setManivelaVariant(manivelaId);
-    this.firstPersonRig?.setLineColor(lineSpec.colorHex);
+    this.firstPersonRig?.setLineColor(lineSpec.colorHex, lineSpec.thicknessMm, lineSpec.tier);
     this.playerCharacterRig?.carretilha.setLineColor?.(lineSpec.colorHex);
+    this.playerCharacterRig?.tubinho.setLineStyle(
+      lineSpec.colorHex,
+      lineSpec.thicknessMm,
+      lineSpec.tier,
+    );
     this.physicalLine?.material.color.setHex(lineSpec.colorHex);
     if (this.kitePhysics.mode === 'flying') {
       const cap =
@@ -4809,14 +4835,57 @@ export class ThreeEngine {
     return res;
   }
 
-  public addRabiolaMeterToItem(instanceId: string): AddRabiolaResult {
-    const res = addRabiolaMeter(this.inventoryState, instanceId);
+  private syncPlayerRabiolaFromInventory(): void {
+    if (!this.rabiola || this.recoveredVoada) return;
+    const styleSpec = getRabiolaStyleSpecById(this.inventoryState.equippedRabiolaStyleId);
+    this.rabiola.setColorPalette(styleSpec.palette);
+    const equipped = getEquippedKite(this.inventoryState);
+    if (equipped && kiteHasRabiola(equipped.modelId)) {
+      const clampedMeters = getClampedRabiolaMetersForStock(this.inventoryState, equipped);
+      this.rabiola.setTotalLengthMeters(clampedMeters);
+    }
+  }
+
+  public buyRabiola(meters: number, styleId: string): BuyRabiolaPackResult {
+    const res = buyRabiolaPack(this.inventoryState, meters, styleId);
+    if (!res.error && res.boughtMeters > 0) {
+      this.inventoryState = res.state;
+      saveInventoryToStorage(this.inventoryState);
+      this.syncPlayerRabiolaFromInventory();
+      this.syncKiteVisuals(0.016, false);
+      this.renderFrame();
+      this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+      this.pushHudSnapshot(true);
+    }
+    return res;
+  }
+
+  public equipRabiolaStyleById(styleId: string): void {
+    const next = equipRabiolaStyle(this.inventoryState, styleId);
+    if (next === this.inventoryState) return;
+    this.inventoryState = next;
+    saveInventoryToStorage(this.inventoryState);
+    this.syncPlayerRabiolaFromInventory();
+    this.syncKiteVisuals(0.016, false);
+    this.renderFrame();
+    this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+    this.pushHudSnapshot(true);
+  }
+
+  public adjustRabiolaMetersToItem(instanceId: string, deltaMeters: number): AddRabiolaResult {
+    const res = adjustKiteRabiolaMeters(this.inventoryState, instanceId, deltaMeters);
     if (res.added) {
       this.inventoryState = res.state;
       saveInventoryToStorage(this.inventoryState);
       const equipped = getEquippedKite(this.inventoryState);
-      if (equipped && equipped.instanceId === instanceId && this.rabiola && kiteHasRabiola(equipped.modelId)) {
-        this.rabiola.setTotalLengthMeters(res.newTotalMeters);
+      if (
+        equipped &&
+        equipped.instanceId === instanceId &&
+        !this.recoveredVoada &&
+        this.rabiola &&
+        kiteHasRabiola(equipped.modelId)
+      ) {
+        this.syncPlayerRabiolaFromInventory();
         this.syncKiteVisuals(0.016, true);
         this.renderFrame();
       }
@@ -4824,6 +4893,10 @@ export class ThreeEngine {
       this.pushHudSnapshot(true);
     }
     return res;
+  }
+
+  public addRabiolaMeterToItem(instanceId: string): AddRabiolaResult {
+    return this.adjustRabiolaMetersToItem(instanceId, 1);
   }
 
   public applyKiteCustomization(
@@ -5236,7 +5309,7 @@ export class ThreeEngine {
     const equippedRabiolaMeters = activeRecovered
       ? activeRecovered.rabiolaMeters
       : equipped
-        ? getEffectiveRabiolaMeters(equipped)
+        ? getClampedRabiolaMetersForStock(this.inventoryState, equipped)
         : 0;
     const lineSpec = getLineTypeSpec(this.inventoryState.equippedLinhaId);
     const carretilhaSpec = this.inventoryState.equippedCarretilhaId
@@ -5524,6 +5597,11 @@ export class ThreeEngine {
       (!this.inventoryState.equippedCarretilhaId && !this.inventoryState.equippedManivelaId) ||
         (this.recoveredVoada && !this.recoveredVoada.isTiedToCarretilha && kp.mode === 'flying'),
     );
+    const holdTubinhoMode = Boolean(
+      !this.inventoryState.equippedCarretilhaId &&
+        !this.inventoryState.equippedManivelaId &&
+        !(this.recoveredVoada && !this.recoveredVoada.isTiedToCarretilha && kp.mode === 'flying'),
+    );
     const knotTieAlpha =
       this.recoveredVoada && this.recoveredVoada.knotTieAnimTimer > 0
         ? Math.sin(
@@ -5576,6 +5654,7 @@ export class ThreeEngine {
         collectProgress: collectProg,
         groundPickupProgress: pickupProg,
         heldKiteConfig: activeAnimHeldConfig,
+        holdTubinho: holdTubinhoMode,
         carDrive: null,
       },
     );
@@ -5637,6 +5716,7 @@ export class ThreeEngine {
           });
           this.playerCharacterRig.setHeldHandKite(null, false);
           this.playerCharacterRig.carretilha.group.visible = false;
+          this.playerCharacterRig.tubinho.group.visible = false;
           this.playerCharacterRig.setBackKiteVisible(false);
         } else {
           this.playerCharacterRig.headGroup.visible = true;
@@ -5714,10 +5794,19 @@ export class ThreeEngine {
             !activeBikeSpec &&
             !(equippedBambooSpec && kp.mode !== 'flying') &&
             pickupProg === 0;
+          this.playerCharacterRig.tubinho.group.visible =
+            (kp.mode === 'flying' || kp.mode === 'lost' || launchProg > 0) &&
+            holdTubinhoMode &&
+            !activeBikeSpec &&
+            !(equippedBambooSpec && kp.mode !== 'flying') &&
+            pickupProg === 0;
           if (this.playerCharacterRig.carretilha.group.visible) {
             this.playerCharacterRig.carretilha.setWoundFillRatio(playerWoundFill);
             this.playerCharacterRig.carretilha.spoolGroup.rotation.z =
               rigSnap?.spoolAngle ?? 0;
+          }
+          if (this.playerCharacterRig.tubinho.group.visible) {
+            this.playerCharacterRig.tubinho.setWoundFillRatio(playerWoundFill);
           }
           this.syncPlayerBackKiteVisual();
           if (kp.mode === 'flying' || kp.mode === 'lost') {
@@ -5872,6 +5961,8 @@ export class ThreeEngine {
       const usingRigAnchors =
         !using3pRig && Boolean(rigSnap && isPlaying && !this.customReelExitOverride);
       const isBareRig = Boolean(rigSnap?.bareHandMode);
+      const isHoldingTubinho3p = using3pRig && Boolean(this.playerCharacterRig?.tubinho.group.visible);
+      const isHoldingTubinho1p = usingRigAnchors && Boolean(rigSnap?.holdTubinho);
       const releasedBlend = isBareRig ? 0 : (rigSnap?.lineReleasedToSpool ?? 0);
       const reelExit = using3pRig
         ? isBareRig
@@ -5917,7 +6008,15 @@ export class ThreeEngine {
           : getPlayerReelExitPosition(this.player, this.customReelExitOverride);
       const guidePoints = using3pRig
         ? isBareRig
-          ? []
+          ? isHoldingTubinho3p
+            ? [
+                {
+                  x: this.playerCharacterRig!.spoolWorld.x,
+                  y: this.playerCharacterRig!.spoolWorld.y,
+                  z: this.playerCharacterRig!.spoolWorld.z,
+                },
+              ]
+            : []
           : releasedBlend > 0.75
             ? [
                 {
@@ -5940,7 +6039,7 @@ export class ThreeEngine {
               ]
         : usingRigAnchors
           ? isBareRig
-            ? [rigSnap!.leftHandLineWorld]
+            ? [isHoldingTubinho1p ? rigSnap!.spoolWorld : rigSnap!.leftHandLineWorld]
             : releasedBlend > 0.75
               ? [rigSnap!.spoolWorld]
               : [rigSnap!.spoolWorld, rigSnap!.cupLipWorld]
@@ -6899,6 +6998,46 @@ export class ThreeEngine {
         Boolean(this.physicalLine?.sim.isRetracting),
         dt,
       );
+
+      const audioSources = this._kiteAudioSourcesScratch;
+      audioSources.length = 0;
+      const camPos = this.camera.position;
+      // Right vector of camera in XZ plane from camera matrixWorld
+      const camM = this.camera.matrixWorld.elements;
+      const camRightX = camM[0];
+      const camRightZ = camM[2];
+      if (this.kitePhysics.mode === 'flying' && activeModelId) {
+        const dx = this.kitePhysics.x - camPos.x;
+        const dy = this.kitePhysics.y - camPos.y;
+        const dz = this.kitePhysics.z - camPos.z;
+        const distM = Math.hypot(dx, dy, dz);
+        const horiz = Math.max(0.5, Math.hypot(dx, dz));
+        const pan = Math.max(-0.85, Math.min(0.85, (dx * camRightX + dz * camRightZ) / horiz));
+        audioSources.push({
+          id: 'player_kite',
+          modelId: activeModelId,
+          distanceM: distM,
+          pan,
+          speedMps: Math.hypot(this.kitePhysics.vx, this.kitePhysics.vy, this.kitePhysics.vz),
+          windSpeedMps: Math.hypot(this.kitePhysics.windX, this.kitePhysics.windY, this.kitePhysics.windZ),
+          tension: this.kitePhysics.tension,
+          isPulling: this.kitePhysics.isPulling,
+          tenteioImpulse: this.kitePhysics.desbiquePulse,
+          angularSpeedRad: Math.abs(this.kitePhysics.bicoAngVel),
+          isPlayer: true,
+        });
+      }
+      if (this.botManager) {
+        this.botManager.collectAudioSources(
+          camPos.x,
+          camPos.y,
+          camPos.z,
+          camRightX,
+          camRightZ,
+          audioSources,
+        );
+      }
+      this.audio.updateSpatialKitesAudio(audioSources);
 
       setSharedTailCameraZoom(this.cameraZoom.currentZoom);
 

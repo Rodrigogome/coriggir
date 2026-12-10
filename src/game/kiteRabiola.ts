@@ -141,6 +141,7 @@ export class KiteRabiola {
   public readonly tail: TailInstance;
   public readonly group: THREE.Group;
   private baseOptions: TailConfigOptions;
+  private alternatingPalette = false;
   private readonly _kiteVelScratch: Vec3Like = { x: 0, y: 0, z: 0 };
   private readonly _windVecScratch: Vec3Like = { x: 0, y: 0, z: 0 };
   private readonly _freeFallAnchorScratch: Vec3Like = { x: 0, y: 0, z: 0 };
@@ -169,6 +170,9 @@ export class KiteRabiola {
     this.baseOptions = resolvedOpts;
     this.tail = createTail(resolvedOpts);
     this.group = this.tail.group;
+    if (Array.isArray(config.colorPalette) && config.colorPalette.length > 0) {
+      this.setColorPalette(config.colorPalette);
+    }
   }
 
   public get spineCount(): number {
@@ -196,7 +200,7 @@ export class KiteRabiola {
   }
 
   public setTotalLengthMeters(meters: number): void {
-    const clamped = Math.max(0.8, Math.min(90, meters));
+    const clamped = Math.max(0.8, Math.min(100, meters));
     if (Math.abs(this.getTotalLengthMeters() - clamped) < 0.01) return;
     const nextConfig = resolveTailConfig({
       ...this.baseOptions,
@@ -211,7 +215,29 @@ export class KiteRabiola {
     };
     this.tail.config = nextConfig;
     this.tail.physics.allocateFromConfig(nextConfig);
+    if (this.alternatingPalette) {
+      this.tail.physics.setColorPalette(nextConfig.colorPalette);
+    }
     this.tail.renderer.rebuildBuffers(nextConfig);
+  }
+
+  public setColorPalette(palette: readonly string[]): void {
+    const safe =
+      palette.length > 0 ? [...palette] : [...TAIL_DEFAULT_CONFIG.colorPalette];
+    this.alternatingPalette = true;
+    this.baseOptions = {
+      ...this.baseOptions,
+      colorPalette: safe,
+    };
+    this.tail.config = {
+      ...this.tail.config,
+      colorPalette: safe,
+    };
+    this.tail.physics.setColorPalette(safe);
+    this.tail.renderer.updatePalette(safe);
+    if (this.isInitialized()) {
+      this.tail.renderer.sync(this.tail.physics);
+    }
   }
 
   public isInitialized(): boolean {
@@ -260,6 +286,9 @@ export class KiteRabiola {
       totalLengthMeters: result.keptMeters,
     };
     this.tail.config = this.tail.physics.config;
+    if (this.alternatingPalette) {
+      this.tail.physics.setColorPalette(this.tail.config.colorPalette);
+    }
     this.tail.renderer.rebuildBuffers(this.tail.config);
     this.tail.renderer.sync(this.tail.physics);
     return result;

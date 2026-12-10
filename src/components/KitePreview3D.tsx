@@ -11,12 +11,14 @@ import {
   type StickId,
 } from '../game/kiteCustomization';
 import { getLineTypeSpec } from '../game/kiteLineTypes';
+import { buildTubinhoSpool3D } from '../game/tubinhoModel';
 import { buildBrazilianKite, type BrazilianKiteInstance } from '../game/kiteModel';
 import {
   getManivelaShopSpecById,
   MANIVELA_SHOP_CATALOG,
 } from '../game/manivelaCatalog';
 import { buildCustomManivela } from '../game/manivelaModels';
+import { KiteRabiola } from '../game/kiteRabiola';
 import { getBambooSpecById, getSedaSpecById, type BambooId } from '../game/shopCatalog';
 
 interface KitePreview3DProps {
@@ -24,11 +26,12 @@ interface KitePreview3DProps {
   frameOnly: boolean;
   whiteSilkPreview: boolean;
   highlightStick: StickId | null;
-  previewMode?: 'kite' | 'carretilha' | 'manivela' | 'linha' | 'bamboo';
+  previewMode?: 'kite' | 'carretilha' | 'manivela' | 'linha' | 'bamboo' | 'rabiola';
   carretilhaVariantId?: string | null;
   manivelaId?: string | null;
   lineTypeId?: string | null;
   bambooId?: BambooId | null;
+  rabiolaPalette?: readonly string[] | null;
 }
 
 function detectSoftwareGl(): boolean {
@@ -56,7 +59,9 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
   manivelaId = null,
   lineTypeId = null,
   bambooId = null,
+  rabiolaPalette = null,
 }) => {
+  const rabiolaPaletteKey = rabiolaPalette ? rabiolaPalette.join(',') : '';
   const mountRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -250,63 +255,18 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
     if (previewMode === 'linha') {
       const disposables: Array<{ dispose: () => void }> = [];
       const lineSpec = getLineTypeSpec(lineTypeId);
-      const spool = new THREE.Group();
-      spool.name = `preview_linha_${lineSpec.id}`;
-
-      const tubeMat = new THREE.MeshStandardMaterial({
-        color: 0x334155,
-        roughness: 0.48,
-        metalness: 0.22,
+      const tubinho = buildTubinhoSpool3D({
+        colorHex: lineSpec.colorHex,
+        thicknessMm: lineSpec.thicknessMm,
+        tier: lineSpec.tier,
+        scale: 5.8,
+        woundFillRatio: 0.88,
+        disposables,
       });
-      const rimMat = new THREE.MeshStandardMaterial({
-        color: 0x0f172a,
-        roughness: 0.36,
-        metalness: 0.32,
-      });
-      const threadMat = new THREE.MeshStandardMaterial({
-        color: lineSpec.colorHex,
-        roughness: 0.62,
-        metalness: 0.04,
-      });
-      const bandMat = new THREE.MeshStandardMaterial({
-        color: 0xfacc15,
-        roughness: 0.42,
-        metalness: 0.12,
-      });
-      disposables.push(tubeMat, rimMat, threadMat, bandMat);
-
-      const coreGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.92, 24);
-      const coreMesh = new THREE.Mesh(coreGeo, tubeMat);
-      spool.add(coreMesh);
-
-      const capTopGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.045, 24);
-      const capTop = new THREE.Mesh(capTopGeo, rimMat);
-      capTop.position.y = 0.44;
-      const capBot = new THREE.Mesh(capTopGeo, rimMat);
-      capBot.position.y = -0.44;
-      spool.add(capTop, capBot);
-
-      const threadGeo = new THREE.CylinderGeometry(0.29, 0.29, 0.72, 28);
-      const threadMesh = new THREE.Mesh(threadGeo, threadMat);
-      spool.add(threadMesh);
-
-      const ridgeGeo = new THREE.TorusGeometry(0.294, 0.008, 8, 28);
-      ridgeGeo.rotateX(Math.PI / 2);
-      for (let i = -3; i <= 3; i++) {
-        if (i === 0) continue;
-        const r = new THREE.Mesh(ridgeGeo, threadMat);
-        r.position.y = i * 0.095;
-        spool.add(r);
-      }
-
-      const bandGeo = new THREE.CylinderGeometry(0.296, 0.296, 0.12, 24);
-      const bandMesh = new THREE.Mesh(bandGeo, bandMat);
-      spool.add(bandMesh);
-
-      disposables.push(coreGeo, capTopGeo, threadGeo, ridgeGeo, bandGeo);
-      spool.rotation.set(0.18, 0.2, -0.1, 'YXZ');
-      scene.add(spool);
-      propGroupRef.current = spool;
+      tubinho.group.name = `preview_linha_${lineSpec.id}`;
+      tubinho.group.rotation.set(0.24, 0.36, -0.18, 'YXZ');
+      scene.add(tubinho.group);
+      propGroupRef.current = tubinho.group;
       propDisposablesRef.current = disposables;
       renderNow();
       return;
@@ -334,6 +294,57 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
       return;
     }
 
+    if (previewMode === 'rabiola') {
+      const palette =
+        rabiolaPalette && rabiolaPalette.length > 0
+          ? [...rabiolaPalette]
+          : ['#0b0d11', '#171b22'];
+      const rabiola = new KiteRabiola({
+        totalLengthMeters: 1.85,
+        cordSegments: 30,
+        ribbonCount: 28,
+        ribbonLengthMin: 0.22,
+        ribbonLengthMax: 0.30,
+        ribbonWidth: 0.036,
+        ribbonSegments: 6,
+        colorPalette: palette,
+        qualityTier: 'high',
+      });
+      rabiola.setColorPalette(palette);
+      const anchor = new THREE.Vector3(-0.82, 0.22, 0.08);
+      const dir = new THREE.Vector3(0.86, -0.22, -0.06);
+      rabiola.resetAt(anchor, dir);
+      const groundZero = () => -10;
+      for (let step = 0; step < 36; step++) {
+        rabiola.update(
+          anchor,
+          {
+            windX: 4.8,
+            windY: -0.55,
+            windZ: -0.5,
+            kiteVx: 0,
+            kiteVy: 0,
+            kiteVz: 0,
+            desbiquePulse: 0,
+            isPulling: false,
+          },
+          step * (1 / 60),
+          1 / 60,
+          groundZero,
+          null,
+          step < 35,
+        );
+      }
+      const pivot = new THREE.Group();
+      pivot.name = 'preview_rabiola';
+      pivot.add(rabiola.group);
+      scene.add(pivot);
+      propGroupRef.current = pivot;
+      propDisposablesRef.current = [rabiola];
+      renderNow();
+      return;
+    }
+
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
     const kite = buildBrazilianKite({
       scale: 1.55,
@@ -355,7 +366,7 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
       nightMix: studioLightingRef.current === 'noite' ? 1 : 0,
     });
     renderNow();
-  }, [config, frameOnly, whiteSilkPreview, highlightStick, previewMode, carretilhaVariantId, manivelaId, lineTypeId, bambooId]);
+  }, [config, frameOnly, whiteSilkPreview, highlightStick, previewMode, carretilhaVariantId, manivelaId, lineTypeId, bambooId, rabiolaPaletteKey]);
 
   // Apply Dia / Noite studio lighting and animate luminous silks smoothly
   useEffect(() => {
@@ -491,6 +502,8 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
             ? 'Linha 3D'
             : previewMode === 'bamboo'
             ? `${getBambooSpecById(bambooId || 'bambu-pequeno')?.shortLabel ?? 'Bambu 3D'}`
+            : previewMode === 'rabiola'
+            ? 'Rabiola 3D'
             : frameOnly
             ? getModelId(config) === 'tradicional'
               ? 'Armação 3D (3 Varetas)'

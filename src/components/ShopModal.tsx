@@ -32,17 +32,31 @@ import {
   type BuyBambooResult,
   type BuyGearResult,
   type BuyKiteResult,
+  type BuyRabiolaPackResult,
   type BuyRodFinishResult,
   type BuySedaResult,
   type InventoryState,
   type OwnedKiteItem,
   type SellKiteResult,
 } from '../game/kiteInventory';
-import { LINE_SHOP_ORDER, LINE_TYPE_CATALOG } from '../game/kiteLineTypes';
+import {
+  ALL_LINE_TIERS,
+  LINE_SHOP_ORDER,
+  LINE_TIER_LABELS,
+  LINE_TYPE_CATALOG,
+  type LineTierId,
+} from '../game/kiteLineTypes';
 import {
   getManivelaShopSpecById,
   MANIVELA_SHOP_CATALOG,
 } from '../game/manivelaCatalog';
+import {
+  DEFAULT_RABIOLA_STYLE_ID,
+  getRabiolaStyleSpecById,
+  INITIAL_RABIOLA_STOCK_METERS,
+  RABIOLA_PACK_CATALOG,
+  RABIOLA_STYLE_CATALOG,
+} from '../game/rabiolaCatalog';
 import {
   BAMBOO_CATALOG,
   CARRETILHA_SHOP_CATALOG,
@@ -65,6 +79,7 @@ export interface ShopModalProps {
   onBuyCarretilha: (carretilhaId: string) => BuyGearResult;
   onBuyManivela: (manivelaId: string) => BuyGearResult;
   onBuyLinha: (lineId: string) => BuyGearResult;
+  onBuyRabiola: (meters: number, styleId: string) => BuyRabiolaPackResult;
   onBuyRodFinish: (finishId: RodFinishId) => BuyRodFinishResult;
   onBuyBamboo: (bambooId: BambooId) => BuyBambooResult;
   onEquipBamboo: (bambooId: BambooId | null) => void;
@@ -83,6 +98,7 @@ type ShopTab =
   | 'carretilhas'
   | 'manivelas'
   | 'linhas'
+  | 'rabiolas'
   | 'varetas'
   | 'bambus'
   | 'personalizar'
@@ -93,7 +109,8 @@ type PreviewSubject =
   | { mode: 'carretilha'; variantId: string; lineColorHex?: number }
   | { mode: 'manivela'; manivelaId: string }
   | { mode: 'linha'; lineTypeId: string }
-  | { mode: 'bamboo'; bambooId: BambooId };
+  | { mode: 'bamboo'; bambooId: BambooId }
+  | { mode: 'rabiola'; styleId: string; meters?: number };
 
 const STICK_META: Array<{ id: StickId; label: string; short: string }> = [
   { id: 'spine', label: '1. Vareta Central (Espinha)', short: 'Central' },
@@ -108,6 +125,7 @@ const CATEGORY_TABS: Array<{ id: ShopTab; label: string }> = [
   { id: 'carretilhas', label: 'Carretilhas' },
   { id: 'manivelas', label: 'Manivelas' },
   { id: 'linhas', label: 'Linhas' },
+  { id: 'rabiolas', label: 'Rabiolas' },
   { id: 'varetas', label: 'Varetas' },
   { id: 'bambus', label: 'Bambus' },
   { id: 'personalizar', label: 'Personalizar' },
@@ -143,6 +161,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   onBuyCarretilha,
   onBuyManivela,
   onBuyLinha,
+  onBuyRabiola,
   onBuyRodFinish,
   onBuyBamboo,
   onEquipBamboo,
@@ -157,7 +176,11 @@ export const ShopModal: React.FC<ShopModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<ShopTab>('sedas');
   const [sedaFilter, setSedaFilter] = useState<SedaFilterKind>('todas');
+  const [lineTierFilter, setLineTierFilter] = useState<'todas' | LineTierId>('todas');
   const [sedaPreviewShape, setSedaPreviewShape] = useState<SedaPreviewShape>('auto');
+  const [selectedRabiolaStyleId, setSelectedRabiolaStyleId] = useState<string>(
+    () => inventory.equippedRabiolaStyleId || DEFAULT_RABIOLA_STYLE_ID,
+  );
   const [previewSubject, setPreviewSubject] = useState<PreviewSubject>({
     mode: 'kite',
     modelId: null,
@@ -279,6 +302,11 @@ export const ShopModal: React.FC<ShopModalProps> = ({
       setPreviewSubject({
         mode: 'linha',
         lineTypeId: inventory.equippedLinhaId || 'linha-krypton-x',
+      });
+    } else if (tab === 'rabiolas') {
+      setPreviewSubject({
+        mode: 'rabiola',
+        styleId: selectedRabiolaStyleId,
       });
     } else if (tab === 'bambus') {
       setPreviewSubject({
@@ -503,6 +531,29 @@ export const ShopModal: React.FC<ShopModalProps> = ({
       res.alreadyOwned
         ? `${spec?.name ?? 'Linha'} equipada no jogo!`
         : `${spec?.name ?? 'Linha'} comprada e equipada (${spec?.maxLineMeters ?? 200}m máx)!`,
+      'ok',
+    );
+  };
+
+  const handleSelectRabiolaStyle = (styleId: string) => {
+    setSelectedRabiolaStyleId(styleId);
+    setPreviewSubject({ mode: 'rabiola', styleId });
+  };
+
+  const handleBuyRabiolaPack = (meters: number) => {
+    setPreviewSubject({
+      mode: 'rabiola',
+      styleId: selectedRabiolaStyleId,
+      meters,
+    });
+    const res = onBuyRabiola(meters, selectedRabiolaStyleId);
+    if (res.error) {
+      showNotice(res.error, 'error');
+      return;
+    }
+    const styleSpec = getRabiolaStyleSpecById(selectedRabiolaStyleId);
+    showNotice(
+      `+${res.boughtMeters} metros de rabiola (${styleSpec.name}) adicionados! Novo estoque: ${res.newStockMeters}m.`,
       'ok',
     );
   };
@@ -770,6 +821,23 @@ export const ShopModal: React.FC<ShopModalProps> = ({
     return SEDA_CATALOG.filter((s) => s.kind === 'luminosa' || Boolean(s.isLuminous));
   }, [sedaFilter]);
 
+  const activeRabiolaStyle = useMemo(
+    () => getRabiolaStyleSpecById(selectedRabiolaStyleId),
+    [selectedRabiolaStyleId],
+  );
+  const rabiolaColorStyles = useMemo(
+    () => RABIOLA_STYLE_CATALOG.filter((s) => s.group === 'cor'),
+    [],
+  );
+  const rabiolaComboStyles = useMemo(
+    () => RABIOLA_STYLE_CATALOG.filter((s) => s.group === 'combinacao'),
+    [],
+  );
+  const currentRabiolaStock = Math.max(
+    0,
+    inventory.rabiolaStockMeters ?? INITIAL_RABIOLA_STOCK_METERS,
+  );
+
   return (
     <div
       role="dialog"
@@ -780,17 +848,17 @@ export const ShopModal: React.FC<ShopModalProps> = ({
     >
       <div className="w-full max-w-7xl h-[93vh] max-h-[860px] rounded-2xl bg-[#0C1420] border-2 border-[#38BDF8]/70 shadow-[0_0_40px_rgba(56,189,248,0.22)] text-[#F8FAFC] flex flex-col overflow-hidden">
         {/* Top Bar (Neon Header inspired by Reference Layout) */}
-        <header className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 px-3 sm:px-5 py-2.5 bg-[#08101A] border-b border-[#1E3A5F]">
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-[#162233] border border-[#EAB308]/80 shadow-[0_0_14px_rgba(234,179,8,0.25)]">
-              <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-[#EAB308] text-[#0B131E] font-black text-sm">
+        <header className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 bg-[#08101A] border-b border-[#1E3A5F]">
+          <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 px-2 py-1 rounded-xl bg-[#162233] border border-[#EAB308]/80 shadow-[0_0_14px_rgba(234,179,8,0.25)]">
+              <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-[#EAB308] text-[#0B131E] font-black text-xs">
                 ♛
               </span>
               <div className="leading-none">
-                <div className="text-xs sm:text-sm font-black tracking-wide text-[#FACC15] uppercase">
+                <div className="text-[11px] sm:text-xs font-black tracking-wide text-[#FACC15] uppercase whitespace-nowrap">
                   Rei da Pipa 3D
                 </div>
-                <div className="text-[10px] font-bold text-[#94A3B8] uppercase">
+                <div className="text-[9px] font-bold text-[#94A3B8] uppercase whitespace-nowrap">
                   Loja do Seu Zé
                 </div>
               </div>
@@ -799,20 +867,20 @@ export const ShopModal: React.FC<ShopModalProps> = ({
             {/* Always-Visible Balance */}
             <div
               data-testid="shop-balance"
-              className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#0D1E22] border border-[#22C55E]/70 shadow-[0_0_12px_rgba(34,197,94,0.2)]"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#0D1E22] border border-[#22C55E]/70 shadow-[0_0_12px_rgba(34,197,94,0.2)] whitespace-nowrap"
             >
               <span className="text-[11px] font-bold text-[#CBD5E1]">Seu Saldo:</span>
-              <strong className="text-sm sm:text-base font-black text-[#4ADE80] tabular-nums">
+              <strong className="text-sm font-black text-[#4ADE80] tabular-nums">
                 R$ {inventory.coins}
               </strong>
             </div>
           </div>
 
-          {/* 6 Separate Category Tabs */}
+          {/* Category Tabs */}
           <nav
             role="tablist"
             aria-label="Categorias da loja"
-            className="flex flex-wrap items-center gap-1.5"
+            className="flex flex-wrap items-center gap-1"
           >
             {CATEGORY_TABS.map((tab) => {
               const isActive = activeTab === tab.id;
@@ -824,7 +892,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                   aria-selected={isActive}
                   data-testid={`tab-${tab.id}`}
                   onClick={() => handleSelectTab(tab.id)}
-                  className={`px-3 py-2 rounded-lg text-xs font-black uppercase tracking-wider border transition cursor-pointer ${
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wide border transition cursor-pointer whitespace-nowrap ${
                     isActive
                       ? 'bg-[#EAB308] text-[#0B131E] border-[#FDE047] shadow-[0_0_14px_rgba(250,204,21,0.45)]'
                       : 'bg-[#131F30] text-[#E2E8F0] border-[#2A3F5F] hover:border-[#38BDF8] hover:bg-[#1A2B42]'
@@ -837,13 +905,13 @@ export const ShopModal: React.FC<ShopModalProps> = ({
           </nav>
 
           {/* Actions: Save & Close */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             {(activeTab === 'personalizar' || activeTab === 'varetas') && (
               <button
                 type="button"
                 data-testid="shop-save-btn"
                 onClick={handleSave}
-                className="px-3.5 py-2 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] text-[#052E16] font-black text-xs uppercase tracking-wider shadow-[0_0_14px_rgba(34,197,94,0.4)] cursor-pointer"
+                className="px-3 py-1.5 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] text-[#052E16] font-black text-[11px] uppercase tracking-wider shadow-[0_0_14px_rgba(34,197,94,0.4)] cursor-pointer"
               >
                 Salvar
               </button>
@@ -852,7 +920,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
               type="button"
               data-testid="shop-close-btn"
               onClick={onClose}
-              className="px-3.5 py-2 rounded-lg bg-[#991B1B] hover:bg-[#DC2626] border border-[#F87171]/60 text-xs font-black uppercase tracking-wider text-white cursor-pointer"
+              className="px-3 py-1.5 rounded-lg bg-[#991B1B] hover:bg-[#DC2626] border border-[#F87171]/60 text-[11px] font-black uppercase tracking-wider text-white cursor-pointer"
             >
               Fechar
             </button>
@@ -921,6 +989,11 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                 bambooId={
                   previewSubject.mode === 'bamboo' ? previewSubject.bambooId : undefined
                 }
+                rabiolaPalette={
+                  previewSubject.mode === 'rabiola'
+                    ? getRabiolaStyleSpecById(previewSubject.styleId).palette
+                    : undefined
+                }
               />
             </div>
             <div className="px-3 py-1.5 rounded-lg bg-[#0F1826] border border-[#1E3A5F] text-[11px] text-[#94A3B8] text-center">
@@ -929,9 +1002,11 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                 : previewSubject.mode === 'manivela'
                 ? 'Visualizando Manivela Radial 3D · Arraste para girar 360° e veja roda, cabo fixo e guia inferior'
                 : previewSubject.mode === 'linha'
-                ? 'Visualizando Carretel de Linha 3D · Arraste para girar 360°'
+                ? 'Visualizando Tubinho de Linha 3D · Arraste para girar 360° e conferir cor, espessura e tubo'
                 : previewSubject.mode === 'bamboo'
                 ? 'Visualizando Vara de Bambu 3D · Arraste para girar 360° e comparar tamanho e ponteira'
+                : previewSubject.mode === 'rabiola'
+                ? `Visualizando Rabiola 3D (${activeRabiolaStyle.name}) · Arraste para girar 360° e veja as fitinhas no vento`
                 : previewSubject.sedaId
                 ? `Estampa aplicada na pipa 3D (${KITE_CATALOG[previewKiteConfig.modelId || 'peixinho'].name}) · Gire frente e verso`
                 : 'Arraste para girar 360° · Use +, - ou scroll para aproximar · Frente, Verso e Lado'}
@@ -1531,23 +1606,65 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                ======================================================= */}
             {activeTab === 'linhas' && (
               <section data-testid="panel-linhas" className="space-y-3">
-                <div className="rounded-xl p-3 bg-[#0D211B] border border-[#22C55E]/70 shadow-[0_0_16px_rgba(34,197,94,0.14)] flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-black uppercase tracking-wider text-[#4ADE80]">
-                      Linhas de Combate & Passeio
-                    </h3>
-                    <p className="text-xs text-[#CBD5E1]">
-                      Cada linha altera a cor no carretel/céu, o alcance máximo e o poder de corte no cruzo!
-                    </p>
+                <div className="rounded-xl p-3 bg-[#0D211B] border border-[#22C55E]/70 shadow-[0_0_16px_rgba(34,197,94,0.14)] space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-black uppercase tracking-wider text-[#4ADE80]">
+                        Linhas por Categoria (Tubinhos 3D)
+                      </h3>
+                      <p className="text-xs text-[#CBD5E1]">
+                        Compare categoria, preço, espessura (mm), resistência e poder de corte no cruzo! Sem carretilha, o tubinho vai direto na mão.
+                      </p>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-lg bg-[#0B131E] border border-[#22C55E]/50 text-xs font-bold text-[#BBF7D0]">
+                      {inventory.gear.filter((g) => g.category === 'linhas').length} /{' '}
+                      {LINE_SHOP_ORDER.length} suas
+                    </span>
                   </div>
-                  <span className="px-2.5 py-1 rounded-lg bg-[#0B131E] border border-[#22C55E]/50 text-xs font-bold text-[#BBF7D0]">
-                    {inventory.gear.filter((g) => g.category === 'linhas').length} /{' '}
-                    {LINE_SHOP_ORDER.length} suas
-                  </span>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="linha-filter-todas"
+                      onClick={() => setLineTierFilter('todas')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black uppercase tracking-wide border transition cursor-pointer ${
+                        lineTierFilter === 'todas'
+                          ? 'bg-[#22C55E] text-[#052E16] border-[#86EFAC]'
+                          : 'bg-[#0B131E] text-[#CBD5E1] border-[#264236] hover:border-[#4ADE80]'
+                      }`}
+                    >
+                      Todas ({LINE_SHOP_ORDER.length})
+                    </button>
+                    {ALL_LINE_TIERS.map((tierId) => {
+                      const tierCount = LINE_SHOP_ORDER.filter(
+                        (id) => LINE_TYPE_CATALOG[id]?.tier === tierId,
+                      ).length;
+                      const active = lineTierFilter === tierId;
+                      return (
+                        <button
+                          key={tierId}
+                          type="button"
+                          data-testid={`linha-filter-${tierId}`}
+                          onClick={() => setLineTierFilter(tierId)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-black uppercase tracking-wide border transition cursor-pointer ${
+                            active
+                              ? 'bg-[#EAB308] text-[#0B131E] border-[#FDE047]'
+                              : 'bg-[#0B131E] text-[#CBD5E1] border-[#264236] hover:border-[#FACC15]'
+                          }`}
+                        >
+                          {LINE_TIER_LABELS[tierId]} ({tierCount})
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {LINE_SHOP_ORDER.map((lineId) => {
+                  {LINE_SHOP_ORDER.filter((lineId) =>
+                    lineTierFilter === 'todas'
+                      ? true
+                      : LINE_TYPE_CATALOG[lineId]?.tier === lineTierFilter,
+                  ).map((lineId) => {
                     const line = LINE_TYPE_CATALOG[lineId];
                     if (!line) return null;
                     const isOwned = inventory.gear.some((g) => g.id === line.id);
@@ -1557,6 +1674,14 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                       previewSubject.mode === 'linha' &&
                       previewSubject.lineTypeId === line.id;
                     const colorCss = `#${line.colorHex.toString(16).padStart(6, '0')}`;
+                    const tierBadgeCls =
+                      line.tier === 'premium'
+                        ? 'bg-[#422006] text-[#FDE047] border border-[#EAB308]/60'
+                        : line.tier === 'profissional'
+                        ? 'bg-[#0C2D48] text-[#7DD3FC] border border-[#38BDF8]/50'
+                        : line.tier === 'intermediaria'
+                        ? 'bg-[#143328] text-[#86EFAC] border border-[#22C55E]/40'
+                        : 'bg-[#1E293B] text-[#CBD5E1] border border-[#475569]/50';
 
                     return (
                       <div
@@ -1576,7 +1701,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                             onClick={() =>
                               setPreviewSubject({ mode: 'linha', lineTypeId: line.id })
                             }
-                            aria-label={`Visualizar ${line.name} em 3D`}
+                            aria-label={`Visualizar tubinho ${line.name} em 3D`}
                             className="shrink-0 w-20 h-20 rounded-lg bg-[#0A111B] border border-[#334155] p-1.5 flex items-center justify-center cursor-pointer hover:border-[#FACC15]"
                           >
                             <img
@@ -1597,6 +1722,9 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                             </div>
 
                             <div className="mt-1 flex flex-wrap items-center gap-1">
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-black uppercase ${tierBadgeCls}`}>
+                                {line.tierLabel}
+                              </span>
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#0F172A] text-[#E2E8F0] text-[10px] font-bold">
                                 <span
                                   className="w-2.5 h-2.5 rounded-full border border-white/60"
@@ -1604,11 +1732,14 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                                 />
                                 {line.colorName}
                               </span>
-                              <span className="px-1.5 py-0.5 rounded bg-[#143328] text-[#86EFAC] text-[10px] font-bold">
-                                {line.typeName}
+                              <span className="px-1.5 py-0.5 rounded bg-[#0F172A] text-[#38BDF8] text-[10px] font-bold tabular-nums">
+                                {line.thicknessMm.toFixed(2)}mm
                               </span>
                               <span className="px-1.5 py-0.5 rounded bg-[#0F172A] text-[#FACC15] text-[10px] font-bold">
                                 {'★'.repeat(line.resistanceStars)} · {line.maxLineMeters}m
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-[#2B1722] text-[#FDA4AF] text-[10px] font-bold tabular-nums">
+                                Corte {line.cutPower.toFixed(2)}x
                               </span>
                             </div>
 
@@ -1621,7 +1752,9 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                         <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1E3048]">
                           <span className="text-[11px] font-bold text-[#CBD5E1]">
                             {isEquipped ? (
-                              <strong className="text-[#4ADE80]">Equipada ({line.maxLineMeters}m)</strong>
+                              <strong className="text-[#4ADE80]">
+                                Equipada ({line.thicknessMm.toFixed(2)}mm · {line.maxLineMeters}m)
+                              </strong>
                             ) : isOwned ? (
                               <span className="text-[#38BDF8]">No inventário: 1</span>
                             ) : (
@@ -1663,6 +1796,254 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                               </button>
                             )}
                           </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* =======================================================
+                TAB 3B: RABIOLAS (Metragem Cumulativa + Cores & Combinações)
+               ======================================================= */}
+            {activeTab === 'rabiolas' && (
+              <section data-testid="panel-rabiolas" className="space-y-3">
+                {/* Header & Current Stock */}
+                <div className="rounded-xl p-3 bg-[#101C2E] border border-[#38BDF8]/65 shadow-[0_0_16px_rgba(56,189,248,0.12)] flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-black uppercase tracking-wider text-[#38BDF8]">
+                      Loja de Rabiolas · Metragem & Cores
+                    </h3>
+                    <p className="text-xs text-[#CBD5E1]">
+                      Escolha a cor ou combinação antes da compra. Os metros comprados somam ao seu estoque!
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      data-testid="shop-rabiola-stock"
+                      className="px-2.5 py-1 rounded-lg bg-[#0B131E] border border-[#38BDF8]/50 text-xs font-black text-[#BAE6FD] tabular-nums"
+                    >
+                      Estoque: {currentRabiolaStock}m
+                    </span>
+                  </div>
+                </div>
+
+                {/* Live Visual Rabiola Preview Strip */}
+                <div
+                  data-testid="shop-rabiola-visual-preview"
+                  className="rounded-xl p-3 bg-[#0D1624] border border-[#2B405E] space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="inline-flex h-5 w-8 rounded border border-white/40 overflow-hidden shrink-0"
+                        aria-hidden="true"
+                      >
+                        {activeRabiolaStyle.palette.map((hex, i) => (
+                          <span
+                            key={`${activeRabiolaStyle.id}-dot-${i}`}
+                            className="flex-1 h-full"
+                            style={{ backgroundColor: hex }}
+                          />
+                        ))}
+                      </span>
+                      <div>
+                        <div className="text-xs font-black text-white">
+                          Prévia Visual · {activeRabiolaStyle.name}
+                        </div>
+                        <div className="text-[11px] text-[#94A3B8]">
+                          {activeRabiolaStyle.description}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-[#162336] border border-[#334155] text-[10px] font-bold text-[#FDE68A] uppercase">
+                      {activeRabiolaStyle.group === 'cor' ? 'Cor' : 'Combinação'}
+                    </span>
+                  </div>
+
+                  <div className="rounded-lg bg-[#070C14] border border-[#1E293B] px-3 py-2.5 overflow-x-auto">
+                    <svg
+                      viewBox="0 0 460 54"
+                      className="w-full min-w-[340px] h-12"
+                      role="img"
+                      aria-label={`Prévia visual da rabiola ${activeRabiolaStyle.name}`}
+                    >
+                      <path
+                        d="M 8 27 Q 115 16, 230 27 T 452 27"
+                        fill="none"
+                        stroke="#CBD5E1"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                      />
+                      {Array.from({ length: 14 }).map((_, idx) => {
+                        const x = 24 + idx * 31;
+                        const t = x / 460;
+                        const yCenter = 27 - Math.sin(t * Math.PI * 2) * 5;
+                        const ribbonColor =
+                          activeRabiolaStyle.palette[idx % activeRabiolaStyle.palette.length];
+                        const tilt = idx % 2 === 0 ? -10 : 10;
+                        return (
+                          <g key={`prev-rib-${idx}`} transform={`translate(${x}, ${yCenter}) rotate(${tilt})`}>
+                            <polygon
+                              points="-5,-15 5,-11 2,0 5,11 -5,15 -2,0"
+                              fill={ribbonColor}
+                              stroke="#0F172A"
+                              strokeWidth="0.9"
+                            />
+                          </g>
+                        );
+                      })}
+                    </svg>
+                  </div>
+                </div>
+
+                {/* Colors & Combinations Picker */}
+                <div className="rounded-xl p-3 bg-[#101B2B] border border-[#2A3F5F] space-y-3">
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-black uppercase tracking-wider text-[#FDE68A]">
+                      Cores Disponíveis
+                    </div>
+                    <div className="flex flex-wrap gap-1.5" role="group" aria-label="Cores de rabiola">
+                      {rabiolaColorStyles.map((style) => {
+                        const isSelected = selectedRabiolaStyleId === style.id;
+                        return (
+                          <button
+                            key={style.id}
+                            type="button"
+                            data-testid={`shop-rabiola-style-${style.id}`}
+                            aria-pressed={isSelected}
+                            onClick={() => handleSelectRabiolaStyle(style.id)}
+                            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                              isSelected
+                                ? 'bg-[#EAB308] text-[#0B131E] border-[#FDE047] shadow-[0_0_10px_rgba(250,204,21,0.35)]'
+                                : 'bg-[#0D1624] text-[#E2E8F0] border-[#334155] hover:border-[#38BDF8]'
+                            }`}
+                          >
+                            <span
+                              className="inline-flex w-3.5 h-3.5 rounded-sm border border-white/50 overflow-hidden shrink-0"
+                              aria-hidden="true"
+                            >
+                              {style.palette.slice(0, 4).map((hex, i) => (
+                                <span
+                                  key={`${style.id}-c-${i}`}
+                                  className="flex-1 h-full"
+                                  style={{ backgroundColor: hex }}
+                                />
+                              ))}
+                            </span>
+                            <span>{style.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 pt-2 border-t border-[#1E3048]">
+                    <div className="text-[11px] font-black uppercase tracking-wider text-[#7DD3FC]">
+                      Combinações
+                    </div>
+                    <div className="flex flex-wrap gap-1.5" role="group" aria-label="Combinações de rabiola">
+                      {rabiolaComboStyles.map((style) => {
+                        const isSelected = selectedRabiolaStyleId === style.id;
+                        return (
+                          <button
+                            key={style.id}
+                            type="button"
+                            data-testid={`shop-rabiola-style-${style.id}`}
+                            aria-pressed={isSelected}
+                            onClick={() => handleSelectRabiolaStyle(style.id)}
+                            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                              isSelected
+                                ? 'bg-[#EAB308] text-[#0B131E] border-[#FDE047] shadow-[0_0_10px_rgba(250,204,21,0.35)]'
+                                : 'bg-[#0D1624] text-[#E2E8F0] border-[#334155] hover:border-[#38BDF8]'
+                            }`}
+                          >
+                            <span
+                              className="inline-flex w-4 h-3.5 rounded-sm border border-white/50 overflow-hidden shrink-0"
+                              aria-hidden="true"
+                            >
+                              {style.palette.slice(0, 5).map((hex, i) => (
+                                <span
+                                  key={`${style.id}-m-${i}`}
+                                  className="flex-1 h-full"
+                                  style={{ backgroundColor: hex }}
+                                />
+                              ))}
+                            </span>
+                            <span>{style.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Meter Packages (20m, 40m, 50m, 80m, 100m) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {RABIOLA_PACK_CATALOG.map((pack) => {
+                    const canAfford = inventory.coins >= pack.price;
+                    const projectedStock = currentRabiolaStock + pack.meters;
+                    const isPackPreviewed =
+                      previewSubject.mode === 'rabiola' && previewSubject.meters === pack.meters;
+
+                    return (
+                      <div
+                        key={pack.id}
+                        data-testid={`rabiola-pack-${pack.meters}`}
+                        className={`rounded-xl p-3 bg-[#121D2E] border transition flex flex-col justify-between gap-2.5 ${
+                          isPackPreviewed
+                            ? 'border-[#FACC15] shadow-[0_0_14px_rgba(250,204,21,0.18)]'
+                            : 'border-[#2B405E] hover:border-[#38BDF8]'
+                        }`}
+                      >
+                        <div className="space-y-1.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <h4 className="text-sm font-black text-white tabular-nums">
+                                {pack.meters} metros
+                              </h4>
+                              <div className="mt-1 flex items-center gap-1.5 text-[11px] font-bold text-[#CBD5E1]">
+                                <span
+                                  className="inline-flex w-4 h-3 rounded-sm border border-white/50 overflow-hidden shrink-0"
+                                  aria-hidden="true"
+                                >
+                                  {activeRabiolaStyle.palette.slice(0, 4).map((hex, i) => (
+                                    <span
+                                      key={`${pack.id}-sw-${i}`}
+                                      className="flex-1 h-full"
+                                      style={{ backgroundColor: hex }}
+                                    />
+                                  ))}
+                                </span>
+                                <span>{activeRabiolaStyle.name}</span>
+                              </div>
+                            </div>
+                            <span className="shrink-0 px-2.5 py-0.5 rounded bg-[#0A131E] border border-[#22C55E]/40 text-[#4ADE80] text-xs font-black tabular-nums">
+                              R$ {pack.price}
+                            </span>
+                          </div>
+
+                          <p className="text-[11px] text-[#94A3B8] leading-snug">
+                            {pack.description}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1E3048]">
+                          <span className="text-[11px] font-bold text-[#94A3B8] tabular-nums">
+                            Novo estoque:{' '}
+                            <strong className="text-[#38BDF8]">{projectedStock}m</strong>
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`buy-rabiola-${pack.meters}`}
+                            aria-label={`Comprar ${pack.meters} metros de rabiola ${activeRabiolaStyle.name} por R$ ${pack.price}`}
+                            disabled={!canAfford}
+                            onClick={() => handleBuyRabiolaPack(pack.meters)}
+                            className="px-3.5 py-1.5 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] disabled:bg-[#334155] disabled:text-[#94A3B8] text-[#052E16] text-xs font-black uppercase tracking-wider cursor-pointer disabled:cursor-not-allowed"
+                          >
+                            Comprar
+                          </button>
                         </div>
                       </div>
                     );

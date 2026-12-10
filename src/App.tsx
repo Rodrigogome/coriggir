@@ -1388,6 +1388,12 @@ export default function App() {
           onAddRabiolaMeter={(instanceId) =>
             engineRef.current?.addRabiolaMeterToItem(instanceId)
           }
+          onAdjustRabiolaMeters={(instanceId, deltaMeters) =>
+            engineRef.current?.adjustRabiolaMetersToItem(instanceId, deltaMeters)
+          }
+          onEquipRabiolaStyle={(styleId) =>
+            engineRef.current?.equipRabiolaStyleById(styleId)
+          }
           onApplySedaToKite={(instanceId, sedaId) => {
             if (!engineRef.current) {
               return {
@@ -1489,6 +1495,18 @@ export default function App() {
               };
             }
             return engineRef.current.buyLinha(lineId);
+          }}
+          onBuyRabiola={(meters, styleId) => {
+            if (!engineRef.current) {
+              return {
+                state: inventory,
+                boughtMeters: 0,
+                styleId: null,
+                newStockMeters: inventory.rabiolaStockMeters ?? 20,
+                error: 'Jogo ainda inicializando.',
+              };
+            }
+            return engineRef.current.buyRabiola(meters, styleId);
           }}
           onBuyRodFinish={(finishId) => {
             if (!engineRef.current) {
