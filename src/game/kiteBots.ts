@@ -17,7 +17,7 @@ import {
   type HumanCharacterRig,
 } from './humanCharacterRig';
 import { getLineVisualProfile } from './recoveredLine';
-import type { KiteSpatialAudioInput } from './audio';
+import { DEFAULT_KITE_AUDIO_ATTENUATION, type KiteSpatialAudioInput } from './audio';
 import {
   attemptBambooFreeCutKite,
   canRecoverCutKite,
@@ -243,6 +243,8 @@ export interface BotSimState {
   lastPlayerGroundX?: number;
   lastPlayerGroundZ?: number;
   lastPlayerGroundY?: number;
+  pendingDesbiqueAudio?: boolean;
+  desbiqueAudioCooldown?: number;
 }
 
 function makeBotCustomConfig(
@@ -791,10 +793,19 @@ export interface BotKiteVariantSpec {
   customization: KiteCustomizationConfig;
 }
 
-const ALL_BOT_MODELS: readonly KiteModelId[] = ['raia', 'peixinho', 'flechinha', 'tradicional'];
+const ALL_BOT_MODELS: readonly KiteModelId[] = [
+  'raia',
+  'raia_azul',
+  'raia_veloster',
+  'peixinho',
+  'flechinha',
+  'tradicional',
+];
 
 const BOT_MODEL_DISPLAY_NAMES: Record<KiteModelId, string> = {
   raia: 'Raia',
+  raia_azul: 'Raia Azul',
+  raia_veloster: 'Raia Veloster',
   peixinho: 'Peixinho',
   flechinha: 'Flechinha',
   tradicional: 'Pipa',
@@ -897,6 +908,8 @@ const BOT_LINE_BY_MODEL: Record<KiteModelId, string[]> = {
   flechinha: ['linha-comum', 'linha-pura-55'],
   peixinho: ['linha-comum', 'linha-encerada'],
   raia: ['linha-pura-55', 'linha-encerada'],
+  raia_azul: ['linha-pura-55', 'linha-encerada'],
+  raia_veloster: ['linha-pura-55', 'linha-encerada'],
   tradicional: ['linha-encerada', 'linha-pura-55', 'linha-chilena'],
 };
 
@@ -1801,9 +1814,23 @@ export function stepBotSim(
     reelInSteps,
     letOutSteps,
     lineObstacleContact: env?.lineObstacleContact ?? null,
+    modelId: sim.modelId,
   };
 
-  stepKitePhysics(sim.kite, sim.player, ctrl, elapsedTime, dt, groundHeightFn);
+  const wasPulling = sim.kite.isPulling;
+  const stepRes = stepKitePhysics(sim.kite, sim.player, ctrl, elapsedTime, dt, groundHeightFn);
+  if ((sim.desbiqueAudioCooldown ?? 0) > 0) {
+    sim.desbiqueAudioCooldown = Math.max(0, (sim.desbiqueAudioCooldown ?? 0) - dt);
+  }
+  if (
+    wasPulling &&
+    !sim.kite.isPulling &&
+    stepRes.enteredDesbique &&
+    (sim.desbiqueAudioCooldown ?? 0) <= 0
+  ) {
+    sim.pendingDesbiqueAudio = true;
+    sim.desbiqueAudioCooldown = 0.42;
+  }
 }
 
 /**
@@ -4214,12 +4241,14 @@ export class KiteBotWorldManager {
     for (let i = 0; i < this.bots.length; i++) {
       const sim = this.bots[i].sim;
       const kp = sim.kite;
+      const trigDesbique = Boolean(sim.pendingDesbiqueAudio);
+      sim.pendingDesbiqueAudio = false;
       if (kp.mode !== 'flying') continue;
       const dx = kp.x - camX;
       const dy = kp.y - camY;
       const dz = kp.z - camZ;
       const distanceM = Math.hypot(dx, dy, dz);
-      if (distanceM >= 90) continue;
+      if (distanceM >= DEFAULT_KITE_AUDIO_ATTENUATION.maxDistM) continue;
       const horizDist = Math.max(0.5, Math.hypot(dx, dz));
       const pan = Math.max(-0.85, Math.min(0.85, (dx * camRightX + dz * camRightZ) / horizDist));
       out.push({
@@ -4231,6 +4260,8 @@ export class KiteBotWorldManager {
         windSpeedMps: Math.hypot(kp.windX, kp.windY, kp.windZ),
         tension: kp.tension,
         isPulling: kp.isPulling,
+        action: kp.isPulling ? 'puxao' : 'none',
+        triggerDesbique: trigDesbique,
         tenteioImpulse: kp.desbiquePulse,
         angularSpeedRad: Math.abs(kp.bicoAngVel),
         isPlayer: false,

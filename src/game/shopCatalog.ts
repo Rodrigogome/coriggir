@@ -1738,6 +1738,8 @@ export function processValidCutReward(
 const KITE_BASE_PRICES: Record<KiteModelId, number> = {
   peixinho: 15,
   raia: 30,
+  raia_azul: 35,
+  raia_veloster: 40,
   flechinha: 25,
   tradicional: 20,
 };

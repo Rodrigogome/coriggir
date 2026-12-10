@@ -1474,6 +1474,8 @@ export type VoadaArchetypeId =
   | 'tradicional'
   | 'pipao_latao'
   | 'raia'
+  | 'raia_azul'
+  | 'raia_veloster'
   | 'peixinho'
   | 'flechinha';
 
@@ -1539,6 +1541,36 @@ const VOADA_PROFILES: Record<VoadaArchetypeId, VoadaModelProfile> = {
     baseClearanceRadius: 0.44,
     stallSinkRate: 1.70,
   },
+  raia_azul: {
+    archetype: 'raia_azul',
+    massInertia: 0.86,
+    windCoupling: 0.93,
+    baseLift: 0.90,
+    lateralAgility: 1.46,
+    baseSwayFreq: 2.08,
+    rollAuthority: 0.80,
+    yawTurnCoupling: 1.30,
+    stabilityMargin: 0.35,
+    spinRateScale: 1.68,
+    idealRabiolaMeters: 0,
+    baseClearanceRadius: 0.44,
+    stallSinkRate: 1.68,
+  },
+  raia_veloster: {
+    archetype: 'raia_veloster',
+    massInertia: 0.80,
+    windCoupling: 0.96,
+    baseLift: 0.88,
+    lateralAgility: 1.56,
+    baseSwayFreq: 2.22,
+    rollAuthority: 0.86,
+    yawTurnCoupling: 1.38,
+    stabilityMargin: 0.31,
+    spinRateScale: 1.78,
+    idealRabiolaMeters: 0,
+    baseClearanceRadius: 0.46,
+    stallSinkRate: 1.74,
+  },
   peixinho: {
     archetype: 'peixinho',
     massInertia: 0.78,
@@ -1577,6 +1609,8 @@ export function resolveVoadaArchetype(
   kiteScale?: number,
 ): VoadaArchetypeId {
   if (modelId === 'raia') return 'raia';
+  if (modelId === 'raia_azul') return 'raia_azul';
+  if (modelId === 'raia_veloster') return 'raia_veloster';
   if (modelId === 'peixinho') return 'peixinho';
   if (modelId === 'flechinha') return 'flechinha';
   const presetId = customization?.frame?.presetId ?? '';

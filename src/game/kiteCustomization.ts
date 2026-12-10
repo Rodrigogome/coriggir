@@ -405,9 +405,9 @@ export function createDefaultCustomization(): KiteCustomizationConfig {
 export const RAIA_DEFAULT_SPINE_CM = 60;
 export const RAIA_DEFAULT_UPPER_CM = 58;
 export const RAIA_DEFAULT_ARCH_CM = 7.2;
-export const RAIA_AZUL_DEFAULT_ARCH_CM = 6.4;
+export const RAIA_AZUL_DEFAULT_ARCH_CM = 6.2;
 export const RAIA_VELOSTER_DEFAULT_SPINE_CM = 58;
-export const RAIA_VELOSTER_DEFAULT_UPPER_CM = 62;
+export const RAIA_VELOSTER_DEFAULT_UPPER_CM = 64;
 export const RAIA_VELOSTER_DEFAULT_ARCH_CM = 4.6;
 
 export function createDefaultCustomizationForModel(modelId: KiteModelId): KiteCustomizationConfig {
@@ -707,16 +707,16 @@ export function computeRaiaLayout(
 
   const yWaist =
     raiaModel === 'raia_veloster'
-      ? 0.056 * spineScale
+      ? 0.068 * spineScale
       : raiaModel === 'raia_azul'
-      ? 0.016 * spineScale
+      ? 0.0
       : 0.02 * spineScale;
   const upperRange = Math.max(0.06, yTop - yWaist);
   const archNorm = archDownCm / 9.5; // 0..1
 
   const baseCrossY =
     raiaModel === 'raia_veloster'
-      ? yTop - (0.145 - 0.036 * archNorm) * spineLength
+      ? yTop - (0.14 - 0.035 * archNorm) * spineLength
       : yTop - (0.165 - 0.042 * archNorm) * spineLength;
 
   const archCrossY = clamp(
@@ -738,13 +738,13 @@ export function computeRaiaLayout(
     raiaModel === 'raia_veloster' ? 0.40 + archNorm * 0.07 : 0.44 + archNorm * 0.08;
   const upperConvex =
     raiaModel === 'raia_veloster'
-      ? 0.012 + archNorm * 0.024
+      ? 0.010 + archNorm * 0.020
       : raiaModel === 'raia_azul'
-      ? 0.010 + archNorm * 0.024
+      ? 0.008 + archNorm * 0.016
       : 0.008 + archNorm * 0.026;
 
   const lowerTaperPow =
-    raiaModel === 'raia_veloster' ? 1.32 : raiaModel === 'raia_azul' ? 0.96 : 1.03;
+    raiaModel === 'raia_veloster' ? 1.48 : raiaModel === 'raia_azul' ? 1.0 : 1.03;
 
   const spineThick = clamp(Number(frame?.spine?.thicknessMm ?? 2.2) || 2.2, 1.0, 4.5);
   const archThick = clamp(Number(frame?.upper?.thicknessMm ?? 1.8) || 1.8, 1.0, 4.5);
@@ -767,15 +767,16 @@ export function computeRaiaLayout(
     lowerTaperPow,
     spineRadius: 0.0022 * (0.78 + ((spineThick - 1.0) / 3.5) * 0.46),
     archRadius: 0.0018 * (0.78 + ((archThick - 1.0) / 3.5) * 0.46),
-    exposedTipExt: raiaModel === 'raia_azul' ? 0.009 : 0,
+    exposedTipExt: raiaModel === 'raia_azul' ? 0.011 : 0,
   };
 }
 
 export function raiaHalfWidthAtY(layout: RaiaLayout, yNorm: number): number {
   if (yNorm >= layout.yWaist) {
     const t = clamp((layout.yTop - yNorm) / Math.max(0.001, layout.yTop - layout.yWaist), 0, 1);
+    const swept = layout.modelId === 'raia_veloster' ? Math.pow(t, 0.88) : t;
     const curve = Math.sin(t * Math.PI) * layout.upperConvex;
-    return Math.max(0.002, layout.halfW * t + curve);
+    return Math.max(0.002, layout.halfW * swept + curve);
   }
   const t = clamp((yNorm - layout.yBot) / Math.max(0.001, layout.yWaist - layout.yBot), 0, 1);
   return Math.max(0.002, layout.halfW * Math.pow(t, layout.lowerTaperPow));

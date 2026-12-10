@@ -40,7 +40,7 @@ const FALLBACK_PROGRESSION: ReadonlyArray<{ bass: number; chord: readonly number
   { bass: 196.0, chord: [246.94, 293.66, 349.23, 493.88], lead: 392.0 },
 ];
 
-class LobbyMusicController {
+export class LobbyMusicController {
   private audio: HTMLAudioElement | null = null;
   private wavProbeStarted = false;
   private wavUnavailable = false;
@@ -66,6 +66,9 @@ class LobbyMusicController {
   private fadeToVolume = 0;
   private resetOnStop = false;
 
+  private primingInFlight = false;
+  private elPrimed = false;
+
   private probeWavAsset(): void {
     if (this.wavProbeStarted || typeof window === 'undefined' || typeof fetch !== 'function') {
       return;
@@ -73,7 +76,7 @@ class LobbyMusicController {
     this.wavProbeStarted = true;
     void fetch(LOBBY_MUSIC_URL, { method: 'HEAD' })
       .then((res) => {
-        if (!res.ok) {
+        if (!res.ok && res.status !== 405) {
           this.handleWavError();
         }
       })
@@ -110,6 +113,18 @@ class LobbyMusicController {
       el.volume = 0;
       el.addEventListener('error', () => {
         this.handleWavError();
+      });
+      el.addEventListener('ended', () => {
+        if (this.targetPlaying && !this.wavUnavailable) {
+          try {
+            el.currentTime = 0;
+          } catch {
+            // ignore seek errors
+          }
+          void el.play().catch(() => {
+            this.awaitingGesture = true;
+          });
+        }
       });
       this.audio = el;
     }
@@ -237,13 +252,15 @@ class LobbyMusicController {
     if (!this.ensureFallbackAudio() || !this.fallbackCtx) return;
 
     if (this.fallbackCtx.state === 'suspended') {
+      this.awaitingGesture = true;
       void this.fallbackCtx
         .resume()
         .then(() => {
+          if (!this.fallbackCtx || this.fallbackCtx.state !== 'running') return;
           if (this.targetPlaying && this.wavUnavailable) {
             this.awaitingGesture = false;
             this.startFallbackLoop();
-            this.beginFade('in', this.currentGain, this.targetVolume, FADE_IN_MS, false);
+            this.beginFade('in', Math.max(0.01, this.currentGain), this.targetVolume, FADE_IN_MS, false);
           }
         })
         .catch(() => {
@@ -264,7 +281,17 @@ class LobbyMusicController {
   }
 
   public preload(): void {
-    this.ensureAudioElement();
+    if (!this.wavUnavailable) {
+      this.ensureAudioElement();
+    }
+  }
+
+  public isAwaitingGesture(): boolean {
+    return this.awaitingGesture;
+  }
+
+  public isFallbackActive(): boolean {
+    return this.wavUnavailable;
   }
 
   public sync(phase: GamePhase, settings: GameSettings): void {
@@ -295,21 +322,69 @@ class LobbyMusicController {
   }
 
   public unlockFromGesture(): void {
-    if (!this.targetPlaying) return;
     if (this.wavUnavailable) {
-      this.startOrUpdateFallbackPlayback();
+      if (this.targetPlaying) {
+        this.startOrUpdateFallbackPlayback();
+      }
       return;
     }
     const el = this.ensureAudioElement();
     if (!el) return;
-    if (el.paused && !this.playPromiseInFlight) {
-      this.awaitingGesture = false;
-      if (el.error) {
-        this.handleWavError();
-        return;
+    if (el.error) {
+      this.handleWavError();
+      return;
+    }
+
+    if (!this.targetPlaying) {
+      // Prime HTMLAudioElement on early gesture (e.g. initial_loading) so lobby entry starts immediately
+      if (!this.elPrimed && !this.primingInFlight && !this.playPromiseInFlight && el.paused) {
+        this.primingInFlight = true;
+        el.muted = true;
+        let primeResult: Promise<void> | undefined;
+        try {
+          primeResult = el.play();
+        } catch {
+          this.primingInFlight = false;
+          el.muted = false;
+          return;
+        }
+        if (primeResult && typeof primeResult.then === 'function') {
+          primeResult.then(
+            () => {
+              this.primingInFlight = false;
+              this.elPrimed = true;
+              el.muted = false;
+              if (this.targetPlaying && !this.wavUnavailable) {
+                this.awaitingGesture = false;
+                this.beginFade('in', Math.max(0.02, el.volume), this.targetVolume, FADE_IN_MS, false);
+              } else {
+                el.pause();
+                try {
+                  el.currentTime = 0;
+                } catch {
+                  // ignore seek errors
+                }
+              }
+            },
+            () => {
+              this.primingInFlight = false;
+              el.muted = false;
+            },
+          );
+        } else {
+          this.primingInFlight = false;
+          this.elPrimed = true;
+          el.muted = false;
+          el.pause();
+        }
       }
+      return;
+    }
+
+    if (el.paused && !this.playPromiseInFlight && !this.primingInFlight) {
+      this.awaitingGesture = false;
       this.tryStartAudioElement(el);
-    } else if (!el.paused && this.fadeMode !== 'out' && el.volume < this.targetVolume * 0.5) {
+    } else if (!el.paused && this.fadeMode !== 'out' && Math.abs(el.volume - this.targetVolume) > 0.01) {
       this.beginFade('in', el.volume, this.targetVolume, FADE_IN_MS, false);
     }
   }
@@ -335,7 +410,7 @@ class LobbyMusicController {
       return;
     }
 
-    if (this.playPromiseInFlight) {
+    if (this.playPromiseInFlight || this.primingInFlight) {
       return;
     }
 
@@ -354,8 +429,9 @@ class LobbyMusicController {
   }
 
   private tryStartAudioElement(el: HTMLAudioElement): void {
-    if (this.playPromiseInFlight || !this.targetPlaying || this.wavUnavailable) return;
+    if (this.playPromiseInFlight || this.primingInFlight || !this.targetPlaying || this.wavUnavailable) return;
     this.cancelFade();
+    el.muted = false;
     el.loop = true;
     const initialVol = Math.min(0.08, this.targetVolume);
     this.setOutputVolume(initialVol);
@@ -395,6 +471,10 @@ class LobbyMusicController {
           return;
         }
         this.awaitingGesture = false;
+        if (el.paused) {
+          this.tryStartAudioElement(el);
+          return;
+        }
         this.beginFade('in', el.volume, this.targetVolume, FADE_IN_MS, false);
       },
       () => {
@@ -541,6 +621,8 @@ class LobbyMusicController {
     this.targetPlaying = false;
     this.awaitingGesture = false;
     this.playPromiseInFlight = false;
+    this.primingInFlight = false;
+    this.elPrimed = false;
     this.cancelFade();
     this.stopFallbackLoop(true);
     if (this.fallbackCtx) {

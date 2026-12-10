@@ -20,6 +20,7 @@ export interface LineTypeSpec {
   typeName: string;
   tier: LineTierId;
   tierLabel: string;
+  textureName?: string;
   thicknessMm: number;
   colorName: string;
   cutPower: number; // Cutting power during cruzo (higher = cuts opponent faster)
@@ -31,6 +32,21 @@ export interface LineTypeSpec {
   resistanceStars: number;
   description: string;
   imageUrl: string;
+}
+
+export function getLineTextureLabel(spec: LineTypeSpec): string {
+  if (spec.textureName) return spec.textureName;
+  switch (spec.tier) {
+    case 'premium':
+      return 'Fibra Híbrida Micro-Cerol';
+    case 'profissional':
+      return 'Multifilamento Resinada';
+    case 'intermediaria':
+      return 'Nylon Trançado Fino';
+    case 'simples':
+    default:
+      return 'Algodão Torcido';
+  }
 }
 
 /**
@@ -503,21 +519,26 @@ export function computeLineDuelRates(input: LineDuelRateInput): LineDuelRates {
     bDirGain *
     bTensionAdv;
 
-  // Calibrated thickness contribution with soft diminishing returns (higher mm resists wear better)
-  const pThickRes = 0.88 + Math.min(0.32, Math.max(0, (pSpec.thicknessMm - 0.24) * 0.9));
-  const bThickRes = 0.88 + Math.min(0.32, Math.max(0, (bSpec.thicknessMm - 0.24) * 0.9));
-  const pOffense = Math.pow(pSpec.cutPower * pSpec.frictionGrip, 0.82);
-  const bOffense = Math.pow(bSpec.cutPower * bSpec.frictionGrip, 0.82);
+  // Calibrated thickness & tier contributions with balanced diminishing returns:
+  // Higher-tier & thicker lines clearly hold up better and cut faster on equal footing,
+  // while crisp angle/timing maneuvers let any tier win against a passive/slack opponent.
+  const pThickRes = 0.90 + Math.min(0.28, Math.max(0, (pSpec.thicknessMm - 0.24) * 0.85));
+  const bThickRes = 0.90 + Math.min(0.28, Math.max(0, (bSpec.thicknessMm - 0.24) * 0.85));
+  const pOffense = Math.pow(pSpec.cutPower * pSpec.frictionGrip, 0.56);
+  const bOffense = Math.pow(bSpec.cutPower * bSpec.frictionGrip, 0.56);
 
   const baseRate = 0.36; // ~1.4s - 3.2s depending on line type & maneuvers
   const botDurability = Math.max(
-    0.28,
-    bSpec.durability * bThickRes * (input.botDurabilityMult ?? 1.0),
+    0.32,
+    Math.pow(bSpec.durability, 0.72) * bThickRes * (input.botDurabilityMult ?? 1.0),
   );
-  const playerDurability = Math.max(0.35, pSpec.durability * pThickRes);
+  const playerDurability = Math.max(
+    0.38,
+    Math.pow(pSpec.durability, 0.72) * pThickRes,
+  );
 
   const botDamagePerSec = (baseRate * pOffense * playerAttack) / botDurability;
-  const playerDamagePerSec = (baseRate * 0.78 * bOffense * botAttack) / playerDurability;
+  const playerDamagePerSec = (baseRate * 0.82 * bOffense * botAttack) / playerDurability;
 
   return {
     botDamagePerSec,

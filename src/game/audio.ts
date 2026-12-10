@@ -432,9 +432,30 @@ export interface CustomKiteAudioBuffers {
   flutterLoop?: AudioBuffer | null;
 }
 
-export const PIPA_KITE_AUDIO_URL = '/assets/aistudio/pipa_82daa659.wav';
-export const RAIA_KITE_AUDIO_URL = '/assets/aistudio/raia_707561ed.wav';
+export const PIPA_DESBIQUE_AUDIO_URL = '/assets/aistudio/pipa_tenteio_8678e9f3.wav';
+export const PIPA_PUXAO_AUDIO_URL = '/assets/aistudio/pipa_pux_o_d8670fc7.wav';
+export const RAIA_AUDIO_URL = '/assets/aistudio/raia_puxao_10465321.wav';
+
 export type KiteAudioCategory = 'pipa' | 'raia';
+export type KiteAudioAction = 'none' | 'desbique' | 'puxao';
+export type KiteAudioTrackKey = 'pipa_desbique' | 'pipa_puxao' | 'raia';
+
+export const PUXAO_HOLD_THRESHOLD_SEC = 0.135;
+export const DESBIQUE_COOLDOWN_SEC = 0.06;
+
+export interface KiteAudioAttenuationConfig {
+  minRefDistM: number; // Distance <= this plays at full clarity (1.0)
+  maxDistM: number; // Distance >= this becomes completely silent (0.0)
+  rolloffPower: number; // Higher = steeper initial drop before smooth tail
+  tailBlendStartFrac: number; // Normalized distance where smooth cosine tail eases gain to 0
+}
+
+export const DEFAULT_KITE_AUDIO_ATTENUATION: Readonly<KiteAudioAttenuationConfig> = {
+  minRefDistM: 4.0,
+  maxDistM: 115.0,
+  rolloffPower: 1.45,
+  tailBlendStartFrac: 0.62,
+};
 
 export interface KiteSpatialAudioInput {
   id: string;
@@ -445,6 +466,8 @@ export interface KiteSpatialAudioInput {
   windSpeedMps: number;
   tension: number; // 0..1
   isPulling: boolean;
+  action?: KiteAudioAction;
+  triggerDesbique?: boolean;
   tenteioImpulse?: number; // 0..1
   angularSpeedRad?: number;
   isPlayer?: boolean;
@@ -453,6 +476,8 @@ export interface KiteSpatialAudioInput {
 export interface KiteSpatialVoiceParams {
   id: string;
   category: KiteAudioCategory;
+  trackKey: KiteAudioTrackKey;
+  action: KiteAudioAction;
   distanceM: number;
   distGain: number;
   gain: number;
@@ -462,21 +487,191 @@ export interface KiteSpatialVoiceParams {
 }
 
 export function resolveKiteAudioCategory(modelId: string): KiteAudioCategory {
-  return modelId === 'tradicional' ? 'pipa' : 'raia';
+  if (
+    modelId === 'raia' ||
+    modelId === 'raia_azul' ||
+    modelId === 'raia_veloster' ||
+    modelId === 'peixinho' ||
+    modelId === 'flechinha'
+  ) {
+    return 'raia';
+  }
+  return 'pipa';
+}
+
+export function resolveKiteActionAudioUrl(
+  modelId: string,
+  action: Exclude<KiteAudioAction, 'none'>,
+): { category: KiteAudioCategory; trackKey: KiteAudioTrackKey; url: string } {
+  const category = resolveKiteAudioCategory(modelId);
+  if (category === 'raia') {
+    return { category, trackKey: 'raia', url: RAIA_AUDIO_URL };
+  }
+  if (action === 'desbique') {
+    return { category, trackKey: 'pipa_desbique', url: PIPA_DESBIQUE_AUDIO_URL };
+  }
+  return { category, trackKey: 'pipa_puxao', url: PIPA_PUXAO_AUDIO_URL };
+}
+
+export interface KiteInputAudioStepResult {
+  triggerDesbique: boolean;
+  puxaoActive: boolean;
+}
+
+/**
+ * Classifies left-mouse / touch pull gestures cleanly into:
+ * - Quick click/tap (< PUXAO_HOLD_THRESHOLD_SEC) => crisp Desbique trigger
+ * - Sustained hold (>= PUXAO_HOLD_THRESHOLD_SEC) => Puxão active until released
+ * - Passive flight (no press) => completely silent
+ */
+export class KiteInputAudioTracker {
+  private pressActive = false;
+  private holdElapsedSec = 0;
+  private puxaoActive = false;
+  private queuedDesbique = false;
+  private desbiqueCooldownSec = 0;
+
+  public reset(): void {
+    this.pressActive = false;
+    this.holdElapsedSec = 0;
+    this.puxaoActive = false;
+    this.queuedDesbique = false;
+  }
+
+  public onPressStart(kiteFlying: boolean): void {
+    if (!kiteFlying) return;
+    if (!this.pressActive) {
+      this.pressActive = true;
+      this.holdElapsedSec = 0;
+      this.puxaoActive = false;
+    }
+  }
+
+  public onPressEnd(kiteFlying: boolean): void {
+    if (!this.pressActive) return;
+    if (kiteFlying && !this.puxaoActive && this.holdElapsedSec < PUXAO_HOLD_THRESHOLD_SEC) {
+      this.queuedDesbique = true;
+    }
+    this.pressActive = false;
+    this.holdElapsedSec = 0;
+    this.puxaoActive = false;
+  }
+
+  public onToggleChanged(kiteFlying: boolean, nextPullActive: boolean): void {
+    if (!kiteFlying) {
+      this.reset();
+      return;
+    }
+    if (nextPullActive) {
+      this.pressActive = true;
+      this.holdElapsedSec = PUXAO_HOLD_THRESHOLD_SEC;
+      this.puxaoActive = true;
+    } else {
+      if (!this.puxaoActive) {
+        this.queuedDesbique = true;
+      }
+      this.pressActive = false;
+      this.holdElapsedSec = 0;
+      this.puxaoActive = false;
+    }
+  }
+
+  public step(
+    dt: number,
+    kiteFlying: boolean,
+    isPullInputDown: boolean,
+    pullMode: 'hold' | 'toggle',
+  ): KiteInputAudioStepResult {
+    const safeDt = Math.max(0, Math.min(0.1, Number.isFinite(dt) ? dt : 0));
+    this.desbiqueCooldownSec = Math.max(0, this.desbiqueCooldownSec - safeDt);
+
+    if (!kiteFlying) {
+      this.reset();
+      return { triggerDesbique: false, puxaoActive: false };
+    }
+
+    if (pullMode === 'toggle') {
+      if (isPullInputDown) {
+        this.pressActive = true;
+        this.puxaoActive = true;
+      } else {
+        this.pressActive = false;
+        this.puxaoActive = false;
+      }
+    } else {
+      if (isPullInputDown) {
+        if (!this.pressActive) {
+          this.pressActive = true;
+          this.holdElapsedSec = 0;
+          this.puxaoActive = false;
+        }
+        this.holdElapsedSec += safeDt;
+        if (this.holdElapsedSec >= PUXAO_HOLD_THRESHOLD_SEC) {
+          this.puxaoActive = true;
+        }
+      } else if (this.pressActive) {
+        if (!this.puxaoActive && this.holdElapsedSec < PUXAO_HOLD_THRESHOLD_SEC) {
+          this.queuedDesbique = true;
+        }
+        this.pressActive = false;
+        this.holdElapsedSec = 0;
+        this.puxaoActive = false;
+      }
+    }
+
+    let triggerDesbique = false;
+    if (this.queuedDesbique) {
+      this.queuedDesbique = false;
+      if (this.desbiqueCooldownSec <= 0) {
+        triggerDesbique = true;
+        this.desbiqueCooldownSec = DESBIQUE_COOLDOWN_SEC;
+      }
+    }
+
+    return {
+      triggerDesbique,
+      puxaoActive: this.puxaoActive,
+    };
+  }
 }
 
 export function computeKiteAudioDistanceGain(
   distanceM: number,
-  minRefDistM = 3.0,
-  maxDistM = 90.0,
+  minRefDistOrConfig: number | Partial<KiteAudioAttenuationConfig> = DEFAULT_KITE_AUDIO_ATTENUATION.minRefDistM,
+  maxDistArg = DEFAULT_KITE_AUDIO_ATTENUATION.maxDistM,
 ): number {
+  const cfg: KiteAudioAttenuationConfig =
+    typeof minRefDistOrConfig === 'object' && minRefDistOrConfig !== null
+      ? {
+          minRefDistM: minRefDistOrConfig.minRefDistM ?? DEFAULT_KITE_AUDIO_ATTENUATION.minRefDistM,
+          maxDistM: minRefDistOrConfig.maxDistM ?? DEFAULT_KITE_AUDIO_ATTENUATION.maxDistM,
+          rolloffPower: minRefDistOrConfig.rolloffPower ?? DEFAULT_KITE_AUDIO_ATTENUATION.rolloffPower,
+          tailBlendStartFrac:
+            minRefDistOrConfig.tailBlendStartFrac ?? DEFAULT_KITE_AUDIO_ATTENUATION.tailBlendStartFrac,
+        }
+      : {
+          ...DEFAULT_KITE_AUDIO_ATTENUATION,
+          minRefDistM: minRefDistOrConfig,
+          maxDistM: maxDistArg,
+        };
+
   if (!Number.isFinite(distanceM) || distanceM < 0) return 0;
-  if (distanceM >= maxDistM) return 0;
-  if (distanceM <= minRefDistM) return 1;
-  const span = Math.max(1, maxDistM - minRefDistM);
-  const norm = Math.max(0, Math.min(1, (distanceM - minRefDistM) / span));
-  const rolloff = (1 - norm) * (1 - norm) / (1 + norm * 2.35);
-  return rolloff < 0.008 ? 0 : Math.min(1, rolloff);
+  if (distanceM >= cfg.maxDistM) return 0;
+  if (distanceM <= cfg.minRefDistM) return 1;
+
+  const span = Math.max(1, cfg.maxDistM - cfg.minRefDistM);
+  const norm = Math.max(0, Math.min(1, (distanceM - cfg.minRefDistM) / span));
+
+  // Inverse-power atmospheric dropoff combined with a smooth cosine fade-out tail to zero (never snaps abruptly)
+  const curve = 1 / (1 + Math.pow(norm * 3.1, cfg.rolloffPower));
+  const tailStart = Math.max(0.25, Math.min(0.95, cfg.tailBlendStartFrac));
+  let tailMult = 1;
+  if (norm > tailStart) {
+    const tailT = Math.min(1, (norm - tailStart) / Math.max(0.01, 1 - tailStart));
+    tailMult = 0.5 + 0.5 * Math.cos(Math.PI * tailT);
+  }
+  const gain = curve * tailMult;
+  return gain <= 0.0005 ? 0 : Math.min(1, gain);
 }
 
 function hashVoiceDetune(id: string): number {
@@ -485,68 +680,64 @@ function hashVoiceDetune(id: string): number {
     h ^= id.charCodeAt(i);
     h = Math.imul(h, 16777619);
   }
-  return (((h >>> 0) % 1000) / 1000 - 0.5) * 0.05; // -0.025 .. +0.025
+  return (((h >>> 0) % 1000) / 1000 - 0.5) * 0.04; // -0.02 .. +0.02
 }
 
 export function computeKiteSpatialVoiceParams(
   input: KiteSpatialAudioInput,
+  attenuationConfig?: Partial<KiteAudioAttenuationConfig>,
 ): KiteSpatialVoiceParams {
+  const action: KiteAudioAction = input.action ?? (input.isPulling ? 'puxao' : 'none');
   const category = resolveKiteAudioCategory(input.modelId);
-  const distGain = computeKiteAudioDistanceGain(input.distanceM);
-  if (distGain <= 0) {
+  const resolved =
+    action === 'none'
+      ? { trackKey: (category === 'raia' ? 'raia' : 'pipa_puxao') as KiteAudioTrackKey }
+      : resolveKiteActionAudioUrl(input.modelId, action);
+  const maxDistM = attenuationConfig?.maxDistM ?? DEFAULT_KITE_AUDIO_ATTENUATION.maxDistM;
+  const distGain = computeKiteAudioDistanceGain(input.distanceM, attenuationConfig ?? DEFAULT_KITE_AUDIO_ATTENUATION);
+
+  // Passive flight (action === 'none') or out-of-range kites produce zero sound
+  if (action !== 'puxao' || distGain <= 0) {
     return {
       id: input.id,
       category,
+      trackKey: resolved.trackKey,
+      action,
       distanceM: input.distanceM,
-      distGain: 0,
+      distGain,
       gain: 0,
       filterFreqHz: 1100,
       playbackRate: 1.0,
-      pan: 0,
+      pan: Math.max(-0.85, Math.min(0.85, Number.isFinite(input.pan) ? input.pan : 0)),
     };
   }
 
   const speedNorm = Math.max(0, Math.min(1, input.speedMps / 15.5));
   const windNorm = Math.max(0, Math.min(1, input.windSpeedMps / 12.0));
   const tensionNorm = Math.max(0, Math.min(1, input.tension));
-  const tenteioNorm = Math.max(0, Math.min(1, input.tenteioImpulse ?? 0));
-  const angNorm = Math.max(0, Math.min(1, (input.angularSpeedRad ?? 0) / 8.0));
-  const pullBoost = input.isPulling ? 0.34 : 0;
-
-  // Dynamic motion energy combining airspeed, tension, wind gusts, puxão and tenteio shakes
   const activity = Math.max(
-    0.08,
-    Math.min(
-      1.15,
-      windNorm * 0.22 +
-        speedNorm * 0.34 +
-        tensionNorm * 0.24 +
-        pullBoost +
-        tenteioNorm * 0.42 +
-        angNorm * 0.14,
-    ),
+    0.22,
+    Math.min(1.1, 0.25 + tensionNorm * 0.42 + speedNorm * 0.30 + windNorm * 0.13),
   );
 
-  const distNorm = Math.max(0, Math.min(1, input.distanceM / 90.0));
-  const baseLevel = category === 'raia' ? 0.27 : 0.29;
-  const gain = Math.min(0.36, distGain * (0.045 + activity * baseLevel));
-  const filterFreqHz =
-    (1250 + activity * 2450 + (input.isPulling ? 650 : 0)) * (1 - distNorm * 0.52);
+  const distNorm = Math.max(0, Math.min(1, input.distanceM / Math.max(1, maxDistM)));
+  const baseLevel = category === 'raia' ? 0.38 : 0.40;
+  const gain = Math.min(0.46, distGain * (0.14 + activity * baseLevel));
+  const filterFreqHz = (1850 + activity * 2650) * (1 - distNorm * 0.54);
   const playbackRate = Math.max(
-    0.84,
-    Math.min(
-      1.26,
-      0.88 + activity * 0.24 + (input.isPulling ? 0.05 : 0) + hashVoiceDetune(input.id),
-    ),
+    0.9,
+    Math.min(1.18, 0.94 + activity * 0.16 + hashVoiceDetune(input.id)),
   );
 
   return {
     id: input.id,
     category,
+    trackKey: resolved.trackKey,
+    action,
     distanceM: input.distanceM,
     distGain,
     gain,
-    filterFreqHz: Math.max(700, Math.min(5400, filterFreqHz)),
+    filterFreqHz: Math.max(760, Math.min(5800, filterFreqHz)),
     playbackRate,
     pan: Math.max(-0.85, Math.min(0.85, Number.isFinite(input.pan) ? input.pan : 0)),
   };
@@ -555,21 +746,26 @@ export function computeKiteSpatialVoiceParams(
 export function selectAudibleKiteAudioVoices(
   sources: readonly KiteSpatialAudioInput[],
   maxVoices = 4,
+  attenuationConfig?: Partial<KiteAudioAttenuationConfig>,
 ): KiteSpatialVoiceParams[] {
-  const candidates: KiteSpatialVoiceParams[] = [];
+  const bestById = new Map<string, KiteSpatialVoiceParams>();
   for (let i = 0; i < sources.length; i++) {
     const src = sources[i];
-    const v = computeKiteSpatialVoiceParams(src);
-    if (v.gain > 0.002) {
-      candidates.push(v);
+    const v = computeKiteSpatialVoiceParams(src, attenuationConfig);
+    if (v.action === 'puxao' && v.gain > 0.001) {
+      const existing = bestById.get(v.id);
+      if (!existing || v.gain > existing.gain) {
+        bestById.set(v.id, v);
+      }
     }
   }
+  const candidates = Array.from(bestById.values());
   candidates.sort((a, b) => b.gain - a.gain || a.distanceM - b.distanceM);
   const picked = candidates.slice(0, Math.max(1, maxVoices));
   if (picked.length > 1) {
     let sum = 0;
     for (let i = 0; i < picked.length; i++) sum += picked[i].gain;
-    const headroom = sum > 0.42 ? 0.42 / sum : 1.0;
+    const headroom = sum > 0.58 ? 0.58 / sum : 1.0;
     if (headroom < 1.0) {
       for (let i = 0; i < picked.length; i++) {
         picked[i] = { ...picked[i], gain: picked[i].gain * headroom };
@@ -580,7 +776,7 @@ export function selectAudibleKiteAudioVoices(
 }
 
 export function computeKitePullAudioParams(_input: KitePullAudioInput): KitePullAudioParams {
-  // Legacy procedural flutter disabled; real spatial WAV audio handles both pipa & raia models
+  // Legacy procedural flutter disabled; real action-driven WAV audio handles both pipa & raia models
   return {
     active: false,
     mode: 'idle',
@@ -668,28 +864,56 @@ export class ProceduralAudio {
   private kitePullGain: GainNode | null = null;
   private kiteLastTenteioPopTime = 0;
 
-  private kiteWavBuffers: Record<KiteAudioCategory, AudioBuffer | null> = {
-    pipa: null,
+  private kiteWavBuffers: Record<KiteAudioTrackKey, AudioBuffer | null> = {
+    pipa_desbique: null,
+    pipa_puxao: null,
     raia: null,
   };
+  private kiteRaiaRawBuffer: AudioBuffer | null = null;
   private kiteAudioLoadStarted = false;
+  private kiteAttenuationConfig: KiteAudioAttenuationConfig = { ...DEFAULT_KITE_AUDIO_ATTENUATION };
+  private kiteLastDesbiqueSec = new Map<string, number>();
+  private kiteDesbiqueVoices = new Map<
+    string,
+    {
+      src: AudioBufferSourceNode;
+      filter: BiquadFilterNode;
+      panner: StereoPannerNode;
+      gain: GainNode;
+      baseGain: number;
+      endTimeSec: number;
+    }
+  >();
   private kiteVoices: Array<{
     src: AudioBufferSourceNode | null;
-    category: KiteAudioCategory | null;
+    trackKey: KiteAudioTrackKey | null;
     filter: BiquadFilterNode | null;
     panner: StereoPannerNode | null;
     gain: GainNode | null;
     activeId: string | null;
     offsetSec: number;
+    idleSinceSec: number;
   }> = Array.from({ length: 4 }, (_, idx) => ({
     src: null,
-    category: null,
+    trackKey: null,
     filter: null,
     panner: null,
     gain: null,
     activeId: null,
     offsetSec: idx * 0.43,
+    idleSinceSec: 0,
   }));
+
+  public setKiteAudioAttenuationConfig(partial: Partial<KiteAudioAttenuationConfig>): void {
+    this.kiteAttenuationConfig = {
+      ...this.kiteAttenuationConfig,
+      ...partial,
+    };
+  }
+
+  public getKiteAudioAttenuationConfig(): KiteAudioAttenuationConfig {
+    return { ...this.kiteAttenuationConfig };
+  }
 
   public applySettings(settings: GameSettings): void {
     this.audioSettings = settings;
@@ -762,8 +986,9 @@ export class ProceduralAudio {
       }
       if (!this.kiteAudioLoadStarted && typeof fetch === 'function') {
         this.kiteAudioLoadStarted = true;
-        void this.loadKiteAudioUrl('pipa', PIPA_KITE_AUDIO_URL);
-        void this.loadKiteAudioUrl('raia', RAIA_KITE_AUDIO_URL);
+        void this.loadKiteAudioUrl('pipa_desbique', PIPA_DESBIQUE_AUDIO_URL);
+        void this.loadKiteAudioUrl('pipa_puxao', PIPA_PUXAO_AUDIO_URL);
+        void this.loadKiteAudioUrl('raia', RAIA_AUDIO_URL);
       }
     }
     if (autoResume && this.ctx.state === 'suspended') {
@@ -815,8 +1040,35 @@ export class ProceduralAudio {
     for (let i = 0; i < this.kiteVoices.length; i++) {
       const v = this.kiteVoices[i];
       if (v.gain) {
-        v.gain.gain.setTargetAtTime(0, now, 0.045);
+        v.gain.gain.cancelScheduledValues(now);
+        v.gain.gain.setTargetAtTime(0, now, 0.025);
       }
+      if (v.src) {
+        const oldSrc = v.src;
+        v.src = null;
+        try {
+          oldSrc.stop(now + 0.09);
+        } catch {
+          // ignore
+        }
+      }
+      v.activeId = null;
+      v.trackKey = null;
+      v.idleSinceSec = now;
+    }
+    this.stopAllDesbiqueVoices(now);
+  }
+
+  private stopAllDesbiqueVoices(now: number): void {
+    for (const [id, dv] of this.kiteDesbiqueVoices.entries()) {
+      try {
+        dv.gain.gain.cancelScheduledValues(now);
+        dv.gain.gain.setTargetAtTime(0, now, 0.015);
+        dv.src.stop(now + 0.06);
+      } catch {
+        // ignore
+      }
+      this.kiteDesbiqueVoices.delete(id);
     }
   }
 
@@ -1456,7 +1708,7 @@ export class ProceduralAudio {
     }
   }
 
-  public async loadKiteAudioUrl(category: KiteAudioCategory, url: string): Promise<boolean> {
+  public async loadKiteAudioUrl(trackKey: KiteAudioTrackKey, url: string): Promise<boolean> {
     this.tryInitContext(false);
     if (!this.ctx || typeof fetch !== 'function') return false;
     try {
@@ -1465,16 +1717,151 @@ export class ProceduralAudio {
       const arr = await resp.arrayBuffer();
       if (!this.ctx) return false;
       const decoded = await this.ctx.decodeAudioData(arr);
-      this.kiteWavBuffers[category] = createSeamlessLoopBuffer(this.ctx, decoded, 0.042);
+      if (trackKey === 'pipa_desbique') {
+        // Crisp 0.44s one-shot tenteio/desbique clip (do not crossfade-loop)
+        this.kiteWavBuffers.pipa_desbique = decoded;
+      } else if (trackKey === 'pipa_puxao') {
+        // Trim trailing ~0.12s decay before building seamless loop so sustained pulls never dip
+        const trimSamples = Math.max(Math.floor(decoded.sampleRate * 0.5), decoded.length - Math.floor(decoded.sampleRate * 0.12));
+        if (trimSamples < decoded.length && trimSamples > decoded.sampleRate * 0.5) {
+          const trimmed = this.ctx.createBuffer(decoded.numberOfChannels, trimSamples, decoded.sampleRate);
+          for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
+            trimmed.getChannelData(ch).set(decoded.getChannelData(ch).subarray(0, trimSamples));
+          }
+          this.kiteWavBuffers.pipa_puxao = createSeamlessLoopBuffer(this.ctx, trimmed, 0.055);
+        } else {
+          this.kiteWavBuffers.pipa_puxao = createSeamlessLoopBuffer(this.ctx, decoded, 0.055);
+        }
+      } else {
+        this.kiteRaiaRawBuffer = decoded;
+        this.kiteWavBuffers.raia = createSeamlessLoopBuffer(this.ctx, decoded, 0.045);
+      }
       return true;
     } catch {
       return false;
     }
   }
 
-  private ensureKiteVoiceSlot(slotIdx: number, category: KiteAudioCategory): boolean {
+  public playKiteDesbique(
+    id: string,
+    modelId: string,
+    distanceM: number,
+    pan = 0,
+  ): boolean {
+    if (this.muted || !this.ambienceActive || !this.ctx || this.ctx.state !== 'running') {
+      return false;
+    }
+    if (!this.sfxMasterGain) return false;
+
+    const distGain = computeKiteAudioDistanceGain(distanceM, this.kiteAttenuationConfig);
+    if (distGain <= 0.001) return false;
+
+    const now = this.ctx.currentTime;
+    const prevTime = this.kiteLastDesbiqueSec.get(id) ?? -Infinity;
+    if (now - prevTime < DESBIQUE_COOLDOWN_SEC * 0.9) {
+      return false;
+    }
+
+    const { category, trackKey } = resolveKiteActionAudioUrl(modelId, 'desbique');
+    const buf =
+      category === 'raia'
+        ? this.kiteRaiaRawBuffer ?? this.kiteWavBuffers.raia
+        : this.kiteWavBuffers.pipa_desbique;
+    if (!buf) return false;
+
+    this.kiteLastDesbiqueSec.set(id, now);
+
+    // Stop any previous desbique playback on this same kite to guarantee zero duplicate overlap
+    const prevVoice = this.kiteDesbiqueVoices.get(id);
+    if (prevVoice) {
+      try {
+        prevVoice.gain.gain.cancelScheduledValues(now);
+        prevVoice.gain.gain.setTargetAtTime(0, now, 0.008);
+        prevVoice.src.stop(now + 0.032);
+      } catch {
+        // ignore stopped source
+      }
+      this.kiteDesbiqueVoices.delete(id);
+    }
+
+    const maxDistM = Math.max(1, this.kiteAttenuationConfig.maxDistM);
+    const distNorm = Math.max(0, Math.min(1, distanceM / maxDistM));
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = false;
+    // Slight natural pitch variation per flick without changing real character
+    src.playbackRate.setValueAtTime(0.96 + Math.random() * 0.08, now);
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(Math.max(850, 5600 * (1 - distNorm * 0.52)), now);
+    filter.Q.setValueAtTime(0.7, now);
+
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.setValueAtTime(Math.max(-0.85, Math.min(0.85, Number.isFinite(pan) ? pan : 0)), now);
+
+    const gain = this.ctx.createGain();
+    const isRaiaBurst = category === 'raia';
+    // Balance pipa_tenteio (~-19dB) vs raia_puxao (~-12.6dB)
+    const baseGain = isRaiaBurst ? 0.36 : 0.56;
+    const targetGain = Math.min(0.62, distGain * baseGain);
+    const playDur = isRaiaBurst ? Math.min(0.42, Math.max(0.24, buf.duration - 0.05)) : buf.duration;
+    const startOffset =
+      isRaiaBurst && buf.duration > playDur + 0.1
+        ? (Math.random() * Math.max(0.05, buf.duration - playDur - 0.05))
+        : 0;
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(targetGain, now + 0.006);
+    if (isRaiaBurst) {
+      gain.gain.setValueAtTime(targetGain, now + Math.max(0.02, playDur - 0.09));
+      gain.gain.exponentialRampToValueAtTime(0.0005, now + playDur);
+    } else {
+      gain.gain.setValueAtTime(targetGain, now + Math.max(0.02, playDur - 0.035));
+      gain.gain.linearRampToValueAtTime(0.0001, now + playDur);
+    }
+
+    src.connect(filter);
+    filter.connect(panner);
+    panner.connect(gain);
+    gain.connect(this.sfxMasterGain);
+
+    const entry = {
+      src,
+      filter,
+      panner,
+      gain,
+      baseGain,
+      endTimeSec: now + playDur,
+    };
+    this.kiteDesbiqueVoices.set(id, entry);
+    src.onended = () => {
+      const current = this.kiteDesbiqueVoices.get(id);
+      if (current && current.src === src) {
+        this.kiteDesbiqueVoices.delete(id);
+      }
+      try {
+        src.disconnect();
+        filter.disconnect();
+        panner.disconnect();
+        gain.disconnect();
+      } catch {
+        // ignore disconnect errors
+      }
+    };
+
+    if (isRaiaBurst) {
+      src.start(now, startOffset, playDur + 0.015);
+    } else {
+      src.start(now, 0);
+    }
+    return true;
+  }
+
+  private ensureKiteVoiceSlot(slotIdx: number, trackKey: KiteAudioTrackKey): boolean {
     if (!this.ctx || !this.sfxMasterGain) return false;
-    const buf = this.kiteWavBuffers[category];
+    const buf = this.kiteWavBuffers[trackKey];
     if (!buf) return false;
     const slot = this.kiteVoices[slotIdx];
     const now = this.ctx.currentTime;
@@ -1500,7 +1887,8 @@ export class ProceduralAudio {
       slot.gain = gain;
     }
 
-    if (slot.src && slot.category === category) {
+    if (slot.src && slot.trackKey === trackKey) {
+      slot.idleSinceSec = Infinity;
       return true;
     }
 
@@ -1514,15 +1902,21 @@ export class ProceduralAudio {
       slot.src = null;
     }
 
+    if (slot.gain) {
+      slot.gain.gain.cancelScheduledValues(now);
+      slot.gain.gain.setValueAtTime(0, now);
+    }
+
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     src.loop = true;
     src.connect(slot.filter);
-    const startOffset = (slot.offsetSec + slotIdx * 0.37) % Math.max(0.25, buf.duration - 0.05);
+    const startOffset = (slot.offsetSec + slotIdx * 0.37) % Math.max(0.2, buf.duration - 0.08);
     src.start(now, startOffset);
 
     slot.src = src;
-    slot.category = category;
+    slot.trackKey = trackKey;
+    slot.idleSinceSec = Infinity;
     return true;
   }
 
@@ -1531,35 +1925,82 @@ export class ProceduralAudio {
     const now = this.ctx.currentTime;
 
     if (this.muted || !this.ambienceActive || sources.length === 0) {
+      this.stopAllDesbiqueVoices(now);
       for (let i = 0; i < this.kiteVoices.length; i++) {
         const slot = this.kiteVoices[i];
+        if (slot.activeId !== null) {
+          slot.idleSinceSec = now;
+        }
         if (slot.gain) {
-          slot.gain.gain.setTargetAtTime(0, now, 0.05);
+          slot.gain.gain.setTargetAtTime(0, now, 0.032);
         }
         slot.activeId = null;
+        if (slot.src && now - slot.idleSinceSec >= 0.14) {
+          try {
+            slot.src.stop();
+            slot.src.disconnect();
+          } catch {
+            // ignore
+          }
+          slot.src = null;
+          slot.trackKey = null;
+        }
       }
       return;
     }
 
-    const selected = selectAudibleKiteAudioVoices(sources, this.kiteVoices.length);
+    // Trigger any queued bot/kite desbique events and update spatial distance/pan on active desbique voices
+    const sourceMap = new Map<string, KiteSpatialAudioInput>();
+    for (let i = 0; i < sources.length; i++) {
+      const s = sources[i];
+      sourceMap.set(s.id, s);
+      if (s.triggerDesbique) {
+        this.playKiteDesbique(s.id, s.modelId, s.distanceM, s.pan);
+      }
+    }
+
+    const maxDistM = Math.max(1, this.kiteAttenuationConfig.maxDistM);
+    for (const [id, dv] of this.kiteDesbiqueVoices.entries()) {
+      const s = sourceMap.get(id);
+      if (s) {
+        const dg = computeKiteAudioDistanceGain(s.distanceM, this.kiteAttenuationConfig);
+        const distNorm = Math.max(0, Math.min(1, s.distanceM / maxDistM));
+        const activeTarget = Math.min(0.62, dg * dv.baseGain);
+        if (now < dv.endTimeSec - 0.095) {
+          dv.gain.gain.setTargetAtTime(activeTarget, now, 0.035);
+        }
+        dv.filter.frequency.setTargetAtTime(Math.max(850, 5600 * (1 - distNorm * 0.52)), now, 0.045);
+        dv.panner.pan.setTargetAtTime(
+          Math.max(-0.85, Math.min(0.85, Number.isFinite(s.pan) ? s.pan : 0)),
+          now,
+          0.045,
+        );
+      }
+    }
+
+    const selected = selectAudibleKiteAudioVoices(
+      sources,
+      this.kiteVoices.length,
+      this.kiteAttenuationConfig,
+    );
     const usedSlots = new Set<number>();
 
-    // First pass: keep voices whose kite ID already occupies a slot to avoid phase jumps
+    // First pass: keep voices whose kite ID & track already occupy a slot to avoid phase jumps
     const pending: KiteSpatialVoiceParams[] = [];
     for (let i = 0; i < selected.length; i++) {
       const target = selected[i];
       const existingIdx = this.kiteVoices.findIndex(
-        (s, idx) => !usedSlots.has(idx) && s.activeId === target.id && s.category === target.category,
+        (s, idx) => !usedSlots.has(idx) && s.activeId === target.id && s.trackKey === target.trackKey,
       );
       if (existingIdx >= 0) {
         usedSlots.add(existingIdx);
-        this.applyVoiceSlotParams(existingIdx, target, now);
+        this.applyVoiceSlotParams(existingIdx, target, now, false);
       } else {
         pending.push(target);
       }
     }
 
-    // Second pass: assign newly audible / category-changed kites into free slots
+    // Second pass: assign newly pulling / track-changed kites into free slots
     let nextFree = 0;
     for (let i = 0; i < pending.length; i++) {
       while (nextFree < this.kiteVoices.length && usedSlots.has(nextFree)) {
@@ -1567,18 +2008,31 @@ export class ProceduralAudio {
       }
       if (nextFree >= this.kiteVoices.length) break;
       usedSlots.add(nextFree);
-      this.applyVoiceSlotParams(nextFree, pending[i], now);
+      this.applyVoiceSlotParams(nextFree, pending[i], now, true);
       nextFree++;
     }
 
-    // Silence remaining unused voice slots cleanly
+    // Fade out and cleanly stop any unused voice slots once pulling stops
     for (let i = 0; i < this.kiteVoices.length; i++) {
       if (!usedSlots.has(i)) {
         const slot = this.kiteVoices[i];
+        if (slot.activeId !== null) {
+          slot.idleSinceSec = now;
+        }
         if (slot.gain) {
-          slot.gain.gain.setTargetAtTime(0, now, 0.055);
+          slot.gain.gain.setTargetAtTime(0, now, 0.032);
         }
         slot.activeId = null;
+        if (slot.src && now - slot.idleSinceSec >= 0.14) {
+          try {
+            slot.src.stop();
+            slot.src.disconnect();
+          } catch {
+            // ignore
+          }
+          slot.src = null;
+          slot.trackKey = null;
+        }
       }
     }
   }
@@ -1587,30 +2041,33 @@ export class ProceduralAudio {
     slotIdx: number,
     params: KiteSpatialVoiceParams,
     now: number,
+    isFreshAssignment: boolean,
   ): void {
-    if (!this.ensureKiteVoiceSlot(slotIdx, params.category)) return;
+    if (!this.ensureKiteVoiceSlot(slotIdx, params.trackKey)) return;
     const slot = this.kiteVoices[slotIdx];
     slot.activeId = params.id;
+    slot.idleSinceSec = Infinity;
+    const smoothTc = isFreshAssignment ? 0.035 : 0.065;
     if (slot.src) {
-      slot.src.playbackRate.setTargetAtTime(params.playbackRate, now, 0.06);
+      slot.src.playbackRate.setTargetAtTime(params.playbackRate, now, 0.07);
     }
     if (slot.filter) {
-      slot.filter.frequency.setTargetAtTime(params.filterFreqHz, now, 0.06);
+      slot.filter.frequency.setTargetAtTime(params.filterFreqHz, now, 0.07);
     }
     if (slot.panner) {
-      slot.panner.pan.setTargetAtTime(params.pan, now, 0.06);
+      slot.panner.pan.setTargetAtTime(params.pan, now, 0.07);
     }
     if (slot.gain) {
-      slot.gain.gain.setTargetAtTime(params.gain, now, 0.05);
+      slot.gain.gain.setTargetAtTime(params.gain, now, smoothTc);
     }
   }
 
   public playKitePuxao(_tension = 0.6, _kiteSpeedMps = 6.0): void {
-    // Spatial WAV kite voices handle puxão modulation dynamically
+    // Handled via action-driven spatial WAV voices in updateSpatialKitesAudio
   }
 
   public playKiteTenteio(_intensity = 0.55): void {
-    // Spatial WAV kite voices handle tenteio modulation dynamically
+    // Handled via playKiteDesbique
   }
 
   public updateKitePullAudio(_input: KitePullAudioInput): void {
@@ -2159,19 +2616,27 @@ export class ProceduralAudio {
       for (let i = 0; i < this.kiteVoices.length; i++) {
         this.kiteVoices[i].src?.stop();
       }
+      for (const dv of this.kiteDesbiqueVoices.values()) {
+        dv.src.stop();
+      }
     } catch {
       // Ignore already-stopped source nodes during teardown
     }
+    this.kiteDesbiqueVoices.clear();
+    this.kiteLastDesbiqueSec.clear();
     for (let i = 0; i < this.kiteVoices.length; i++) {
       this.kiteVoices[i].src = null;
-      this.kiteVoices[i].category = null;
+      this.kiteVoices[i].trackKey = null;
       this.kiteVoices[i].filter = null;
       this.kiteVoices[i].panner = null;
       this.kiteVoices[i].gain = null;
       this.kiteVoices[i].activeId = null;
+      this.kiteVoices[i].idleSinceSec = 0;
     }
-    this.kiteWavBuffers.pipa = null;
+    this.kiteWavBuffers.pipa_desbique = null;
+    this.kiteWavBuffers.pipa_puxao = null;
     this.kiteWavBuffers.raia = null;
+    this.kiteRaiaRawBuffer = null;
     this.kiteAudioLoadStarted = false;
     this.carWavSource = null;
     this.carWavFilter = null;

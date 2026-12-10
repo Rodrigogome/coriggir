@@ -1,5 +1,6 @@
 import type { PlayerState } from './types';
 import type { LineObstacleContact } from './kiteLine';
+import type { KiteModelId } from './kiteCustomization';
 
 export type KiteFlightMode = 'flying' | 'stowed' | 'lost';
 
@@ -68,7 +69,25 @@ export interface KiteControlInput {
   pullResponseMultiplier?: number; // e.g. 1.12..1.60 from equipped Manivela
   isManivelaEquipped?: boolean; // true when an equipped Manivela enables LMB-hold crank pulling
   isCarretilhaEquipped?: boolean; // true when an equipped Carretilha enables LMB-hold dedeira crank pulling
+  modelId?: KiteModelId; // aerodynamic profile tuning per kite geometry
 }
+
+interface ModelFlightTuning {
+  liftMult: number;
+  dragMult: number;
+  lateralMult: number;
+  thrustMult: number;
+  maxSpeedMult: number;
+}
+
+const KITE_MODEL_FLIGHT_TUNING: Record<KiteModelId, ModelFlightTuning> = {
+  tradicional: { liftMult: 1.0, dragMult: 1.0, lateralMult: 1.0, thrustMult: 1.0, maxSpeedMult: 1.0 },
+  peixinho: { liftMult: 0.99, dragMult: 0.97, lateralMult: 1.08, thrustMult: 1.02, maxSpeedMult: 1.02 },
+  flechinha: { liftMult: 0.97, dragMult: 0.96, lateralMult: 1.10, thrustMult: 1.05, maxSpeedMult: 1.04 },
+  raia: { liftMult: 1.0, dragMult: 0.95, lateralMult: 1.14, thrustMult: 1.05, maxSpeedMult: 1.04 },
+  raia_azul: { liftMult: 1.0, dragMult: 0.94, lateralMult: 1.16, thrustMult: 1.06, maxSpeedMult: 1.05 },
+  raia_veloster: { liftMult: 0.97, dragMult: 0.90, lateralMult: 1.24, thrustMult: 1.12, maxSpeedMult: 1.09 },
+};
 
 export const KITE_PHYSICS_CONSTANTS = {
   minLineLength: 3.5,
@@ -823,11 +842,13 @@ export function stepKitePhysics(
   const voadaLiftPenalty = kite.isRecoveredVoada
     ? 1.0 - activeVoadaInstability * (kite.isPulling ? 0.18 : 0.34)
     : 1.0;
+  const modelTuning = KITE_MODEL_FLIGHT_TUNING[input.modelId ?? 'tradicional'];
   const liftFactor =
     ((kite.desbiqueActive ? 0.92 : kite.isPulling ? 1.24 : 1.12) +
       (tensionInfluence - 0.25) * 0.16) *
     (0.9 + sailPressure * 0.18) *
-    voadaLiftPenalty;
+    voadaLiftPenalty *
+    modelTuning.liftMult;
   const liftAccel = (3.65 + relSpeed * 1.28) * liftFactor + lowAltBuoyancy;
   const windPushScale = (kite.desbiqueActive ? 1.16 : 1.38) * (0.92 + sailPressure * 0.16);
 
@@ -853,13 +874,13 @@ export function stepKitePhysics(
       kite.desbiquePulse > 0.04
         ? kite.desbiqueSide * kite.desbiquePulse * 7.2
         : 0;
-    const lateralDrive = carveDrive + tenteioPulseDrive;
+    const lateralDrive = (carveDrive + tenteioPulseDrive) * modelTuning.lateralMult;
     ax += rightX * lateralDrive;
     az += rightZ * lateralDrive;
 
     // Speed recovery boost when snapping out of a sharp maneuver
     if (prevSpeed < 7.5 && Math.abs(bankSin) > 0.18) {
-      const recoveryPush = (7.5 - prevSpeed) * 0.85;
+      const recoveryPush = (7.5 - prevSpeed) * 0.85 * modelTuning.lateralMult;
       ax += kite.bicoDirX * recoveryPush;
       ay += kite.bicoDirY * recoveryPush * 0.5;
       az += kite.bicoDirZ * recoveryPush;
@@ -867,7 +888,7 @@ export function stepKitePhysics(
   }
 
   // Air resistance (reduced subtly on active carving/pulling so momentum flows cleanly)
-  const effectiveDrag = KITE_PHYSICS_CONSTANTS.airDrag * (kite.isPulling ? 0.88 : 1.0);
+  const effectiveDrag = KITE_PHYSICS_CONSTANTS.airDrag * (kite.isPulling ? 0.88 : 1.0) * modelTuning.dragMult;
   ax -= kite.vx * effectiveDrag;
   ay -= kite.vy * effectiveDrag;
   az -= kite.vz * effectiveDrag;
@@ -916,7 +937,7 @@ export function stepKitePhysics(
     }
 
     const crankPower = activeManivelaCrankPull ? 1.20 : activeCarretilhaCrankPull ? 1.08 : 1.0;
-    const puxaoThrust = 64.0 * pullResponseMult * crankPower;
+    const puxaoThrust = 64.0 * pullResponseMult * crankPower * modelTuning.thrustMult;
     const tautLinePull =
       (kite.bicoDirY < -0.2 ? 5.2 : 9.8) * (0.75 + 0.25 * pullResponseMult) * crankPower;
 
@@ -952,8 +973,9 @@ export function stepKitePhysics(
   const maxSpeed = kite.isPulling
     ? 39.0 *
       (0.75 + 0.25 * pullResponseMult) *
-      (activeManivelaCrankPull ? 1.14 : activeCarretilhaCrankPull ? 1.05 : 1.0)
-    : 19.0;
+      (activeManivelaCrankPull ? 1.14 : activeCarretilhaCrankPull ? 1.05 : 1.0) *
+      modelTuning.maxSpeedMult
+    : 19.0 * modelTuning.maxSpeedMult;
   if (speed > maxSpeed) {
     const inv = maxSpeed / speed;
     kite.vx *= inv;

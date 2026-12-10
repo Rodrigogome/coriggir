@@ -1746,7 +1746,9 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
                             >
                               <option value="flechinha">Flechinha</option>
                               <option value="peixinho">Peixinho</option>
-                              <option value="raia">Raia</option>
+                              <option value="raia">Raia Verde</option>
+                              <option value="raia_azul">Raia Azul</option>
+                              <option value="raia_veloster">Raia Veloster</option>
                               <option value="tradicional">Pipa Clássica</option>
                             </select>
                           </>
@@ -2177,7 +2179,9 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
                       >
                         <option value="peixinho">Peixinho</option>
                         <option value="flechinha">Flechinha</option>
-                        <option value="raia">Raia</option>
+                        <option value="raia">Raia Verde</option>
+                        <option value="raia_azul">Raia Azul</option>
+                        <option value="raia_veloster">Raia Veloster</option>
                         <option value="tradicional">Pipa Clássica</option>
                       </select>
                     </div>

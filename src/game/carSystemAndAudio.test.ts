@@ -5,11 +5,29 @@ import * as path from 'node:path';
 import * as THREE from 'three';
 import {
   computeCarAudioParams,
+  computeKiteAudioDistanceGain,
   computeKitePullAudioParams,
+  computeKiteSpatialVoiceParams,
   createInitialCarGearboxState,
+  DEFAULT_KITE_AUDIO_ATTENUATION,
   ENGINE_AUDIO_URL,
+  KiteInputAudioTracker,
+  PIPA_DESBIQUE_AUDIO_URL,
+  PIPA_PUXAO_AUDIO_URL,
+  ProceduralAudio,
+  RAIA_AUDIO_URL,
+  resolveKiteActionAudioUrl,
+  resolveKiteAudioCategory,
+  selectAudibleKiteAudioVoices,
   stepCarGearbox,
 } from './audio.ts';
+import {
+  computeLobbyMusicVolume,
+  LOBBY_MUSIC_URL,
+  LobbyMusicController,
+  shouldPlayLobbyMusic,
+} from './lobbyMusic.ts';
+import { createDefaultGameSettings } from './gameSettings.ts';
 import {
   buildAstraCarMesh,
   buildGolG2CarMesh,
@@ -266,33 +284,624 @@ test('multi-gear automotive gearbox and audio respond realistically to speed, th
   assert.equal(fs.existsSync(wavAssetPath), true, `Expected engine WAV file at ${wavAssetPath}`);
 });
 
-test('kite pull and tenteio noise is completely muted across idle, puxão, and desbique states', () => {
-  const idle = computeKitePullAudioParams({
-    active: true,
-    pulling: false,
-    tension: 0.25,
-    kiteSpeedMps: 1.0,
-    tenteioIntensity: 0.02,
+function createMockAudioRuntime() {
+  interface MockSourceRecord {
+    buffer: unknown;
+    loop: boolean;
+    started: boolean;
+    stopped: boolean;
+    stopAtTime: number | null;
+    startArgs: number[];
+  }
+  const createdSources: MockSourceRecord[] = [];
+  let nowSec = 10.0;
+
+  const makeAudioParam = (init = 0) => ({
+    value: init,
+    lastTarget: init,
+    setValueAtTime(v: number) {
+      this.value = v;
+      this.lastTarget = v;
+    },
+    linearRampToValueAtTime(v: number) {
+      this.lastTarget = v;
+    },
+    exponentialRampToValueAtTime(v: number) {
+      this.lastTarget = v;
+    },
+    setTargetAtTime(v: number) {
+      this.lastTarget = v;
+    },
+    cancelScheduledValues() {},
   });
-  const puxaoHard = computeKitePullAudioParams({
-    active: true,
-    pulling: true,
-    tension: 0.92,
-    kiteSpeedMps: 13.5,
-    tensionRate: 2.8,
+
+  const makeAudioBuffer = (durationSec: number, label: string) => ({
+    duration: durationSec,
+    length: Math.round(durationSec * 44100),
+    sampleRate: 44100,
+    numberOfChannels: 2,
+    label,
+    getChannelData: () => new Float32Array(Math.round(durationSec * 44100)),
   });
-  const tenteio = computeKitePullAudioParams({
-    active: true,
-    pulling: false,
-    tension: 0.48,
-    kiteSpeedMps: 5.8,
-    tenteioIntensity: 0.72,
-    desbiqueActive: true,
-  });
-  for (const state of [idle, puxaoHard, tenteio]) {
-    assert.equal(state.active, false);
-    assert.equal(state.mode, 'idle');
-    assert.equal(state.gain, 0);
-    assert.equal(state.tenteioGain, 0);
+
+  const mockCtx = {
+    state: 'running',
+    sampleRate: 44100,
+    get currentTime() {
+      return nowSec;
+    },
+    destination: {},
+    createBuffer: (ch: number, length: number, sr: number) => ({
+      duration: length / sr,
+      length,
+      sampleRate: sr,
+      numberOfChannels: ch,
+      getChannelData: () => new Float32Array(length),
+    }),
+    createGain: () => ({
+      gain: makeAudioParam(0),
+      connect() {},
+      disconnect() {},
+    }),
+    createBiquadFilter: () => ({
+      type: 'lowpass',
+      frequency: makeAudioParam(1000),
+      Q: makeAudioParam(1),
+      connect() {},
+      disconnect() {},
+    }),
+    createStereoPanner: () => ({
+      pan: makeAudioParam(0),
+      connect() {},
+      disconnect() {},
+    }),
+    createBufferSource: () => {
+      const rec: MockSourceRecord = {
+        buffer: null,
+        loop: false,
+        started: false,
+        stopped: false,
+        stopAtTime: null,
+        startArgs: [],
+      };
+      createdSources.push(rec);
+      const node = {
+        get buffer() {
+          return rec.buffer;
+        },
+        set buffer(b: unknown) {
+          rec.buffer = b;
+        },
+        get loop() {
+          return rec.loop;
+        },
+        set loop(v: boolean) {
+          rec.loop = v;
+        },
+        playbackRate: makeAudioParam(1),
+        onended: null as null | (() => void),
+        connect() {},
+        disconnect() {},
+        start(...args: number[]) {
+          rec.started = true;
+          rec.startArgs = args;
+        },
+        stop(when?: number) {
+          rec.stopped = true;
+          rec.stopAtTime = when ?? nowSec;
+        },
+      };
+      return node;
+    },
+    close: async () => {},
+  };
+
+  const audio = new ProceduralAudio();
+  const internal = audio as unknown as {
+    ctx: unknown;
+    sfxMasterGain: unknown;
+    ambienceActive: boolean;
+    kiteWavBuffers: Record<string, unknown>;
+    kiteRaiaRawBuffer: unknown;
+    kiteVoices: Array<{ gain: { gain: { lastTarget?: number } } | null; activeId: string | null; src: unknown }>;
+    kiteDesbiqueVoices: Map<string, unknown>;
+  };
+
+  const bufDesbique = makeAudioBuffer(0.441, 'pipa_tenteio');
+  const bufPuxao = makeAudioBuffer(4.4, 'pipa_puxao');
+  const bufRaia = makeAudioBuffer(2.46, 'raia_puxao');
+
+  internal.ctx = mockCtx;
+  internal.sfxMasterGain = mockCtx.createGain();
+  internal.ambienceActive = true;
+  internal.kiteWavBuffers = {
+    pipa_desbique: bufDesbique,
+    pipa_puxao: bufPuxao,
+    raia: bufRaia,
+  };
+  internal.kiteRaiaRawBuffer = bufRaia;
+
+  return {
+    audio,
+    internal,
+    createdSources,
+    bufDesbique,
+    bufPuxao,
+    bufRaia,
+    advanceTime: (sec: number) => {
+      nowSec += sec;
+    },
+  };
+}
+
+test('1. Lobby music auto-plays in lobby, loops, never restarts in lobby modals, fades out for map, and resumes on return', async () => {
+  const lobbyAsset = path.resolve(process.cwd(), 'public', LOBBY_MUSIC_URL.replace(/^\//, ''));
+  assert.equal(fs.existsSync(lobbyAsset), true, `Missing ${lobbyAsset}`);
+
+  const settings = createDefaultGameSettings();
+  assert.equal(shouldPlayLobbyMusic('lobby', settings), true);
+  assert.equal(shouldPlayLobbyMusic('title', settings), true);
+  assert.equal(shouldPlayLobbyMusic('map_loading', settings), false);
+  assert.equal(shouldPlayLobbyMusic('playing', settings), false);
+  assert.equal(shouldPlayLobbyMusic('paused', settings), false);
+  assert.ok(computeLobbyMusicVolume(settings) > 0);
+  assert.equal(shouldPlayLobbyMusic('lobby', { ...settings, musicEnabled: false }), false);
+  assert.equal(shouldPlayLobbyMusic('lobby', { ...settings, muted: true }), false);
+
+  const g = globalThis as unknown as Record<string, unknown>;
+  const prevWindow = g.window;
+  const prevAudio = g.Audio;
+  const prevFetch = g.fetch;
+  let playCalls = 0;
+  let pauseCalls = 0;
+  let rafIdCounter = 0;
+  const rafQueue = new Map<number, (now: number) => void>();
+  const createdAudios: MockAudioElement[] = [];
+
+  class MockAudioElement {
+    public src: string;
+    public loop = false;
+    public preload = 'auto';
+    public volume = 0;
+    public muted = false;
+    public paused = true;
+    public currentTime = 0;
+    public error: null = null;
+    constructor(src: string) {
+      this.src = src;
+      createdAudios.push(this);
+    }
+    addEventListener() {}
+    removeAttribute() {}
+    load() {}
+    play() {
+      playCalls++;
+      this.paused = false;
+      return Promise.resolve();
+    }
+    pause() {
+      pauseCalls++;
+      this.paused = true;
+    }
+  }
+
+  g.window = {
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    requestAnimationFrame: (cb: (now: number) => void) => {
+      const id = ++rafIdCounter;
+      rafQueue.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id: number) => {
+      rafQueue.delete(id);
+    },
+  };
+  g.Audio = MockAudioElement;
+  g.fetch = async () => ({ ok: true, status: 200 });
+
+  const flushRafToCompletion = () => {
+    const callbacks = Array.from(rafQueue.entries());
+    rafQueue.clear();
+    const farFutureMs = performance.now() + 2000;
+    for (const [, cb] of callbacks) {
+      cb(farFutureMs);
+    }
+  };
+
+  const ctrl = new LobbyMusicController();
+  try {
+    ctrl.sync('lobby', settings);
+    await Promise.resolve();
+    await Promise.resolve();
+    const audioEl = createdAudios[0];
+    assert.ok(audioEl, 'Expected Audio element created for lobby music');
+    assert.equal(audioEl.src, LOBBY_MUSIC_URL);
+    assert.equal(audioEl.loop, true);
+    assert.equal(playCalls, 1);
+    assert.equal(audioEl.paused, false);
+    flushRafToCompletion();
+    assert.ok(audioEl.volume > 0.5);
+
+    // Re-syncing while in lobby (e.g. opening settings / map selector) must NOT restart playback
+    ctrl.sync('lobby', settings);
+    ctrl.sync('lobby', { ...settings, musicVolume: 75 });
+    assert.equal(playCalls, 1);
+
+    // Entering map fades out smoothly & stops cleanly
+    ctrl.sync('map_loading', settings);
+    ctrl.sync('playing', settings);
+    assert.equal(ctrl.isFallbackActive(), false);
+    flushRafToCompletion();
+    assert.equal(audioEl.volume, 0);
+    assert.equal(audioEl.paused, true);
+    assert.equal(pauseCalls, 1);
+
+    // Returning to lobby resumes playback automatically
+    ctrl.sync('lobby', settings);
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(playCalls, 2);
+    assert.equal(audioEl.paused, false);
+  } finally {
+    ctrl.dispose();
+    g.window = prevWindow;
+    g.Audio = prevAudio;
+    g.fetch = prevFetch;
   }
 });
+
+test('2. Desbique with pipa tradicional uses pipa_tenteio WAV on LMB clicks, never plays during passive flight, and avoids duplicates', () => {
+  const desbiqueAsset = path.resolve(process.cwd(), 'public', PIPA_DESBIQUE_AUDIO_URL.replace(/^\//, ''));
+  assert.equal(fs.existsSync(desbiqueAsset), true, `Missing ${desbiqueAsset}`);
+
+  const resolved = resolveKiteActionAudioUrl('tradicional', 'desbique');
+  assert.equal(resolved.category, 'pipa');
+  assert.equal(resolved.trackKey, 'pipa_desbique');
+  assert.equal(resolved.url, PIPA_DESBIQUE_AUDIO_URL);
+
+  const tracker = new KiteInputAudioTracker();
+  // Normal passive flight produces zero triggers
+  for (let i = 0; i < 10; i++) {
+    const step = tracker.step(0.016, true, false, 'hold');
+    assert.equal(step.triggerDesbique, false);
+    assert.equal(step.puxaoActive, false);
+  }
+
+  // Fast LMB click within a single frame fires desbique cleanly without triggering puxão
+  tracker.onPressStart(true);
+  tracker.onPressEnd(true);
+  const tapStep = tracker.step(0.016, true, false, 'hold');
+  assert.equal(tapStep.triggerDesbique, true);
+  assert.equal(tapStep.puxaoActive, false);
+
+  // Immediate duplicate check is suppressed by cooldown; after cooldown next click works
+  tracker.onPressStart(true);
+  tracker.onPressEnd(true);
+  assert.equal(tracker.step(0.01, true, false, 'hold').triggerDesbique, false);
+
+  const rt = createMockAudioRuntime();
+  const played1 = rt.audio.playKiteDesbique('player_kite', 'tradicional', 8, 0.1);
+  assert.equal(played1, true);
+  assert.equal(rt.createdSources.length, 1);
+  assert.equal(rt.createdSources[0].buffer, rt.bufDesbique);
+  assert.equal(rt.createdSources[0].loop, false);
+
+  // Rapid duplicate within 20ms is ignored (no overlap)
+  rt.advanceTime(0.02);
+  const dup = rt.audio.playKiteDesbique('player_kite', 'tradicional', 8, 0.1);
+  assert.equal(dup, false);
+  assert.equal(rt.createdSources.length, 1);
+
+  // Subsequent click after cooldown stops previous source and plays cleanly without stacking
+  rt.advanceTime(0.08);
+  const played2 = rt.audio.playKiteDesbique('player_kite', 'tradicional', 8, 0.1);
+  assert.equal(played2, true);
+  assert.equal(rt.createdSources[0].stopped, true);
+  assert.equal(rt.createdSources.length, 2);
+});
+
+test('3. Puxao with pipa tradicional uses pipa_pux_o WAV synced with holding LMB and stops cleanly on release', () => {
+  const puxaoAsset = path.resolve(process.cwd(), 'public', PIPA_PUXAO_AUDIO_URL.replace(/^\//, ''));
+  assert.equal(fs.existsSync(puxaoAsset), true, `Missing ${puxaoAsset}`);
+
+  const resolved = resolveKiteActionAudioUrl('tradicional', 'puxao');
+  assert.equal(resolved.category, 'pipa');
+  assert.equal(resolved.trackKey, 'pipa_puxao');
+  assert.equal(resolved.url, PIPA_PUXAO_AUDIO_URL);
+
+  const tracker = new KiteInputAudioTracker();
+  tracker.onPressStart(true);
+  // First 80ms still classifies as potential click (no premature puxão)
+  assert.equal(tracker.step(0.08, true, true, 'hold').puxaoActive, false);
+  // Crossing hold threshold activates puxão
+  const heldRes = tracker.step(0.08, true, true, 'hold');
+  assert.equal(heldRes.puxaoActive, true);
+  assert.equal(heldRes.triggerDesbique, false);
+
+  // Releasing LMB after pulling stops puxão without misfiring desbique
+  tracker.onPressEnd(true);
+  const relRes = tracker.step(0.016, true, false, 'hold');
+  assert.equal(relRes.puxaoActive, false);
+  assert.equal(relRes.triggerDesbique, false);
+
+  const rt = createMockAudioRuntime();
+  rt.audio.updateSpatialKitesAudio([
+    {
+      id: 'player_kite',
+      modelId: 'tradicional',
+      distanceM: 12,
+      pan: 0,
+      speedMps: 14,
+      windSpeedMps: 8,
+      tension: 0.85,
+      isPulling: true,
+      action: 'puxao',
+      isPlayer: true,
+    },
+  ]);
+  assert.equal(rt.createdSources.length, 1);
+  assert.equal(rt.createdSources[0].buffer, rt.bufPuxao);
+  assert.equal(rt.createdSources[0].loop, true);
+
+  // Calling again while still pulling reuses same single AudioBufferSourceNode (no uncontrolled overlap)
+  rt.advanceTime(0.05);
+  rt.audio.updateSpatialKitesAudio([
+    {
+      id: 'player_kite',
+      modelId: 'tradicional',
+      distanceM: 12,
+      pan: 0,
+      speedMps: 16,
+      windSpeedMps: 8,
+      tension: 0.9,
+      isPulling: true,
+      action: 'puxao',
+      isPlayer: true,
+    },
+  ]);
+  assert.equal(rt.createdSources.length, 1);
+});
+
+test('4 & 5. Desbique and Puxao with Raia, Peixinho, Flechinha, and Raia Veloster use raia_puxao WAV and never traditional pipa audio', () => {
+  const raiaAsset = path.resolve(process.cwd(), 'public', RAIA_AUDIO_URL.replace(/^\//, ''));
+  assert.equal(fs.existsSync(raiaAsset), true, `Missing ${raiaAsset}`);
+
+  const raiaModels = ['raia', 'raia_azul', 'peixinho', 'flechinha', 'raia_veloster'] as const;
+  for (const modelId of raiaModels) {
+    assert.equal(resolveKiteAudioCategory(modelId), 'raia', `Expected ${modelId} -> raia`);
+
+    const desbiqueResolved = resolveKiteActionAudioUrl(modelId, 'desbique');
+    assert.equal(desbiqueResolved.trackKey, 'raia');
+    assert.equal(desbiqueResolved.url, RAIA_AUDIO_URL);
+    assert.notEqual(desbiqueResolved.url, PIPA_DESBIQUE_AUDIO_URL);
+    assert.notEqual(desbiqueResolved.url, PIPA_PUXAO_AUDIO_URL);
+
+    const puxaoResolved = resolveKiteActionAudioUrl(modelId, 'puxao');
+    assert.equal(puxaoResolved.trackKey, 'raia');
+    assert.equal(puxaoResolved.url, RAIA_AUDIO_URL);
+    assert.notEqual(puxaoResolved.url, PIPA_DESBIQUE_AUDIO_URL);
+    assert.notEqual(puxaoResolved.url, PIPA_PUXAO_AUDIO_URL);
+
+    // Desbique runtime playback uses raia buffer
+    const rtDesbique = createMockAudioRuntime();
+    assert.equal(rtDesbique.audio.playKiteDesbique('player_kite', modelId, 10, 0), true);
+    assert.equal(rtDesbique.createdSources.length, 1);
+    assert.equal(rtDesbique.createdSources[0].buffer, rtDesbique.bufRaia);
+    assert.equal(rtDesbique.createdSources[0].loop, false);
+
+    // Puxão runtime playback uses raia buffer
+    const rtPuxao = createMockAudioRuntime();
+    rtPuxao.audio.updateSpatialKitesAudio([
+      {
+        id: 'player_kite',
+        modelId,
+        distanceM: 10,
+        pan: 0,
+        speedMps: 13,
+        windSpeedMps: 7,
+        tension: 0.78,
+        isPulling: true,
+        action: 'puxao',
+        isPlayer: true,
+      },
+    ]);
+    assert.equal(rtPuxao.createdSources.length, 1);
+    assert.equal(rtPuxao.createdSources[0].buffer, rtPuxao.bufRaia);
+    assert.equal(rtPuxao.createdSources[0].loop, true);
+  }
+});
+
+test('6. Spatial distance volume attenuates gradually near->mid->far->inaudible, rises smoothly when approaching, and never starts passive kites', () => {
+  const gNear = computeKiteAudioDistanceGain(4);
+  const gMid = computeKiteAudioDistanceGain(24);
+  const gFar = computeKiteAudioDistanceGain(65);
+  const gVeryFar = computeKiteAudioDistanceGain(102);
+  const gOut = computeKiteAudioDistanceGain(DEFAULT_KITE_AUDIO_ATTENUATION.maxDistM);
+  assert.ok(gNear > 0.95);
+  assert.ok(gNear > gMid && gMid > gFar && gFar > gVeryFar && gVeryFar > gOut);
+  assert.ok(gVeryFar < 0.05);
+  assert.equal(gOut, 0);
+
+  // Passive flight (action: 'none') at point-blank 2m NEVER starts audio solely from proximity
+  const passiveNear = computeKiteSpatialVoiceParams({
+    id: 'bot-near-passive',
+    modelId: 'tradicional',
+    distanceM: 2,
+    pan: 0,
+    speedMps: 6,
+    windSpeedMps: 7,
+    tension: 0.35,
+    isPulling: false,
+    action: 'none',
+    tenteioImpulse: 0.5,
+  });
+  assert.equal(passiveNear.gain, 0);
+  assert.equal(
+    selectAudibleKiteAudioVoices([
+      {
+        id: 'bot-near-passive',
+        modelId: 'raia_veloster',
+        distanceM: 2,
+        pan: 0,
+        speedMps: 8,
+        windSpeedMps: 8,
+        tension: 0.4,
+        isPulling: false,
+        action: 'none',
+      },
+    ]).length,
+    0,
+  );
+
+  // Active puxão scales proportionally as distance changes (far -> mid -> near) and deduplicates same id
+  const farVoice = computeKiteSpatialVoiceParams({
+    id: 'bot-1',
+    modelId: 'raia_veloster',
+    distanceM: 70,
+    pan: 0.2,
+    speedMps: 10,
+    windSpeedMps: 8,
+    tension: 0.75,
+    isPulling: true,
+    action: 'puxao',
+  });
+  const midVoice = computeKiteSpatialVoiceParams({
+    id: 'bot-1',
+    modelId: 'raia_veloster',
+    distanceM: 28,
+    pan: 0.2,
+    speedMps: 10,
+    windSpeedMps: 8,
+    tension: 0.75,
+    isPulling: true,
+    action: 'puxao',
+  });
+  const nearVoice = computeKiteSpatialVoiceParams({
+    id: 'bot-1',
+    modelId: 'raia_veloster',
+    distanceM: 6,
+    pan: 0.2,
+    speedMps: 10,
+    windSpeedMps: 8,
+    tension: 0.75,
+    isPulling: true,
+    action: 'puxao',
+  });
+  assert.ok(farVoice.gain > 0 && nearVoice.gain > midVoice.gain && midVoice.gain > farVoice.gain);
+
+  const voices = selectAudibleKiteAudioVoices([
+    {
+      id: 'bot-1',
+      modelId: 'raia_veloster',
+      distanceM: 12,
+      pan: 0.2,
+      speedMps: 8,
+      windSpeedMps: 8,
+      tension: 0.5,
+      isPulling: true,
+      action: 'puxao',
+    },
+    {
+      id: 'bot-1',
+      modelId: 'raia_veloster',
+      distanceM: 14,
+      pan: 0.2,
+      speedMps: 8,
+      windSpeedMps: 8,
+      tension: 0.5,
+      isPulling: true,
+      action: 'puxao',
+    },
+    {
+      id: 'bot-far',
+      modelId: 'tradicional',
+      distanceM: DEFAULT_KITE_AUDIO_ATTENUATION.maxDistM + 10,
+      pan: -0.4,
+      speedMps: 7,
+      windSpeedMps: 7,
+      tension: 0.4,
+      isPulling: true,
+      action: 'puxao',
+    },
+  ]);
+  assert.equal(voices.length, 1);
+  assert.equal(voices[0].id, 'bot-1');
+  assert.equal(voices[0].trackKey, 'raia');
+});
+
+test('7. Releasing pull, switching to passive flight, or silencing stops kite sounds cleanly without residual playback', () => {
+  const legacyMuted = computeKitePullAudioParams({
+    active: true,
+    pulling: true,
+    tension: 0.9,
+    kiteSpeedMps: 12,
+  });
+  assert.equal(legacyMuted.active, false);
+  assert.equal(legacyMuted.gain, 0);
+
+  const rt = createMockAudioRuntime();
+  // Start active puxão
+  rt.audio.updateSpatialKitesAudio([
+    {
+      id: 'player_kite',
+      modelId: 'tradicional',
+      distanceM: 10,
+      pan: 0,
+      speedMps: 14,
+      windSpeedMps: 8,
+      tension: 0.85,
+      isPulling: true,
+      action: 'puxao',
+      isPlayer: true,
+    },
+  ]);
+  assert.equal(rt.createdSources.length, 1);
+  assert.equal(rt.internal.kiteVoices[0].activeId, 'player_kite');
+  assert.ok((rt.internal.kiteVoices[0].gain?.gain.lastTarget ?? 0) > 0.1);
+
+  // Release button -> passive flight ('none'): slot fades to 0 immediately and stops source cleanly
+  rt.advanceTime(0.05);
+  rt.audio.updateSpatialKitesAudio([
+    {
+      id: 'player_kite',
+      modelId: 'tradicional',
+      distanceM: 10,
+      pan: 0,
+      speedMps: 6,
+      windSpeedMps: 8,
+      tension: 0.2,
+      isPulling: false,
+      action: 'none',
+      isPlayer: true,
+    },
+  ]);
+  assert.equal(rt.internal.kiteVoices[0].activeId, null);
+  assert.equal(rt.internal.kiteVoices[0].gain?.gain.lastTarget, 0);
+
+  // After short fade window, source node is stopped and released
+  rt.advanceTime(0.2);
+  rt.audio.updateSpatialKitesAudio([
+    {
+      id: 'player_kite',
+      modelId: 'tradicional',
+      distanceM: 10,
+      pan: 0,
+      speedMps: 6,
+      windSpeedMps: 8,
+      tension: 0.2,
+      isPulling: false,
+      action: 'none',
+      isPlayer: true,
+    },
+  ]);
+  assert.equal(rt.createdSources[0].stopped, true);
+  assert.equal(rt.internal.kiteVoices[0].src, null);
+
+  // Pause/mute mid-desbique or mid-puxão clears all active kite voices
+  rt.audio.playKiteDesbique('player_kite', 'peixinho', 6, 0);
+  assert.equal(rt.internal.kiteDesbiqueVoices.size, 1);
+  rt.audio.pauseAmbience();
+  assert.equal(rt.internal.kiteDesbiqueVoices.size, 0);
+});
+

@@ -395,6 +395,8 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
     const b = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
     const modelId =
       b.modelId === 'raia' ||
+      b.modelId === 'raia_azul' ||
+      b.modelId === 'raia_veloster' ||
       b.modelId === 'peixinho' ||
       b.modelId === 'flechinha' ||
       b.modelId === 'tradicional'
@@ -483,6 +485,8 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
         : undefined;
     const modelId =
       xep.modelId === 'raia' ||
+      xep.modelId === 'raia_azul' ||
+      xep.modelId === 'raia_veloster' ||
       xep.modelId === 'peixinho' ||
       xep.modelId === 'flechinha' ||
       xep.modelId === 'tradicional'

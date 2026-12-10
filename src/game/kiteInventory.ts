@@ -9,11 +9,17 @@ import {
   cloneCustomization,
   createDefaultCustomizationForModel,
   isFrameEditableModel,
+  isTwoStickEditableModel,
+  normalizeNoseOrnament,
   type KiteCustomizationConfig,
   type KiteModelId,
+  RAIA_AZUL_DEFAULT_ARCH_CM,
   RAIA_DEFAULT_ARCH_CM,
   RAIA_DEFAULT_SPINE_CM,
   RAIA_DEFAULT_UPPER_CM,
+  RAIA_VELOSTER_DEFAULT_ARCH_CM,
+  RAIA_VELOSTER_DEFAULT_SPINE_CM,
+  RAIA_VELOSTER_DEFAULT_UPPER_CM,
   type RodFinishId,
 } from './kiteCustomization';
 import { getLineTypeSpec, LINE_TYPE_CATALOG } from './kiteLineTypes';
@@ -93,6 +99,32 @@ export const KITE_CATALOG: Record<KiteModelId, KiteCatalogSpec> = {
     maxExtraRabiolaMeters: 0,
     frameEditable: false,
   },
+  raia_azul: {
+    modelId: 'raia_azul',
+    name: 'Raia Azul',
+    category: 'raias',
+    price: 35,
+    imageUrl: '/assets/aistudio/raia_verde_c219ed18.webp',
+    description:
+      'Raia azul brilhante com varetas azuis claras e pontas levemente expostas, sem rabiola.',
+    hasRabiola: false,
+    baseRabiolaMeters: 0,
+    maxExtraRabiolaMeters: 0,
+    frameEditable: false,
+  },
+  raia_veloster: {
+    modelId: 'raia_veloster',
+    name: 'Raia Veloster',
+    category: 'raias',
+    price: 40,
+    imageUrl: '/assets/aistudio/raia_verde_c219ed18.webp',
+    description:
+      'Raia delta esportiva aerodinâmica com caimento afiado e resposta rápida em manobras, sem rabiola.',
+    hasRabiola: false,
+    baseRabiolaMeters: 0,
+    maxExtraRabiolaMeters: 0,
+    frameEditable: false,
+  },
   flechinha: {
     modelId: 'flechinha',
     name: 'Flechinha',
@@ -123,6 +155,8 @@ export const KITE_CATALOG: Record<KiteModelId, KiteCatalogSpec> = {
 
 export const SHOP_CATALOG_ORDER: KiteModelId[] = [
   'raia',
+  'raia_azul',
+  'raia_veloster',
   'peixinho',
   'flechinha',
   'tradicional',
@@ -777,27 +811,39 @@ export function updateOwnedKiteCustomization(
   // - Tradicional: 3 editable sticks (no downward arch on spine)
   // - Raia: 2 editable rods only (spine + upper finish/color/thickness/arch), NEVER a 3rd rod
   // - Peixinho / Flechinha: fixed frame dimensions, preserve rodStyle when changed
-  if (target.modelId === 'raia') {
-    const baseRaia = createDefaultCustomizationForModel('raia').frame;
-    const rawSpineLen = Number(cloned.frame.spine?.lengthCm ?? RAIA_DEFAULT_SPINE_CM);
-    const rawUpperLen = Number(cloned.frame.upper?.lengthCm ?? RAIA_DEFAULT_UPPER_CM);
+  if (isTwoStickEditableModel(target.modelId)) {
+    const baseRaia = createDefaultCustomizationForModel(target.modelId).frame;
+    const defSpine =
+      target.modelId === 'raia_veloster' ? RAIA_VELOSTER_DEFAULT_SPINE_CM : RAIA_DEFAULT_SPINE_CM;
+    const defUpper =
+      target.modelId === 'raia_veloster' ? RAIA_VELOSTER_DEFAULT_UPPER_CM : RAIA_DEFAULT_UPPER_CM;
+    const defArch =
+      target.modelId === 'raia_veloster'
+        ? RAIA_VELOSTER_DEFAULT_ARCH_CM
+        : target.modelId === 'raia_azul'
+        ? RAIA_AZUL_DEFAULT_ARCH_CM
+        : RAIA_DEFAULT_ARCH_CM;
+    const rawSpineLen = Number(cloned.frame.spine?.lengthCm ?? defSpine);
+    const rawUpperLen = Number(cloned.frame.upper?.lengthCm ?? defUpper);
     const rawArch = cloned.frame.upper?.archDownCm;
+    const rawOffsetY = Number(cloned.frame.upper?.offsetY ?? baseRaia.upper.offsetY ?? 0);
     cloned.frame = {
       ...baseRaia,
       spine: {
         ...baseRaia.spine,
-        lengthCm: Math.max(44, Math.min(80, Number.isFinite(rawSpineLen) ? rawSpineLen : RAIA_DEFAULT_SPINE_CM)),
+        lengthCm: Math.max(44, Math.min(80, Number.isFinite(rawSpineLen) ? rawSpineLen : defSpine)),
         thicknessMm: Math.max(1.0, Math.min(4.5, Number(cloned.frame.spine?.thicknessMm ?? baseRaia.spine.thicknessMm))),
         curvature: 0,
       },
       upper: {
         ...baseRaia.upper,
-        lengthCm: Math.max(42, Math.min(78, rawUpperLen === 40 || !Number.isFinite(rawUpperLen) ? RAIA_DEFAULT_UPPER_CM : rawUpperLen)),
+        lengthCm: Math.max(42, Math.min(78, rawUpperLen === 40 || !Number.isFinite(rawUpperLen) ? defUpper : rawUpperLen)),
         thicknessMm: Math.max(1.0, Math.min(4.5, Number(cloned.frame.upper?.thicknessMm ?? baseRaia.upper.thicknessMm))),
         curvature: 0,
+        offsetY: Math.max(-0.08, Math.min(0.08, Number.isFinite(rawOffsetY) ? rawOffsetY : 0)),
         archDownCm: Math.max(
           0,
-          Math.min(9.5, typeof rawArch === 'number' && Number.isFinite(rawArch) ? rawArch : RAIA_DEFAULT_ARCH_CM),
+          Math.min(9.5, typeof rawArch === 'number' && Number.isFinite(rawArch) ? rawArch : defArch),
         ),
       },
       lower: { ...baseRaia.lower, archDownCm: 0 },
@@ -1297,56 +1343,74 @@ export function loadSavedInventory(): InventoryState {
                         ? { ...rawCustom.frame.rodStyle }
                         : undefined,
                   }
-                : k.modelId === 'raia' && rawCustom.frame
-                  ? {
-                      ...baseCustom.frame,
-                      spine: {
-                        ...baseCustom.frame.spine,
-                        lengthCm: Math.max(
-                          44,
-                          Math.min(80, Number(rawCustom.frame.spine?.lengthCm ?? RAIA_DEFAULT_SPINE_CM) || RAIA_DEFAULT_SPINE_CM),
-                        ),
-                        thicknessMm: Math.max(
-                          1.0,
-                          Math.min(4.5, Number(rawCustom.frame.spine?.thicknessMm ?? baseCustom.frame.spine.thicknessMm)),
-                        ),
-                        curvature: 0,
-                      },
-                      upper: {
-                        ...baseCustom.frame.upper,
-                        lengthCm: Math.max(
-                          42,
-                          Math.min(
-                            78,
-                            rawCustom.frame.upper?.lengthCm === 40 || !Number.isFinite(rawCustom.frame.upper?.lengthCm)
-                              ? RAIA_DEFAULT_UPPER_CM
-                              : Number(rawCustom.frame.upper?.lengthCm),
+                : isTwoStickEditableModel(k.modelId) && rawCustom.frame
+                  ? (() => {
+                      const defSpine =
+                        k.modelId === 'raia_veloster' ? RAIA_VELOSTER_DEFAULT_SPINE_CM : RAIA_DEFAULT_SPINE_CM;
+                      const defUpper =
+                        k.modelId === 'raia_veloster' ? RAIA_VELOSTER_DEFAULT_UPPER_CM : RAIA_DEFAULT_UPPER_CM;
+                      const defArch =
+                        k.modelId === 'raia_veloster'
+                          ? RAIA_VELOSTER_DEFAULT_ARCH_CM
+                          : k.modelId === 'raia_azul'
+                          ? RAIA_AZUL_DEFAULT_ARCH_CM
+                          : RAIA_DEFAULT_ARCH_CM;
+                      const rawOffsetY = Number(
+                        rawCustom.frame.upper?.offsetY ?? baseCustom.frame.upper.offsetY ?? 0,
+                      );
+                      return {
+                        ...baseCustom.frame,
+                        spine: {
+                          ...baseCustom.frame.spine,
+                          lengthCm: Math.max(
+                            44,
+                            Math.min(80, Number(rawCustom.frame.spine?.lengthCm ?? defSpine) || defSpine),
                           ),
-                        ),
-                        thicknessMm: Math.max(
-                          1.0,
-                          Math.min(4.5, Number(rawCustom.frame.upper?.thicknessMm ?? baseCustom.frame.upper.thicknessMm)),
-                        ),
-                        curvature: 0,
-                        archDownCm: Math.max(
-                          0,
-                          Math.min(
-                            9.5,
-                            typeof rawCustom.frame.upper?.archDownCm === 'number' && Number.isFinite(rawCustom.frame.upper.archDownCm)
-                              ? rawCustom.frame.upper.archDownCm
-                              : RAIA_DEFAULT_ARCH_CM,
+                          thicknessMm: Math.max(
+                            1.0,
+                            Math.min(4.5, Number(rawCustom.frame.spine?.thicknessMm ?? baseCustom.frame.spine.thicknessMm)),
                           ),
-                        ),
-                      },
-                      rodStyle:
-                        rawCustom.frame.rodStyle && typeof rawCustom.frame.rodStyle.finish === 'string'
-                          ? {
-                              finish: rawCustom.frame.rodStyle.finish,
-                              spineColor: rawCustom.frame.rodStyle.spineColor,
-                              upperColor: rawCustom.frame.rodStyle.upperColor,
-                            }
-                          : undefined,
-                    }
+                          curvature: 0,
+                        },
+                        upper: {
+                          ...baseCustom.frame.upper,
+                          lengthCm: Math.max(
+                            42,
+                            Math.min(
+                              78,
+                              rawCustom.frame.upper?.lengthCm === 40 || !Number.isFinite(rawCustom.frame.upper?.lengthCm)
+                                ? defUpper
+                                : Number(rawCustom.frame.upper?.lengthCm),
+                            ),
+                          ),
+                          thicknessMm: Math.max(
+                            1.0,
+                            Math.min(4.5, Number(rawCustom.frame.upper?.thicknessMm ?? baseCustom.frame.upper.thicknessMm)),
+                          ),
+                          curvature: 0,
+                          offsetY: Math.max(-0.08, Math.min(0.08, Number.isFinite(rawOffsetY) ? rawOffsetY : 0)),
+                          archDownCm: Math.max(
+                            0,
+                            Math.min(
+                              9.5,
+                              typeof rawCustom.frame.upper?.archDownCm === 'number' && Number.isFinite(rawCustom.frame.upper.archDownCm)
+                                ? rawCustom.frame.upper.archDownCm
+                                : defArch,
+                            ),
+                          ),
+                        },
+                        rodStyle:
+                          rawCustom.frame.rodStyle && typeof rawCustom.frame.rodStyle.finish === 'string'
+                            ? {
+                                finish: rawCustom.frame.rodStyle.finish,
+                                spineColor: rawCustom.frame.rodStyle.spineColor,
+                                upperColor: rawCustom.frame.rodStyle.upperColor,
+                              }
+                            : baseCustom.frame.rodStyle
+                            ? { ...baseCustom.frame.rodStyle }
+                            : undefined,
+                      };
+                    })()
                   : {
                       ...baseCustom.frame,
                       rodStyle:
@@ -1367,6 +1431,7 @@ export function loadSavedInventory(): InventoryState {
                     rotationDeg: Number(s.rotationDeg ?? 0),
                   }))
                 : [],
+              noseOrnament: normalizeNoseOrnament(rawCustom.noseOrnament),
             }
           : baseCustom;
 

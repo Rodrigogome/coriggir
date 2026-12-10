@@ -8,6 +8,7 @@ import {
   addRabiolaMeter,
   buyKiteFromShop,
   createInitialInventoryState,
+  creditCoins,
   equipGearItem,
   equipKite,
   getEffectiveRabiolaMeters,
@@ -19,6 +20,8 @@ import {
   unequipKite,
   updateOwnedKiteCustomization,
 } from './kiteInventory';
+import { buildBrazilianKite } from './kiteModel';
+import { createInitialKiteState, stepKitePhysics } from './kitePhysics';
 import { KiteRabiola } from './kiteRabiola';
 
 test('initial inventory starts with ONLY 1 Peixinho Azul and NO equipped kite', () => {
@@ -169,4 +172,56 @@ test('Raia allows customizing its exact 2 rods (finish, colors, thickness, downw
   assert.equal(saved.customization.frame.upper.curvature, 0);
   assert.notEqual(saved.customization.frame.bicoSizeCm, 28);
 });
+
+test('Raia Azul & Raia Veloster support 2-rod offsetY customization, nose ornaments, 3D build, and distinct flight', () => {
+  let inv = creditCoins(createInitialInventoryState(), 300);
+  inv = buyKiteFromShop(inv, 'raia_azul', 'azul-1').state;
+  inv = buyKiteFromShop(inv, 'raia_veloster', 'veloster-1').state;
+  assert.equal(kiteHasRabiola('raia_azul'), false);
+  assert.equal(kiteHasRabiola('raia_veloster'), false);
+
+  const editedVeloster = createDefaultCustomizationForModel('raia_veloster');
+  editedVeloster.frame.upper.offsetY = 0.045;
+  editedVeloster.noseOrnament = { modelId: 'pipinha_diamante', colorHex: '#2563eb' };
+  inv = updateOwnedKiteCustomization(inv, 'veloster-1', editedVeloster);
+
+  const savedVeloster = inv.kites.find((k) => k.instanceId === 'veloster-1')!;
+  assert.equal(savedVeloster.customization.frame.upper.offsetY, 0.045);
+  assert.equal(savedVeloster.customization.noseOrnament?.modelId, 'pipinha_diamante');
+
+  const azulBuilt = buildBrazilianKite({
+    scale: 2.1,
+    customization: createDefaultCustomizationForModel('raia_azul'),
+  });
+  const velosterBuilt = buildBrazilianKite({
+    scale: 2.1,
+    customization: savedVeloster.customization,
+  });
+  assert.equal(azulBuilt.stickMeshes.length, 2);
+  assert.equal(velosterBuilt.stickMeshes.length, 2);
+  assert.ok(velosterBuilt.group.children.some((c) => c.name === 'kite_nose_ornament_pipinha_diamante'));
+  azulBuilt.dispose();
+  velosterBuilt.dispose();
+
+  const p = {
+    x: 0,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw: 0,
+    pitch: 0,
+    roll: 0,
+    isGrounded: true,
+    coyoteTimer: 0.1,
+    jumpBufferTimer: 0,
+    walkDistance: 0,
+    isSprinting: false,
+  };
+  const ks = createInitialKiteState(p);
+  stepKitePhysics(ks, p, { isPulling: true, reelInSteps: 0, letOutSteps: 0, modelId: 'raia_veloster' }, 0.1, 0.016, () => 0);
+  assert.ok(Number.isFinite(ks.x) && Number.isFinite(ks.y) && Number.isFinite(ks.z));
+});
+
 

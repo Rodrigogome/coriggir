@@ -1175,8 +1175,9 @@ export default function App() {
     setPauseSettingsOpen(false);
     setLobbyModal('none');
     document.body.dataset.state = 'lobby';
+    lobbyMusic.sync('lobby', settings);
     setPhase('lobby');
-  }, [selectedMapId]);
+  }, [selectedMapId, settings]);
 
   const handleExitGame = useCallback(() => {
     engineRef.current?.setMenuMusicEnabled(false);

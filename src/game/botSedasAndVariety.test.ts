@@ -14,6 +14,7 @@ import {
   pickNextBotKiteSpec,
   stepBotSim,
 } from './kiteBots';
+import { kiteHasRabiola } from './kiteInventory';
 import {
   getPersonalizarSilkColors,
   PERSONALIZAR_EXTRA_SILK_COLORS,
@@ -34,9 +35,9 @@ function makeSeededRng(seed = 8080): () => number {
   };
 }
 
-test('Multiple simultaneous bots receive diverse reference patterns, solid silks, colors, and all 5 kite categories', () => {
+test('Multiple simultaneous bots receive diverse reference patterns, solid silks, colors, and all 7 kite categories', () => {
   const rng = makeSeededRng(20261208);
-  const placements = Array.from({ length: 30 }, (_, idx) => {
+  const placements = Array.from({ length: 42 }, (_, idx) => {
     const bot = createBotFromPreset('aleatorio', -80 + idx * 6, 40 + (idx % 5) * 12, 0);
     bot.id = `bot-mix-${idx}`;
     bot.name = `PipeiroMix${idx + 1}`;
@@ -44,11 +45,13 @@ test('Multiple simultaneous bots receive diverse reference patterns, solid silks
   });
 
   const sims = createBotSimsFromPlacements(placements, rng);
-  assert.equal(sims.length, 30);
+  assert.equal(sims.length, 42);
 
   const seenModels = new Set(sims.map((s) => s.modelId));
   assert.equal(seenModels.has('tradicional'), true, 'Expected Pipa tradicional / Pipão');
-  assert.equal(seenModels.has('raia'), true, 'Expected Raia');
+  assert.equal(seenModels.has('raia'), true, 'Expected Raia Verde');
+  assert.equal(seenModels.has('raia_azul'), true, 'Expected Raia Azul');
+  assert.equal(seenModels.has('raia_veloster'), true, 'Expected Raia Veloster');
   assert.equal(seenModels.has('flechinha'), true, 'Expected Flechinha');
   assert.equal(seenModels.has('peixinho'), true, 'Expected Peixinho');
 
@@ -84,8 +87,8 @@ test('Multiple simultaneous bots receive diverse reference patterns, solid silks
   for (const s of nonPipaoBots) {
     assert.equal(s.customization.useClassicSilk, false);
     assert.equal(s.customization.silkPatternId ?? null, null);
-    if (s.modelId === 'raia') {
-      assert.equal(s.rabiolaMeters, 0, 'Raia bot must never carry a rabiola');
+    if (!kiteHasRabiola(s.modelId)) {
+      assert.equal(s.rabiolaMeters, 0, `${s.modelId} bot must never carry a rabiola`);
     } else {
       assert.ok(s.rabiolaMeters > 0, `${s.modelId} bot must carry a proportional rabiola`);
     }
@@ -149,8 +152,16 @@ test('Solid single-color sedas (Seda Lisa) work cleanly across all 5 kite catego
   assert.ok(solidPaletteColors.size >= 8, `Expected broad Personalizar solid colors, got ${solidPaletteColors.size}`);
 });
 
-test('All reference silk patterns fit 3D geometry & SVG thumbnails cleanly across all 5 kite categories without stick poke-through', () => {
-  const categories: BotKiteCategory[] = ['tradicional', 'pipao', 'raia', 'flechinha', 'peixinho'];
+test('All reference silk patterns fit 3D geometry & SVG thumbnails cleanly across all kite categories without stick poke-through', () => {
+  const categories: BotKiteCategory[] = [
+    'tradicional',
+    'pipao',
+    'raia',
+    'raia_azul',
+    'raia_veloster',
+    'flechinha',
+    'peixinho',
+  ];
   const patterns = getAvailableBotSilkPatterns();
 
   // Confirm reference pattern styles are present

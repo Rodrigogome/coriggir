@@ -718,12 +718,16 @@ export function buildKiteThumbnailSvg(
   if (customization.useClassicSilk) {
     if (modelId === 'peixinho') {
       silkContent = buildPeixinhoClassicSvg(size);
+    } else if (modelId === 'raia_veloster') {
+      silkContent = `<rect x="${minX.toFixed(1)}" y="${minY.toFixed(1)}" width="${(maxX - minX).toFixed(1)}" height="${(maxY - minY).toFixed(1)}" fill="#0f172a"/>`;
+      silkContent += `<polygon points="${cx.toFixed(1)},${minY.toFixed(1)} ${maxX.toFixed(1)},${(cy - vYWaist * scale).toFixed(1)} ${cx.toFixed(1)},${(cy - (vYBot * 0.35) * scale).toFixed(1)} ${minX.toFixed(1)},${(cy - vYWaist * scale).toFixed(1)}" fill="#dc2626"/>`;
+      silkContent += `<polygon points="${cx.toFixed(1)},${(minY + (maxY - minY) * 0.14).toFixed(1)} ${(cx + vHalfW * scale * 0.72).toFixed(1)},${(cy - vYWaist * scale).toFixed(1)} ${cx.toFixed(1)},${(minY + (maxY - minY) * 0.44).toFixed(1)} ${(cx - vHalfW * scale * 0.72).toFixed(1)},${(cy - vYWaist * scale).toFixed(1)}" fill="#f8fafc"/>`;
+      silkContent += `<polygon points="${cx.toFixed(1)},${(minY + (maxY - minY) * 0.22).toFixed(1)} ${(cx + vHalfW * scale * 0.56).toFixed(1)},${(cy - vYWaist * scale).toFixed(1)} ${cx.toFixed(1)},${(minY + (maxY - minY) * 0.38).toFixed(1)} ${(cx - vHalfW * scale * 0.56).toFixed(1)},${(cy - vYWaist * scale).toFixed(1)}" fill="#111827"/>`;
+      silkContent += `<polygon points="${cx.toFixed(1)},${(minY + (maxY - minY) * 0.48).toFixed(1)} ${(cx + vHalfW * scale * 0.42).toFixed(1)},${(cy - vYWaist * scale).toFixed(1)} ${cx.toFixed(1)},${(minY + (maxY - minY) * 0.72).toFixed(1)} ${(cx - vHalfW * scale * 0.42).toFixed(1)},${(cy - vYWaist * scale).toFixed(1)}" fill="#facc15"/>`;
     } else {
       silkContent = `<rect x="${minX.toFixed(1)}" y="${minY.toFixed(1)}" width="${(maxX - minX).toFixed(1)}" height="${(maxY - minY).toFixed(1)}" fill="${defColor}"/>`;
       if (modelId === 'raia_azul') {
-        silkContent += `<polygon points="${cx.toFixed(1)},${minY.toFixed(1)} ${maxX.toFixed(1)},${(cy - vYWaist * scale).toFixed(1)} ${cx.toFixed(1)},${maxY.toFixed(1)}" fill="rgba(255,255,255,0.12)"/>`;
-      } else if (modelId === 'raia_veloster') {
-        silkContent += `<polygon points="${cx.toFixed(1)},${(minY + (maxY - minY) * 0.16).toFixed(1)} ${(cx + vHalfW * scale * 0.56).toFixed(1)},${(cy - vYWaist * scale).toFixed(1)} ${cx.toFixed(1)},${(minY + (maxY - minY) * 0.36).toFixed(1)} ${(cx - vHalfW * scale * 0.56).toFixed(1)},${(cy - vYWaist * scale).toFixed(1)}" fill="rgba(255,255,255,0.22)"/>`;
+        silkContent += `<polygon points="${cx.toFixed(1)},${minY.toFixed(1)} ${maxX.toFixed(1)},${(cy - vYWaist * scale).toFixed(1)} ${cx.toFixed(1)},${maxY.toFixed(1)}" fill="rgba(147,197,253,0.22)"/>`;
       }
     }
   } else if (customization.silkPatternId && getSedaSpecById(customization.silkPatternId)) {
@@ -748,6 +752,10 @@ export function buildKiteThumbnailSvg(
   const tailSvg = spec.hasRabiola
     ? `<path d="M ${cx.toFixed(1)} ${maxY.toFixed(1)} Q ${(cx - 5).toFixed(1)} ${(maxY + 6).toFixed(1)}, ${(cx - 11).toFixed(1)} ${(maxY + 8).toFixed(1)}" stroke="#CBD5E1" stroke-width="1.3" fill="none" stroke-linecap="round"/>`
     : '';
+  const tipNubsSvg =
+    raiaLayout && raiaLayout.exposedTipExt > 0
+      ? `<line x1="${cx.toFixed(1)}" y1="${(minY - 2.2).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${minY.toFixed(1)}" stroke="#cbd5e1" stroke-width="1.8" stroke-linecap="round"/><line x1="${cx.toFixed(1)}" y1="${maxY.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${(maxY + 2.2).toFixed(1)}" stroke="#cbd5e1" stroke-width="1.8" stroke-linecap="round"/>`
+      : '';
   const ornamentSvg = renderNoseOrnamentSvgOverlay(
     customization.noseOrnament,
     { x: cx, y: minY },
@@ -762,6 +770,7 @@ export function buildKiteThumbnailSvg(
       </clipPath>
     </defs>
     ${tailSvg}
+    ${tipNubsSvg}
     <g clip-path="url(#${clipId})">${silkContent}</g>
     <polygon points="${polyPts}" fill="none" stroke="${modelId === 'raia_azul' ? '#38BDF8' : 'rgba(15,23,42,0.45)'}" stroke-width="${modelId === 'raia_azul' ? '1.3' : '1.2'}"/>
     ${ornamentSvg}

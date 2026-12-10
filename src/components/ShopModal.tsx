@@ -8,6 +8,9 @@ import {
   getDownwardArchLevelForCm,
   hasEditableRods,
   isFrameEditableModel,
+  isTwoStickEditableModel,
+  NOSE_ORNAMENT_CATALOG,
+  normalizeNoseOrnament,
   PERSONALIZAR_QUICK_COLORS,
   PERSONALIZAR_UI_SHAPE_KINDS,
   pushHistoryState,
@@ -41,6 +44,7 @@ import {
 } from '../game/kiteInventory';
 import {
   ALL_LINE_TIERS,
+  getLineTextureLabel,
   LINE_SHOP_ORDER,
   LINE_TIER_LABELS,
   LINE_TYPE_CATALOG,
@@ -133,7 +137,15 @@ const CATEGORY_TABS: Array<{ id: ShopTab; label: string }> = [
 ];
 
 type SedaFilterKind = 'todas' | 'ilustradas' | 'estampadas' | 'solidas' | 'luminosas';
-type SedaPreviewShape = 'auto' | 'tradicional' | 'pipao' | 'raia' | 'flechinha' | 'peixinho';
+type SedaPreviewShape =
+  | 'auto'
+  | 'tradicional'
+  | 'pipao'
+  | 'raia'
+  | 'raia_azul'
+  | 'raia_veloster'
+  | 'flechinha'
+  | 'peixinho';
 
 const SEDA_FILTER_TABS: Array<{ id: SedaFilterKind; label: string }> = [
   { id: 'todas', label: 'Todas' },
@@ -147,7 +159,9 @@ const SEDA_PREVIEW_SHAPES: Array<{ id: SedaPreviewShape; label: string }> = [
   { id: 'auto', label: 'Pipa Ativa' },
   { id: 'peixinho', label: 'Peixinho' },
   { id: 'flechinha', label: 'Flechinha' },
-  { id: 'raia', label: 'Raia' },
+  { id: 'raia', label: 'Raia Verde' },
+  { id: 'raia_azul', label: 'Raia Azul' },
+  { id: 'raia_veloster', label: 'Raia Veloster' },
   { id: 'tradicional', label: 'Pipa Tradicional' },
   { id: 'pipao', label: 'Pipão' },
 ];
@@ -255,7 +269,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   const config = history.present;
   const editingModelId: KiteModelId = editingItem?.modelId ?? 'peixinho';
   const canEditFrame = isFrameEditableModel(editingModelId);
-  const isRaiaRodEditor = editingModelId === 'raia';
+  const isRaiaRodEditor = isTwoStickEditableModel(editingModelId);
   const canEditRods = hasEditableRods(editingModelId);
   const effectiveSelectedStick: StickId =
     isRaiaRodEditor && selectedStick === 'lower' ? 'upper' : selectedStick;
@@ -350,7 +364,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   const activeStickData = config.frame[effectiveSelectedStick];
 
   const updateStickField = (
-    field: 'lengthCm' | 'thicknessMm' | 'curvature' | 'archDownCm',
+    field: 'lengthCm' | 'thicknessMm' | 'curvature' | 'archDownCm' | 'offsetY',
     value: number,
     stickOverride?: StickId,
   ) => {
@@ -609,7 +623,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
       finish: finishId,
       spineColor: prevStyle?.spineColor,
       upperColor: prevStyle?.upperColor,
-      lowerColor: editingItem.modelId === 'raia' ? undefined : prevStyle?.lowerColor,
+      lowerColor: isTwoStickEditableModel(editingItem.modelId) ? undefined : prevStyle?.lowerColor,
     };
     commitChange((next) => {
       next.frame.rodStyle = nextRodStyle;
@@ -1704,11 +1718,38 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                             aria-label={`Visualizar tubinho ${line.name} em 3D`}
                             className="shrink-0 w-20 h-20 rounded-lg bg-[#0A111B] border border-[#334155] p-1.5 flex items-center justify-center cursor-pointer hover:border-[#FACC15]"
                           >
-                            <img
-                              src={line.imageUrl}
-                              alt={line.name}
-                              className="w-full h-full object-contain"
-                            />
+                            <svg
+                              viewBox="0 0 64 64"
+                              className="w-full h-full"
+                              aria-label={`Prévia visual ${line.name}`}
+                            >
+                              <defs>
+                                <linearGradient id={`grad-${line.id}`} x1="0" y1="0" x2="1" y2="0">
+                                  <stop offset="0%" stopColor={colorCss} stopOpacity="0.72" />
+                                  <stop offset="38%" stopColor={colorCss} stopOpacity="1" />
+                                  <stop offset="72%" stopColor="#ffffff" stopOpacity="0.22" />
+                                  <stop offset="100%" stopColor={colorCss} stopOpacity="0.65" />
+                                </linearGradient>
+                              </defs>
+                              {/* Molded hollow cylinder ends */}
+                              <rect x="27" y="4" width="10" height="56" rx="2" fill="#1E293B" />
+                              <ellipse cx="32" cy="5.5" rx="4" ry="1.4" fill="#020617" />
+                              {/* Top & bottom plastic flanges */}
+                              <rect x="14" y="8" width="36" height="4.5" rx="2" fill={line.tier === 'premium' ? '#D97706' : '#0F172A'} stroke="#475569" strokeWidth="0.7" />
+                              <rect x="14" y="51.5" width="36" height="4.5" rx="2" fill={line.tier === 'premium' ? '#D97706' : '#0F172A'} stroke="#475569" strokeWidth="0.7" />
+                              {/* Tier collar */}
+                              <rect x="24" y="48.5" width="16" height="2.6" rx="1" fill={line.tier === 'premium' ? '#FACC15' : line.tier === 'profissional' ? '#38BDF8' : line.tier === 'intermediaria' ? '#22C55E' : '#CBD5E1'} />
+                              {/* Wound line thread strictly between flanges */}
+                              <rect x="17" y="14" width="30" height="33.5" rx="4" fill={colorCss} />
+                              <rect x="17" y="14" width="30" height="33.5" rx="4" fill={`url(#grad-${line.id})`} />
+                              <g stroke="rgba(255,255,255,0.22)" strokeWidth={line.thicknessMm >= 0.44 ? '1.3' : '0.8'}>
+                                <line x1="17.5" y1="18" x2="46.5" y2="21" />
+                                <line x1="17.5" y1="24" x2="46.5" y2="27" />
+                                <line x1="17.5" y1="30" x2="46.5" y2="33" />
+                                <line x1="17.5" y1="36" x2="46.5" y2="39" />
+                                <line x1="17.5" y1="42" x2="46.5" y2="45" />
+                              </g>
+                            </svg>
                           </button>
 
                           <div className="min-w-0 flex-1">
@@ -1733,13 +1774,16 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                                 {line.colorName}
                               </span>
                               <span className="px-1.5 py-0.5 rounded bg-[#0F172A] text-[#38BDF8] text-[10px] font-bold tabular-nums">
-                                {line.thicknessMm.toFixed(2)}mm
+                                Espessura {line.thicknessMm.toFixed(2)}mm
                               </span>
                               <span className="px-1.5 py-0.5 rounded bg-[#0F172A] text-[#FACC15] text-[10px] font-bold">
-                                {'★'.repeat(line.resistanceStars)} · {line.maxLineMeters}m
+                                Resist. {'★'.repeat(line.resistanceStars)} ({line.durability.toFixed(2)}x) · {line.maxLineMeters}m
                               </span>
                               <span className="px-1.5 py-0.5 rounded bg-[#2B1722] text-[#FDA4AF] text-[10px] font-bold tabular-nums">
                                 Corte {line.cutPower.toFixed(2)}x
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-[#162032] text-[#CBD5E1] text-[10px] font-semibold">
+                                {getLineTextureLabel(line)}
                               </span>
                             </div>
 
@@ -2219,7 +2263,17 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                           <div className="flex justify-between text-xs font-bold mb-1">
                             <span>Comprimento · Vareta Envergada</span>
                             <span className="text-[#FACC15] tabular-nums">
-                              {Math.max(42, Math.min(78, config.frame.upper.lengthCm === 40 ? 58 : config.frame.upper.lengthCm)).toFixed(1)} cm
+                              {Math.max(
+                                42,
+                                Math.min(
+                                  78,
+                                  config.frame.upper.lengthCm === 40
+                                    ? editingModelId === 'raia_veloster'
+                                      ? 64
+                                      : 58
+                                    : config.frame.upper.lengthCm,
+                                ),
+                              ).toFixed(1)} cm
                             </span>
                           </div>
                           <input
@@ -2228,8 +2282,37 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                             min={42}
                             max={78}
                             step={0.5}
-                            value={Math.max(42, Math.min(78, config.frame.upper.lengthCm === 40 ? 58 : config.frame.upper.lengthCm))}
+                            value={Math.max(
+                              42,
+                              Math.min(
+                                78,
+                                config.frame.upper.lengthCm === 40
+                                  ? editingModelId === 'raia_veloster'
+                                    ? 64
+                                    : 58
+                                  : config.frame.upper.lengthCm,
+                              ),
+                            )}
                             onChange={(e) => updateStickField('lengthCm', Number(e.target.value), 'upper')}
+                            className="w-full accent-[#EAB308]"
+                          />
+                        </label>
+
+                        <label className="block p-2.5 rounded-lg bg-[#0F1926] border border-[#334155]">
+                          <div className="flex justify-between text-xs font-bold mb-1">
+                            <span>Altura na Espinha · Vareta Envergada</span>
+                            <span className="text-[#FACC15] tabular-nums">
+                              {Math.round((config.frame.upper.offsetY ?? 0) * 1000) / 10} cm
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            data-testid="slider-raia-upper-offsetY"
+                            min={-0.08}
+                            max={0.08}
+                            step={0.005}
+                            value={Math.max(-0.08, Math.min(0.08, config.frame.upper.offsetY ?? 0))}
+                            onChange={(e) => updateStickField('offsetY', Number(e.target.value), 'upper')}
                             className="w-full accent-[#EAB308]"
                           />
                         </label>
@@ -2853,6 +2936,97 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                   </div>
                 </div>
 
+                {/* Enfeites no Bico (Mini-pipa, Bandeirola, Estrela, Coroa) */}
+                {(() => {
+                  const activeOrnament = normalizeNoseOrnament(config.noseOrnament);
+                  return (
+                    <div
+                      className="p-3 rounded-xl bg-[#131F30] border border-[#38BDF8]/50 space-y-2.5"
+                      data-testid="panel-nose-ornament"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-black uppercase tracking-wider text-[#38BDF8]">
+                            Enfeite no Bico
+                          </div>
+                          <p className="text-[11px] text-[#94A3B8]">
+                            Adicione mini-pipa, bandeirola ou ponteira presa acima do bico da sua pipa.
+                          </p>
+                        </div>
+                        {activeOrnament.modelId !== 'none' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              commitChange((next) => {
+                                next.noseOrnament = {
+                                  modelId: 'none',
+                                  colorHex: activeOrnament.colorHex,
+                                };
+                                return next;
+                              })
+                            }
+                            className="px-2.5 py-1 rounded bg-[#3B1726] border border-[#F43F5E]/60 text-[11px] font-bold text-[#FDA4AF] cursor-pointer"
+                          >
+                            Remover Enfeite
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {NOSE_ORNAMENT_CATALOG.map((orn) => {
+                          const isSel = activeOrnament.modelId === orn.id;
+                          return (
+                            <button
+                              key={orn.id}
+                              type="button"
+                              data-testid={`nose-ornament-${orn.id}`}
+                              onClick={() =>
+                                commitChange((next) => {
+                                  next.noseOrnament = {
+                                    modelId: orn.id,
+                                    colorHex: activeOrnament.colorHex,
+                                  };
+                                  return next;
+                                })
+                              }
+                              className={`p-2.5 rounded-lg border text-left transition cursor-pointer ${
+                                isSel
+                                  ? 'bg-[#0284C7]/25 border-[#38BDF8] ring-1 ring-[#38BDF8]/60'
+                                  : 'bg-[#0F1926] border-[#334155] hover:border-[#38BDF8]/70'
+                              }`}
+                            >
+                              <div className="text-xs font-black text-white">{orn.name}</div>
+                              <div className="text-[10px] text-[#94A3B8] leading-snug mt-0.5">
+                                {orn.subtitle}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {activeOrnament.modelId !== 'none' && (
+                        <div className="pt-1">
+                          <ColorPickerField
+                            label="Cor do Enfeite no Bico"
+                            testId="nose-ornament-color-picker"
+                            value={activeOrnament.colorHex}
+                            quickColors={QUICK_COLORS}
+                            onChange={(col) =>
+                              commitChange((next) => {
+                                next.noseOrnament = {
+                                  modelId: activeOrnament.modelId,
+                                  colorHex: col,
+                                };
+                                return next;
+                              })
+                            }
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {/* Add Geometric Shapes */}
                 <div className="p-3 rounded-xl bg-[#131F30] border border-[#334155] space-y-2">
                   <div className="text-xs font-black uppercase tracking-wider text-[#FDE68A]">
@@ -3300,8 +3474,9 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                           className="rounded-xl p-2.5 bg-[#0F1926] border border-[#2B405E] flex items-center justify-between gap-2.5"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
-                            <img
-                              src={spec.imageUrl}
+                            <KiteThumbnail
+                              modelId={modelId}
+                              customization={createDefaultCustomizationForModel(modelId)}
                               alt={spec.name}
                               className="w-12 h-12 rounded-lg bg-[#08101A] p-1 object-contain border border-[#334155] shrink-0"
                             />

@@ -6,6 +6,7 @@ import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   createInitialCarGearboxState,
+  KiteInputAudioTracker,
   ProceduralAudio,
   stepCarGearbox,
   type CarGearboxState,
@@ -587,6 +588,7 @@ export class ThreeEngine {
   private lmbDown = false;
   private rmbDown = false;
   private spinToggled = false;
+  private kiteInputAudio = new KiteInputAudioTracker();
   private cameraZoom: CameraZoomState = createInitialCameraZoomState();
   private reelInAccum = 0;
   private reelInHoldTimer = 0;
@@ -3557,11 +3559,13 @@ export class ThreeEngine {
       ) {
         this.triggerBambooPoke();
       } else {
-        // Left mouse button pressed -> Puxão immediately (supports hold or toggle)
+        // Left mouse button pressed -> Puxão on hold / Desbique on click
         if (this.settings.pullMode === 'toggle') {
           this.lmbDown = !this.lmbDown;
+          this.kiteInputAudio.onToggleChanged(this.kitePhysics.mode === 'flying', this.lmbDown);
         } else {
           this.lmbDown = true;
+          this.kiteInputAudio.onPressStart(this.kitePhysics.mode === 'flying');
         }
       }
 
@@ -3666,6 +3670,7 @@ export class ThreeEngine {
     if (e.button === 0) {
       if (this.settings.pullMode !== 'toggle') {
         this.lmbDown = false;
+        this.kiteInputAudio.onPressEnd(this.kitePhysics.mode === 'flying');
       }
     } else if (e.button === 1) {
       this.isMiddleDragging = false;
@@ -3681,6 +3686,7 @@ export class ThreeEngine {
     this.editorRotating = false;
     this.lmbDown = false;
     this.rmbDown = false;
+    this.kiteInputAudio.reset();
     this.cameraZoom = createInitialCameraZoomState();
     this.reelInAccum = 0;
     this.reelInHoldTimer = 0;
@@ -4453,7 +4459,12 @@ export class ThreeEngine {
   }
 
   public setTouchPull(held: boolean): void {
-    if (held) this.audio.unlock();
+    if (held) {
+      this.audio.unlock();
+      this.kiteInputAudio.onPressStart(this.kitePhysics.mode === 'flying');
+    } else {
+      this.kiteInputAudio.onPressEnd(this.kitePhysics.mode === 'flying');
+    }
     this.touchPullHeld = held;
   }
 
@@ -6675,6 +6686,10 @@ export class ThreeEngine {
           pullResponseMultiplier: reelStats.pullResponseMultiplier,
           isManivelaEquipped: isManivelaActive,
           isCarretilhaEquipped: isCarretilhaActive,
+          modelId:
+            this.recoveredVoada?.modelId ??
+            getEquippedKite(this.inventoryState)?.modelId ??
+            'tradicional',
         },
         this.tourTime,
         dt,
@@ -7006,7 +7021,16 @@ export class ThreeEngine {
       const camM = this.camera.matrixWorld.elements;
       const camRightX = camM[0];
       const camRightZ = camM[2];
-      if (this.kitePhysics.mode === 'flying' && activeModelId) {
+      const activeModelId =
+        this.recoveredVoada?.modelId ?? getEquippedKite(this.inventoryState)?.modelId ?? null;
+      const isPlayerKiteFlying = this.kitePhysics.mode === 'flying' && Boolean(activeModelId);
+      const kiteAudioAction = this.kiteInputAudio.step(
+        dt,
+        isPlayerKiteFlying,
+        isPulling,
+        this.settings.pullMode,
+      );
+      if (isPlayerKiteFlying && activeModelId) {
         const dx = this.kitePhysics.x - camPos.x;
         const dy = this.kitePhysics.y - camPos.y;
         const dz = this.kitePhysics.z - camPos.z;
@@ -7022,6 +7046,8 @@ export class ThreeEngine {
           windSpeedMps: Math.hypot(this.kitePhysics.windX, this.kitePhysics.windY, this.kitePhysics.windZ),
           tension: this.kitePhysics.tension,
           isPulling: this.kitePhysics.isPulling,
+          action: kiteAudioAction.puxaoActive ? 'puxao' : 'none',
+          triggerDesbique: kiteAudioAction.triggerDesbique,
           tenteioImpulse: this.kitePhysics.desbiquePulse,
           angularSpeedRad: Math.abs(this.kitePhysics.bicoAngVel),
           isPlayer: true,

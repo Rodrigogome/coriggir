@@ -185,6 +185,8 @@ const sharedBambooTextureCache = new Map<string, THREE.CanvasTexture>();
 const sharedSilkMapsCache = new Map<number, SilkSurfaceMaps>();
 const sharedClassicSilkTexCache = new Map<number, THREE.CanvasTexture>();
 const sharedPeixinhoSilkTexCache = new Map<number, THREE.CanvasTexture>();
+const sharedRaiaAzulSilkTexCache = new Map<number, THREE.CanvasTexture>();
+const sharedRaiaVelosterSilkTexCache = new Map<number, THREE.CanvasTexture>();
 const sharedProceduralSilkTexCache = new Map<string, THREE.CanvasTexture>();
 const MAX_PROCEDURAL_SILK_CACHE = 64;
 const sharedRodMaterialCache = new Map<string, THREE.MeshStandardMaterial>();
@@ -1005,46 +1007,46 @@ export const VARIANT_KITE_SPECS: Record<VariantModelId, VariantKiteDimensions> =
     hasCenterSpliceTape: false,
     hasRabiola: false,
   },
-  // Raia Azul (Foto de Referência): plástico azul brilhante com varetas azuis claras e pontas levemente expostas, sem rabiola
+  // Raia Azul (Foto de Referência): losango simétrico tradicional de 4 pontas, plástico azul brilhante com pontas expostas, sem rabiola
   raia_azul: {
     yTop: 0.30,
     yBot: -0.30,
-    yWaist: 0.016,
+    yWaist: 0.0,
     halfW: 0.29,
     bowDepth: 0,
     archHeight: 0.165,
-    upperConvex: 0.026,
-    lowerTaperPow: 0.96,
+    upperConvex: 0.017,
+    lowerTaperPow: 1.0,
     spineRadius: 0.0022,
     archRadius: 0.0018,
     spineColor: 0x38bdf8,
     archColor: 0x38bdf8,
-    archCrossTopFrac: 0.255,
-    archEdgeEndFrac: 0.76,
+    archCrossTopFrac: 0.248,
+    archEdgeEndFrac: 0.75,
     archCrossHandleFrac: 0.49,
-    archEdgeApproachFrac: 0.28,
+    archEdgeApproachFrac: 0.29,
     archOverSpine: true,
     hasCenterSpliceTape: false,
     hasRabiola: false,
   },
-  // Raia Veloster: delta esportiva aerodinâmica com caimento afiado e resposta rápida em manobras, sem rabiola
+  // Raia Veloster: asa delta esportiva agressiva com cauda afiada, sem rabiola
   raia_veloster: {
     yTop: 0.29,
     yBot: -0.29,
-    yWaist: 0.056,
-    halfW: 0.31,
+    yWaist: 0.068,
+    halfW: 0.32,
     bowDepth: 0,
     archHeight: 0.155,
-    upperConvex: 0.024,
-    lowerTaperPow: 1.32,
+    upperConvex: 0.020,
+    lowerTaperPow: 1.48,
     spineRadius: 0.0021,
     archRadius: 0.0017,
     spineColor: 0x1b222a,
     archColor: 0x1b222a,
-    archCrossTopFrac: 0.23,
-    archEdgeEndFrac: 0.74,
-    archCrossHandleFrac: 0.46,
-    archEdgeApproachFrac: 0.30,
+    archCrossTopFrac: 0.225,
+    archEdgeEndFrac: 0.73,
+    archCrossHandleFrac: 0.45,
+    archEdgeApproachFrac: 0.31,
     archOverSpine: true,
     hasCenterSpliceTape: false,
     hasRabiola: false,
@@ -1084,8 +1086,9 @@ export function variantHalfWidthAtY(
   const spec = VARIANT_KITE_SPECS[modelId];
   if (yNorm >= spec.yWaist) {
     const t = clamp01((spec.yTop - yNorm) / Math.max(0.001, spec.yTop - spec.yWaist));
+    const swept = modelId === 'raia_veloster' ? Math.pow(t, 0.88) : t;
     const curve = Math.sin(t * Math.PI) * spec.upperConvex;
-    return Math.max(0.002, spec.halfW * t + curve);
+    return Math.max(0.002, spec.halfW * swept + curve);
   }
   const t = clamp01((yNorm - spec.yBot) / Math.max(0.001, spec.yWaist - spec.yBot));
   return Math.max(0.002, spec.halfW * Math.pow(t, spec.lowerTaperPow));
@@ -1296,6 +1299,146 @@ function createPeixinhoClassicTexture(maxAnisotropy: number): THREE.CanvasTextur
 }
 
 /**
+ * Generates glossy royal-blue stretched film silk for Raia Azul (matching Reference Photo 1, zero fake sticks painted).
+ */
+function createRaiaAzulClassicTexture(maxAnisotropy: number): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const cached = sharedRaiaAzulSilkTexCache.get(maxAnisotropy);
+  if (cached) return cached;
+
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const baseGrad = ctx.createLinearGradient(0, 0, size, size);
+  baseGrad.addColorStop(0, '#2563eb');
+  baseGrad.addColorStop(0.5, '#1d4ed8');
+  baseGrad.addColorStop(1, '#1e40af');
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, size, size);
+
+  // Diagonal glossy plastic sheen matching Reference Photo 1
+  const sheen = ctx.createRadialGradient(size * 0.42, size * 0.34, size * 0.04, size * 0.46, size * 0.42, size * 0.56);
+  sheen.addColorStop(0, 'rgba(147, 197, 253, 0.42)');
+  sheen.addColorStop(0.42, 'rgba(96, 165, 250, 0.16)');
+  sheen.addColorStop(1, 'rgba(30, 58, 138, 0.12)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle corner tension crinkle shading & cyan perimeter rim glow
+  ctx.strokeStyle = 'rgba(125, 211, 252, 0.28)';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(3, 3, size - 6, size - 6);
+
+  const imgData = ctx.getImageData(0, 0, size, size);
+  const pxData = imgData.data;
+  for (let py = 0; py < size; py++) {
+    for (let px = 0; px < size; px++) {
+      const idx = (py * size + px) * 4;
+      const tensionWave =
+        Math.sin((px - py) * 0.09) * 3.5 +
+        Math.cos(px * 0.45 + py * 0.25) * 1.6;
+      pxData[idx] = Math.max(0, Math.min(255, pxData[idx] + tensionWave));
+      pxData[idx + 1] = Math.max(0, Math.min(255, pxData[idx + 1] + tensionWave));
+      pxData[idx + 2] = Math.max(0, Math.min(255, pxData[idx + 2] + tensionWave));
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  sharedRaiaAzulSilkTexCache.set(maxAnisotropy, tex);
+  return tex;
+}
+
+/**
+ * Generates aggressive crimson + carbon delta racing graphic silk for Raia Veloster (zero sticks painted).
+ */
+function createRaiaVelosterClassicTexture(maxAnisotropy: number): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const cached = sharedRaiaVelosterSilkTexCache.get(maxAnisotropy);
+  if (cached) return cached;
+
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const half = size * 0.5;
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, size, size);
+
+  // Crimson red upper aero nose wing wedge
+  ctx.fillStyle = '#dc2626';
+  ctx.beginPath();
+  ctx.moveTo(half, 0);
+  ctx.lineTo(size, size * 0.42);
+  ctx.lineTo(half, size * 0.62);
+  ctx.lineTo(0, size * 0.42);
+  ctx.closePath();
+  ctx.fill();
+
+  // Sharp white & amber delta speed chevrons
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.moveTo(half, size * 0.14);
+  ctx.lineTo(size * 0.88, size * 0.39);
+  ctx.lineTo(half, size * 0.49);
+  ctx.lineTo(size * 0.12, size * 0.39);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#111827';
+  ctx.beginPath();
+  ctx.moveTo(half, size * 0.22);
+  ctx.lineTo(size * 0.78, size * 0.40);
+  ctx.lineTo(half, size * 0.45);
+  ctx.lineTo(size * 0.22, size * 0.40);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#facc15';
+  ctx.beginPath();
+  ctx.moveTo(half, size * 0.52);
+  ctx.lineTo(size * 0.72, size * 0.44);
+  ctx.lineTo(half, size * 0.74);
+  ctx.lineTo(size * 0.28, size * 0.44);
+  ctx.closePath();
+  ctx.fill();
+
+  const imgData = ctx.getImageData(0, 0, size, size);
+  const pxData = imgData.data;
+  for (let py = 0; py < size; py++) {
+    for (let px = 0; px < size; px++) {
+      const idx = (py * size + px) * 4;
+      const micro = (Math.sin(px * 0.65 + py * 0.35) + Math.cos(px * 0.3 - py * 0.85)) * 2.0;
+      pxData[idx] = Math.max(0, Math.min(255, pxData[idx] + micro));
+      pxData[idx + 1] = Math.max(0, Math.min(255, pxData[idx + 1] + micro));
+      pxData[idx + 2] = Math.max(0, Math.min(255, pxData[idx + 2] + micro));
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  sharedRaiaVelosterSilkTexCache.set(maxAnisotropy, tex);
+  return tex;
+}
+
+/**
  * Generates clean silk/film front texture for Raia Verde or Flechinha with ZERO sticks drawn.
  */
 function createCleanVariantSilkTexture(
@@ -1487,7 +1630,7 @@ function buildNoseOrnamentGroup(
       const cordCurve = new THREE.LineCurve3(pA, pB);
       const cordGeo = new THREE.TubeGeometry(cordCurve, 6, 0.00085 * scale, 5, false);
       const cordMesh = new THREE.Mesh(cordGeo, threadMat);
-      ornGroup.add(cordGeo ? cordMesh : cordMesh);
+      ornGroup.add(cordMesh);
       disposables.push(cordGeo);
     }
   } else if (ornament.modelId === 'bandeirola_bico') {
@@ -1639,6 +1782,12 @@ function buildVariantKite(
     } else if (config.useClassicSilk) {
       if (modelId === 'peixinho') {
         silkTex = createPeixinhoClassicTexture(maxAnisotropy);
+        silkTexShared = true;
+      } else if (modelId === 'raia_azul') {
+        silkTex = createRaiaAzulClassicTexture(maxAnisotropy);
+        silkTexShared = true;
+      } else if (modelId === 'raia_veloster') {
+        silkTex = createRaiaVelosterClassicTexture(maxAnisotropy);
         silkTexShared = true;
       } else {
         const res = createCleanVariantSilkTexture(defaultBase, [], true, maxAnisotropy, null, undefined, undefined, uvAspect);
@@ -1838,6 +1987,24 @@ function buildVariantKite(
   stickMeshes.push(archMesh);
   registerFlexGeo(archGeo);
   disposables.push(archGeo);
+
+  if (tipExt > 0) {
+    const tipCapGeo = new THREE.CylinderGeometry(effSpineRadius * 1.15 * scale, effSpineRadius * 1.15 * scale, 0.008 * scale, 8);
+    disposables.push(tipCapGeo);
+    for (const tipY of [spineTopY, spineBotY]) {
+      const capMesh = new THREE.Mesh(tipCapGeo, tapeMat);
+      capMesh.position.set(0, tipY * scale, spineBackZ);
+      group.add(capMesh);
+    }
+  }
+
+  if (isTwoStickEditableModel(modelId)) {
+    const knotGeo = new THREE.SphereGeometry(effSpineRadius * 1.65 * scale, 8, 8);
+    disposables.push(knotGeo);
+    const knotMesh = new THREE.Mesh(knotGeo, getSharedLashingMat());
+    knotMesh.position.set(0, yCross * scale, spineBackZ - effArchRadius * 0.5 * scale);
+    group.add(knotMesh);
+  }
 
   if (spec.hasCenterSpliceTape) {
     const spliceRadius = effSpineRadius * 1.18 * scale;

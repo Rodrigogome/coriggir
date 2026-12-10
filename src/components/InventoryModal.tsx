@@ -642,11 +642,42 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                             Em uso
                           </span>
                         )}
-                        <img
-                          src={gear.imageUrl}
-                          alt={gear.name}
-                          className="w-12 h-12 object-contain mt-2 rounded pointer-events-none"
-                        />
+                        {gear.category === 'linhas' ? (
+                          (() => {
+                            const lSpec = getLineTypeSpec(gear.id);
+                            return (
+                              <svg
+                                viewBox="0 0 64 64"
+                                className="w-12 h-12 mt-2 rounded pointer-events-none"
+                                aria-label={gear.name}
+                              >
+                                <rect x="4" y="8" width="56" height="48" rx="10" fill="#0B1320" />
+                                <rect x="14" y="12" width="36" height="6" rx="2.5" fill="#cbd5e1" />
+                                <rect
+                                  x="16"
+                                  y="18"
+                                  width="32"
+                                  height="28"
+                                  rx="4"
+                                  fill={`#${lSpec.colorHex.toString(16).padStart(6, '0')}`}
+                                />
+                                <path
+                                  d="M16 23 H48 M16 29 H48 M16 35 H48 M16 41 H48"
+                                  stroke="rgba(255,255,255,0.32)"
+                                  strokeWidth="1.4"
+                                />
+                                <rect x="14" y="46" width="36" height="6" rx="2.5" fill="#94a3b8" />
+                                <circle cx="32" cy="15" r="2.2" fill="#0f172a" />
+                              </svg>
+                            );
+                          })()
+                        ) : (
+                          <img
+                            src={gear.imageUrl}
+                            alt={gear.name}
+                            className="w-12 h-12 object-contain mt-2 rounded pointer-events-none"
+                          />
+                        )}
                         <span className="w-full text-[10px] font-bold text-[#E2E8F0] truncate text-center leading-tight">
                           {gear.name}
                         </span>
@@ -705,7 +736,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                   ) : (
                     <div className="text-xs text-[#94A3B8]">
                       {activeTab === 'raias'
-                        ? 'Você ainda não possui nenhuma Raia. Visite a Loja do Seu Zé para comprar a Raia Verde!'
+                        ? 'Você ainda não possui nenhuma Raia. Visite a Loja do Seu Zé para comprar Raia Verde, Raia Azul ou Raia Veloster!'
                         : 'Nenhuma pipa encontrada nesta aba.'}
                     </div>
                   )}
@@ -717,11 +748,41 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                   {selectedGear ? (
                     <>
                       <div className="flex items-center gap-3 min-w-0">
-                        <img
-                          src={selectedGear.imageUrl}
-                          alt={selectedGear.name}
-                          className="w-12 h-12 rounded-lg bg-[#11141B] p-1 object-contain border border-[#2C3340]"
-                        />
+                        {selectedGear.category === 'linhas' ? (
+                          (() => {
+                            const lSpec = getLineTypeSpec(selectedGear.id);
+                            return (
+                              <svg
+                                viewBox="0 0 64 64"
+                                className="w-12 h-12 rounded-lg bg-[#11141B] p-1 border border-[#2C3340] shrink-0"
+                                aria-label={selectedGear.name}
+                              >
+                                <rect x="14" y="10" width="36" height="6" rx="2.5" fill="#cbd5e1" />
+                                <rect
+                                  x="16"
+                                  y="16"
+                                  width="32"
+                                  height="32"
+                                  rx="4"
+                                  fill={`#${lSpec.colorHex.toString(16).padStart(6, '0')}`}
+                                />
+                                <path
+                                  d="M16 22 H48 M16 29 H48 M16 36 H48 M16 43 H48"
+                                  stroke="rgba(255,255,255,0.32)"
+                                  strokeWidth="1.4"
+                                />
+                                <rect x="14" y="48" width="36" height="6" rx="2.5" fill="#94a3b8" />
+                                <circle cx="32" cy="13" r="2.2" fill="#0f172a" />
+                              </svg>
+                            );
+                          })()
+                        ) : (
+                          <img
+                            src={selectedGear.imageUrl}
+                            alt={selectedGear.name}
+                            className="w-12 h-12 rounded-lg bg-[#11141B] p-1 object-contain border border-[#2C3340]"
+                          />
+                        )}
                         <div className="min-w-0">
                           <div className="text-sm font-extrabold text-white truncate">
                             {selectedGear.name}

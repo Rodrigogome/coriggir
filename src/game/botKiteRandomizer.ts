@@ -36,12 +36,21 @@ export {
 
 export const PIPAO_LATAO_PRESET_KEY = 'pipao_latao';
 
-export type BotKiteCategory = 'tradicional' | 'pipao' | 'raia' | 'flechinha' | 'peixinho';
+export type BotKiteCategory =
+  | 'tradicional'
+  | 'pipao'
+  | 'raia'
+  | 'raia_azul'
+  | 'raia_veloster'
+  | 'flechinha'
+  | 'peixinho';
 
 export const ALL_BOT_KITE_CATEGORIES: readonly BotKiteCategory[] = [
   'tradicional',
   'pipao',
   'raia',
+  'raia_azul',
+  'raia_veloster',
   'flechinha',
   'peixinho',
 ];
@@ -346,13 +355,20 @@ export function buildBotFrameWithRodStyle(
   return preset;
 }
 
+function modelIdToBotCategory(modelId: KiteModelId, kiteScale?: number): BotKiteCategory {
+  if (modelId === 'tradicional') {
+    return (kiteScale ?? 2.6) >= 2.5 ? 'pipao' : 'tradicional';
+  }
+  return modelId;
+}
+
 export function resolveBotRabiolaMeters(
   modelId: KiteModelId,
   randomRabiola: boolean,
   fixedRabiolaMeters: number | undefined,
   rng: () => number,
   isPipaoLatao = false,
-  category: BotKiteCategory = modelId === 'tradicional' ? 'pipao' : modelId,
+  category: BotKiteCategory = modelIdToBotCategory(modelId),
 ): number {
   if (!kiteHasRabiola(modelId)) {
     return 0;
@@ -420,13 +436,10 @@ export function generateBotKiteBundle(options: {
         }
         return 'pipao';
       }
-      return options.forcedModelId;
+      return modelIdToBotCategory(options.forcedModelId, spec?.kiteScale);
     }
     if (!allowRandomModel && spec?.modelId) {
-      if (spec.modelId === 'tradicional') {
-        return (spec.kiteScale ?? 2.6) >= 2.5 ? 'pipao' : 'tradicional';
-      }
-      return spec.modelId;
+      return modelIdToBotCategory(spec.modelId, spec.kiteScale);
     }
     // Livre aleatório: sorteia entre todas as 5 categorias (Pipa tradicional, Pipão, Raia, Flechinha, Peixinho)
     const pool = options.avoidModelId
@@ -439,7 +452,14 @@ export function generateBotKiteBundle(options: {
   };
 
   const chosenCategory = chooseCategory();
-  const chosenModel: KiteModelId = chosenCategory === 'pipao' ? 'tradicional' : chosenCategory;
+  const chosenModel: KiteModelId =
+    options.forcedModelId && !pipaoLatao
+      ? options.forcedModelId
+      : !allowRandomModel && spec?.modelId && !pipaoLatao && !options.forcedCategory
+      ? spec.modelId
+      : chosenCategory === 'pipao'
+      ? 'tradicional'
+      : chosenCategory;
   const isPipaoCat = chosenCategory === 'pipao';
 
   const resolvedScale =

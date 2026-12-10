@@ -15,6 +15,7 @@ import {
   loadSavedInventory,
   saveInventoryToStorage,
   sellKiteFromInventory,
+  SHOP_CATALOG_ORDER,
   unequipSedaFromKite,
 } from './kiteInventory';
 import {
@@ -23,7 +24,14 @@ import {
   type KiteModelId,
 } from './kiteCustomization';
 import { buildBrazilianKite } from './kiteModel';
-import { LINE_SHOP_ORDER, LINE_TYPE_CATALOG } from './kiteLineTypes';
+import {
+  ALL_LINE_TIERS,
+  computeLineDuelRates,
+  getLineTextureLabel,
+  LINE_SHOP_ORDER,
+  LINE_TYPE_CATALOG,
+} from './kiteLineTypes';
+import { buildTubinhoSpool3D } from './tubinhoModel';
 import { buildKiteThumbnailSvg } from './kiteThumbnail';
 import {
   calculateKiteSellPrice,
@@ -378,6 +386,12 @@ test('Inventory persistence saves and restores coins, sedas, gear, rod finishes,
     inv = buyLinhaFromShop(inv, 'linha-omega-z').state;
     inv = buyRodFinishFromShop(inv, 'envernizada').state;
 
+    inv = creditCoins(inv, 0);
+    inv.kites[0].customization.noseOrnament = {
+      modelId: 'pipinha_diamante',
+      colorHex: '#2563eb',
+    };
+
     saveInventoryToStorage(inv);
     const loaded = loadSavedInventory();
 
@@ -387,6 +401,8 @@ test('Inventory persistence saves and restores coins, sedas, gear, rod finishes,
     assert.equal(loaded.equippedLinhaId, 'linha-omega-z');
     assert.ok(loaded.ownedRodFinishes.includes('envernizada'));
     assert.equal(loaded.kites[0].customization.silkPatternId, 'seda-lobo-sombrio');
+    assert.equal(loaded.kites[0].customization.noseOrnament?.modelId, 'pipinha_diamante');
+    assert.equal(loaded.kites[0].customization.noseOrnament?.colorHex, '#2563eb');
   } finally {
     if (prevWindow === undefined) {
       delete (globalThis as unknown as { window?: unknown }).window;
@@ -395,3 +411,46 @@ test('Inventory persistence saves and restores coins, sedas, gear, rod finishes,
     }
   }
 });
+
+test('Lines cover 4 quality tiers with real balanced duel differences and 3D tubinho responds to stock fill', () => {
+  for (const tier of ALL_LINE_TIERS) {
+    const inTier = LINE_SHOP_ORDER.filter((id) => LINE_TYPE_CATALOG[id].tier === tier);
+    assert.ok(inTier.length >= 3, `Expected >= 3 lines in tier ${tier}`);
+  }
+  const simple = LINE_TYPE_CATALOG['linha-krypton-x'];
+  const premium = LINE_TYPE_CATALOG['linha-aetheron'];
+  assert.ok(premium.price > simple.price);
+  assert.ok(premium.resistanceStars > simple.resistanceStars);
+  assert.ok(getLineTextureLabel(simple).length > 3);
+  assert.ok(getLineTextureLabel(premium).length > 3);
+
+  // Equal pull & tension favors higher tier, while an active premium pull doesn't one-shot instantly
+  const rates = computeLineDuelRates({
+    playerLineId: premium.id,
+    botLineId: simple.id,
+    playerTension: 0.7,
+    botTension: 0.7,
+    playerPulling: true,
+    botPulling: true,
+    relativeSlideSpeed: 3.0,
+  });
+  assert.ok(rates.botDamagePerSec > rates.playerDamagePerSec);
+  assert.ok(rates.botDamagePerSec < 3.0, 'Duel must remain fair without instant 1-frame cuts');
+
+  // 3D tubinho scales wound spool visibly with remaining line stock
+  const spool = buildTubinhoSpool3D({
+    colorHex: premium.colorHex,
+    thicknessMm: premium.thicknessMm,
+    tier: premium.tier,
+    woundFillRatio: 1.0,
+  });
+  const fullScale = spool.woundGroup.scale.x;
+  spool.setWoundFillRatio(0.15);
+  const lowScale = spool.woundGroup.scale.x;
+  assert.ok(fullScale > lowScale);
+  spool.dispose();
+
+  assert.ok(SHOP_CATALOG_ORDER.includes('raia_azul'));
+  assert.ok(SHOP_CATALOG_ORDER.includes('raia_veloster'));
+});
+
