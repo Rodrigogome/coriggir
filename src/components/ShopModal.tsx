@@ -11,6 +11,7 @@ import {
   isTwoStickEditableModel,
   NOSE_ORNAMENT_CATALOG,
   normalizeNoseOrnament,
+  supportsNoseOrnament,
   PERSONALIZAR_QUICK_COLORS,
   PERSONALIZAR_UI_SHAPE_KINDS,
   pushHistoryState,
@@ -3240,9 +3241,9 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                   </div>
                 </div>
 
-                {/* Enfeite no Bico (Somente Mini Pipa Azul) */}
-                {(() => {
-                  const activeOrnament = normalizeNoseOrnament(config.noseOrnament);
+                {/* Enfeite no Bico (Exclusivo da Pipa Comum — Mini Pipa Azul) */}
+                {supportsNoseOrnament(editingModelId) && (() => {
+                  const activeOrnament = normalizeNoseOrnament(config.noseOrnament, editingModelId);
                   return (
                     <div
                       className="p-3 rounded-xl bg-[#131F30] border border-[#38BDF8]/50 space-y-2.5"
@@ -3254,7 +3255,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                             Enfeite no Bico
                           </div>
                           <p className="text-[11px] text-[#94A3B8]">
-                            Adicione a mini pipa azul presa na ponta da vareta central.
+                            Adicione a mini pipa azul diretamente na ponta do bico da pipa comum.
                           </p>
                         </div>
                         {activeOrnament.modelId !== 'none' && (

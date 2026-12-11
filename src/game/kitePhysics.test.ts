@@ -460,8 +460,8 @@ test('silk shader flight visuals update safely on all kite models and rabiola ri
   assert.ok(ribbonsField.length >= 36);
   assert.ok(ribbonGeo && ribbonGeo.getAttribute('aSideOffset'), 'Expected aSideOffset LOD attribute on rabiola ribbons');
   for (const rb of ribbonsField) {
-    assert.ok(rb.length >= 0.40 && rb.length <= 0.70, `Expected longer visible ribbon 0.40..0.70m, got ${rb.length}`);
-    assert.ok(rb.width >= 0.016 && rb.width <= 0.026, `Expected visible paper ribbon 0.016..0.026m, got ${rb.width}`);
+    assert.ok(rb.length >= 0.48 && rb.length <= 0.82, `Expected balanced longer ribbon 0.48..0.82m, got ${rb.length}`);
+    assert.ok(rb.width >= 0.020 && rb.width <= 0.032, `Expected visible fuller ribbon 0.020..0.032m, got ${rb.width}`);
   }
   rabiola.dispose();
 

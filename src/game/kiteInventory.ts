@@ -927,6 +927,7 @@ export function updateOwnedKiteCustomization(
   const target = state.kites[idx];
   const cloned = cloneCustomization(nextConfig);
   cloned.modelId = target.modelId;
+  cloned.noseOrnament = normalizeNoseOrnament(cloned.noseOrnament, target.modelId);
 
   // Enforce model rod rules:
   // - Tradicional: 3 editable sticks (no downward arch on spine)
@@ -1552,7 +1553,7 @@ export function loadSavedInventory(): InventoryState {
                     rotationDeg: Number(s.rotationDeg ?? 0),
                   }))
                 : [],
-              noseOrnament: normalizeNoseOrnament(rawCustom.noseOrnament),
+              noseOrnament: normalizeNoseOrnament(rawCustom.noseOrnament, k.modelId),
             }
           : baseCustom;
 

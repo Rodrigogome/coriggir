@@ -6,6 +6,7 @@ import {
   getModelId,
   isTwoStickEditableModel,
   normalizeNoseOrnament,
+  supportsNoseOrnament,
   type ComputedFrameLayout,
   type KiteCustomizationConfig,
   type KiteModelId,
@@ -1532,39 +1533,35 @@ function createCleanVariantSilkTexture(
   return { tex, isShared: canCache };
 }
 
-const NOSE_ORNAMENT_MAST_NORM_H = 0.21;
 const BLUE_MINI_KITE_DEFAULT_HEX = 0x1d4ed8;
 
 /**
- * Builds the single blue mini-kite ornament mounted directly onto the upper extremity
- * of the kite's existing integrated central spine (zero duplicate vertical rod).
+ * Builds the single decorative blue mini-kite mounted directly onto the tip of the
+ * existing central stick (bico) of the classic Pipa — zero extra rods, no antenna mast,
+ * no additional threads or floating parts.
  */
 function buildNoseOrnamentGroup(
   rawOrnament: Partial<NoseOrnamentConfig> | undefined,
-  spineAnchor: THREE.Vector3,
+  topTipAnchor: THREE.Vector3,
   spineRadiusNorm: number,
-  anchors: KiteFramePoints,
   scale: number,
   disposables: Array<{ dispose: () => void }>,
   silkMaps: SilkSurfaceMaps | null,
-  crossStickMat: THREE.Material,
-  registerFlexGeo: (geo: THREE.BufferGeometry) => void,
   castShadow: boolean,
 ): THREE.Group | null {
-  const ornament = normalizeNoseOrnament(rawOrnament);
+  const ornament = normalizeNoseOrnament(rawOrnament, 'tradicional');
   if (ornament.modelId !== 'pipinha_diamante') return null;
 
   const ornGroup = new THREE.Group();
   ornGroup.name = `kite_nose_ornament_${ornament.modelId}`;
 
-  const mastH = NOSE_ORNAMENT_MAST_NORM_H * scale;
-  const miniH = 0.115 * scale;
-  const miniHalfW = 0.042 * scale;
-  const miniBaseY = spineAnchor.y + mastH * 0.62;
-  const miniMidY = miniBaseY + miniH * 0.45;
+  const miniH = 0.088 * scale;
+  const miniHalfW = 0.036 * scale;
+  // Mounted directly onto the central stick tip (anchors.topTip) without extending the stick
+  const miniBaseY = topTipAnchor.y - miniH * 0.42;
+  const miniMidY = miniBaseY + miniH * 0.56;
   const miniTopY = miniBaseY + miniH;
-  const spineZ = spineAnchor.z;
-  const miniZ = spineZ + (spineRadiusNorm + 0.0010) * scale;
+  const miniZ = topTipAnchor.z + (Math.max(spineRadiusNorm, 0.0028) + 0.0010) * scale;
 
   // Always keep the mini-kite in its iconic royal blue (allowing only blue variants such as #2563eb)
   const rawHex = ornament.colorHex.trim().toLowerCase();
@@ -1578,12 +1575,7 @@ function buildNoseOrnamentGroup(
     metalness: 0.02,
     side: THREE.DoubleSide,
   });
-  const threadMat = new THREE.MeshStandardMaterial({
-    color: 0xf8fafc,
-    roughness: 0.85,
-    metalness: 0.02,
-  });
-  disposables.push(silkMat, threadMat);
+  disposables.push(silkMat);
 
   const shape = new THREE.Shape();
   shape.moveTo(0, miniTopY);
@@ -1595,39 +1587,10 @@ function buildNoseOrnamentGroup(
   const miniGeo = new THREE.ShapeGeometry(shape);
   const miniMesh = new THREE.Mesh(miniGeo, silkMat);
   miniMesh.name = 'nose_ornament_mini_kite_silk';
-  miniMesh.position.set(spineAnchor.x, 0, miniZ);
+  miniMesh.position.set(topTipAnchor.x, 0, miniZ);
   miniMesh.castShadow = castShadow;
   ornGroup.add(miniMesh);
   disposables.push(miniGeo);
-
-  // Mini cross stick sandwiched cleanly between the central spine and the mini-kite silk
-  const crossGeo = new THREE.CylinderGeometry(
-    0.0012 * scale,
-    0.0012 * scale,
-    miniHalfW * 1.9,
-    6,
-  );
-  const crossMesh = new THREE.Mesh(crossGeo, crossStickMat);
-  crossMesh.name = 'nose_ornament_mini_kite_cross';
-  crossMesh.rotation.z = Math.PI * 0.5;
-  crossMesh.position.set(spineAnchor.x, miniMidY, miniZ - 0.0016 * scale);
-  ornGroup.add(crossMesh);
-  disposables.push(crossGeo);
-
-  // Two taut threads from mini-kite lateral corners to main kite upper corners
-  const leftTop = new THREE.Vector3(spineAnchor.x - miniHalfW, miniMidY, miniZ);
-  const rightTop = new THREE.Vector3(spineAnchor.x + miniHalfW, miniMidY, miniZ);
-  for (const [pA, pB] of [
-    [leftTop, anchors.upperLeft],
-    [rightTop, anchors.upperRight],
-  ] as const) {
-    const cordCurve = new THREE.LineCurve3(pA, pB);
-    const cordGeo = new THREE.TubeGeometry(cordCurve, 10, 0.00085 * scale, 5, false);
-    const cordMesh = new THREE.Mesh(cordGeo, threadMat);
-    ornGroup.add(cordMesh);
-    registerFlexGeo(cordGeo);
-    disposables.push(cordGeo);
-  }
 
   return ornGroup;
 }
@@ -1814,26 +1777,19 @@ function buildVariantKite(
   const effSpineRadius = raiaLayout ? raiaLayout.spineRadius : spec.spineRadius * (0.78 + spineThickScale * 0.46);
   const effArchRadius = raiaLayout ? raiaLayout.archRadius : spec.archRadius * (0.78 + archThickScale * 0.46);
 
-  const hasBlueMiniKite =
-    !frameOnly && normalizeNoseOrnament(config.noseOrnament).modelId === 'pipinha_diamante';
-
-  // Back Stick 1: Straight central axis tip-to-tip on the -Z side (integrated extension when blue mini-kite is attached)
+  // Back Stick 1: Straight central axis tip-to-tip on the -Z side (no nose ornaments on variant models)
   const spineBackZNorm = spec.archOverSpine
     ? -(effSpineRadius + 0.0030)
     : -(effSpineRadius + effArchRadius * 2.0 + 0.0030);
   const spineBackZ = spineBackZNorm * scale;
   const tipExt = raiaLayout?.exposedTipExt ?? 0;
-  const spineTopY = hasBlueMiniKite
-    ? yTop + NOSE_ORNAMENT_MAST_NORM_H
-    : tipExt > 0
-    ? yTop + tipExt
-    : yTop - 0.004;
+  const spineTopY = tipExt > 0 ? yTop + tipExt : yTop - 0.004;
   const spineBotY = tipExt > 0 ? yBot - tipExt : yBot + 0.004;
   const spineCurve = new THREE.LineCurve3(
     new THREE.Vector3(0, spineTopY * scale, spineBackZ),
     new THREE.Vector3(0, spineBotY * scale, spineBackZ),
   );
-  const spineGeo = new THREE.TubeGeometry(spineCurve, hasBlueMiniKite ? 22 : 18, effSpineRadius * scale, 8, false);
+  const spineGeo = new THREE.TubeGeometry(spineCurve, 18, effSpineRadius * scale, 8, false);
   const spineMesh = new THREE.Mesh(spineGeo, spineMat);
   spineMesh.name = 'stick_spine_vertical';
   spineMesh.castShadow = castShadow;
@@ -1913,8 +1869,7 @@ function buildVariantKite(
   if (tipExt > 0) {
     const tipCapGeo = new THREE.CylinderGeometry(effSpineRadius * 1.15 * scale, effSpineRadius * 1.15 * scale, 0.008 * scale, 8);
     disposables.push(tipCapGeo);
-    const capYPositions = hasBlueMiniKite ? [spineBotY] : [spineTopY, spineBotY];
-    for (const tipY of capYPositions) {
+    for (const tipY of [spineTopY, spineBotY]) {
       const capMesh = new THREE.Mesh(tipCapGeo, tapeMat);
       capMesh.position.set(0, tipY * scale, spineBackZ);
       group.add(capMesh);
@@ -1936,22 +1891,6 @@ function buildVariantKite(
     const spliceMesh = new THREE.Mesh(spliceGeo, tapeMat);
     spliceMesh.position.set(0, 0, spineBackZ);
     group.add(spliceMesh);
-  }
-
-  if (hasBlueMiniKite) {
-    const ornGroup = buildNoseOrnamentGroup(
-      config.noseOrnament,
-      new THREE.Vector3(0, yTop * scale, spineBackZ),
-      effSpineRadius,
-      anchors,
-      scale,
-      disposables,
-      silkMaps,
-      archMat,
-      registerFlexGeo,
-      castShadow,
-    );
-    if (ornGroup) group.add(ornGroup);
   }
 
   const maxHalfW = halfW * scale;
@@ -2125,26 +2064,14 @@ export function buildBrazilianKite(options: BuildKiteOptions = {}): BrazilianKit
   // === 1. EXACTLY 3 BAMBOO STICKS (Armação) ===
   const stickMeshes: THREE.Mesh[] = [];
   const hasBlueMiniKite =
-    !frameOnly && normalizeNoseOrnament(config.noseOrnament).modelId === 'pipinha_diamante';
+    !frameOnly &&
+    supportsNoseOrnament(modelId) &&
+    normalizeNoseOrnament(config.noseOrnament, modelId).modelId === 'pipinha_diamante';
 
-  // Stick 1: Central Vertical Spine (integrated upward to mini-kite extremity when equipped)
-  const spineOrnamentTop = hasBlueMiniKite
-    ? new THREE.Vector3(
-        anchors.topTip.x,
-        anchors.topTip.y + NOSE_ORNAMENT_MAST_NORM_H * scale,
-        anchors.topTip.z,
-      )
-    : anchors.topTip;
+  // Stick 1: Central Vertical Spine (exact original structure; no mast extension)
   const spineCurve =
     Math.abs(layout.spineCurvature) < 1e-5
-      ? new THREE.LineCurve3(spineOrnamentTop, anchors.bottomTip)
-      : hasBlueMiniKite
-      ? new THREE.CatmullRomCurve3([
-          spineOrnamentTop,
-          anchors.topTip,
-          anchors.spineMid,
-          anchors.bottomTip,
-        ])
+      ? new THREE.LineCurve3(anchors.topTip, anchors.bottomTip)
       : new THREE.QuadraticBezierCurve3(
           anchors.topTip,
           anchors.spineMid,
@@ -2152,7 +2079,7 @@ export function buildBrazilianKite(options: BuildKiteOptions = {}): BrazilianKit
         );
   const spineGeo = new THREE.TubeGeometry(
     spineCurve,
-    hasBlueMiniKite ? 22 : 16,
+    16,
     layout.spineRadius * scale,
     10,
     false,
@@ -2244,21 +2171,11 @@ export function buildBrazilianKite(options: BuildKiteOptions = {}): BrazilianKit
     group.add(knot);
   });
 
-  if (hasBlueMiniKite) {
-    const topLashingKnot = new THREE.Mesh(knotGeo, lashingMat);
-    topLashingKnot.position.copy(anchors.topTip);
-    group.add(topLashingKnot);
-
-    const botCap = new THREE.Mesh(tipCapGeo, lashingMat);
-    botCap.position.copy(anchors.bottomTip);
-    group.add(botCap);
-  } else {
-    [anchors.topTip, anchors.bottomTip].forEach((pos) => {
-      const cap = new THREE.Mesh(tipCapGeo, lashingMat);
-      cap.position.copy(pos);
-      group.add(cap);
-    });
-  }
+  [anchors.topTip, anchors.bottomTip].forEach((pos) => {
+    const cap = new THREE.Mesh(tipCapGeo, lashingMat);
+    cap.position.copy(pos);
+    group.add(cap);
+  });
 
   // === 4. SILK COVERAGE (Seda, strictly from yUpper down to yBot) ===
   const silkGeo = options.customization
@@ -2278,12 +2195,9 @@ export function buildBrazilianKite(options: BuildKiteOptions = {}): BrazilianKit
       config.noseOrnament,
       anchors.topTip,
       layout.spineRadius,
-      anchors,
       scale,
       disposables,
       silkMaps,
-      upperStickMesh.material as THREE.Material,
-      registerFlexGeo,
       castShadow,
     );
     if (ornGroup) group.add(ornGroup);

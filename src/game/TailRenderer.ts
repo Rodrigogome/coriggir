@@ -138,17 +138,17 @@ export class TailRenderer {
 
     this.cordLineMat = createDelicateThreadMaterial({
       color: new THREE.Color(config.cordColor).getHex(),
-      opacity: 0.68,
+      opacity: 0.56,
       nearAlpha: 0.24,
-      farAlpha: 0.135,
-      attenRate: 0.048,
+      farAlpha: 0.075,
+      attenRate: 0.056,
     });
 
     this.ribbonMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: this.paperTex,
       alphaMap: this.alphaTex,
-      alphaTest: 0.14,
+      alphaTest: 0.10,
       vertexColors: true,
       roughness: 0.94,
       metalness: 0.0,
@@ -156,8 +156,8 @@ export class TailRenderer {
       side: THREE.DoubleSide,
     });
 
-    // Preserva visibilidade nítida e espaçada das fitinhas à distância (1x) sem engrossar, e detalhamento real no zoom (até 20x)
-    this.ribbonMat.customProgramCacheKey = () => 'rabiola_paper_lod_std_v8';
+    // Preserva aparência natural 1x de perto/no zoom (até 20x) e leitura nítida, colorida e espaçada à distância
+    this.ribbonMat.customProgramCacheKey = () => 'rabiola_paper_lod_std_v9';
     this.ribbonMat.onBeforeCompile = (shader) => {
       shader.uniforms.uZoomFactor = this.ribbonUniforms.uZoomFactor;
       shader.vertexShader = shader.vertexShader
@@ -167,7 +167,17 @@ export class TailRenderer {
 uniform float uZoomFactor;
 attribute vec3 aSideOffset;
 attribute vec3 aTipOffset;
-varying float vTailEffDist;`,
+varying float vTailEffDist;
+varying vec3 vTailAlbedo;`,
+        )
+        .replace(
+          '#include <color_vertex>',
+          `#include <color_vertex>
+#ifdef USE_COLOR
+  vTailAlbedo = color;
+#else
+  vTailAlbedo = vec3(1.0);
+#endif`,
         )
         .replace(
           '#include <begin_vertex>',
@@ -175,13 +185,14 @@ varying float vTailEffDist;`,
 float rViewDist = length((modelViewMatrix * vec4(transformed, 1.0)).xyz);
 float rEffDist = rViewDist / max(1.0, uZoomFactor);
 vTailEffDist = rEffDist;
-// Reforço sutil apenas contra desaparecimento sub-pixel, mantendo as fitinhas finas e delicadas
-float rTargetHalfW = max(0.0, rEffDist - 18.0) * 0.00050;
+// Perto ou no zoom (<=15m): escala 1.0 fiel ao tamanho físico; à distância: transição suave contra sumiço sub-pixel
+float rDistRamp = smoothstep(15.0, 44.0, rEffDist);
+float rTargetHalfW = min(0.36, rDistRamp * rEffDist * 0.00122);
 float rBaseHalfW = max(0.004, length(aSideOffset));
-float rMinScale = clamp(rTargetHalfW / rBaseHalfW, 1.0, 2.25);
-float rRampScale = clamp(1.0 + max(0.0, rEffDist - 22.0) * 0.015, 1.0, 1.40);
+float rMinScale = clamp(rTargetHalfW / rBaseHalfW, 1.0, 28.0);
+float rRampScale = clamp(1.0 + max(0.0, rEffDist - 18.0) * 0.015, 1.0, 1.45);
 float rLodScale = max(rRampScale, rMinScale);
-float rTipBoost = smoothstep(38.0, 220.0, rEffDist) * 0.22;
+float rTipBoost = smoothstep(26.0, 220.0, rEffDist) * 0.58;
 transformed += aSideOffset * (rLodScale - 1.0) + aTipOffset * rTipBoost;`,
         );
 
@@ -189,15 +200,17 @@ transformed += aSideOffset * (rLodScale - 1.0) + aTipOffset * rTipBoost;`,
         .replace(
           '#include <common>',
           `#include <common>
-varying float vTailEffDist;`,
+varying float vTailEffDist;
+varying vec3 vTailAlbedo;`,
         )
         .replace(
           '#include <opaque_fragment>',
           `#include <opaque_fragment>
-float skySilhouette = smoothstep(18.0, 95.0, vTailEffDist);
-if (skySilhouette > 0.001) {
-  vec3 crispTickColor = gl_FragColor.rgb * vec3(0.20, 0.23, 0.29) + vec3(0.015, 0.02, 0.035);
-  gl_FragColor.rgb = mix(gl_FragColor.rgb, crispTickColor, skySilhouette * 0.76);
+float tailFarLift = smoothstep(22.0, 95.0, vTailEffDist);
+if (tailFarLift > 0.001) {
+  vec3 trueRibbonTone = vTailAlbedo * 1.12;
+  vec3 preservedColor = max(gl_FragColor.rgb * 0.80, trueRibbonTone);
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, preservedColor, tailFarLift * 0.65);
 }`,
         );
     };
@@ -352,13 +365,14 @@ if (skySilhouette > 0.001) {
     // 2. Determinação de LOD por distância efetiva (zoom-aware), preservando fitinhas individualmente espaçadas
     let ribbonStride = 1;
     let segStride = 1;
+    let effDist = 0;
     if (cameraPos && physics.spineNodeCount >= 2) {
       const midIdx = Math.floor(physics.spineNodeCount * 0.35) * 3;
       const dx = sp[midIdx] - cameraPos.x;
       const dy = sp[midIdx + 1] - cameraPos.y;
       const dz = sp[midIdx + 2] - cameraPos.z;
       const camDist = Math.hypot(dx, dy, dz);
-      const effDist = camDist / activeZoom;
+      effDist = camDist / activeZoom;
       const lod = physics.config.lodDistances;
 
       const spanFrac = Math.max(
@@ -368,7 +382,7 @@ if (skySilhouette > 0.001) {
       const ribbonStepMeters =
         (physics.config.tailLength * spanFrac) / Math.max(1, physics.ribbons.length);
       // Garante separação nítida entre fitinhas individuais à distância para nunca virar uma faixa sólida
-      const minWorldGap = effDist > 24 ? effDist * 0.0056 : 0;
+      const minWorldGap = effDist > 24 ? effDist * 0.0068 : 0;
       const gapStride =
         minWorldGap > 0
           ? Math.max(1, Math.floor(minWorldGap / Math.max(0.06, ribbonStepMeters)))
@@ -387,9 +401,14 @@ if (skySilhouette > 0.001) {
         ribbonStride = 1;
         segStride = 1;
       }
-      const maxReadableStride = Math.max(1, Math.floor(physics.ribbons.length / 10));
+      const maxReadableStride = Math.max(1, Math.floor(physics.ribbons.length / 7));
       ribbonStride = Math.min(ribbonStride, maxReadableStride);
     }
+
+    // Suaviza torção vista de lado apenas em média/longa distância, mantendo torção 3D natural de perto e no zoom
+    const distT = cameraPos ? Math.max(0, Math.min(1, (effDist - 22) / 46)) : 0;
+    const billboardBlend = distT * distT * (3 - 2 * distT);
+    const twistDistScale = 1 - billboardBlend * 0.85;
 
     const staticDirty =
       physics.ribbons.length !== this.lastRibbonCount ||
@@ -422,6 +441,7 @@ if (skySilhouette > 0.001) {
       let prevWy = 0;
       let prevWz = 0;
       let hasPrevW = false;
+      let camPerpSign = 0;
       let activeCrossSections = 0;
 
       for (let s = 0; s < totalSections; s++) {
@@ -490,13 +510,51 @@ if (skySilhouette > 0.001) {
         const by = uz * px - ux * pz;
         const bz = ux * py - uy * px;
 
-        const twistAngle = rb.naturalTwist + uFrac * 2.6;
+        const twistAngle = rb.naturalTwist + uFrac * 2.6 * twistDistScale;
         const cosT = Math.cos(twistAngle);
         const sinT = Math.sin(twistAngle);
 
-        const wx = px * cosT + bx * sinT;
-        const wy = py * cosT + by * sinT;
-        const wz = pz * cosT + bz * sinT;
+        let wx = px * cosT + bx * sinT;
+        let wy = py * cosT + by * sinT;
+        let wz = pz * cosT + bz * sinT;
+
+        if (billboardBlend > 0.001 && cameraPos) {
+          const vx = cx - cameraPos.x;
+          const vy = cy - cameraPos.y;
+          const vz = cz - cameraPos.z;
+          const vLen = Math.hypot(vx, vy, vz) || 1;
+          const vdx = vx / vLen;
+          const vdy = vy / vLen;
+          const vdz = vz / vLen;
+          let cpx = vdy * uz - vdz * uy;
+          let cpy = vdz * ux - vdx * uz;
+          let cpz = vdx * uy - vdy * ux;
+          const cpLen = Math.hypot(cpx, cpy, cpz);
+          if (cpLen > 1e-4) {
+            cpx /= cpLen;
+            cpy /= cpLen;
+            cpz /= cpLen;
+            if (camPerpSign === 0) {
+              camPerpSign = wx * cpx + wy * cpy + wz * cpz >= 0 ? 1 : -1;
+            }
+            cpx *= camPerpSign;
+            cpy *= camPerpSign;
+            cpz *= camPerpSign;
+            const mx = wx + (cpx - wx) * billboardBlend;
+            const my = wy + (cpy - wy) * billboardBlend;
+            const mz = wz + (cpz - wz) * billboardBlend;
+            const mLen = Math.hypot(mx, my, mz);
+            if (mLen > 0.05) {
+              wx = mx / mLen;
+              wy = my / mLen;
+              wz = mz / mLen;
+            } else {
+              wx = cpx;
+              wy = cpy;
+              wz = cpz;
+            }
+          }
+        }
 
         // Normal da superfície para iluminação crinkle realista
         const nx = uy * wz - uz * wy;
@@ -504,7 +562,7 @@ if (skySilhouette > 0.001) {
         const nz = ux * wy - uy * wx;
 
         // Nó pinçado no fio ultrafino (s=0), abrindo suavemente na largura real da fitinha de papel
-        const widthProfile = s === 0 ? 0.42 : s === 1 ? 0.90 : 1.0 - uFrac * 0.12;
+        const widthProfile = s === 0 ? 0.48 : s === 1 ? 0.94 : 1.0 - uFrac * 0.10;
         const ox = wx * halfW * widthProfile;
         const oy = wy * halfW * widthProfile;
         const oz = wz * halfW * widthProfile;

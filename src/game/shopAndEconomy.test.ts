@@ -386,7 +386,13 @@ test('Inventory persistence saves and restores coins, sedas, gear, rod finishes,
     inv = buyLinhaFromShop(inv, 'linha-omega-z').state;
     inv = buyRodFinishFromShop(inv, 'envernizada').state;
 
-    inv = creditCoins(inv, 0);
+    inv = creditCoins(inv, 100);
+    inv = buyKiteFromShop(inv, 'tradicional', 'trad-orn-1').state;
+    const tradKite = inv.kites.find((k) => k.instanceId === 'trad-orn-1')!;
+    tradKite.customization.noseOrnament = {
+      modelId: 'pipinha_diamante',
+      colorHex: '#2563eb',
+    };
     inv.kites[0].customization.noseOrnament = {
       modelId: 'pipinha_diamante',
       colorHex: '#2563eb',
@@ -401,8 +407,10 @@ test('Inventory persistence saves and restores coins, sedas, gear, rod finishes,
     assert.equal(loaded.equippedLinhaId, 'linha-omega-z');
     assert.ok(loaded.ownedRodFinishes.includes('envernizada'));
     assert.equal(loaded.kites[0].customization.silkPatternId, 'seda-lobo-sombrio');
-    assert.equal(loaded.kites[0].customization.noseOrnament?.modelId, 'pipinha_diamante');
-    assert.equal(loaded.kites[0].customization.noseOrnament?.colorHex, '#2563eb');
+    assert.equal(loaded.kites[0].customization.noseOrnament?.modelId, 'none');
+    const loadedTrad = loaded.kites.find((k) => k.instanceId === 'trad-orn-1')!;
+    assert.equal(loadedTrad.customization.noseOrnament?.modelId, 'pipinha_diamante');
+    assert.equal(loadedTrad.customization.noseOrnament?.colorHex, '#2563eb');
   } finally {
     if (prevWindow === undefined) {
       delete (globalThis as unknown as { window?: unknown }).window;

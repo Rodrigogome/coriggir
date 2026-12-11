@@ -184,6 +184,10 @@ export const DEFAULT_NOSE_ORNAMENT: NoseOrnamentConfig = {
   colorHex: '#1d4ed8',
 };
 
+export function supportsNoseOrnament(modelId: KiteModelId | null | undefined): boolean {
+  return modelId === 'tradicional';
+}
+
 export const NOSE_ORNAMENT_CATALOG: readonly NoseOrnamentSpec[] = [
   {
     id: 'none',
@@ -193,7 +197,7 @@ export const NOSE_ORNAMENT_CATALOG: readonly NoseOrnamentSpec[] = [
   {
     id: 'pipinha_diamante',
     name: 'Mini Pipa Azul',
-    subtitle: 'Mini pipa azul presa na ponta da vareta central com duas linhas laterais.',
+    subtitle: 'Mini pipa decorativa azul presa diretamente na ponta do bico da pipa comum.',
   },
 ];
 
@@ -203,7 +207,14 @@ export function isValidNoseOrnamentId(id: unknown): id is NoseOrnamentModelId {
 
 export function normalizeNoseOrnament(
   raw?: Partial<NoseOrnamentConfig> | null,
+  modelId?: KiteModelId | null,
 ): NoseOrnamentConfig {
+  if (modelId !== undefined && modelId !== null && !supportsNoseOrnament(modelId)) {
+    return {
+      modelId: 'none',
+      colorHex: DEFAULT_NOSE_ORNAMENT.colorHex,
+    };
+  }
   return {
     modelId: isValidNoseOrnamentId(raw?.modelId) ? raw.modelId : 'none',
     colorHex:
@@ -341,8 +352,9 @@ export function getEditableSticksForModel(modelId: KiteModelId): readonly StickI
 }
 
 export function cloneCustomization(cfg: KiteCustomizationConfig): KiteCustomizationConfig {
+  const modelId = getModelId(cfg);
   return {
-    modelId: getModelId(cfg),
+    modelId,
     useClassicSilk: cfg.useClassicSilk,
     silkPatternId: cfg.silkPatternId ?? null,
     silkBaseColor: cfg.silkBaseColor,
@@ -355,7 +367,7 @@ export function cloneCustomization(cfg: KiteCustomizationConfig): KiteCustomizat
       rodStyle: cfg.frame.rodStyle ? { ...cfg.frame.rodStyle } : undefined,
     },
     shapes: cfg.shapes.map((s) => ({ ...s })),
-    noseOrnament: normalizeNoseOrnament(cfg.noseOrnament),
+    noseOrnament: normalizeNoseOrnament(cfg.noseOrnament, modelId),
   };
 }
 
@@ -506,7 +518,7 @@ export function loadSavedCustomization(): KiteCustomizationConfig {
             rotationDeg: Number(s.rotationDeg ?? 0),
           }))
         : [],
-      noseOrnament: normalizeNoseOrnament(parsed.noseOrnament),
+      noseOrnament: normalizeNoseOrnament(parsed.noseOrnament, getModelId(parsed)),
     };
   } catch {
     return createDefaultCustomization();

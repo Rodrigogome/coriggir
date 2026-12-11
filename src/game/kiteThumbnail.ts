@@ -4,6 +4,7 @@ import {
   getModelId,
   isTwoStickEditableModel,
   normalizeNoseOrnament,
+  supportsNoseOrnament,
   type KiteCustomizationConfig,
   type KiteModelId,
   type NoseOrnamentConfig,
@@ -89,25 +90,18 @@ function renderSedaPatternSvgOverlay(
 function renderNoseOrnamentSvgOverlay(
   ornamentInput: Partial<NoseOrnamentConfig> | undefined,
   topTip: { x: number; y: number },
-  upperLeft: { x: number; y: number },
-  upperRight: { x: number; y: number },
-  spineCol = '#C8A165',
 ): string {
-  const orn = normalizeNoseOrnament(ornamentInput);
+  const orn = normalizeNoseOrnament(ornamentInput, 'tradicional');
   if (orn.modelId !== 'pipinha_diamante') return '';
   const rawHex = (orn.colorHex || '#1d4ed8').trim().toLowerCase();
   const isBlue = rawHex === '#1d4ed8' || rawHex === '#2563eb' || rawHex === '#3b82f6';
   const col = escapeXml(isBlue ? rawHex : '#1d4ed8');
-  const stick = escapeXml(spineCol);
 
-  const apexY = Math.max(4, topTip.y - 17);
-  const miniMidY = apexY + 4.8;
-  const miniBotY = apexY + 9.2;
-  const miniHW = 3.8;
+  const apexY = Math.max(3, topTip.y - 5.8);
+  const miniMidY = topTip.y - 1.2;
+  const miniBotY = topTip.y + 4.2;
+  const miniHW = 4.2;
   return `<g>
-    <line x1="${topTip.x.toFixed(1)}" y1="${topTip.y.toFixed(1)}" x2="${topTip.x.toFixed(1)}" y2="${miniBotY.toFixed(1)}" stroke="${stick}" stroke-width="1.8" stroke-linecap="round"/>
-    <line x1="${(topTip.x - miniHW).toFixed(1)}" y1="${miniMidY.toFixed(1)}" x2="${upperLeft.x.toFixed(1)}" y2="${upperLeft.y.toFixed(1)}" stroke="#F8FAFC" stroke-width="0.9" opacity="0.92"/>
-    <line x1="${(topTip.x + miniHW).toFixed(1)}" y1="${miniMidY.toFixed(1)}" x2="${upperRight.x.toFixed(1)}" y2="${upperRight.y.toFixed(1)}" stroke="#F8FAFC" stroke-width="0.9" opacity="0.92"/>
     <polygon points="${topTip.x.toFixed(1)},${apexY.toFixed(1)} ${(topTip.x + miniHW).toFixed(1)},${miniMidY.toFixed(1)} ${topTip.x.toFixed(1)},${miniBotY.toFixed(1)} ${(topTip.x - miniHW).toFixed(1)},${miniMidY.toFixed(1)}" fill="${col}" stroke="rgba(15,23,42,0.45)" stroke-width="0.6"/>
   </g>`;
 }
@@ -536,13 +530,15 @@ export function buildKiteThumbnailSvg(
   const modelId = getModelId({ modelId: modelIdInput });
   const clipId = `${clipUid}_${modelId}`;
 
-  const hasOrnament = normalizeNoseOrnament(customization.noseOrnament).modelId !== 'none';
+  const hasOrnament =
+    supportsNoseOrnament(modelId) &&
+    normalizeNoseOrnament(customization.noseOrnament, modelId).modelId !== 'none';
 
   if (modelId === 'tradicional') {
     const layout = computeFrameLayout(customization.frame);
-    const scale = hasOrnament ? 108 : 128;
+    const scale = hasOrnament ? 120 : 128;
     const cx = size * 0.5;
-    const cy = size * (hasOrnament ? 0.59 : 0.51);
+    const cy = size * (hasOrnament ? 0.53 : 0.51);
     const toSvgX = (xNorm: number) => cx + xNorm * scale;
     const toSvgY = (yNorm: number) => cy - yNorm * scale;
 
@@ -614,9 +610,6 @@ export function buildKiteThumbnailSvg(
     const ornamentSvg = renderNoseOrnamentSvgOverlay(
       customization.noseOrnament,
       topTip,
-      upperLeft,
-      upperRight,
-      spineCol,
     );
 
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
@@ -649,9 +642,9 @@ export function buildKiteThumbnailSvg(
   const vYWaist = raiaLayout ? raiaLayout.yWaist : spec.yWaist;
   const vHalfW = raiaLayout ? raiaLayout.halfW : spec.halfW;
   const maxDim = Math.max(vHalfW, Math.abs(vYTop), Math.abs(vYBot), 0.25);
-  const scale = Math.min(hasOrnament ? 112 : 132, (hasOrnament ? 35 : 41) / maxDim);
+  const scale = Math.min(132, 41 / maxDim);
   const cx = size * 0.5;
-  const cy = size * (hasOrnament ? 0.58 : 0.49);
+  const cy = size * 0.49;
 
   const sampleCount = 16;
   const rightPts: string[] = [];
@@ -725,13 +718,6 @@ export function buildKiteThumbnailSvg(
     raiaLayout && raiaLayout.exposedTipExt > 0
       ? `<line x1="${cx.toFixed(1)}" y1="${(minY - 2.2).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${minY.toFixed(1)}" stroke="#cbd5e1" stroke-width="1.8" stroke-linecap="round"/><line x1="${cx.toFixed(1)}" y1="${maxY.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${(maxY + 2.2).toFixed(1)}" stroke="#cbd5e1" stroke-width="1.8" stroke-linecap="round"/>`
       : '';
-  const ornamentSvg = renderNoseOrnamentSvgOverlay(
-    customization.noseOrnament,
-    { x: cx, y: minY },
-    { x: minX, y: cy - vYWaist * scale },
-    { x: maxX, y: cy - vYWaist * scale },
-  );
-
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
     <defs>
       <clipPath id="${clipId}">
@@ -742,7 +728,6 @@ export function buildKiteThumbnailSvg(
     ${tipNubsSvg}
     <g clip-path="url(#${clipId})">${silkContent}</g>
     <polygon points="${polyPts}" fill="none" stroke="${modelId === 'raia_azul' ? '#38BDF8' : 'rgba(15,23,42,0.45)'}" stroke-width="${modelId === 'raia_azul' ? '1.3' : '1.2'}"/>
-    ${ornamentSvg}
   </svg>`;
 }
 
@@ -781,13 +766,15 @@ export function getKiteThumbnailRealSedaLayers(
       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">${inner}</svg>`,
     )}`;
 
-  const hasOrnament = normalizeNoseOrnament(customization.noseOrnament).modelId !== 'none';
+  const hasOrnament =
+    supportsNoseOrnament(modelId) &&
+    normalizeNoseOrnament(customization.noseOrnament, modelId).modelId !== 'none';
 
   if (modelId === 'tradicional') {
     const layout = computeFrameLayout(customization.frame);
-    const scale = hasOrnament ? 108 : 128;
+    const scale = hasOrnament ? 120 : 128;
     const cx = size * 0.5;
-    const cy = size * (hasOrnament ? 0.59 : 0.51);
+    const cy = size * (hasOrnament ? 0.53 : 0.51);
     const toSvgX = (xNorm: number) => cx + xNorm * scale;
     const toSvgY = (yNorm: number) => cy - yNorm * scale;
 
@@ -846,9 +833,6 @@ export function getKiteThumbnailRealSedaLayers(
     const ornamentSvg = renderNoseOrnamentSvgOverlay(
       customization.noseOrnament,
       topTip,
-      upperLeft,
-      upperRight,
-      spineCol,
     );
     const frameSvg = `
       <polygon points="${topTip.x.toFixed(1)},${topTip.y.toFixed(1)} ${upperRight.x.toFixed(1)},${upperRight.y.toFixed(1)} ${lowerRight.x.toFixed(1)},${lowerRight.y.toFixed(1)} ${botTip.x.toFixed(1)},${botTip.y.toFixed(1)} ${lowerLeft.x.toFixed(1)},${lowerLeft.y.toFixed(1)} ${upperLeft.x.toFixed(1)},${upperLeft.y.toFixed(1)}" fill="none" stroke="#94A3B8" stroke-width="1.1"/>
@@ -884,9 +868,9 @@ export function getKiteThumbnailRealSedaLayers(
   const vYWaist = raiaLayout ? raiaLayout.yWaist : spec.yWaist;
   const vHalfW = raiaLayout ? raiaLayout.halfW : spec.halfW;
   const maxDim = Math.max(vHalfW, Math.abs(vYTop), Math.abs(vYBot), 0.25);
-  const scale = Math.min(hasOrnament ? 112 : 132, (hasOrnament ? 35 : 41) / maxDim);
+  const scale = Math.min(132, 41 / maxDim);
   const cx = size * 0.5;
-  const cy = size * (hasOrnament ? 0.58 : 0.49);
+  const cy = size * 0.49;
 
   const sampleCount = 16;
   const rightPts: string[] = [];
@@ -916,13 +900,7 @@ export function getKiteThumbnailRealSedaLayers(
   const shapesSvg = allShapes
     .map((s) => renderShapeSvg(s, minX, minY, spanW, spanH))
     .join('');
-  const ornamentSvg = renderNoseOrnamentSvgOverlay(
-    customization.noseOrnament,
-    { x: cx, y: minY },
-    { x: minX, y: cy - vYWaist * scale },
-    { x: maxX, y: cy - vYWaist * scale },
-  );
-  const frameSvg = `<polygon points="${clipPoints}" fill="none" stroke="rgba(15,23,42,0.45)" stroke-width="1.2"/>${ornamentSvg}`;
+  const frameSvg = `<polygon points="${clipPoints}" fill="none" stroke="rgba(15,23,42,0.45)" stroke-width="1.2"/>`;
 
   return {
     clipPoints,

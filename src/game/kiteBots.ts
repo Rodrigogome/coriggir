@@ -95,12 +95,14 @@ import {
   createKiteActionsController,
   evaluateWindFieldAt,
   getPlayerHandPosition,
+  KITE_PHYSICS_CONSTANTS,
   launchKite,
   loseKite,
   stepKitePhysics,
   type KiteActionsInterface,
   type KitePhysicsState,
 } from './kitePhysics';
+import { CANAVIAL_BOUNDS } from './pipaoRabioludoLayout';
 import {
   DetachedRabiolaEntity,
   KiteRabiola,
@@ -385,6 +387,18 @@ export interface BotSimState {
   lastPlayerGroundY?: number;
   pendingDesbiqueAudio?: boolean;
   desbiqueAudioCooldown?: number;
+  lataoPhase?: 'soltar_linha' | 'relogio_combate';
+  lataoPlannedLineLength?: number;
+  lataoPhaseTime?: number;
+  lataoRelogioTargetLen?: number;
+  lataoStyle?: 'cortador_baixo' | 'puxador_cruzado' | 'tenteador_misto';
+  lataoActionMode?: 'relogio' | 'puxao_forte' | 'tenteio_lateral' | 'soltar_controle';
+  lataoActionTimer?: number;
+  lataoActionDuration?: number;
+  lataoSide?: -1 | 1;
+  lataoTargetTilt?: number;
+  lataoCanavialTargetX?: number;
+  lataoCanavialTargetZ?: number;
 }
 
 function makeBotCustomConfig(
@@ -1098,11 +1112,16 @@ export function createBotSimsFromPlacements(
     kite.targetLineLength = 10.5;
     kite.desbiqueSide = idx % 2 === 0 ? 1 : -1;
 
-    const maxLineLength = rollBotMaxLineLength(rng);
-    const desiredLineLength = Math.min(
-      maxLineLength,
-      Math.max(45, spec.targetLineLength ?? (pipaoLatao ? 145 : 95)),
-    );
+    const inCanavialCorridor = pipaoLatao && isInPipaoCanavialZone(spec.x, spec.z);
+    const aiSeed = (idx + 1) * 1.73 + (hash % 17) * 0.19;
+    const lataoPlan = pipaoLatao
+      ? computePipaoLataoPlan(spec.x, spec.z, spec, aiSeed, 1, hash, rng)
+      : null;
+
+    const maxLineLength = lataoPlan ? lataoPlan.maxLineLength : rollBotMaxLineLength(rng);
+    const desiredLineLength = lataoPlan
+      ? Math.min(maxLineLength, lataoPlan.plannedLineLength)
+      : Math.min(maxLineLength, Math.max(45, spec.targetLineLength ?? 95));
     const lineId = spec.lineId ?? bundle.lineId ?? pickBotLineId(rng);
     const rabiolaMeters = bundle.rabiolaMeters;
     const region: BotSimState['region'] = isRooftop
@@ -1143,7 +1162,7 @@ export function createBotSimsFromPlacements(
       aiTargetId: null,
       aiTimer: (idx * 0.41) % 1.2,
       aiDuration: 1.3 + ((hash % 7) * 0.25),
-      aiSeed: (idx + 1) * 1.73 + (hash % 17) * 0.19,
+      aiSeed,
       desiredLineLength,
       maxLineLength,
       spinSign: idx % 2 === 0 ? 1 : -1,
@@ -1172,6 +1191,24 @@ export function createBotSimsFromPlacements(
         soltarLinhas: 0,
         directionChanges: 0,
       },
+      ...(lataoPlan
+        ? {
+            lataoPhase: 'soltar_linha' as const,
+            lataoPlannedLineLength: lataoPlan.plannedLineLength,
+            lataoPhaseTime: 0,
+            lataoRelogioTargetLen: inCanavialCorridor
+              ? Math.max(450, Math.round(lataoPlan.plannedLineLength * 0.78))
+              : Math.max(52, Math.round(lataoPlan.plannedLineLength * 0.78)),
+            lataoStyle: lataoPlan.style,
+            lataoActionMode: 'soltar_controle' as const,
+            lataoActionTimer: 0,
+            lataoActionDuration: 1.6,
+            lataoSide: (idx % 2 === 0 ? 1 : -1) as -1 | 1,
+            lataoTargetTilt: (idx % 2 === 0 ? 1 : -1) * 0.85,
+            lataoCanavialTargetX: lataoPlan.canavialTargetX,
+            lataoCanavialTargetZ: lataoPlan.canavialTargetZ,
+          }
+        : {}),
     };
   });
 }
@@ -1355,6 +1392,685 @@ function advanceBotPatrolManeuver(sim: BotSimState, elapsedTime: number): void {
   sim.aiManeuverTimer = 0;
 }
 
+const LATAO_STYLES: ReadonlyArray<'cortador_baixo' | 'puxador_cruzado' | 'tenteador_misto'> = [
+  'cortador_baixo',
+  'puxador_cruzado',
+  'tenteador_misto',
+];
+
+function isInPipaoCanavialZone(x: number, z: number): boolean {
+  return x >= 480 && x <= CANAVIAL_BOUNDS.maxX + 40 && z >= 1350 && z <= 2950;
+}
+
+function computePipaoLataoPlan(
+  homeX: number,
+  homeZ: number,
+  spec: BotPlacementSpec | undefined,
+  aiSeed: number,
+  serial: number,
+  hashSeed: number,
+  rng: () => number,
+): {
+  maxLineLength: number;
+  plannedLineLength: number;
+  canavialTargetX: number;
+  canavialTargetZ: number;
+  style: 'cortador_baixo' | 'puxador_cruzado' | 'tenteador_misto';
+} {
+  const r1 = Math.max(0, Math.min(0.999999, rng()));
+  const r2 = Math.max(0, Math.min(0.999999, rng()));
+  const styleIdx = (Math.abs(hashSeed) + serial + Math.floor(r1 * 3)) % LATAO_STYLES.length;
+  const style = LATAO_STYLES[styleIdx];
+
+  if (isInPipaoCanavialZone(homeX, homeZ)) {
+    const xSpan = CANAVIAL_BOUNDS.minX + 180 + r1 * 230 + ((Math.sin(aiSeed + serial) * 0.5 + 0.5) * 60);
+    const canavialTargetX = Math.max(
+      CANAVIAL_BOUNDS.minX + 160,
+      Math.min(CANAVIAL_BOUNDS.minX + 490, Math.round(xSpan)),
+    );
+    const canavialCenterZ = (CANAVIAL_BOUNDS.minZ + CANAVIAL_BOUNDS.maxZ) * 0.5;
+    const zOffsetFromCenter = Math.max(-145, Math.min(145, (homeZ - 2088) * 1.15));
+    const zScatter = (r2 - 0.5) * 120 + Math.cos(aiSeed * 1.9 + serial) * 32;
+    const canavialTargetZ = Math.round(
+      Math.max(CANAVIAL_BOUNDS.minZ + 220, Math.min(CANAVIAL_BOUNDS.maxZ - 220, canavialCenterZ + zOffsetFromCenter + zScatter)),
+    );
+    const distToCanavial = Math.hypot(canavialTargetX - homeX, canavialTargetZ - homeZ);
+    const plannedLineLength = Math.max(
+      580,
+      Math.min(750, Math.round(distToCanavial * (1.03 + r1 * 0.06))),
+    );
+    const maxLineLength = Math.min(
+      KITE_PHYSICS_CONSTANTS.maxLineLength,
+      Math.max(720, plannedLineLength + 120),
+    );
+    return {
+      maxLineLength,
+      plannedLineLength,
+      canavialTargetX,
+      canavialTargetZ,
+      style,
+    };
+  }
+
+  const baseTarget = spec?.targetLineLength ?? 145;
+  const maxLineLength = rollBotMaxLineLength(rng);
+  const plannedLineLength = Math.min(
+    maxLineLength,
+    Math.max(65, Math.round(baseTarget * (0.94 + r1 * 0.14))),
+  );
+  return {
+    maxLineLength,
+    plannedLineLength,
+    canavialTargetX: homeX,
+    canavialTargetZ: homeZ + plannedLineLength * 0.85,
+    style,
+  };
+}
+
+interface PipaoLataoStepParams {
+  sim: BotSimState;
+  actions: KiteActionsInterface;
+  elapsedTime: number;
+  dt: number;
+  effectiveIntensity: BotCombatIntensity;
+  intensityProfile: BotCombatIntensityProfile;
+  myHand: Vec3;
+  myRightX: number;
+  myRightZ: number;
+  horizDistFromBot: number;
+  altAboveBot: number;
+  clearanceAboveGround: number;
+  activeTarget: BotAiOpponentInfo | null;
+  cruzoOpponent: BotAiOpponentInfo | null;
+  chosenOppBase: Vec3;
+  chosenOppLinePt: Vec3;
+  chosenOppLineDir: Vec3;
+  chosenDist: number;
+  chosenSegDist: number;
+  chosenSinCross: number;
+  isThreatened: boolean;
+  env?: BotAiEnvironment;
+}
+
+function stepPipaoLataoStrategy(p: PipaoLataoStepParams): BotCombatSubMode {
+  const {
+    sim,
+    actions,
+    elapsedTime,
+    dt,
+    effectiveIntensity,
+    intensityProfile,
+    myHand,
+    myRightX,
+    myRightZ,
+    horizDistFromBot,
+    altAboveBot,
+    clearanceAboveGround,
+    activeTarget,
+    cruzoOpponent,
+    chosenOppBase,
+    chosenOppLinePt,
+    chosenOppLineDir,
+    chosenDist,
+    chosenSegDist,
+    isThreatened,
+    env,
+  } = p;
+
+  if (!sim.lataoPhase) {
+    sim.lataoPhase = 'soltar_linha';
+    sim.lataoPhaseTime = 0;
+  }
+  sim.lataoPhaseTime = (sim.lataoPhaseTime ?? 0) + dt;
+
+  const inCanavialZone = isInPipaoCanavialZone(sim.homeX, sim.homeZ);
+  const plannedLen = Math.min(
+    sim.maxLineLength - 4,
+    Math.max(65, sim.lataoPlannedLineLength ?? sim.desiredLineLength),
+  );
+  const targetX = sim.lataoCanavialTargetX ?? CANAVIAL_BOUNDS.minX + 260;
+  const targetZ = sim.lataoCanavialTargetZ ?? (CANAVIAL_BOUNDS.minZ + CANAVIAL_BOUNDS.maxZ) * 0.5;
+  const absBicoAngle = Math.abs(sim.kite.bicoAngle);
+  const elevDeg = (Math.atan2(altAboveBot, Math.max(1, horizDistFromBot)) * 180) / Math.PI;
+  const distToHand = Math.hypot(
+    sim.kite.x - myHand.x,
+    sim.kite.y - myHand.y,
+    sim.kite.z - myHand.z,
+  );
+  const steerLinearErr = (targetAngle: number) =>
+    Math.max(-2.06, Math.min(2.06, targetAngle)) - sim.kite.bicoAngle;
+  const applyTilt = (targetAngle: number) => {
+    const clampedTarget = Math.max(-2.02, Math.min(2.02, targetAngle));
+    const err = clampedTarget - sim.kite.bicoAngle;
+    const absTarget = Math.abs(clampedTarget);
+    const highTilt = absTarget > 1.5;
+    const stopThresh = highTilt ? 0.09 : 0.1;
+    const spinCap = highTilt ? Math.min(1.94, absTarget) : 1.55;
+    const movingOutward =
+      Math.sign(sim.kite.bicoAngVel) === Math.sign(sim.kite.bicoAngle) &&
+      Math.sign(err) === Math.sign(sim.kite.bicoAngle);
+    const brakeMargin = Math.abs(sim.kite.bicoAngVel) > 1.4 ? 0.24 : 0.06;
+    const coastingOutward = absBicoAngle >= spinCap - brakeMargin && movingOutward;
+    if (
+      Math.abs(err) > stopThresh &&
+      !coastingOutward &&
+      (absBicoAngle < spinCap || Math.sign(err) !== Math.sign(sim.kite.bicoAngle))
+    ) {
+      actions.girarBico(err >= 0 ? 1 : -1);
+    } else {
+      actions.pararGiro();
+    }
+  };
+
+  const rand01 = (offset: number): number => {
+    const s = Math.sin((elapsedTime + offset) * 6.47 + sim.aiSeed * 3.17);
+    return 0.5 + 0.5 * s;
+  };
+
+  // === FASE 1 — SOLTAR MUITA LINHA (PROGRESSIVAMENTE RUMO AO CANAVIAL) ===
+  if (sim.lataoPhase === 'soltar_linha') {
+    sim.aiMode = 'patrol';
+    sim.aiTargetId = null;
+
+    // Alternating left & right tenteios biased smoothly toward Canavial target Z so kites fly East (+X) and descend cleanly
+    const prevSide: -1 | 1 = sim.lataoSide ?? 1;
+    const zErr = targetZ - sim.kite.z;
+    const dirToTarget: -1 | 1 = (zErr * myRightZ + (targetX - sim.kite.x) * myRightX) >= 0 ? 1 : -1;
+    const movingTowardTargetZ = prevSide === dirToTarget;
+    const weavePeriod = inCanavialZone
+      ? elevDeg > 25
+        ? movingTowardTargetZ
+          ? 5.6
+          : 2.3
+        : Math.abs(zErr) > 36
+          ? movingTowardTargetZ
+            ? 4.2
+            : 2.2
+          : 3.1
+      : 2.6;
+    sim.lataoActionTimer = (sim.lataoActionTimer ?? 0) + dt;
+    if (sim.lataoActionTimer >= weavePeriod) {
+      sim.lataoActionTimer = 0;
+      sim.lataoSide = (prevSide * -1) as -1 | 1;
+      sim.combatTargetSide = sim.lataoSide;
+    }
+    const side: -1 | 1 = sim.lataoSide ?? 1;
+
+    // Gradual, non-instant line payout synchronized with actual downwind kite travel
+    const slackLeadMargin = sim.kite.lineLength < 55 ? 24 : inCanavialZone ? 54 : 28;
+    const canPayOut =
+      sim.kite.lineLength < plannedLen - 1.5 &&
+      (sim.kite.lineLength < distToHand + slackLeadMargin || sim.kite.tension > 0.14);
+
+    const longLineScale =
+      sim.kite.lineLength > 380 ? 6.5 : sim.kite.lineLength > 140 ? 3.2 : sim.kite.lineLength > 45 ? 2.0 : 1.0;
+    const desiredMeterRate = inCanavialZone
+      ? sim.kite.lineLength < 65
+        ? 13.0
+        : 20.5 + (sim.aiSeed % 4) * 1.1
+      : effectiveIntensity === 'extremo'
+        ? 22.0
+        : 15.0;
+    const baseWheelStep = KITE_PHYSICS_CONSTANTS.reelStepMeters * longLineScale;
+    const stepPerSec = desiredMeterRate / Math.max(1.5, baseWheelStep);
+
+    // Target low-to-medium Canavial altitude as line grows (descends naturally instead of rocketing overhead)
+    const targetAltAboveGround = inCanavialZone
+      ? horizDistFromBot < 65
+        ? 18 + horizDistFromBot * 0.2
+        : Math.max(22, Math.min(72, 20 + horizDistFromBot * 0.075))
+      : Math.max(20, Math.min(54, 18 + horizDistFromBot * 0.28));
+    const minDescentElev = inCanavialZone ? (horizDistFromBot > 70 ? 11.5 : 16.0) : 19.5;
+    const needLowerDescent =
+      horizDistFromBot > 18 &&
+      clearanceAboveGround > targetAltAboveGround + 2.0 &&
+      elevDeg > minDescentElev;
+
+    const cycleT = ((elapsedTime * 0.85 + sim.aiSeed * 0.37) % 1 + 1) % 1;
+    const pullThreshold = inCanavialZone && elevDeg > 22 ? 0.15 : 0.34;
+    // Never pull upright during Phase 1 (upright pulls launch the kite straight overhead to 77 deg!);
+    // execute downward-Eastward pulls when tilted past horizontal (~1.62..2.12 rad) to descend naturally toward Canavial.
+    const wantPullBurst =
+      needLowerDescent &&
+      absBicoAngle >= 1.62 &&
+      absBicoAngle <= 2.12 &&
+      cycleT > pullThreshold &&
+      clearanceAboveGround > 20.0;
+
+    let subMode: BotCombatSubMode = 'soltar_linha';
+    if (wantPullBurst) {
+      sim.aiPhase = 'puxao_sweep';
+      actions.puxar();
+      subMode = 'puxao_corte';
+      if (canPayOut && sim.kite.tension > 0.22) {
+        actions.soltarLinha(dt * stepPerSec * 1.05);
+      }
+    } else {
+      sim.aiPhase = 'desbique_calm';
+      actions.soltarTenteio();
+      const targetTilt = needLowerDescent
+        ? side * 1.98
+        : side * (0.78 + Math.sin(elapsedTime * 1.4 + sim.aiSeed) * 0.18);
+      applyTilt(targetTilt);
+      if (canPayOut) {
+        actions.soltarLinha(dt * stepPerSec);
+        subMode = 'soltar_linha';
+      } else {
+        subMode = 'tenteio_lateral';
+      }
+    }
+
+    sim.desiredLineLength = Math.max(sim.desiredLineLength, Math.min(sim.maxLineLength, plannedLen));
+
+    // Transition to Phase 2 (Relógio) once planned line is out in the Canavial airspace
+    const phaseTime = sim.lataoPhaseTime ?? 0;
+    const reachedPlannedLen = sim.kite.lineLength >= plannedLen * 0.92;
+    const reachedCanavialSky =
+      sim.kite.x >= CANAVIAL_BOUNDS.minX + 40 || horizDistFromBot >= plannedLen * 0.65;
+    const shouldStartRelogio = inCanavialZone
+      ? (reachedPlannedLen && (reachedCanavialSky || phaseTime >= 52)) || phaseTime >= 72
+      : reachedPlannedLen || phaseTime >= (effectiveIntensity === 'extremo' ? 2.4 : 4.8);
+
+    if (shouldStartRelogio) {
+      sim.lataoPhase = 'relogio_combate';
+      sim.lataoPhaseTime = 0;
+      sim.lataoActionMode = 'relogio';
+      sim.lataoActionTimer = 0;
+      sim.lataoActionDuration = inCanavialZone ? 1.35 + rand01(0.3) * 0.75 : 0.75 + rand01(0.3) * 0.4;
+      sim.lataoRelogioTargetLen = inCanavialZone
+        ? Math.max(470, Math.min(plannedLen - 50, Math.round(sim.kite.lineLength * (0.80 + rand01(0.9) * 0.10))))
+        : Math.max(46, Math.round(sim.kite.lineLength * 0.78));
+      sim.desiredLineLength = sim.lataoRelogioTargetLen;
+    }
+
+    sim.combatSubMode = subMode;
+    return subMode;
+  }
+
+  // === FASES 2, 3 & 4 — RELÓGIO + PUXÕES + TENTEIOS + COMBATE CONTÍNUO ===
+
+  // Defense against stronger line / active danger
+  if (isThreatened && activeTarget) {
+    sim.aiMode = 'defending_evade';
+    sim.aiTargetId = activeTarget.id;
+
+    let evX = sim.kite.x - activeTarget.kiteX;
+    let evY = 1.6 + Math.max(0, sim.kite.y - activeTarget.kiteY) * 0.25;
+    let evZ = sim.kite.z - activeTarget.kiteZ;
+    const evLen = Math.hypot(evX, evY, evZ) || 1;
+    evX /= evLen;
+    evY /= evLen;
+    evZ /= evLen;
+
+    const align =
+      sim.kite.bicoDirX * evX + sim.kite.bicoDirY * evY + sim.kite.bicoDirZ * evZ;
+    const oppCuttingHard = Boolean(
+      cruzoOpponent && activeTarget.isPulling && activeTarget.tension > 0.55,
+    );
+    const evadePulse = Math.sin(elapsedTime * 3.8 + sim.aiSeed);
+    const evLat = evX * myRightX + evZ * myRightZ;
+    const evSide: -1 | 1 = evLat >= 0 ? 1 : -1;
+    sim.lataoSide = evSide;
+    sim.combatTargetSide = evSide;
+
+    if (oppCuttingHard && evadePulse < 0.35) {
+      sim.aiPhase = 'desbique_aim';
+      actions.soltarTenteio();
+      applyTilt(evSide * 1.15);
+      if (sim.kite.lineLength < sim.maxLineLength - 4) {
+        actions.soltarLinha(dt * (inCanavialZone ? 1.15 : 2.8));
+      }
+      sim.combatSubMode = 'soltar_linha';
+      return 'soltar_linha';
+    } else if ((align > 0.44 || evadePulse > 0.35) && elevDeg < 42 && absBicoAngle < 1.55) {
+      sim.aiPhase = 'puxao_sweep';
+      actions.puxar();
+      sim.combatSubMode = 'puxao_corte';
+      return 'puxao_corte';
+    } else {
+      sim.aiPhase = 'desbique_aim';
+      actions.soltarTenteio();
+      applyTilt(evSide * 1.15);
+      if (sim.kite.lineLength < sim.maxLineLength - 4) {
+        actions.soltarLinha(dt * (inCanavialZone ? 0.9 : 2.2));
+      }
+      sim.combatSubMode = 'tenteio_lateral';
+      return 'tenteio_lateral';
+    }
+  }
+
+  // Evaluate target geometry & crossing opportunity (Phase 3)
+  const cruzoHint = env?.cruzoHintsByBotId?.get(sim.id);
+  const inCruzoNow = Boolean(cruzoOpponent || cruzoHint);
+  const inActiveDuel = Boolean(
+    activeTarget && (inCruzoNow || chosenSegDist < 13.5 || chosenDist < 19.0),
+  );
+
+  if (activeTarget) {
+    sim.aiTargetId = activeTarget.id;
+    sim.aiMode = inActiveDuel ? 'attacking_cruzo' : 'hunting_cruzo';
+  } else {
+    sim.aiTargetId = null;
+    sim.aiMode = 'patrol';
+  }
+
+  let rawOppLat = 0;
+  let deltaY = 0;
+  let depthDiff = 0;
+  let crossDirSign: -1 | 1 = sim.lataoSide ?? 1;
+  let sideToOpp: -1 | 1 = sim.lataoSide ?? 1;
+
+  if (activeTarget) {
+    const oppSpanFrac = inActiveDuel ? 0.78 : 0.85;
+    const fallbackCrossX = chosenOppBase.x + (activeTarget.kiteX - chosenOppBase.x) * oppSpanFrac;
+    const fallbackCrossY = chosenOppBase.y + (activeTarget.kiteY - chosenOppBase.y) * oppSpanFrac;
+    const fallbackCrossZ = chosenOppBase.z + (activeTarget.kiteZ - chosenOppBase.z) * oppSpanFrac;
+    const anchorPt = cruzoHint
+      ? cruzoHint.contactPoint
+      : chosenSegDist < chosenDist * 0.85
+        ? chosenOppLinePt
+        : { x: fallbackCrossX, y: fallbackCrossY, z: fallbackCrossZ };
+
+    rawOppLat = (anchorPt.x - sim.kite.x) * myRightX + (anchorPt.z - sim.kite.z) * myRightZ;
+    sideToOpp = Math.abs(rawOppLat) > 0.75 ? (rawOppLat >= 0 ? 1 : -1) : (sim.lataoSide ?? 1);
+
+    const oppLineVec = cruzoHint ? cruzoHint.oppLineDir : chosenOppLineDir;
+    const sawPerpX = -oppLineVec.z;
+    const sawPerpZ = oppLineVec.x;
+    const sawPerpLen = Math.hypot(sawPerpX, sawPerpZ) || 1;
+    const sawSideAlign = (sawPerpX / sawPerpLen) * myRightX + (sawPerpZ / sawPerpLen) * myRightZ;
+    crossDirSign = sawSideAlign >= 0 ? 1 : -1;
+
+    const leadT = inActiveDuel ? 0.22 : 0.42;
+    const predOppY = anchorPt.y + activeTarget.kiteVy * leadT;
+    deltaY = predOppY - sim.kite.y;
+
+    const oppRefLen = Math.max(46, activeTarget.lineLength);
+    const aimHandDist = Math.hypot(
+      anchorPt.x - myHand.x,
+      Math.max(myHand.y + 8.0, predOppY) - myHand.y,
+      anchorPt.z - myHand.z,
+    );
+    const desiredCombatLen = inCanavialZone
+      ? Math.max(
+          400,
+          Math.min(
+            plannedLen + 20,
+            Math.max(oppRefLen * 0.97, Math.min(oppRefLen + 20, aimHandDist * 1.01)),
+          ),
+        )
+      : Math.max(
+          48,
+          Math.min(
+            sim.maxLineLength - 4,
+            Math.max(oppRefLen * 0.96, Math.min(oppRefLen + 10, aimHandDist * 0.99)),
+          ),
+        );
+    depthDiff = desiredCombatLen - sim.kite.lineLength;
+  } else {
+    const minPatrolLen = inCanavialZone
+      ? Math.max(390, Math.round(plannedLen * 0.74))
+      : Math.max(52, Math.round(plannedLen * 0.65));
+    const maxPatrolLen = plannedLen;
+    const patrolTarget = sim.lataoRelogioTargetLen ?? minPatrolLen;
+    depthDiff = patrolTarget - sim.kite.lineLength;
+    if (Math.abs(depthDiff) < 22) {
+      const nextTarget =
+        patrolTarget < (minPatrolLen + maxPatrolLen) * 0.5 ? maxPatrolLen : minPatrolLen;
+      sim.lataoRelogioTargetLen = nextTarget;
+    }
+    const zErr = targetZ - sim.kite.z;
+    sideToOpp =
+      Math.abs(zErr) > 36
+        ? ((zErr * myRightZ >= 0 ? 1 : -1) as -1 | 1)
+        : (((sim.lataoSide ?? 1) * -1) as -1 | 1);
+  }
+
+  // Keep Canavial altitude natural & low-to-medium (12..25 deg) so kites stay inside Canavial sky
+  const tooHighInCanavial = inCanavialZone && (elevDeg > 23 || clearanceAboveGround > 135);
+  const needPushBackIntoCanavial =
+    inCanavialZone && !tooHighInCanavial && sim.kite.x < CANAVIAL_BOUNDS.minX + 30;
+
+  const computeLataoTiltMag = (mode: NonNullable<BotSimState['lataoActionMode']>, cycleIdx: number): number => {
+    const veryLowCanavial = clearanceAboveGround < 22;
+
+    if (veryLowCanavial) {
+      return 0.56 + (cycleIdx % 2) * 0.14;
+    }
+    if (tooHighInCanavial && !inCruzoNow) {
+      return 1.98;
+    }
+    if (activeTarget) {
+      if (deltaY < -3.0) {
+        return 1.98;
+      }
+      if (deltaY > 3.5 && !inCanavialZone) {
+        return Math.max(0.55, 0.88 - Math.min(0.3, (deltaY - 3.5) * 0.035));
+      }
+    }
+    if (mode === 'relogio') {
+      return inCanavialZone ? 1.88 + (cycleIdx % 2) * 0.08 : 0.78 + (cycleIdx % 2) * 0.16;
+    }
+    if (mode === 'puxao_forte') {
+      return inCruzoNow ? 1.25 + (cycleIdx % 3) * 0.18 : 1.92 + (cycleIdx % 3) * 0.04;
+    }
+    if (mode === 'soltar_controle') {
+      return inCanavialZone ? 1.94 + (cycleIdx % 2) * 0.06 : 0.92 + (cycleIdx % 2) * 0.15;
+    }
+    return inCanavialZone ? 1.78 + (cycleIdx % 3) * 0.08 : 0.92 + (cycleIdx % 3) * 0.18;
+  };
+
+  // Phase 2/3/4 Action State Machine (continuous variety across relógio, puxão, tenteio, soltar linha)
+  sim.lataoActionTimer = (sim.lataoActionTimer ?? 0) + dt;
+  let actionMode = sim.lataoActionMode ?? 'relogio';
+  const actionDur = Math.max(0.14, sim.lataoActionDuration ?? 1.4);
+
+  const pickNextLataoAction = (prevMode: NonNullable<BotSimState['lataoActionMode']>) => {
+    const nextCycle = (sim.combatCycleCount ?? 0) + 1;
+    sim.combatCycleCount = nextCycle;
+    const style = sim.lataoStyle ?? 'tenteador_misto';
+    const rA = rand01(0.19);
+    const rB = rand01(0.73);
+    const initialRelogioWindow =
+      (sim.lataoPhaseTime ?? 0) < (inCanavialZone ? 4.8 : 1.5) &&
+      (inCanavialZone || chosenDist > 22);
+
+    let nextMode: NonNullable<BotSimState['lataoActionMode']>;
+    let nextSide: -1 | 1 = sim.lataoSide ?? sideToOpp;
+    let nextDur: number;
+
+    if (initialRelogioWindow && !inCruzoNow) {
+      // Phase 2 start: visible relógio reeling + varied strong puxões + lateral tenteios
+      if (prevMode === 'relogio') {
+        nextMode = rA > 0.35 ? 'puxao_forte' : 'tenteio_lateral';
+        nextDur = nextMode === 'puxao_forte'
+          ? (tooHighInCanavial ? 0.72 + rB * 0.3 : 0.45 + rB * 0.3)
+          : 0.38 + rB * 0.28;
+      } else if (prevMode === 'puxao_forte') {
+        nextMode = 'tenteio_lateral';
+        nextDur = 0.36 + rB * 0.28;
+      } else {
+        nextMode = 'relogio';
+        nextDur = inCanavialZone ? 1.05 + rB * 0.65 : 0.45 + rB * 0.35;
+      }
+      if (!tooHighInCanavial || nextCycle % 4 === 0) {
+        nextSide = activeTarget ? sideToOpp : (((nextSide * -1) as -1 | 1));
+      }
+    } else if (inCruzoNow) {
+      // Phase 3 active line crossing duel: saw laterally across opponent line + tension management
+      if (prevMode === 'tenteio_lateral') {
+        if (sim.kite.tension > 0.85 && rA < 0.42 && sim.kite.lineLength < plannedLen + 15) {
+          nextMode = 'soltar_controle';
+          nextDur = 0.24 + rB * 0.22;
+        } else {
+          nextMode = 'puxao_forte';
+          nextDur = 0.36 + rB * 0.32;
+        }
+      } else if (prevMode === 'puxao_forte') {
+        nextSide = (crossDirSign * (nextCycle % 2 === 0 ? 1 : -1)) as -1 | 1;
+        if (nextCycle % 4 === 0 && sim.kite.lineLength < plannedLen + 15) {
+          nextMode = 'soltar_controle';
+          nextDur = 0.24 + rB * 0.2;
+        } else if (nextCycle % 5 === 0 && sim.kite.lineLength > (inCanavialZone ? 430 : 48)) {
+          nextMode = 'relogio';
+          nextDur = 0.36 + rB * 0.24;
+        } else {
+          nextMode = 'tenteio_lateral';
+          nextDur = Math.max(0.18, intensityProfile.tenteioBurstMin) + rB * 0.22;
+        }
+      } else {
+        nextSide = (crossDirSign * (nextCycle % 2 === 0 ? 1 : -1)) as -1 | 1;
+        nextMode = 'tenteio_lateral';
+        nextDur = Math.max(0.18, intensityProfile.tenteioBurstMin) + rB * 0.2;
+      }
+    } else if (activeTarget) {
+      // Hunting crossing opportunity: align depth (relogio / soltar) + slice laterally across opponent line
+      const shouldFlip = Math.abs(rawOppLat) < 3.5;
+      if (tooHighInCanavial && Math.sign(sim.kite.bicoAngle || 1) === sideToOpp && nextCycle % 3 !== 0) {
+        nextSide = sim.lataoSide ?? sideToOpp;
+      } else {
+        nextSide = shouldFlip ? (((sim.lataoSide ?? 1) * -1) as -1 | 1) : sideToOpp;
+      }
+
+      if (prevMode === 'tenteio_lateral') {
+        if ((needPushBackIntoCanavial || (depthDiff > 16 && !tooHighInCanavial)) && sim.kite.lineLength < plannedLen + 15) {
+          nextMode = 'soltar_controle';
+          nextDur = 0.45 + rB * 0.4;
+        } else if (depthDiff < -14 && rA < 0.5 && sim.kite.lineLength > (inCanavialZone ? 430 : 42)) {
+          nextMode = 'relogio';
+          nextDur = 0.65 + rB * 0.6;
+        } else {
+          nextMode = 'puxao_forte';
+          nextDur = tooHighInCanavial
+            ? 0.72 + rB * 0.32
+            : intensityProfile.pullBurstMin +
+              rB * (intensityProfile.pullBurstMax - intensityProfile.pullBurstMin) +
+              (style === 'puxador_cruzado' ? 0.14 : 0);
+        }
+      } else if (prevMode === 'puxao_forte') {
+        if (
+          (sim.kite.tension > 0.78 || needPushBackIntoCanavial || (nextCycle % 4 === 0 && !tooHighInCanavial)) &&
+          sim.kite.lineLength < plannedLen + 15
+        ) {
+          nextMode = 'soltar_controle';
+          nextDur = 0.34 + rB * 0.36;
+        } else if (depthDiff < -10 || nextCycle % 3 === 0) {
+          nextMode = 'relogio';
+          nextDur = 0.55 + rB * 0.55;
+        } else {
+          nextMode = 'tenteio_lateral';
+          nextDur = 0.24 + rB * 0.24;
+        }
+      } else {
+        nextMode = tooHighInCanavial && absBicoAngle >= 1.55 ? 'puxao_forte' : 'tenteio_lateral';
+        nextDur = nextMode === 'puxao_forte' ? 0.75 + rB * 0.3 : 0.24 + rB * 0.26;
+      }
+    } else {
+      // Phase 4 continuous varied solo/patrol cycling
+      if (!tooHighInCanavial || nextCycle % 4 === 0) {
+        nextSide = ((sim.lataoSide ?? 1) * (rA > 0.35 ? -1 : 1)) as -1 | 1;
+      }
+      if (prevMode === 'relogio') {
+        nextMode = rA > 0.35 || tooHighInCanavial ? 'puxao_forte' : 'tenteio_lateral';
+        nextDur = nextMode === 'puxao_forte'
+          ? (tooHighInCanavial ? 0.8 + rB * 0.35 : 0.52 + rB * 0.4)
+          : 0.65 + rB * 0.55;
+      } else if (prevMode === 'puxao_forte') {
+        nextMode =
+          (sim.kite.tension > 0.72 || needPushBackIntoCanavial || (depthDiff > 24 && !tooHighInCanavial)) &&
+          sim.kite.lineLength < plannedLen + 15
+            ? 'soltar_controle'
+            : 'tenteio_lateral';
+        nextDur = nextMode === 'soltar_controle' ? 0.75 + rB * 0.65 : 0.65 + rB * 0.5;
+      } else if (prevMode === 'tenteio_lateral') {
+        nextMode = tooHighInCanavial ? 'puxao_forte' : depthDiff < -18 || rA < 0.45 ? 'relogio' : 'puxao_forte';
+        nextDur = nextMode === 'relogio' ? 1.1 + rB * 0.8 : (tooHighInCanavial ? 0.8 + rB * 0.3 : 0.48 + rB * 0.38);
+      } else {
+        nextMode = depthDiff < -10 ? 'relogio' : 'tenteio_lateral';
+        nextDur = nextMode === 'relogio' ? 1.1 + rB * 0.85 : 0.6 + rB * 0.5;
+      }
+    }
+
+    sim.lataoActionMode = nextMode;
+    sim.lataoActionTimer = 0;
+    sim.lataoActionDuration = nextDur;
+    sim.lataoSide = nextSide;
+    sim.lataoTargetTilt = nextSide * computeLataoTiltMag(nextMode, nextCycle);
+    sim.combatTargetSide = nextSide;
+    actionMode = nextMode;
+  };
+
+  // Early tension-control interrupt when line gets artificially taut
+  const overTautGuard =
+    !inCruzoNow &&
+    actionMode !== 'soltar_controle' &&
+    sim.kite.tension > 0.86 &&
+    (sim.lataoActionTimer ?? 0) > 0.34;
+  if ((sim.lataoActionTimer ?? 0) >= actionDur || overTautGuard) {
+    pickNextLataoAction(actionMode);
+  }
+
+  const targetTilt =
+    sim.lataoTargetTilt ??
+    (sim.lataoSide ?? sideToOpp) * computeLataoTiltMag(actionMode, sim.combatCycleCount ?? 0);
+
+  let subMode: BotCombatSubMode;
+  const lineStepBase = inCanavialZone ? 0.75 : 1.15;
+  const phase2MaxLen = inCanavialZone ? Math.min(sim.maxLineLength - 6, plannedLen + 25) : sim.maxLineLength - 6;
+
+  if (actionMode === 'relogio') {
+    sim.aiPhase = 'reeling';
+    actions.soltarTenteio();
+    applyTilt(targetTilt);
+    const minSafeLen = inCanavialZone ? 465 : 34;
+    if (sim.kite.lineLength > minSafeLen) {
+      actions.recolherLinha(dt * lineStepBase * 1.45 * intensityProfile.lineRateMult);
+    }
+    subMode = 'recolher_ajuste';
+  } else if (actionMode === 'puxao_forte') {
+    const err = steerLinearErr(targetTilt);
+    if (
+      absBicoAngle < 0.26 ||
+      (tooHighInCanavial && absBicoAngle < 1.65) ||
+      (!inCanavialZone && Math.abs(err) > 0.75 && absBicoAngle < 0.45)
+    ) {
+      sim.aiPhase = 'desbique_aim';
+      actions.soltarTenteio();
+      applyTilt(targetTilt);
+    } else {
+      sim.aiPhase = 'puxao_sweep';
+      actions.puxar();
+    }
+    subMode = 'puxao_corte';
+  } else if (actionMode === 'soltar_controle') {
+    sim.aiPhase = 'desbique_calm';
+    actions.soltarTenteio();
+    applyTilt(targetTilt);
+    if (sim.kite.lineLength < phase2MaxLen) {
+      actions.soltarLinha(dt * lineStepBase * 1.15 * intensityProfile.lineRateMult);
+    }
+    subMode = 'soltar_linha';
+  } else {
+    sim.aiPhase = 'desbique_aim';
+    actions.soltarTenteio();
+    applyTilt(targetTilt);
+    if (depthDiff < -16 && !inCruzoNow && sim.kite.lineLength > (inCanavialZone ? 465 : 34)) {
+      actions.recolherLinha(dt * lineStepBase * 0.85 * intensityProfile.lineRateMult);
+    } else if (
+      (depthDiff > 16 || needPushBackIntoCanavial) &&
+      !tooHighInCanavial &&
+      elevDeg < 45 &&
+      sim.kite.lineLength < phase2MaxLen
+    ) {
+      actions.soltarLinha(dt * lineStepBase * 0.8 * intensityProfile.lineRateMult);
+    }
+    subMode = 'tenteio_lateral';
+  }
+
+  sim.combatSubMode = subMode;
+  return subMode;
+}
+
 /**
  * Steps one bot's ground micro-movement, launch sequence, AI state machine, and kite flight physics.
  */
@@ -1458,12 +2174,40 @@ export function stepBotSim(
       sim.rabiolaPalette = [...nextSpec.rabiolaPalette];
       sim.customization = cloneCustomization(nextSpec.customization);
       sim.kiteSerial += 1;
-      sim.maxLineLength = rollBotMaxLineLength(rng);
-      sim.desiredLineLength = Math.min(
-        sim.maxLineLength,
-        sim.placementSpec?.targetLineLength ??
-          110 + rng() * Math.min(260, Math.max(40, sim.maxLineLength - 110)),
-      );
+      const relaunchHash = hashPlacementId(sim.id, sim.kiteSerial);
+      const relaunchPlan = isPipaoLataoBot(sim.placementSpec)
+        ? computePipaoLataoPlan(
+            sim.homeX,
+            sim.homeZ,
+            sim.placementSpec,
+            sim.aiSeed,
+            sim.kiteSerial,
+            relaunchHash,
+            rng,
+          )
+        : null;
+      sim.maxLineLength = relaunchPlan ? relaunchPlan.maxLineLength : rollBotMaxLineLength(rng);
+      sim.desiredLineLength = relaunchPlan
+        ? Math.min(sim.maxLineLength, relaunchPlan.plannedLineLength)
+        : Math.min(
+            sim.maxLineLength,
+            sim.placementSpec?.targetLineLength ??
+              110 + rng() * Math.min(260, Math.max(40, sim.maxLineLength - 110)),
+          );
+      if (relaunchPlan) {
+        sim.lataoPhase = 'soltar_linha';
+        sim.lataoPlannedLineLength = relaunchPlan.plannedLineLength;
+        sim.lataoPhaseTime = 0;
+        sim.lataoRelogioTargetLen = isInPipaoCanavialZone(sim.homeX, sim.homeZ)
+          ? Math.max(450, Math.round(relaunchPlan.plannedLineLength * 0.78))
+          : Math.max(52, Math.round(relaunchPlan.plannedLineLength * 0.78));
+        sim.lataoStyle = relaunchPlan.style;
+        sim.lataoActionMode = 'soltar_controle';
+        sim.lataoActionTimer = 0;
+        sim.lataoActionDuration = 1.6;
+        sim.lataoCanavialTargetX = relaunchPlan.canavialTargetX;
+        sim.lataoCanavialTargetZ = relaunchPlan.canavialTargetZ;
+      }
       sim.cutReactionTimer = 0;
       sim.picotadaReactionTimer = 0;
       sim.aiMode = 'patrol';
@@ -1569,12 +2313,22 @@ export function stepBotSim(
     sim.lastGroundKiteX = sim.kite.x;
     sim.lastGroundKiteZ = sim.kite.z;
   }
+  const pipaoLatao = isPipaoLataoBot(sim.placementSpec);
+  const lataoCanavialFlight =
+    pipaoLatao && (sim.lataoPhase === 'soltar_linha' || isInPipaoCanavialZone(sim.homeX, sim.homeZ));
   const clearanceAboveGround = sim.kite.y - groundBelowKite;
   const horizDistFromBot = Math.max(4, Math.hypot(sim.kite.x - sim.player.x, sim.kite.z - sim.player.z));
   const altAboveBot = sim.kite.y - sim.player.y;
-  const tooLowAngle = altAboveBot < horizDistFromBot * 0.23;
-  const tooLowGround =
-    clearanceAboveGround < 6.5 || (clearanceAboveGround < 11.5 && sim.kite.bicoDirY < -0.04);
+  const minSafeSlope =
+    lataoCanavialFlight && horizDistFromBot > 110
+      ? 0.068
+      : pipaoLatao && horizDistFromBot > 90
+        ? 0.14
+        : 0.23;
+  const tooLowAngle = altAboveBot < horizDistFromBot * minSafeSlope;
+  const tooLowGround = pipaoLatao
+    ? clearanceAboveGround < 9.5 || (clearanceAboveGround < 14.5 && sim.kite.bicoDirY < -0.18)
+    : clearanceAboveGround < 6.5 || (clearanceAboveGround < 11.5 && sim.kite.bicoDirY < -0.04);
   const lowSafety = tooLowGround || tooLowAngle;
   const tooOverhead = altAboveBot > horizDistFromBot * 1.48 && horizDistFromBot > 6.5;
   const combatTooOverhead = altAboveBot > horizDistFromBot * 1.72 && horizDistFromBot > 6.5;
@@ -1582,12 +2336,15 @@ export function stepBotSim(
   // True physical instability & branch snag detection
   const absBicoAngle = Math.abs(sim.kite.bicoAngle);
   const bicoUpright = absBicoAngle < 0.72;
-  const isInvertedOrDiving =
-    sim.kite.bicoDirY < -0.22 || absBicoAngle > 1.72 || Math.abs(sim.kite.bicoAngVel) > 6.4;
+  const isInvertedOrDiving = pipaoLatao
+    ? absBicoAngle > 2.24 ||
+      Math.abs(sim.kite.bicoAngVel) > 7.4 ||
+      (clearanceAboveGround < 16.5 && sim.kite.bicoDirY < -0.22)
+    : sim.kite.bicoDirY < -0.22 || absBicoAngle > 1.72 || Math.abs(sim.kite.bicoAngVel) > 6.4;
   const isStalling =
     sim.kite.tension < 0.06 &&
     sim.kite.vy < -1.4 &&
-    clearanceAboveGround < 14.0 &&
+    clearanceAboveGround < (pipaoLatao ? 12.5 : 14.0) &&
     altAboveBot > 5.0;
   const lineBranchSnagged = Boolean(env?.lineObstacleContact?.snagged);
 
@@ -1614,7 +2371,9 @@ export function stepBotSim(
   myRightZ /= myRightLen;
 
   const myLineSpec = getLineTypeSpec(sim.lineId);
-  const engageRadius = intensityProfile.engageRadius;
+  const engageRadius = lataoCanavialFlight
+    ? Math.max(intensityProfile.engageRadius, 380)
+    : intensityProfile.engageRadius;
 
   let chosenOpponent: BotAiOpponentInfo | null = null;
   let chosenScore = -Infinity;
@@ -1762,7 +2521,9 @@ export function stepBotSim(
   const shouldPursueAparo = Boolean(
     chosenAparo &&
       (chosenAparo.hookedToBotId === sim.id ||
-        (!cruzoOpponent &&
+        (!(pipaoLatao && sim.lataoPhase === 'soltar_linha') &&
+          !(lataoCanavialFlight && chosenDist > 55) &&
+          !cruzoOpponent &&
           (!activeTarget || chosenDist > 26 || chosenAparoUrgency > chosenScore * 0.72))),
   );
 
@@ -1900,6 +2661,32 @@ export function stepBotSim(
         actions.recolherLinha(dt * 2.7);
       }
     }
+  } else if (pipaoLatao) {
+    // 2.5 Exclusive Bot Pipa Latão-Festival 4-Phase Strategy (Soltar Muita Linha -> Relógio -> Combate -> Contínuo)
+    nextCombatSubMode = stepPipaoLataoStrategy({
+      sim,
+      actions,
+      elapsedTime,
+      dt,
+      effectiveIntensity,
+      intensityProfile,
+      myHand,
+      myRightX,
+      myRightZ,
+      horizDistFromBot,
+      altAboveBot,
+      clearanceAboveGround,
+      activeTarget,
+      cruzoOpponent,
+      chosenOppBase,
+      chosenOppLinePt,
+      chosenOppLineDir,
+      chosenDist,
+      chosenSegDist,
+      chosenSinCross,
+      isThreatened,
+      env,
+    });
   } else if (isThreatened && activeTarget) {
     // 3. Brief tactical evasion / largada when snagged or losing high-tension trade against stronger line
     sim.aiMode = 'defending_evade';

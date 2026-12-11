@@ -8,6 +8,7 @@ import {
   updateTail,
   type TailKiteState,
 } from './kiteRabiola';
+import { setSharedTailCameraZoom } from './TailRenderer';
 
 const flatGround = () => 0;
 
@@ -325,8 +326,8 @@ test('Test 6: Ribbons keep alternating sides, thin realistic dimensions, neighbo
   assert.ok(signTransitions > tail.physics.ribbons.length * 0.45, 'Ribbons must alternate sides along cord');
 
   for (const rb of tail.physics.ribbons) {
-    assert.ok(rb.length >= 0.40 && rb.length <= 0.70, `Expected longer ribbon 0.40..0.70m, got ${rb.length}`);
-    assert.ok(rb.width >= 0.016 && rb.width <= 0.026, `Expected visible paper ribbon 0.016..0.026m, got ${rb.width}`);
+    assert.ok(rb.length >= 0.48 && rb.length <= 0.82, `Expected balanced longer ribbon 0.48..0.82m, got ${rb.length}`);
+    assert.ok(rb.width >= 0.020 && rb.width <= 0.032, `Expected visible fuller ribbon 0.020..0.032m, got ${rb.width}`);
     assertAllFinite(rb.pos, 'ribbonBody');
   }
 
@@ -499,3 +500,112 @@ test('Test 8: Player + multiple bots run simultaneously with independent seeds a
   disposeTail(twinA);
   disposeTail(twinB);
 });
+
+test('Test 10: Distant visibility preserves individual ribbon colors, zoom restores close-up detail, and ribbons resist edge-on collapse', () => {
+  const tail = createTail({
+    ...TAIL_DEFAULT_CONFIG,
+    colorPalette: TAIL_COLOR_PALETTES.carnival,
+    randomSeed: 1010,
+  });
+  const anchor = { x: 0, y: 120, z: 0 };
+  tail.physics.resetAt(anchor, { x: 0, y: -0.2, z: 1 });
+
+  const dt = 1 / 60;
+  for (let i = 0; i < 60; i++) {
+    updateTail(
+      tail,
+      dt,
+      makeKiteState(anchor.x, anchor.y, anchor.z, i * dt),
+      { x: 1.0, y: 0.1, z: 7.5 },
+      flatGround,
+      null,
+      { x: 0, y: 120, z: -12 }, // true close-up (12m from anchor at y=120)
+    );
+  }
+  const nearDrawCount = tail.renderer.ribbonGeo!.drawRange.count;
+
+  // Far altitude (200m) at 1x zoom
+  setSharedTailCameraZoom(1.0);
+  const farCam = { x: 0, y: 1.6, z: -165 };
+  updateTail(
+    tail,
+    dt,
+    makeKiteState(anchor.x, anchor.y, anchor.z, 1.1),
+    { x: 1.0, y: 0.1, z: 7.5 },
+    flatGround,
+    null,
+    farCam,
+  );
+  const farDrawCount = tail.renderer.ribbonGeo!.drawRange.count;
+  assert.ok(farDrawCount > 0 && farDrawCount < nearDrawCount, 'Far 1x view should thin stride while keeping active ribbons');
+
+  // Verify active far ribbons preserve distinct palette colors (not overwritten to white)
+  const indexAttr = tail.renderer.ribbonGeo!.index!;
+  const activeVertIndices = new Set<number>();
+  for (let i = 0; i < farDrawCount; i++) {
+    activeVertIndices.add(indexAttr.getX(i));
+  }
+
+  const colorAttr = tail.renderer.ribbonGeo!.attributes.color;
+  const distinctColorBuckets = new Set<string>();
+  for (const v of activeVertIndices) {
+    const r = Math.round(colorAttr.getX(v) * 20);
+    const g = Math.round(colorAttr.getY(v) * 20);
+    const b = Math.round(colorAttr.getZ(v) * 20);
+    distinctColorBuckets.add(`${r},${g},${b}`);
+  }
+  assert.ok(
+    distinctColorBuckets.size >= 4,
+    `Expected multiple distinct ribbon colors preserved at distance, got ${distinctColorBuckets.size}`,
+  );
+
+  // Verify active far ribbons stay oriented away from edge-on collapse relative to camera
+  const posAttr = tail.renderer.ribbonGeo!.attributes.position;
+  const sideAttr = tail.renderer.ribbonGeo!.attributes.aSideOffset;
+  let edgePerpSum = 0;
+  let edgeSamples = 0;
+  for (const v of activeVertIndices) {
+    const sx = sideAttr.getX(v);
+    const sy = sideAttr.getY(v);
+    const sz = sideAttr.getZ(v);
+    const sLen = Math.hypot(sx, sy, sz);
+    if (sLen < 1e-4) continue;
+    const vx = posAttr.getX(v) - farCam.x;
+    const vy = posAttr.getY(v) - farCam.y;
+    const vz = posAttr.getZ(v) - farCam.z;
+    const vLen = Math.hypot(vx, vy, vz) || 1;
+    const dot = Math.abs((sx / sLen) * (vx / vLen) + (sy / sLen) * (vy / vLen) + (sz / sLen) * (vz / vLen));
+    edgePerpSum += 1 - dot;
+    edgeSamples++;
+  }
+  assert.ok(edgeSamples > 0);
+  assert.ok(
+    edgePerpSum / edgeSamples > 0.78,
+    `Expected distant ribbons to stay camera-readable instead of edge-on (avg perp ${(edgePerpSum / edgeSamples).toFixed(3)})`,
+  );
+
+  // Zooming in 12x from same far distance smoothly restores full close-up detail
+  setSharedTailCameraZoom(12.0);
+  updateTail(
+    tail,
+    dt,
+    makeKiteState(anchor.x, anchor.y, anchor.z, 1.2),
+    { x: 1.0, y: 0.1, z: 7.5 },
+    flatGround,
+    null,
+    farCam,
+  );
+  const zoomedDrawCount = tail.renderer.ribbonGeo!.drawRange.count;
+  assert.equal(zoomedDrawCount, nearDrawCount, '12x zoom from far distance must restore full close-up ribbon count');
+  setSharedTailCameraZoom(1.0);
+
+  // Verify shader hook strings & delicate central cord alpha
+  assert.ok(
+    tail.renderer.cordLineMat.uniforms.uFarAlpha.value <= 0.10,
+    'Central cord farAlpha should stay delicate so colored ribbons dominate at altitude',
+  );
+  assert.equal(tail.renderer.ribbonMat.customProgramCacheKey(), 'rabiola_paper_lod_std_v9');
+
+  disposeTail(tail);
+});
+

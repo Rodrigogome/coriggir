@@ -8,6 +8,7 @@ import {
 import {
   getModelId,
   normalizeNoseOrnament,
+  supportsNoseOrnament,
   type KiteCustomizationConfig,
   type StickId,
 } from '../game/kiteCustomization';
@@ -83,12 +84,14 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
   const propGroupRef = useRef<THREE.Group | null>(null);
   const propDisposablesRef = useRef<Array<{ dispose: () => void }>>([]);
 
+  const previewModelId = getModelId(config);
   const hasBlueMiniKiteOrnament =
     previewMode === 'kite' &&
     !frameOnly &&
-    normalizeNoseOrnament(config.noseOrnament).modelId === 'pipinha_diamante';
-  const defaultDist = hasBlueMiniKiteOrnament ? 2.85 : 2.05;
-  const targetY = hasBlueMiniKiteOrnament ? 0.17 : 0;
+    supportsNoseOrnament(previewModelId) &&
+    normalizeNoseOrnament(config.noseOrnament, previewModelId).modelId === 'pipinha_diamante';
+  const defaultDist = hasBlueMiniKiteOrnament ? 2.25 : 2.05;
+  const targetY = hasBlueMiniKiteOrnament ? 0.05 : 0;
 
   const orbitRef = useRef({ yaw: 0.28, pitch: 0.14, dist: defaultDist });
   const targetYRef = useRef(targetY);

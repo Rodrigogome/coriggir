@@ -173,7 +173,7 @@ test('Raia allows customizing its exact 2 rods (finish, colors, thickness, downw
   assert.notEqual(saved.customization.frame.bicoSizeCm, 28);
 });
 
-test('Raia Azul & Raia Veloster support 2-rod offsetY customization, nose ornaments, 3D build, and distinct flight', () => {
+test('Raia Azul & Raia Veloster support 2-rod offsetY customization, forbid nose ornaments, build 2-stick 3D, and fly distinctly', () => {
   let inv = creditCoins(createInitialInventoryState(), 300);
   inv = buyKiteFromShop(inv, 'raia_azul', 'azul-1').state;
   inv = buyKiteFromShop(inv, 'raia_veloster', 'veloster-1').state;
@@ -187,7 +187,7 @@ test('Raia Azul & Raia Veloster support 2-rod offsetY customization, nose orname
 
   const savedVeloster = inv.kites.find((k) => k.instanceId === 'veloster-1')!;
   assert.equal(savedVeloster.customization.frame.upper.offsetY, 0.045);
-  assert.equal(savedVeloster.customization.noseOrnament?.modelId, 'pipinha_diamante');
+  assert.equal(savedVeloster.customization.noseOrnament?.modelId, 'none');
 
   const azulBuilt = buildBrazilianKite({
     scale: 2.1,
@@ -199,7 +199,10 @@ test('Raia Azul & Raia Veloster support 2-rod offsetY customization, nose orname
   });
   assert.equal(azulBuilt.stickMeshes.length, 2);
   assert.equal(velosterBuilt.stickMeshes.length, 2);
-  assert.ok(velosterBuilt.group.children.some((c) => c.name === 'kite_nose_ornament_pipinha_diamante'));
+  assert.equal(
+    velosterBuilt.group.children.some((c) => c.name === 'kite_nose_ornament_pipinha_diamante'),
+    false,
+  );
   azulBuilt.dispose();
   velosterBuilt.dispose();
 

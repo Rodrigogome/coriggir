@@ -13,7 +13,9 @@ import {
   createDefaultCustomizationForModel,
   NOSE_ORNAMENT_CATALOG,
   normalizeNoseOrnament,
+  supportsNoseOrnament,
 } from './kiteCustomization';
+import { buildKiteThumbnailSvg } from './kiteThumbnail';
 
 test('kite proportions reproduce 60 : 40 : 38 Brazilian reference frame', () => {
   assert.equal(KITE_PROPORTIONS.spineLength, 0.60);
@@ -270,14 +272,32 @@ test('Raia starts strongly curved in X-Y with zero -Z pullback and scales spine 
   kiteWide.dispose();
 });
 
-test('Blue mini-kite ornament is the sole ornament, integrates onto central spine without a duplicate rod, and preserves anchors', () => {
+test('Blue mini-kite ornament is exclusive to classic Pipa, mounts directly on bico topTip without extra rod or threads, and rejects other models', () => {
   assert.deepEqual(
     NOSE_ORNAMENT_CATALOG.map((o) => o.id),
     ['none', 'pipinha_diamante'],
   );
-  assert.equal(normalizeNoseOrnament({ modelId: 'bandeirola_bico' as never }).modelId, 'none');
-  assert.equal(normalizeNoseOrnament({ modelId: 'estrela_bico' as never }).modelId, 'none');
-  assert.equal(normalizeNoseOrnament({ modelId: 'coroa_pontas' as never }).modelId, 'none');
+  assert.equal(normalizeNoseOrnament({ modelId: 'bandeirola_bico' as never }, 'tradicional').modelId, 'none');
+  assert.equal(normalizeNoseOrnament({ modelId: 'estrela_bico' as never }, 'tradicional').modelId, 'none');
+  assert.equal(normalizeNoseOrnament({ modelId: 'coroa_pontas' as never }, 'tradicional').modelId, 'none');
+
+  // Exclusivity: non-tradicional models never normalize or render nose ornaments
+  for (const blockedModel of ['raia', 'peixinho', 'raia_veloster', 'flechinha', 'raia_azul'] as const) {
+    assert.equal(
+      normalizeNoseOrnament({ modelId: 'pipinha_diamante', colorHex: '#1d4ed8' }, blockedModel).modelId,
+      'none',
+      `${blockedModel} must not allow nose ornament`,
+    );
+    const blockedCfg = createDefaultCustomizationForModel(blockedModel);
+    blockedCfg.noseOrnament = { modelId: 'pipinha_diamante', colorHex: '#1d4ed8' };
+    const blockedKite = buildBrazilianKite({ scale: 2.0, customization: blockedCfg });
+    assert.equal(
+      blockedKite.group.children.some((c) => c.name.startsWith('kite_nose_ornament_')),
+      false,
+      `${blockedModel} must not render nose ornament in 3D`,
+    );
+    blockedKite.dispose();
+  }
 
   const scale = 2.0;
   const plainCfg = createDefaultCustomizationForModel('tradicional');
@@ -287,7 +307,7 @@ test('Blue mini-kite ornament is the sole ornament, integrates onto central spin
   const plainKite = buildBrazilianKite({ scale, customization: plainCfg });
   const ornKite = buildBrazilianKite({ scale, customization: ornCfg });
 
-  // No duplicate stick added; anchors & silk remain identical
+  // No extra stick or mast extension; anchors, silk, and spine bounds remain identical
   assert.equal(ornKite.stickMeshes.length, 3);
   assert.ok(ornKite.anchors.topTip.equals(plainKite.anchors.topTip));
   assert.ok(ornKite.anchors.bottomTip.equals(plainKite.anchors.bottomTip));
@@ -296,39 +316,79 @@ test('Blue mini-kite ornament is the sole ornament, integrates onto central spin
   assert.ok(ornKite.anchors.bridleTop.equals(plainKite.anchors.bridleTop));
   assert.ok(ornKite.anchors.tailAnchor.equals(plainKite.anchors.tailAnchor));
 
-  // Single continuous spine extends upward past topTip without creating a separate mast cylinder
-  const spinePos = ornKite.stickMeshes[0].geometry.attributes.position;
-  let spineMaxY = -Infinity;
-  let spineMinY = Infinity;
-  for (let i = 0; i < spinePos.count; i++) {
-    const y = spinePos.getY(i);
-    if (y > spineMaxY) spineMaxY = y;
-    if (y < spineMinY) spineMinY = y;
-  }
-  assert.ok(spineMaxY > ornKite.anchors.topTip.y + 0.19 * scale);
-  assert.ok(Math.abs(spineMinY - ornKite.anchors.bottomTip.y) < 0.02);
+  const getSpineRange = (kite: ReturnType<typeof buildBrazilianKite>) => {
+    const pos = kite.stickMeshes[0].geometry.attributes.position;
+    let maxY = -Infinity;
+    let minY = Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      if (y > maxY) maxY = y;
+      if (y < minY) minY = y;
+    }
+    return { minY, maxY };
+  };
+  const plainSpine = getSpineRange(plainKite);
+  const ornSpine = getSpineRange(ornKite);
+  assert.ok(
+    Math.abs(ornSpine.maxY - plainSpine.maxY) < 1e-4,
+    'Central spine must NOT extend upward with a separate mast',
+  );
+  assert.ok(Math.abs(ornSpine.minY - plainSpine.minY) < 1e-4);
 
   const ornGroup = ornKite.group.children.find(
     (c) => c.name === 'kite_nose_ornament_pipinha_diamante',
   );
-  assert.ok(ornGroup, 'Expected blue mini-kite ornament group');
+  assert.ok(ornGroup, 'Expected blue mini-kite ornament group on classic Pipa');
   assert.equal(
     ornGroup!.children.length,
-    4,
-    'Ornament group must have only silk diamond, tiny cross stick, and 2 guy threads (no duplicate mast rod)',
+    1,
+    'Ornament group must contain ONLY the blue mini-kite mesh (no extra rods, mast, or antenna threads)',
   );
 
-  const miniSilk = ornGroup!.children.find((c) => c.name === 'nose_ornament_mini_kite_silk') as
-    | { material: { color: { getHex: () => number } }; geometry: { boundingBox: { min: { y: number }; max: { y: number } } | null; computeBoundingBox: () => void } }
-    | undefined;
-  assert.ok(miniSilk);
-  assert.equal(miniSilk!.material.color.getHex(), 0x1d4ed8, 'Mini-kite must render in royal blue');
-  miniSilk!.geometry.computeBoundingBox();
-  const bb = miniSilk!.geometry.boundingBox!;
-  assert.ok(bb.min.y > ornKite.anchors.topTip.y + 0.10 * scale);
-  assert.ok(bb.max.y > spineMaxY, 'Spine tip must end cleanly behind the blue mini-kite');
+  const miniSilk = ornGroup!.children[0] as unknown as {
+    name: string;
+    position: { x: number; y: number; z: number };
+    material: { color: { getHex: () => number } };
+    geometry: {
+      boundingBox: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } } | null;
+      computeBoundingBox: () => void;
+    };
+  };
+  assert.equal(miniSilk.name, 'nose_ornament_mini_kite_silk');
+  assert.equal(miniSilk.material.color.getHex(), 0x1d4ed8, 'Mini-kite must render in royal blue');
+  miniSilk.geometry.computeBoundingBox();
+  const bb = miniSilk.geometry.boundingBox!;
+  // Seated directly over topTip (bottom portion overlaps central stick tip, crest sits compactly at topTip)
+  assert.ok(
+    bb.min.y < ornKite.anchors.topTip.y && bb.max.y > ornKite.anchors.topTip.y,
+    'Blue mini-kite must be mounted directly on topTip without floating away',
+  );
+  assert.ok(
+    bb.max.y - ornKite.anchors.topTip.y < 0.08 * scale,
+    'Mini-kite must sit directly on bico tip rather than high on a mast',
+  );
+  assert.ok(Math.abs(miniSilk.position.x - ornKite.anchors.topTip.x) < 1e-4);
+  assert.ok(
+    miniSilk.position.z > ornKite.anchors.topTip.z &&
+      miniSilk.position.z < ornKite.anchors.topTip.z + 0.015 * scale,
+    'Mini-kite must sit flush against the central stick tip without floating',
+  );
 
-  // Wing flex works cleanly with guy-threads attached
+  // Thumbnail SVG follows exact same exclusivity & has zero guy-threads
+  assert.equal(supportsNoseOrnament('tradicional'), true);
+  assert.equal(supportsNoseOrnament('raia'), false);
+  assert.equal(supportsNoseOrnament('peixinho'), false);
+  assert.equal(supportsNoseOrnament('raia_veloster'), false);
+  assert.equal(supportsNoseOrnament('flechinha'), false);
+  const tradThumb = buildKiteThumbnailSvg('tradicional', ornCfg, 'trad_orn');
+  assert.ok(tradThumb.includes('#1d4ed8'), 'Classic Pipa thumbnail must render blue mini-kite');
+  assert.equal(tradThumb.includes('stroke="#F8FAFC"'), false, 'Thumbnail must not draw guy/antenna threads');
+  const raiaThumb = buildKiteThumbnailSvg('raia', {
+    ...createDefaultCustomizationForModel('raia'),
+    noseOrnament: { modelId: 'pipinha_diamante', colorHex: '#1d4ed8' },
+  }, 'raia_orn');
+  assert.equal(raiaThumb.includes('#1d4ed8'), false, 'Raia thumbnail must never render blue mini-kite');
+
   ornKite.setWingFlex(0.8);
 
   plainKite.dispose();

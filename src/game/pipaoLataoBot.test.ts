@@ -8,6 +8,7 @@ import {
 } from './botKiteRandomizer';
 import {
   createBotSimsFromPlacements,
+  KiteBotWorldManager,
   pickNextBotKiteSpec,
   severBotKite,
   stepBotSim,
@@ -265,7 +266,7 @@ test('Pipão Rabioludo wind blows East toward Canavial (+X) while Favela/Bairro/
   assert.ok(festivalWind.windZ > 5.0, `Expected Festival windZ > 5.0 (+Z), got ${festivalWind.windZ}`);
 });
 
-test('bots placed across Pipão Rabioludo Arena seek distant opponents (95m away) and adjust depth to cross', () => {
+test('bots placed across Pipão Rabioludo Arena complete Phase 1 line payout then seek opponents and adjust depth to cross', () => {
   const rng = makeSeededRng(8812);
   const specA = createBotFromPreset('pipao_latao', ARENA_PIPAO_BOUNDS.centerX - 30, ARENA_PIPAO_BOUNDS.centerZ - 45, 0);
   specA.personality = 'agressivo';
@@ -274,8 +275,10 @@ test('bots placed across Pipão Rabioludo Arena seek distant opponents (95m away
 
   const [botA, botB] = createBotSimsFromPlacements([specA, specB], rng);
   let elapsed = 0;
+  let sawPhase1 = false;
+  let sawPhase2 = false;
   let sawHunterEngage = false;
-  for (let i = 0; i < 420; i++) {
+  for (let i = 0; i < 2400; i++) {
     const dt = 1 / 30;
     elapsed += dt;
     const opps =
@@ -293,6 +296,9 @@ test('bots placed across Pipão Rabioludo Arena seek distant opponents (95m away
               lineId: botA.lineId,
               isPulling: botA.kite.isPulling,
               tension: botA.kite.tension,
+              playerX: botA.player.x,
+              playerY: botA.player.y,
+              playerZ: botA.player.z,
             },
             {
               id: botB.id,
@@ -306,19 +312,27 @@ test('bots placed across Pipão Rabioludo Arena seek distant opponents (95m away
               lineId: botB.lineId,
               isPulling: botB.kite.isPulling,
               tension: botB.kite.tension,
+              playerX: botB.player.x,
+              playerY: botB.player.y,
+              playerZ: botB.player.z,
             },
           ]
         : [];
     stepBotSim(botA, elapsed, dt, false, surfaceHeightAt, [], rng, { opponents: opps });
     stepBotSim(botB, elapsed, dt, false, surfaceHeightAt, [], rng, { opponents: opps });
+    if (botA.lataoPhase === 'soltar_linha') sawPhase1 = true;
+    if (botA.lataoPhase === 'relogio_combate') sawPhase2 = true;
     if (
+      botA.lataoPhase === 'relogio_combate' &&
       (botA.aiMode === 'hunting_cruzo' || botA.aiMode === 'attacking_cruzo') &&
       botA.aiTargetId === botB.id
     ) {
       sawHunterEngage = true;
     }
   }
-  assert.equal(sawHunterEngage, true, 'Expected aggressive Pipão bot to seek opponent 90m across Arena');
+  assert.equal(sawPhase1, true, 'Expected Pipão Latão bot to begin in Phase 1 (soltar_linha)');
+  assert.equal(sawPhase2, true, 'Expected Pipão Latão bot to transition into Phase 2 (relogio_combate)');
+  assert.equal(sawHunterEngage, true, 'Expected Pipão Latão bot to seek opponent across Arena after starting relógio');
 });
 
 test('wire decorative rabiolas use delicate ShaderMaterial cords and preserve placements', () => {
@@ -497,5 +511,164 @@ test('Bot Pipa Latão-Festival and Bot Pipa Aleatória confront with real physic
     botLatao.kite.targetLineLength < lenBeforeHook,
     'Bot must reel in line via real controls when completing an aparo catch',
   );
+});
+
+test('Multiple Bot Pipa Latão-Festival execute all 4 phases together in Canavial (soltar linha -> descer -> relógio -> combate contínuo) without altering Bot Pipa Aleatória', () => {
+  const prevWarn = console.warn;
+  console.warn = () => {};
+  try {
+    const placements = [
+      createBotFromPreset('pipao_latao', 792, 2150, 0),
+      createBotFromPreset('pipao_latao', 754, 2102, 0),
+      createBotFromPreset('pipao_latao', 732, 2138, 0),
+      createBotFromPreset('pipao_latao', 760, 2065, 0),
+      createBotFromPreset('pipao_latao', 783, 2082, 0),
+      createBotFromPreset('pipao_latao', 803, 2034, 0),
+    ];
+    const mgr = new KiteBotWorldManager(new THREE.Scene(), 1, false, { manualPlacements: placements });
+    const obsPlayer = createInitialPlayerState();
+    obsPlayer.x = 760;
+    obsPlayer.z = 2080;
+    const playerKite = createInitialKiteState(obsPlayer);
+    playerKite.mode = 'stowed';
+
+    const perBot = new Map<
+      string,
+      {
+        maxLineLen: number;
+        minLineLenAfterPhase2: number;
+        maxX: number;
+        earlyElevMax: number;
+        laterElevMin: number;
+        sawPhase1: boolean;
+        sawPhase2: boolean;
+        sawReelIn: boolean;
+        sawCombatMode: boolean;
+        minBico: number;
+        maxBico: number;
+        minTension: number;
+        maxTension: number;
+      }
+    >();
+    for (const b of mgr.bots) {
+      perBot.set(b.sim.id, {
+        maxLineLen: 0,
+        minLineLenAfterPhase2: Infinity,
+        maxX: -Infinity,
+        earlyElevMax: 0,
+        laterElevMin: Infinity,
+        sawPhase1: false,
+        sawPhase2: false,
+        sawReelIn: false,
+        sawCombatMode: false,
+        minBico: 0,
+        maxBico: 0,
+        minTension: 1,
+        maxTension: 0,
+      });
+    }
+
+    const dt = 1 / 30;
+    let elapsed = 0;
+    const prevPos = new Map<string, { x: number; y: number; z: number; len: number; wasFlying: boolean }>();
+
+    for (let i = 0; i < 135 * 30; i++) {
+      elapsed += dt;
+      mgr.update(
+        elapsed,
+        dt,
+        playerKite,
+        null,
+        'linha-comum',
+        false,
+        [],
+        [],
+        { x: obsPlayer.x, y: obsPlayer.y, z: obsPlayer.z },
+        false,
+        undefined,
+        null,
+        true,
+      );
+
+      for (const b of mgr.bots) {
+        const sim = b.sim;
+        const k = sim.kite;
+        const st = perBot.get(sim.id)!;
+
+        const prev = prevPos.get(sim.id);
+        if (k.mode === 'flying' && prev?.wasFlying && k.lineLength > 15 && prev.len > 15) {
+          const stepDist = Math.hypot(k.x - prev.x, k.y - prev.y, k.z - prev.z);
+          assert.ok(stepDist < 2.2, `Expected real physics without teleportation, got ${stepDist.toFixed(2)}m`);
+        }
+        prevPos.set(sim.id, { x: k.x, y: k.y, z: k.z, len: k.lineLength, wasFlying: k.mode === 'flying' });
+
+        if (k.mode === 'flying') {
+          st.maxLineLen = Math.max(st.maxLineLen, k.lineLength);
+          st.maxX = Math.max(st.maxX, k.x);
+          st.minBico = Math.min(st.minBico, k.bicoAngle);
+          st.maxBico = Math.max(st.maxBico, k.bicoAngle);
+          st.minTension = Math.min(st.minTension, k.tension);
+          st.maxTension = Math.max(st.maxTension, k.tension);
+          const hDist = Math.max(1, Math.hypot(k.x - sim.player.x, k.z - sim.player.z));
+          const elevDeg = (Math.atan2(k.y - sim.player.y, hDist) * 180) / Math.PI;
+          if (k.lineLength >= 30 && k.lineLength <= 90) {
+            st.earlyElevMax = Math.max(st.earlyElevMax, elevDeg);
+          }
+          if (k.lineLength >= 250) {
+            st.laterElevMin = Math.min(st.laterElevMin, elevDeg);
+          }
+        }
+        if (sim.lataoPhase === 'soltar_linha') st.sawPhase1 = true;
+        if (sim.lataoPhase === 'relogio_combate') {
+          st.sawPhase2 = true;
+          st.minLineLenAfterPhase2 = Math.min(st.minLineLenAfterPhase2, k.lineLength);
+          if (k.reelVelocity > 0.35) st.sawReelIn = true;
+        }
+        if (sim.aiMode === 'hunting_cruzo' || sim.aiMode === 'attacking_cruzo') {
+          st.sawCombatMode = true;
+        }
+      }
+    }
+
+    let botsReachedCanavialAndPhase2 = 0;
+    let botsReeledIn = 0;
+    let botsModulatedTension = 0;
+    for (const b of mgr.bots) {
+      const st = perBot.get(b.sim.id)!;
+      const stats = b.sim.combatStats!;
+      assert.equal(st.sawPhase1, true, `${b.sim.name} must start in Phase 1`);
+      assert.ok(st.maxLineLen >= 450, `${b.sim.name} must let out lots of line progressively, got ${st.maxLineLen}`);
+      assert.ok(st.earlyElevMax > st.laterElevMin + 8, `${b.sim.name} must descend gradually while paying out line`);
+      assert.ok(stats.puxoes >= 20, `${b.sim.name} must give strong varied pulls, got ${stats.puxoes}`);
+      assert.ok(stats.tenteios >= 20, `${b.sim.name} must perform real lateral tenteios, got ${stats.tenteios}`);
+      assert.ok(st.minBico < -0.5 && st.maxBico > 0.5, `${b.sim.name} must tilt left & right`);
+      if (st.maxX >= CANAVIAL_BOUNDS.minX && st.sawPhase2 && st.sawCombatMode) {
+        botsReachedCanavialAndPhase2 += 1;
+      }
+      if (st.sawReelIn && st.minLineLenAfterPhase2 < st.maxLineLen - 35) {
+        botsReeledIn += 1;
+      }
+      if (st.minTension < 0.2 && st.maxTension > 0.65) {
+        botsModulatedTension += 1;
+      }
+    }
+
+    assert.ok(
+      botsReachedCanavialAndPhase2 >= 4,
+      `Expected >= 4 Pipão Latão bots flying into Canavial & engaging Phase 2/3 combat, got ${botsReachedCanavialAndPhase2}`,
+    );
+    assert.ok(botsReeledIn >= 4, `Expected >= 4 bots reeling in via relógio, got ${botsReeledIn}`);
+    assert.ok(botsModulatedTension >= 4, `Expected >= 4 bots modulating line tension, got ${botsModulatedTension}`);
+    assert.ok(mgr.cutKites.length >= 2, `Expected real cruzo line cuts among Latão bots, got ${mgr.cutKites.length}`);
+
+    // Verify Bot Pipa Aleatória does NOT receive Latão-exclusive strategy state
+    const randSpec = createBotFromPreset('aleatorio', 0, 2220, 0);
+    const [randBot] = createBotSimsFromPlacements([randSpec], makeSeededRng(101));
+    assert.equal(randBot.lataoPhase, undefined);
+    stepBotSim(randBot, 1.0, 1 / 30, false, surfaceHeightAt, [], makeSeededRng(101));
+    assert.equal(randBot.lataoPhase, undefined);
+  } finally {
+    console.warn = prevWarn;
+  }
 });
 
