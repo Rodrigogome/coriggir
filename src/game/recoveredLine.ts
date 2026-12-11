@@ -326,8 +326,9 @@ export function computeAirborneLineLayout(
     };
   }
 
-  const totalChainMeters = Math.max(0.01, recomputeChainTotal(chain));
-  const airborneMeters = Math.max(0.05, Math.min(totalChainMeters, activeLineLengthMeters));
+  const totalChainMeters = recomputeChainTotal(chain);
+  const airborneMeters = Math.max(0, Math.min(totalChainMeters, activeLineLengthMeters));
+  const normAirborne = Math.max(0.05, airborneMeters);
   const unwoundStartM = Math.max(0, totalChainMeters - airborneMeters);
 
   const spans: AirborneLineSpan[] = [];
@@ -354,8 +355,8 @@ export function computeAirborneLineLayout(
     const airStartM = Math.max(segStartM, unwoundStartM);
     const airEndM = segEndM;
     if (airEndM - airStartM > 0.005) {
-      const uStart = Math.max(0, Math.min(1, (airStartM - unwoundStartM) / airborneMeters));
-      const uEnd = Math.max(0, Math.min(1, (airEndM - unwoundStartM) / airborneMeters));
+      const uStart = Math.max(0, Math.min(1, (airStartM - unwoundStartM) / normAirborne));
+      const uEnd = Math.max(0, Math.min(1, (airEndM - unwoundStartM) / normAirborne));
       if (uEnd - uStart > 1e-4) {
         spans.push({ uStart, uEnd, segment: seg });
       }

@@ -1280,14 +1280,13 @@ export function computeReelWoundFillRatio(params: {
     params.capacityMeters !== undefined &&
     params.capacityMeters > 0
   ) {
+    const stockRatio = clamp01(params.remainingStockMeters / params.capacityMeters);
+    const targetFill = stockRatio <= 0.0005 ? 0 : clamp01(0.01 + stockRatio * 0.99);
     if (params.isRetracting) {
       const startFill = clamp01(params.baseFillAtCut ?? 0.34);
-      const targetRatio = clamp01(params.remainingStockMeters / params.capacityMeters);
-      const targetFill = Math.max(0.02, 0.02 + targetRatio * 0.94);
       return clamp01(startFill + (targetFill - startFill) * clamp01(params.retractProgress));
     }
-    const stockRatio = clamp01(params.remainingStockMeters / params.capacityMeters);
-    return clamp01(0.02 + stockRatio * 0.94);
+    return targetFill;
   }
   const cap = Math.max(20, params.maxLineLength);
   if (params.isRetracting) {
@@ -1304,7 +1303,7 @@ export function computeReelWoundFillRatio(params: {
 
 export function woundFillToRadialScale(fillRatio: number): number {
   const t = Math.max(0, Math.min(1, fillRatio));
-  return 1.0 + t * 0.09;
+  return 0.972 + t * 0.126;
 }
 
 export interface SpoolWoundLayerVisual {
@@ -2108,13 +2107,15 @@ export function buildCustomCarretilha(
   );
 
   const setWoundFillRatio = (fillRatio: number) => {
-    const radialScale = woundFillToRadialScale(fillRatio);
+    const clampedFill = Math.max(0, Math.min(1, fillRatio));
+    const radialScale = woundFillToRadialScale(clampedFill);
     lineRollGroup.scale.set(1, radialScale, radialScale);
     const invScale = 1 / radialScale;
-    baseLineMesh.scale.set(1, invScale, invScale);
-    if (radialScale > 1.04) {
+    const minSleeveScale = (drumOuterRadius + 0.0005) / lineBaseRadius;
+    baseLineMesh.scale.set(1, minSleeveScale * invScale, minSleeveScale * invScale);
+    if (radialScale > 1.03) {
       midLineMesh.visible = true;
-      const midScale = 1.05 * invScale;
+      const midScale = (1.0 + (radialScale - 1.0) * 0.48) * invScale;
       midLineMesh.scale.set(1, midScale, midScale);
     } else {
       midLineMesh.visible = false;

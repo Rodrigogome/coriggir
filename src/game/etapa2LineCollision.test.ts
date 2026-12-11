@@ -17,6 +17,7 @@ import {
   stepCutKiteGlideFall,
 } from './kiteCruzo';
 import { KiteBotWorldManager } from './kiteBots';
+import { createDefaultCustomizationForModel } from './kiteCustomization';
 import type { BotPlacementSpec, TreeSpec } from './types';
 
 function segToSegDistSq(
@@ -565,10 +566,16 @@ test('6. Bots detect snagged lines on trees and power wires and free them natura
     const botPlacement: BotPlacementSpec = {
       id: 'bot-snag-test',
       name: 'Bot Teste Galho',
+      presetKey: 'pipao_latao',
       x: 0,
       z: 16,
       rotationY: Math.PI,
+      shirtHex: '#ef4444',
+      shortsHex: '#0f172a',
+      capHex: '#facc15',
+      skinHex: '#c68b5e',
       modelId: 'tradicional',
+      kiteName: 'Tradicional Teste',
       targetLineLength: 28,
       lineId: 'linha-comum',
       combatIntensity: 'normal',
@@ -689,7 +696,7 @@ test('7. Avoada (cut) kites, trailing lines, detached line pieces, and retractin
     playerKite: k,
     modelId: 'tradicional',
     kiteName: 'Tradicional Teste',
-    customization: k.customization,
+    customization: createDefaultCustomizationForModel('tradicional'),
     rabiolaMeters: 10,
     cutParamPlayer: 0.25,
     cutSeq: 1,
@@ -702,11 +709,9 @@ test('7. Avoada (cut) kites, trailing lines, detached line pieces, and retractin
   for (let i = 0; i < 160; i++) {
     stepCutKiteGlideFall(
       cutKite,
-      { windX: 0, windY: 0, windZ: 0.3 },
+      { x: 0, y: 0, z: 0.3 },
       0.03,
       () => 0,
-      i * 0.03,
-      1.0,
     );
     trail.step(
       { x: cutKite.x, y: cutKite.y, z: cutKite.z },
@@ -727,7 +732,17 @@ test('7. Avoada (cut) kites, trailing lines, detached line pieces, and retractin
     piecePos[i * 3 + 1] = 9.5 - i * 0.15;
     piecePos[i * 3 + 2] = 0;
   }
-  const piece = new DetachedLinePieceEntity('piece-wire-test', piecePos, 8, 2.2, 0xffffff);
+  const piece = new DetachedLinePieceEntity(
+    {
+      meters: 2.2,
+      positions: piecePos,
+      prevPositions: new Float32Array(piecePos),
+      nodeCount: 8,
+      phaseOffset: 0,
+    },
+    { color: 0xffffff },
+    { id: 'piece-wire-test', colorHex: 0xffffff },
+  );
   for (let i = 0; i < 120; i++) {
     piece.update({ x: 0, y: 0, z: 0.2 }, i * 0.03, 0.03, () => 0, true);
   }

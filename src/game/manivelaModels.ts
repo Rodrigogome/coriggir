@@ -501,6 +501,7 @@ export function buildCustomManivela(
 
   const notchCoilRadius = 0.157;
   const layerMatList: THREE.MeshStandardMaterial[] = [];
+  const ringMeshes: THREE.Mesh[] = [];
   const coilTiers = 4;
   for (let t = 0; t < coilTiers; t++) {
     const rRing = notchCoilRadius - 0.0018 + t * 0.0014;
@@ -523,14 +524,19 @@ export function buildCustomManivela(
     const ringMesh = new THREE.Mesh(ringGeo, tierMat);
     ringMesh.position.x = xOffset;
     lineRollGroup.add(ringMesh);
+    ringMeshes.push(ringMesh);
     disposables.push(ringGeo);
   }
 
   const setWoundFillRatio = (fillRatio: number) => {
-    const rScale = woundFillToRadialScale(fillRatio);
-    // Keep outer polygonal line snug within the 0.155..0.161 outer notch range
-    const s = 0.96 + (rScale - 0.8) * 0.18;
-    lineRollGroup.scale.set(0.85 + Math.max(0, Math.min(1, fillRatio)) * 0.35, s, s);
+    const clamped = Math.max(0, Math.min(1, fillRatio));
+    const rScale = woundFillToRadialScale(clamped);
+    // Keep outer polygonal line snug within the 0.155..0.161 outer notch range while visibly shrinking toward empty
+    const s = 0.945 + ((rScale - 0.972) / 0.126) * 0.072;
+    lineRollGroup.scale.set(0.55 + clamped * 0.65, s, s);
+    for (let i = 0; i < ringMeshes.length; i++) {
+      ringMeshes[i].visible = clamped > (i === 0 ? 0.005 : i * 0.24);
+    }
   };
 
   const setLineColor = (hex: number) => {

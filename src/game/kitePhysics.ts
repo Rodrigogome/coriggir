@@ -218,12 +218,12 @@ export const KITE_PHYSICS_CONSTANTS = {
   gravity: 5.8,
   mass: 0.35,
   airDrag: 1.24,
-  reelStepMeters: 2.05,
-  reelRateMetersPerSec: 18.0,
+  reelStepMeters: 1.78,
+  reelRateMetersPerSec: 15.6,
   letOutRateMetersPerSec: 15.0,
   reelDistanceBoostSlope: 1.55,
   reelDistanceBoostThreshold: 3.2,
-  reelMaxDistanceBoost: 72.0,
+  reelMaxDistanceBoost: 62.0,
   reelPullGain: 2.35,
   reelPullMaxAccel: 30.0,
   desbiqueSlackMeters: 0.68,
@@ -891,8 +891,8 @@ export function stepKitePhysics(
 
   // 1. Progressive line length adjustments (Scroll Down = reel in, Scroll Up = let out)
   const effectiveMaxLine =
-    kite.maxLineLength != null && kite.maxLineLength > 0
-      ? kite.maxLineLength
+    kite.maxLineLength != null && Number.isFinite(kite.maxLineLength)
+      ? Math.max(0, kite.maxLineLength)
       : KITE_PHYSICS_CONSTANTS.maxLineLength;
   const effectiveMinLine =
     kite.minLineLength != null && kite.minLineLength > 0
@@ -929,7 +929,7 @@ export function stepKitePhysics(
     // Holding LMB with a Manivela or Carretilha cranks line in continuously through the single reeling solver
     const longLineCrankScale = Math.min(2.8, Math.sqrt(longLineScale));
     const crankMetersPerSec =
-      (isManivelaCrankPull ? 6.2 : 4.2) * reelSpeedMult * longLineCrankScale;
+      (isManivelaCrankPull ? 5.35 : 3.60) * reelSpeedMult * longLineCrankScale;
     const baseTarget = Math.min(kite.targetLineLength, kite.lineLength);
     kite.targetLineLength = Math.max(
       effectiveMinLine,
@@ -946,7 +946,7 @@ export function stepKitePhysics(
   }
   let letOutBlocked = false;
   if (input.letOutSteps > 0) {
-    if (kite.lineLength >= effectiveMaxLine - 0.05) {
+    if (effectiveMaxLine <= 0.05 || kite.lineLength >= effectiveMaxLine - 0.05) {
       letOutBlocked = true;
     }
     const baseTarget = Math.max(kite.targetLineLength, kite.lineLength);

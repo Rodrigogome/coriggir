@@ -39,6 +39,7 @@ import {
   getCutKiteFaceNormal,
   getHookedKiteAttachWorld,
   getVoadaModelPhysicsProfile,
+  isSameLineContact,
   measurePolylineSliceLengths,
   RABIOLA_SNAG_CONSTANTS,
   resetCruzoState,
@@ -71,6 +72,7 @@ import {
   type DetachedRabiolaPieceInteractable,
   type GrabbableTrailingLineCandidate,
   type GrabbableTrailingLineMatch,
+  type LineContactExclusion,
   type MultiCruzoState,
   type MultiRabiolaSnagState,
   type RabiolaPicotadaPairState,
@@ -368,6 +370,8 @@ export interface BotSimState {
   aiSeed: number;
   desiredLineLength: number;
   maxLineLength: number;
+  lineStockMeters: number;
+  initialLineStockMeters: number;
   spinSign: number;
   walkPhase: number;
   cutCooldown: number; // >0 while waiting to relaunch a fresh kite after being cut
@@ -1190,6 +1194,8 @@ export function createBotSimsFromPlacements(
       aiSeed,
       desiredLineLength,
       maxLineLength,
+      lineStockMeters: maxLineLength,
+      initialLineStockMeters: maxLineLength,
       spinSign: idx % 2 === 0 ? 1 : -1,
       walkPhase: idx * 1.4,
       cutCooldown: 0,
@@ -1301,6 +1307,8 @@ export function createInitialBotSims(rng: () => number = Math.random): BotSimSta
       aiSeed: (idx + 1) * 1.73,
       desiredLineLength: Math.min(maxLineLength, preset.targetLineLength),
       maxLineLength,
+      lineStockMeters: maxLineLength,
+      initialLineStockMeters: maxLineLength,
       spinSign: idx % 2 === 0 ? 1 : -1,
       walkPhase: idx * 1.4,
       cutCooldown: 0,
@@ -2226,13 +2234,32 @@ export function stepBotSim(
             rng,
           )
         : null;
-      sim.maxLineLength = relaunchPlan ? relaunchPlan.maxLineLength : rollBotMaxLineLength(rng);
+      const remainingBotStock = Math.max(
+        0,
+        sim.lineStockMeters ?? sim.maxLineLength,
+      );
+      if (remainingBotStock < 18) {
+        // Spool is empty: bot equips a fresh replacement spool without duplicating old meters
+        const freshCapacity = relaunchPlan
+          ? relaunchPlan.maxLineLength
+          : rollBotMaxLineLength(rng);
+        sim.lineStockMeters = freshCapacity;
+        sim.initialLineStockMeters = freshCapacity;
+        sim.maxLineLength = freshCapacity;
+      } else {
+        // Continue with the exact remaining meters still on this bot's carretilha
+        sim.maxLineLength = remainingBotStock;
+        sim.lineStockMeters = remainingBotStock;
+      }
       sim.desiredLineLength = relaunchPlan
         ? Math.min(sim.maxLineLength, relaunchPlan.plannedLineLength)
         : Math.min(
             sim.maxLineLength,
             sim.placementSpec?.targetLineLength ??
-              110 + rng() * Math.min(260, Math.max(40, sim.maxLineLength - 110)),
+              Math.min(
+                sim.maxLineLength,
+                65 + rng() * Math.min(260, Math.max(20, sim.maxLineLength - 65)),
+              ),
           );
       if (relaunchPlan) {
         sim.lataoPhase = 'soltar_linha';
@@ -2604,8 +2631,16 @@ export function stepBotSim(
   const prevTargetSide = sim.combatTargetSide ?? (sim.spinSign >= 0 ? 1 : -1);
   let nextCombatSubMode = sim.combatSubMode ?? 'tenteio_lateral';
 
-  sim.kite.maxLineLength = sim.maxLineLength;
-  sim.desiredLineLength = Math.min(sim.maxLineLength, Math.max(45, sim.desiredLineLength));
+  const availableBotStock = Math.max(
+    0,
+    Math.min(sim.maxLineLength, sim.lineStockMeters ?? sim.maxLineLength),
+  );
+  sim.maxLineLength = availableBotStock;
+  sim.kite.maxLineLength = availableBotStock;
+  sim.desiredLineLength = Math.min(
+    availableBotStock,
+    Math.max(Math.min(45, availableBotStock), sim.desiredLineLength),
+  );
 
   if (lowSafety || isInvertedOrDiving || isStalling || lineBranchSnagged) {
     // 1. True physics recovery via unified actions interface
@@ -3176,12 +3211,21 @@ export function stepBotSim(
  * Transitions a bot into cut state and creates an independent CutKiteEntityState
  * for natural slow gliding fall and recovery/aparo.
  */
-export function severBotKite(sim: BotSimState, cutSeq: number): CutKiteEntityState {
+export function severBotKite(
+  sim: BotSimState,
+  cutSeq: number,
+  lostTrailingMeters?: number,
+): CutKiteEntityState {
   const cutId = `cut-${sim.id}-${sim.kiteSerial}-${cutSeq}`;
   const initSpeed = Math.hypot(sim.kite.vx, sim.kite.vy, sim.kite.vz);
   const invSpd = initSpeed > 1e-4 ? 1 / initSpeed : 1;
   const lineColorHex = getLineTypeSpec(sim.lineId).colorHex;
   const hasRab = kiteHasRabiola(sim.modelId);
+  const lineOutBeforeCut = Math.max(0, sim.kite.lineLength);
+  const resolvedLostMeters =
+    lostTrailingMeters !== undefined && Number.isFinite(lostTrailingMeters)
+      ? Math.max(0, Math.min(lineOutBeforeCut, Math.round(lostTrailingMeters * 100) / 100))
+      : Math.max(0, Math.min(lineOutBeforeCut, Math.round(lineOutBeforeCut * 0.5 * 100) / 100));
   const cutWhileMoving =
     (sim.kite.isPulling && initSpeed > 1.35) ||
     initSpeed > 2.45 ||
@@ -3199,6 +3243,7 @@ export function severBotKite(sim: BotSimState, cutSeq: number): CutKiteEntitySta
     kiteScale: sim.kiteScale,
     lineId: sim.lineId,
     lineColorHex,
+    trailingLineMeters: resolvedLostMeters,
     x: sim.kite.x,
     y: sim.kite.y,
     z: sim.kite.z,
@@ -3223,7 +3268,12 @@ export function severBotKite(sim: BotSimState, cutSeq: number): CutKiteEntitySta
     cutWasPulling: sim.kite.isPulling,
   };
 
+  const currentStock = Math.max(0, sim.lineStockMeters ?? sim.maxLineLength);
+  const nextStock = Math.max(0, Math.round((currentStock - resolvedLostMeters) * 100) / 100);
+  sim.lineStockMeters = nextStock;
+  sim.maxLineLength = nextStock;
   loseKite(sim.kite);
+  sim.kite.maxLineLength = nextStock;
   sim.aiMode = 'cut_shock';
   sim.aiTargetId = null;
   sim.cutReactionTimer = 2.4;
@@ -3898,6 +3948,8 @@ export class KiteBotWorldManager {
   private readonly _botPinsByIdScratch = new Map<string, LineCruzoPin>();
   private readonly _botPicotadaPinsByIdScratch = new Map<string, RabiolaSnagPin>();
   private readonly _botRabiolaAparoPinsScratch = new Map<string, LineCruzoPin>();
+  private readonly _cruzoExclusionsScratch = new Map<string, LineContactExclusion>();
+  private readonly _snagExclusionsScratch = new Map<string, LineContactExclusion>();
   private readonly _botGuidesScratch: Array<{ x: number; y: number; z: number }> = [
     { x: 0, y: 0, z: 0 },
     { x: 0, y: 0, z: 0 },
@@ -4631,6 +4683,18 @@ export class KiteBotWorldManager {
         }
       }
 
+      this._cruzoExclusionsScratch.clear();
+      for (let s = 0; s < this.multiCruzo.slots.length; s++) {
+        const cs = this.multiCruzo.slots[s];
+        if (cs.active && cs.botId) {
+          this._cruzoExclusionsScratch.set(cs.botId, {
+            sLine: cs.sPlayer,
+            contactPoint: cs.contactPoint,
+            dist: cs.lastMatchDist ?? 0.5,
+          });
+        }
+      }
+
       const refWind = this.bots[0]?.sim.kite ?? playerKite;
       const multiSnagRes = stepMultiRabiolaSnagSystem(
         this.multiRabiolaSnag,
@@ -4645,6 +4709,7 @@ export class KiteBotWorldManager {
           playerPos,
           playerReelingIn,
           wind: { x: refWind.windX, y: refWind.windY, z: refWind.windZ },
+          cruzoExclusions: this._cruzoExclusionsScratch,
         },
       );
       rabiolaSnagResult = multiSnagRes.primary;
@@ -4746,7 +4811,8 @@ export class KiteBotWorldManager {
               contactPoint: { ...lineSample.point },
               hookNormal: { ...transferredSlot.hookNormalLine },
               hookOffset: 0.08,
-              strength: 0.88,
+              strength: 0.58,
+              softBend: true,
             };
             const preservedRabPin: RabiolaSnagPin = rabiolaSnagResult.rabiolaPin ?? {
               paramU: transferredSlot.sRabiola,
@@ -4827,6 +4893,19 @@ export class KiteBotWorldManager {
         }
       }
 
+      this._snagExclusionsScratch.clear();
+      for (let s = 0; s < this.multiRabiolaSnag.slots.length; s++) {
+        const ss = this.multiRabiolaSnag.slots[s];
+        if (ss.active && ss.mode === 'bot_flying' && ss.targetId) {
+          this._snagExclusionsScratch.set(ss.targetId, {
+            sLine: ss.sLine,
+            contactPoint: ss.contactPoint,
+            dist: ss.lastMatchDist ?? 0.5,
+            attachMode: ss.attachMode,
+          });
+        }
+      }
+
       const multiCruzoRes = stepMultiCruzoSystem(
         this.multiCruzo,
         playerKite,
@@ -4837,7 +4916,45 @@ export class KiteBotWorldManager {
         candidates,
         dt,
         multiSnagRes.durabilityOverrideByBotId,
+        this._snagExclusionsScratch,
       );
+
+      // Reconcile same-frame tie if cruzo legitimately won strictly closer contact over a snag
+      for (let i = 0; i < multiCruzoRes.engagedBotIds.length; i++) {
+        const engagedBotId = multiCruzoRes.engagedBotIds[i];
+        const cruzoSlot = this.multiCruzo.slots.find((cs) => cs.active && cs.botId === engagedBotId);
+        const snagSlot = this.multiRabiolaSnag.slots.find(
+          (ss) => ss.active && ss.mode === 'bot_flying' && ss.targetId === engagedBotId,
+        );
+        if (
+          cruzoSlot &&
+          snagSlot &&
+          isSameLineContact(cruzoSlot.sPlayer, cruzoSlot.contactPoint, snagSlot.sLine, snagSlot.contactPoint)
+        ) {
+          resetRabiolaSnagState(snagSlot);
+          multiSnagRes.hookedBotIds.delete(engagedBotId);
+          rabPinByTargetId.delete(engagedBotId);
+          for (let p = playerPins.length - 1; p >= 0; p--) {
+            const pin = playerPins[p];
+            if (isSameLineContact(pin.paramU, pin.contactPoint, snagSlot.sLine, snagSlot.contactPoint)) {
+              playerPins.splice(p, 1);
+            }
+          }
+          if (rabiolaSnagResult.targetId === engagedBotId) {
+            rabiolaSnagResult = {
+              ...rabiolaSnagResult,
+              active: false,
+              mode: null,
+              targetId: null,
+              targetName: null,
+              playerPin: null,
+              rabiolaPin: null,
+              aparoProgress: 0,
+            };
+          }
+        }
+      }
+
       cruzoResult = multiCruzoRes.primary;
       multiCruzoCount = multiCruzoRes.activeCount;
       cruzoBotPinsById = multiCruzoRes.botPinsById;
@@ -5239,7 +5356,9 @@ export class KiteBotWorldManager {
           const maxTether =
             hookedSlot.attachMode === 'trailing_line'
               ? Math.max(0.45, (c.state.trailingLineMeters ?? 6.0) * Math.max(0.03, hookedSlot.sRabiola))
-              : 0.45;
+              : playerReelingIn || playerKite.isPulling
+                ? 0.45
+                : 1.05;
           if (dist > maxTether && dist > 1e-4) {
             const targetDist = dist + (maxTether - dist) * (1 - Math.exp(-6.2 * dt));
             const ratio = targetDist / dist;
@@ -5539,6 +5658,25 @@ export class KiteBotWorldManager {
           splitRes.pieces,
           dr.rabiola.tail.config.colorPalette,
         );
+      }
+    }
+
+    // Apply further slicing on long falling detached line pieces (zero meter inflation)
+    for (let i = 0; i < pieceRes.splitLinePieces.length; i++) {
+      const sp = pieceRes.splitLinePieces[i];
+      const dl = this.detachedLinePieces.find((item) => item.id === sp.pieceId);
+      if (!dl || dl.collected) continue;
+      const subPieces = dl.splitAtParamIntoPieces(
+        sp.paramU,
+        sp.shearDir,
+        this.detachedLinePieces.length + i,
+      );
+      if (subPieces && subPieces.length > 0) {
+        dl.collected = true;
+        for (let p = 0; p < subPieces.length; p++) {
+          this.scene.add(subPieces[p].lineMesh);
+          this.detachedLinePieces.push(subPieces[p]);
+        }
       }
     }
 
@@ -5848,29 +5986,55 @@ export class KiteBotWorldManager {
       : null;
     const lineNodeCount = entry.line.sim.nodeCount;
     const startNode = Math.min(entry.lineStartNode, Math.max(0, lineNodeCount - 4));
-    const { normalizedCutParam, reelStubMeters, trailingKiteMeters } = lineSnap
+    const rawSegs = lineSnap
       ? measurePolylineSliceLengths(lineSnap, startNode, lineNodeCount, cutParamBot)
       : computeCutLineSegments(totalLineLen, cutParamBot);
+    const normalizedCutParam = rawSegs.normalizedCutParam;
+    const rawPolyTotal = rawSegs.reelStubMeters + rawSegs.trailingKiteMeters;
+    const trailingKiteMeters =
+      rawPolyTotal > 1e-4 && totalLineLen > 0
+        ? Math.min(
+            totalLineLen,
+            Math.max(
+              0.4,
+              Math.round((rawSegs.trailingKiteMeters / rawPolyTotal) * totalLineLen * 100) / 100,
+            ),
+          )
+        : Math.min(totalLineLen, Math.max(0.4, rawSegs.trailingKiteMeters));
+    const reelStubMeters = Math.max(0, totalLineLen - trailingKiteMeters);
     const wind = {
       x: entry.sim.kite.windX,
       y: entry.sim.kite.windY,
       z: entry.sim.kite.windZ,
     };
 
+    const botCapBeforeCut = Math.max(
+      1,
+      entry.sim.initialLineStockMeters ?? entry.sim.maxLineLength,
+    );
+    const botStockBeforeCut = Math.max(0, entry.sim.lineStockMeters ?? entry.sim.maxLineLength);
     entry.cutBaseFill = computeReelWoundFillRatio({
       connected: true,
       lineLength: entry.sim.kite.lineLength,
-      maxLineLength: entry.sim.maxLineLength,
+      maxLineLength: botCapBeforeCut,
       isRetracting: false,
       retractProgress: 0,
+      remainingStockMeters: Math.max(0, botStockBeforeCut - entry.sim.kite.lineLength),
+      capacityMeters: botCapBeforeCut,
     });
 
     this.cutCounter += 1;
-    const cutState = severBotKite(entry.sim, this.cutCounter);
+    const cutState = severBotKite(entry.sim, this.cutCounter, trailingKiteMeters);
     cutState.cutParamU = normalizedCutParam;
     cutState.trailingLineMeters = trailingKiteMeters;
 
-    entry.line.beginRetract(reelStubMeters, normalizedCutParam, startNode);
+    if (reelStubMeters >= 0.25) {
+      entry.line.beginRetract(reelStubMeters, normalizedCutParam, startNode);
+    } else {
+      entry.line.sim.isRetracting = false;
+      entry.line.sim.retractRemainingLength = 0;
+      entry.line.sim.visible = false;
+    }
 
     const kite = buildBrazilianKite({
       scale: cutState.kiteScale ?? 2.2,
@@ -6013,8 +6177,19 @@ export class KiteBotWorldManager {
         sourceCount,
         cutParamPlayer,
       );
+      const totalPoly = measured.reelStubMeters + measured.trailingKiteMeters;
+      const normTrailing =
+        totalPoly > 1e-4 && playerKite.lineLength > 0
+          ? Math.max(
+              0.4,
+              Math.min(
+                playerKite.lineLength,
+                (measured.trailingKiteMeters / totalPoly) * playerKite.lineLength,
+              ),
+            )
+          : Math.max(0.4, Math.min(playerKite.lineLength, measured.trailingKiteMeters));
       cutState.cutParamU = measured.normalizedCutParam;
-      cutState.trailingLineMeters = measured.trailingKiteMeters;
+      cutState.trailingLineMeters = Math.round(normTrailing * 100) / 100;
     }
     const { cabrestoGeo, cabrestoPos, cabrestoMat, cabrestoMesh, trailingLine } =
       this.buildCutKiteCabrestoAndTrailingLine(
@@ -6418,13 +6593,24 @@ export class KiteBotWorldManager {
     rig.carretilha.spoolGroup.rotation.x = line.sim.windingPhase;
 
     if (!skipVisualUploads || resetAll) {
+      const botStock = Math.max(0, sim.lineStockMeters ?? sim.maxLineLength);
+      const botCapacity = Math.max(1, sim.initialLineStockMeters ?? sim.maxLineLength);
+      const botOutOrRetracting =
+        kp.mode === 'flying'
+          ? Math.min(botStock, Math.max(0, kp.lineLength))
+          : isReelingBroken
+            ? Math.min(botStock, Math.max(0, line.sim.retractRemainingLength))
+            : 0;
+      const botSpooledRemaining = Math.max(0, botStock - botOutOrRetracting);
       const woundFill = computeReelWoundFillRatio({
         connected: kp.mode === 'flying',
         lineLength: kp.lineLength,
-        maxLineLength: sim.maxLineLength,
-        isRetracting: isReelingBroken,
+        maxLineLength: botCapacity,
+        isRetracting: false,
         retractProgress: line.sim.retractProgress,
         baseFillAtCut: entry.cutBaseFill,
+        remainingStockMeters: botSpooledRemaining,
+        capacityMeters: botCapacity,
       });
       rig.carretilha.setWoundFillRatio(woundFill);
 

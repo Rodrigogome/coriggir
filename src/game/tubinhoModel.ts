@@ -345,10 +345,11 @@ export function buildTubinhoSpool3D(opts: TubinhoSpoolOptions = {}): TubinhoSpoo
   let activeBumpMap = initMaps?.bumpMap ?? null;
 
   const applyWoundScale = () => {
-    const clampedFill = Math.max(0.04, Math.min(1, curFillRatio));
+    const clampedFill = Math.max(0.01, Math.min(1, curFillRatio));
     const gaugeFactor = Math.max(0.94, Math.min(1.05, 0.95 + (curThicknessMm - 0.28) * 0.42));
-    // Radial scale cleanly seats from empty barrel (~0.56) up to inside flange (~0.98)
-    const radialScale = Math.min(0.99, (0.56 + 0.41 * clampedFill) * gaugeFactor);
+    // Radial scale cleanly seats from empty barrel (~0.52) up to inside flange (~0.98)
+    const radialScale = Math.min(0.99, (0.52 + 0.45 * clampedFill) * gaugeFactor);
+    woundGroup.visible = curFillRatio > 0.001;
     woundGroup.scale.set(radialScale, 1, radialScale);
     lineExitAnchor.position.z = -baseThreadRadius * radialScale * 1.02;
   };

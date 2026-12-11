@@ -859,14 +859,10 @@ export class KiteLineSimulation {
     this.isRetracting = true;
     this.retractCompleted = false;
     const currentCurveLen = this.computeCurrentCurveLength();
-    const len = Math.max(
-      0.4,
+    const len =
       remainingLineLength !== undefined
-        ? cutParamU !== undefined
-          ? remainingLineLength
-          : Math.max(currentCurveLen * 0.85, remainingLineLength)
-        : currentCurveLen,
-    );
+        ? Math.max(0.25, remainingLineLength)
+        : Math.max(0.25, currentCurveLen);
     this.retractInitialLength = len;
     this.retractRemainingLength = len;
     this.retractProgress = 0;
@@ -1195,14 +1191,15 @@ export class KiteLineSimulation {
         for (let p = 0; p < activePins.length; p++) {
           const pin = activePins[p];
           const pinNodeF = pinNodes[p];
-          const minI = Math.max(handNode + 1, Math.floor(pinNodeF - pinRadiusNodes));
-          const maxI = Math.min(N - 2, Math.ceil(pinNodeF + pinRadiusNodes));
+          const effectiveRadius = pin.softBend ? 4.8 : pinRadiusNodes;
+          const minI = Math.max(handNode + 1, Math.floor(pinNodeF - effectiveRadius));
+          const maxI = Math.min(N - 2, Math.ceil(pinNodeF + effectiveRadius));
           for (let i = minI; i <= maxI; i++) {
             const relNode = i - pinNodeF;
             const dNode = Math.abs(relNode);
-            if (dNode <= pinRadiusNodes) {
-              const w = Math.max(0, 1 - dNode / pinRadiusNodes);
-              const maxPull = pin.softBend ? 0.34 : 0.62;
+            if (dNode <= effectiveRadius) {
+              const w = Math.max(0, 1 - dNode / effectiveRadius);
+              const maxPull = pin.softBend ? 0.26 : 0.62;
               const pullWeight = Math.min(
                 maxPull,
                 w * pin.strength * (dNode < 0.8 ? maxPull : maxPull * 0.58),
@@ -3366,22 +3363,26 @@ export class CutTrailingLineSim {
 
     const rawCutU = Number.isFinite(paramU) ? Math.max(0.03, Math.min(0.94, paramU)) : 0.5;
     const candidateKept = oldTotal * rawCutU;
-    const fullDetach = candidateKept < 0.35 || rawCutU <= 0.08;
-    const cutU = fullDetach ? 0.0 : Math.min(0.92, rawCutU);
+    const fullDetach = candidateKept < 0.35 || rawCutU <= 0.08 || oldTotal < 0.72;
+    const cutU = fullDetach ? 0.0 : Math.min(0.92, candidateKept / oldTotal);
 
-    const keptMeters = fullDetach ? 0 : Math.max(0.35, candidateKept);
-    const severedMeters = Math.max(0.25, oldTotal - keptMeters);
+    const keptMeters = fullDetach
+      ? 0
+      : Math.min(oldTotal - 0.25, Math.max(0.35, oldTotal * cutU));
+    const severedMeters = Math.max(0, oldTotal - keptMeters);
 
     let pieceCount = 1;
-    if (severedMeters >= 1.8) {
-      pieceCount = Math.max(2, Math.min(5, Math.round(severedMeters / 2.6)));
+    if (severedMeters >= 2.2) {
+      pieceCount = Math.max(3, Math.min(5, Math.ceil(severedMeters / 2.05)));
+    } else if (severedMeters >= 1.1) {
+      pieceCount = 2;
     }
 
     const rng = createLineSliceRng(Math.round(this.phaseOffset * 1000) + seedOffset * 7919 + 421);
     const weights: number[] = [];
     let weightSum = 0;
     for (let p = 0; p < pieceCount; p++) {
-      const w = 0.72 + rng() * 0.56;
+      const w = 0.76 + rng() * 0.48;
       weights.push(w);
       weightSum += w;
     }
@@ -3403,7 +3404,7 @@ export class CutTrailingLineSim {
       const frac = weights[p] / weightSum;
       const uNext = p === pieceCount - 1 ? 1.0 : Math.min(1.0, uCursor + severedSpanU * frac);
       const pieceSpanU = Math.max(1e-4, uNext - uCursor);
-      const pieceMeters = Math.max(0.25, oldTotal * pieceSpanU);
+      const pieceMeters = Math.max(0.15, severedMeters * frac);
       const dstCount = Math.max(6, Math.min(18, Math.round(pieceMeters / 0.35) + 1));
       const dstPos = new Float32Array(dstCount * 3);
       const dstPrev = new Float32Array(dstCount * 3);
@@ -3816,7 +3817,9 @@ export class DetachedLinePieceEntity {
   public hookParamPiece = 0.5;
   public hookParamLine = 0.5;
   public hookElapsed = 0;
+  public sliceStress = 0;
   public ageAfterLanding = 0;
+  private readonly visualOpts: KiteThreadVisualOptions;
 
   constructor(
     piece: DetachedLinePieceData,
@@ -3827,8 +3830,9 @@ export class DetachedLinePieceEntity {
     this.id = pieceMeta?.id ?? `detached-line-${detachedLinePieceSeq}`;
     this.lineId = pieceMeta?.lineId ?? 'linha-zorvex';
     this.colorHex = pieceMeta?.colorHex ?? visualOpts.color ?? 0xf1f5fa;
+    this.visualOpts = { ...visualOpts, color: this.colorHex };
     this.nodeCount = Math.max(4, piece.nodeCount);
-    this.totalLengthMeters = Math.max(0.25, piece.meters);
+    this.totalLengthMeters = Math.max(0.15, piece.meters);
     this.positions = new Float32Array(piece.positions);
     this.prevPositions = new Float32Array(piece.prevPositions);
     this.phaseOffset = piece.phaseOffset;
@@ -3855,6 +3859,111 @@ export class DetachedLinePieceEntity {
       y: this.positions[1] ?? 0,
       z: this.positions[2] ?? 0,
     };
+  }
+
+  private sampleVec3(arr: Float32Array, count: number, u: number): { x: number; y: number; z: number } {
+    const span = Math.max(1, count - 1);
+    const f = Math.max(0, Math.min(1, u)) * span;
+    const i0 = Math.min(span, Math.floor(f));
+    const i1 = Math.min(span, i0 + 1);
+    const t = f - i0;
+    const p0 = i0 * 3;
+    const p1 = i1 * 3;
+    return {
+      x: arr[p0] + (arr[p1] - arr[p0]) * t,
+      y: arr[p0 + 1] + (arr[p1 + 1] - arr[p0 + 1]) * t,
+      z: arr[p0 + 2] + (arr[p1 + 2] - arr[p0 + 2]) * t,
+    };
+  }
+
+  /**
+   * Further slices a falling detached line piece around `paramU` into multiple smaller
+   * physical pieces whose lengths sum cleanly to `totalLengthMeters` (zero meter inflation).
+   */
+  public splitAtParamIntoPieces(
+    paramU: number,
+    shearDir?: { x: number; y: number; z: number } | null,
+    seedOffset = 0,
+  ): DetachedLinePieceEntity[] | null {
+    if (this.collected || this.totalLengthMeters < 0.85 || this.nodeCount < 4) {
+      return null;
+    }
+
+    let pieceCount = 2;
+    if (this.totalLengthMeters >= 2.2) {
+      pieceCount = Math.max(3, Math.min(5, Math.ceil(this.totalLengthMeters / 1.8)));
+    }
+
+    const rng = createLineSliceRng(Math.round(this.phaseOffset * 1000) + seedOffset * 7919 + 811);
+    const weights: number[] = [];
+    let weightSum = 0;
+    for (let p = 0; p < pieceCount; p++) {
+      const w = 0.76 + rng() * 0.48;
+      weights.push(w);
+      weightSum += w;
+    }
+
+    const sxRaw = shearDir?.x ?? 0.7;
+    const szRaw = shearDir?.z ?? 0.7;
+    const sLen = Math.hypot(sxRaw, szRaw) || 1;
+    const dirX = sxRaw / sLen;
+    const dirZ = szRaw / sLen;
+    const perpX = -dirZ;
+    const perpZ = dirX;
+
+    const cutU = Math.max(0.15, Math.min(0.85, Number.isFinite(paramU) ? paramU : 0.5));
+    const refDt = 0.016;
+    const result: DetachedLinePieceEntity[] = [];
+    let uCursor = 0;
+
+    for (let p = 0; p < pieceCount; p++) {
+      const frac = weights[p] / weightSum;
+      const uNext = p === pieceCount - 1 ? 1.0 : Math.min(1.0, uCursor + frac);
+      const spanU = Math.max(1e-4, uNext - uCursor);
+      const pieceMeters = this.totalLengthMeters * frac;
+      const dstCount = Math.max(4, Math.min(14, Math.round(pieceMeters / 0.35) + 1));
+      const dstPos = new Float32Array(dstCount * 3);
+      const dstPrev = new Float32Array(dstCount * 3);
+
+      const uMid = (uCursor + uNext) * 0.5;
+      const dirSign = uMid >= cutU ? 1 : -1;
+      const sideSign = p % 2 === 0 ? 1 : -1;
+      const scatter = 0.8 + p * 0.35 + rng() * 0.4;
+      const sepVx = dirX * (0.45 * dirSign) + perpX * sideSign * scatter;
+      const sepVy = -0.35 - p * 0.25 + (rng() - 0.5) * 0.4;
+      const sepVz = dirZ * (0.45 * dirSign) + perpZ * sideSign * scatter;
+
+      for (let i = 0; i < dstCount; i++) {
+        const localU = i / (dstCount - 1);
+        const srcU = uCursor + localU * spanU;
+        const pt = this.sampleVec3(this.positions, this.nodeCount, srcU);
+        const pv = this.sampleVec3(this.prevPositions, this.nodeCount, srcU);
+        const idx = i * 3;
+        dstPos[idx] = pt.x;
+        dstPos[idx + 1] = pt.y;
+        dstPos[idx + 2] = pt.z;
+        dstPrev[idx] = pv.x - sepVx * refDt;
+        dstPrev[idx + 1] = pv.y - sepVy * refDt;
+        dstPrev[idx + 2] = pv.z - sepVz * refDt;
+      }
+
+      result.push(
+        new DetachedLinePieceEntity(
+          {
+            meters: pieceMeters,
+            positions: dstPos,
+            prevPositions: dstPrev,
+            nodeCount: dstCount,
+            phaseOffset: this.phaseOffset + p * 1.47 + rng() * 1.9,
+          },
+          this.visualOpts,
+          { lineId: this.lineId, colorHex: this.colorHex },
+        ),
+      );
+      uCursor = uNext;
+    }
+
+    return result;
   }
 
   public update(

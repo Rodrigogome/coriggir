@@ -54,6 +54,7 @@ export interface CruzoContactState {
   hasPrevContact: boolean;
   prevContactPoint: Vec3;
   cooldownTimer: number;
+  lastMatchDist?: number;
 }
 
 export function createInitialCruzoState(): CruzoContactState {
@@ -71,6 +72,7 @@ export function createInitialCruzoState(): CruzoContactState {
     hasPrevContact: false,
     prevContactPoint: { x: 0, y: 0, z: 0 },
     cooldownTimer: 0,
+    lastMatchDist: 0,
   };
 }
 
@@ -81,6 +83,25 @@ export function resetCruzoState(state: CruzoContactState): void {
   state.playerCutDamage = 0;
   state.relativeSlideSpeed = 0;
   state.hasPrevContact = false;
+  state.lastMatchDist = 0;
+}
+
+export interface LineContactExclusion {
+  sLine: number;
+  contactPoint: Vec3;
+  dist: number;
+  attachMode?: 'rabiola' | 'kite_body' | 'trailing_line';
+}
+
+export function isSameLineContact(
+  sLineA: number,
+  ptA: Vec3,
+  sLineB: number,
+  ptB: Vec3,
+): boolean {
+  const dU = Math.abs(sLineA - sLineB);
+  const dist3D = Math.hypot(ptA.x - ptB.x, ptA.y - ptB.y, ptA.z - ptB.z);
+  return dU < 0.14 || dist3D < 2.6;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -601,6 +622,7 @@ export function stepCruzoSystem(
   candidates: readonly CruzoStepCandidate[],
   dt: number,
   botDurabilityOverrides?: Record<string, number>,
+  snagExclusions?: ReadonlyMap<string, LineContactExclusion>,
 ): CruzoStepResult {
   if (cruzo.cooldownTimer > 0) {
     cruzo.cooldownTimer = Math.max(0, cruzo.cooldownTimer - dt);
@@ -647,8 +669,20 @@ export function stepCruzoSystem(
         CRUZO_CONSTANTS.breakDistanceM,
       );
       if (m && m.dist <= CRUZO_CONSTANTS.breakDistanceM) {
-        matched = currentTarget;
-        matchInfo = m;
+        const excl = snagExclusions?.get(currentTarget.botId);
+        const midPt = {
+          x: (m.ptA.x + m.ptB.x) * 0.5,
+          y: (m.ptA.y + m.ptB.y) * 0.5,
+          z: (m.ptA.z + m.ptB.z) * 0.5,
+        };
+        const blockedBySnag =
+          excl !== undefined &&
+          isSameLineContact(m.paramA, midPt, excl.sLine, excl.contactPoint) &&
+          !(m.dist + 0.18 < excl.dist);
+        if (!blockedBySnag) {
+          matched = currentTarget;
+          matchInfo = m;
+        }
       }
     }
     if (!matched) {
@@ -675,6 +709,19 @@ export function stepCruzoSystem(
         bestDist,
       );
       if (m && m.dist <= bestDist) {
+        const excl = snagExclusions?.get(cand.botId);
+        const midPt = {
+          x: (m.ptA.x + m.ptB.x) * 0.5,
+          y: (m.ptA.y + m.ptB.y) * 0.5,
+          z: (m.ptA.z + m.ptB.z) * 0.5,
+        };
+        if (
+          excl &&
+          isSameLineContact(m.paramA, midPt, excl.sLine, excl.contactPoint) &&
+          !(m.dist + 0.18 < excl.dist)
+        ) {
+          continue;
+        }
         bestDist = m.dist;
         matched = cand;
         matchInfo = m;
@@ -688,6 +735,7 @@ export function stepCruzoSystem(
       cruzo.botCutDamage = 0;
       cruzo.playerCutDamage = 0;
       cruzo.hasPrevContact = false;
+      cruzo.lastMatchDist = matchInfo.dist;
     }
   }
 
@@ -703,6 +751,8 @@ export function stepCruzoSystem(
       playerCutProgress: 0,
     };
   }
+
+  cruzo.lastMatchDist = matchInfo.dist;
 
   // Smooth parameter slide along both lines
   const paramBlend = 1 - Math.exp(-14 * dt);
@@ -773,14 +823,16 @@ export function stepCruzoSystem(
     contactPoint: { ...cruzo.contactPoint },
     hookNormal: { ...cruzo.hookNormalPlayer },
     hookOffset: playerHookOffset,
-    strength: 0.92,
+    strength: 0.72,
+    softBend: true,
   };
   const botPin: LineCruzoPin = {
     paramU: cruzo.sBot,
     contactPoint: { ...cruzo.contactPoint },
     hookNormal: { ...cruzo.hookNormalBot },
     hookOffset: botHookOffset,
-    strength: 0.95,
+    strength: 0.78,
+    softBend: true,
   };
 
   // Physical snag coupling: both kites experience realistic line-crossing drag & tension feedback
@@ -1744,13 +1796,34 @@ export function stepCutKiteGlideFall(
     const relVx = wind.x - cut.vx;
     const relVz = wind.z - cut.vz;
     const isRabHang = cut.attachMode === 'rabiola';
-    const ax = relVx * (isRabHang ? 0.25 : 0.42) - cut.vx * (isRabHang ? 0.65 : 0.45);
-    const az = relVz * (isRabHang ? 0.25 : 0.42) - cut.vz * (isRabHang ? 0.65 : 0.45);
-    const ay = -5.4 * (isRabHang ? 0.34 : 0.18) + wind.y * 0.1 - cut.vy * 0.72;
-
-    cut.vx += ax * dt;
-    cut.vy += ay * dt;
-    cut.vz += az * dt;
+    if (isRabHang) {
+      const ax = relVx * 0.25 - cut.vx * 0.65;
+      const az = relVz * 0.25 - cut.vz * 0.65;
+      const ay = -5.4 * 0.34 + wind.y * 0.1 - cut.vy * 0.72;
+      cut.vx += ax * dt;
+      cut.vy += ay * dt;
+      cut.vz += az * dt;
+    } else {
+      const profile = getVoadaModelPhysicsProfile(
+        cut.modelId,
+        cut.customization,
+        cut.kiteScale,
+      );
+      const liftFade = Math.exp(-cut.cutElapsed / (3.6 * Math.sqrt(profile.massInertia)));
+      const swayPhase = cut.cutElapsed * (1.35 + profile.baseSwayFreq * 0.35) + cut.swayPhase;
+      const windLen = Math.hypot(wind.x, wind.z) || 1;
+      const crossX = -wind.z / windLen;
+      const crossZ = wind.x / windLen;
+      const sailWeave = Math.sin(swayPhase) * (0.65 + profile.lateralAgility * 0.45) * liftFade;
+      const coupling = 0.48 + 0.28 * liftFade;
+      const ax = relVx * coupling * profile.windCoupling + crossX * sailWeave - cut.vx * 0.24;
+      const az = relVz * coupling * profile.windCoupling + crossZ * sailWeave - cut.vz * 0.24;
+      const gravityNet = -9.81 * (0.46 - 0.34 * liftFade);
+      const ay = gravityNet + wind.y * 0.22 - cut.vy * 0.44;
+      cut.vx += ax * dt;
+      cut.vy += ay * dt;
+      cut.vz += az * dt;
+    }
 
     const speed = Math.hypot(cut.vx, cut.vy, cut.vz);
     if (speed > 13.5) {
@@ -2554,8 +2627,8 @@ export const RABIOLA_SNAG_CONSTANTS = {
   reSnagCooldownSec: 1.4, // Prevents instant re-hook immediately after auto-release
   minLineParamU: 0.06,
   maxLineParamU: 0.96,
-  minRabiolaParamU: 0.08,
-  maxRabiolaParamU: 0.96,
+  minRabiolaParamU: 0.008,
+  maxRabiolaParamU: 0.99,
 };
 
 export type RabiolaSnagMode = 'bot_flying' | 'cut_voada';
@@ -2590,6 +2663,7 @@ export interface RabiolaSnagState {
   lineKnotVel: Vec3;
   cooldownTimer: number;
   lastReleasedTargetId: string | null;
+  lastMatchDist?: number;
 }
 
 export function createInitialRabiolaSnagState(): RabiolaSnagState {
@@ -2623,6 +2697,7 @@ export function createInitialRabiolaSnagState(): RabiolaSnagState {
     lineKnotVel: { x: 0, y: 0, z: 0 },
     cooldownTimer: 0,
     lastReleasedTargetId: null,
+    lastMatchDist: 0,
   };
 }
 
@@ -2647,6 +2722,7 @@ export function resetRabiolaSnagState(state: RabiolaSnagState): void {
   state.hasPrevContact = false;
   state.hasPrevLineKnot = false;
   state.lineKnotVel = { x: 0, y: 0, z: 0 };
+  state.lastMatchDist = 0;
 }
 
 export type RabiolaSnagCandidate =
@@ -2811,6 +2887,7 @@ export interface StepRabiolaSnagOptions {
   playerPos?: Vec3;
   playerReelingIn?: boolean;
   wind?: Vec3;
+  cruzoExclusions?: ReadonlyMap<string, LineContactExclusion>;
 }
 
 /**
@@ -3078,7 +3155,11 @@ export function stepRabiolaSnagSystem(
       let chosenMode: 'rabiola' | 'kite_body' | 'trailing_line' = 'rabiola';
       let chosenOffset: Vec3 = { ...KITE_TAIL_LOCAL_OFFSET };
 
-      if (rabHit && (cand.mode === 'cut_voada' || !bodyHit || mRab!.dist <= mBody!.dist + 0.35)) {
+      if (trailHit && (!rabHit || mTrail!.dist + 0.12 < mRab!.dist) && (!bodyHit || mTrail!.dist <= mBody!.dist + 0.25)) {
+        chosenMatch = mTrail;
+        chosenMode = 'trailing_line';
+        chosenOffset = { x: 0, y: 0.06, z: 0.06 };
+      } else if (rabHit && (!bodyHit || mRab!.dist <= mBody!.dist + 0.45)) {
         chosenMatch = mRab;
         chosenMode = 'rabiola';
         chosenOffset = { ...KITE_TAIL_LOCAL_OFFSET };
@@ -3090,6 +3171,22 @@ export function stepRabiolaSnagSystem(
         chosenMatch = mBody;
         chosenMode = 'kite_body';
         chosenOffset = { ...mBody!.localAttachOffset };
+      }
+
+      if (chosenMatch && cand.mode === 'bot_flying') {
+        const cruzoExcl = options?.cruzoExclusions?.get(cand.targetId);
+        if (cruzoExcl) {
+          const midPt = {
+            x: (chosenMatch.ptA.x + chosenMatch.ptB.x) * 0.5,
+            y: (chosenMatch.ptA.y + chosenMatch.ptB.y) * 0.5,
+            z: (chosenMatch.ptA.z + chosenMatch.ptB.z) * 0.5,
+          };
+          if (isSameLineContact(chosenMatch.paramA, midPt, cruzoExcl.sLine, cruzoExcl.contactPoint)) {
+            if (chosenMode !== 'rabiola' || !(chosenMatch.dist + 0.12 < cruzoExcl.dist)) {
+              chosenMatch = null;
+            }
+          }
+        }
       }
 
       if (chosenMatch) {
@@ -3131,6 +3228,7 @@ export function stepRabiolaSnagSystem(
       snag.hasPrevContact = false;
       snag.hasPrevLineKnot = false;
       snag.lineKnotVel = { x: 0, y: 0, z: 0 };
+      snag.lastMatchDist = matchInfo.dist;
       if (matched.mode === 'cut_voada') {
         matched.cutKite.hookedToPlayer = true;
         matched.cutKite.hasLanded = false;
@@ -3151,6 +3249,8 @@ export function stepRabiolaSnagSystem(
   if (!matched || !matchInfo) {
     return inactiveResult(false);
   }
+
+  snag.lastMatchDist = matchInfo.dist;
 
   snag.elapsedSec += dt;
 
@@ -3680,7 +3780,11 @@ export function stepRabiolaSnagSystem(
     const maxTether =
       snag.attachMode === 'trailing_line'
         ? Math.max(0.45, (cut.trailingLineMeters ?? 6.0) * clamp(snag.sRabiola, 0.03, 1.0))
-        : 0.28;
+        : isActivelyPulling
+          ? 0.38
+          : isSlack
+            ? 1.55
+            : 0.95;
     const stretch = Math.max(0, distToKnot - maxTether);
 
     snag.hookTension = clamp(
@@ -3695,7 +3799,11 @@ export function stepRabiolaSnagSystem(
     );
 
     const motionCoupling =
-      (playerReelingIn || playerKite.isPulling ? 4.4 : 2.6) *
+      (snag.attachMode === 'kite_body' && !isActivelyPulling
+        ? 1.15
+        : playerReelingIn || playerKite.isPulling
+          ? 4.0
+          : 2.4) *
       (0.45 + playerKite.tension * 0.55);
     cut.vx += (snag.lineKnotVel.x - cut.vx) * Math.min(0.65, motionCoupling * dt * 0.45);
     cut.vy += (snag.lineKnotVel.y - cut.vy) * Math.min(0.65, motionCoupling * dt * 0.45);
@@ -3709,11 +3817,11 @@ export function stepRabiolaSnagSystem(
             15.0,
           )
         : clamp(
-            distToKnot * 7.5 + (playerReelingIn ? 4.5 : 1.2) + (playerKite.isPulling ? 2.5 : 0),
-            1.5,
+            stretch * 7.5 + (playerReelingIn ? 4.5 : 1.1) + (playerKite.isPulling ? 2.5 : 0),
+            1.1,
             13.5,
           );
-    if (snag.attachMode !== 'trailing_line' || stretch > 0.05 || playerReelingIn || playerKite.isPulling) {
+    if (stretch > 0.04 || playerReelingIn || playerKite.isPulling) {
       cut.vx += (dirX * pullGain - cut.vx) * Math.min(1, 3.2 * dt);
       cut.vy += (dirY * pullGain - cut.vy) * Math.min(1, 3.2 * dt);
       cut.vz += (dirZ * pullGain - cut.vz) * Math.min(1, 3.2 * dt);
@@ -3728,9 +3836,14 @@ export function stepRabiolaSnagSystem(
 
     const rabDampFactor = 1.0 + clamp(cut.rabiolaMeters / 12, 0, 1.4);
     const pullMult = isActivelyLettingOut ? 0.18 : isActivelyPulling ? 1.35 : 0.95;
+    const spinRamp =
+      snag.attachMode === 'kite_body'
+        ? clamp((snag.elapsedSec - 0.10) / 0.55, 0.14, 1.0)
+        : 1.0;
     const gustSpinTorque =
-      spinDir * (0.65 + windNorm * 1.45 + snag.hookTension * 0.55) * pullMult +
-      torqueRoll * 3.8 * snag.hookTension;
+      (spinDir * (0.65 + windNorm * 1.45 + snag.hookTension * 0.55) * pullMult +
+        torqueRoll * 3.8 * snag.hookTension) *
+      spinRamp;
     const rollOmega = clamp(
       ((cut.voadaSpinOmegaRoll ?? 0) + (gustSpinTorque - (cut.voadaSpinOmegaRoll ?? 0) * 1.65 * rabDampFactor) * dt),
       -4.6,
@@ -3745,7 +3858,7 @@ export function stepRabiolaSnagSystem(
       Math.sin(targetYaw - cut.yaw),
       Math.cos(targetYaw - cut.yaw),
     );
-    const yawTorque = yawDiff * 3.2 + torqueYaw * 4.2 * snag.hookTension;
+    const yawTorque = yawDiff * 3.2 + torqueYaw * 4.2 * snag.hookTension * spinRamp;
     const yawOmega = clamp(
       (cut.voadaSpinOmegaYaw ?? 0) + (yawTorque - (cut.voadaSpinOmegaYaw ?? 0) * 2.2 * rabDampFactor) * dt,
       -4.2,
@@ -4293,6 +4406,7 @@ export function stepMultiCruzoSystem(
   candidates: readonly CruzoStepCandidate[],
   dt: number,
   botDurabilityOverrides?: Record<string, number>,
+  snagExclusions?: ReadonlyMap<string, LineContactExclusion>,
 ): MultiCruzoResult {
   if (dt > 0 && multi.cooldowns.size > 0) {
     for (const [id, cd] of multi.cooldowns) {
@@ -4361,6 +4475,7 @@ export function stepMultiCruzoSystem(
       _multiCruzoSingleCandScratch,
       dt,
       botDurabilityOverrides,
+      snagExclusions,
     );
     slot.cooldownTimer = 0;
 
@@ -4416,6 +4531,7 @@ export function stepMultiCruzoSystem(
       _multiCruzoSingleCandScratch,
       dt,
       botDurabilityOverrides,
+      snagExclusions,
     );
     freeSlot.cooldownTimer = 0;
 
@@ -4809,6 +4925,7 @@ export interface DetachedLinePieceInteractable {
   hookParamPiece?: number;
   hookParamLine?: number;
   hookElapsed?: number;
+  sliceStress?: number;
 }
 
 export interface DetachedRabiolaPieceInteractable {
@@ -4848,6 +4965,13 @@ export interface SplitDetachedRabiolaEvent {
   shearDir: Vec3;
 }
 
+export interface SplitDetachedLinePieceEvent {
+  pieceId: string;
+  carrierId: string;
+  paramU: number;
+  shearDir: Vec3;
+}
+
 export interface DetachedPiecesInteractionResult {
   linePiecePins: Map<string, { point: Vec3; paramU: number }>;
   rabiolaPiecePins: Map<string, RabiolaSnagPin>;
@@ -4855,6 +4979,7 @@ export interface DetachedPiecesInteractionResult {
   capturedLinePieces: CapturedDetachedLinePieceEvent[];
   capturedRabiolas: CapturedDetachedRabiolaEvent[];
   splitRabiolas: SplitDetachedRabiolaEvent[];
+  splitLinePieces: SplitDetachedLinePieceEvent[];
 }
 
 export function stepDetachedPiecesCollisionAndAparo(
@@ -4869,6 +4994,7 @@ export function stepDetachedPiecesCollisionAndAparo(
   const capturedLinePieces: CapturedDetachedLinePieceEvent[] = [];
   const capturedRabiolas: CapturedDetachedRabiolaEvent[] = [];
   const splitRabiolas: SplitDetachedRabiolaEvent[] = [];
+  const splitLinePieces: SplitDetachedLinePieceEvent[] = [];
 
   if (dt <= 0 || carriers.length === 0) {
     return {
@@ -4878,6 +5004,7 @@ export function stepDetachedPiecesCollisionAndAparo(
       capturedLinePieces,
       capturedRabiolas,
       splitRabiolas,
+      splitLinePieces,
     };
   }
 
@@ -4927,6 +5054,7 @@ export function stepDetachedPiecesCollisionAndAparo(
         lp.hookParamLine = bestMatch.paramA;
         lp.hookParamPiece = bestMatch.paramB;
         lp.hookElapsed = 0;
+        lp.sliceStress = 0;
         lp.hasLanded = false;
         carrier = bestCarrier;
       }
@@ -4939,6 +5067,7 @@ export function stepDetachedPiecesCollisionAndAparo(
       Boolean(carrier.isReelingIn) ||
       carrier.kite.isPulling ||
       carrier.kite.reelVelocity > 0.15;
+    const strongPull = carrier.kite.isPulling && carrier.kite.tension >= 0.72;
     const slideSpeed = pullOrReel ? 0.34 : 0.16;
     lp.hookParamLine = Math.max(0.06, (lp.hookParamLine ?? 0.5) - slideSpeed * dt);
 
@@ -4964,6 +5093,30 @@ export function stepDetachedPiecesCollisionAndAparo(
         strength: 0.42,
         softBend: true,
       });
+    }
+
+    // Strong pull on a long falling line piece slices it into multiple independent pieces (zero meter inflation)
+    if (strongPull && lp.totalLengthMeters >= 1.8 && lp.hookElapsed >= 0.30) {
+      const lineSpec = getLineTypeSpec(carrier.lineId);
+      lp.sliceStress = Math.min(1.0, (lp.sliceStress ?? 0) + 1.25 * lineSpec.cutPower * dt);
+      if (lp.sliceStress >= 1.0) {
+        const pieceU = clamp(lp.hookParamPiece ?? 0.5, 0.2, 0.8);
+        lp.hookedById = null;
+        lp.sliceStress = 0;
+        splitLinePieces.push({
+          pieceId: lp.id,
+          carrierId: carrier.id,
+          paramU: pieceU,
+          shearDir: {
+            x: -lineSample.tangent.z || 0.7,
+            y: 0.12,
+            z: lineSample.tangent.x || 0.7,
+          },
+        });
+        continue;
+      }
+    } else {
+      lp.sliceStress = Math.max(0, (lp.sliceStress ?? 0) - 0.65 * dt);
     }
 
     const distToAnchor = Math.hypot(
@@ -5126,6 +5279,7 @@ export function stepDetachedPiecesCollisionAndAparo(
     capturedLinePieces,
     capturedRabiolas,
     splitRabiolas,
+    splitLinePieces,
   };
 }
 

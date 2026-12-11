@@ -456,9 +456,13 @@ export class TailPhysics {
     uStart: number,
     uEnd: number,
     sepVel: Vec3Like,
+    explicitMeters?: number,
   ): DetachedTailPieceData {
     const spanU = Math.max(1e-4, uEnd - uStart);
-    const pieceMeters = Math.max(0.45, oldTotalMeters * spanU);
+    const pieceMeters =
+      explicitMeters !== undefined && Number.isFinite(explicitMeters)
+        ? Math.max(0.25, explicitMeters)
+        : Math.max(0.25, oldTotalMeters * spanU);
     const dstCount = Math.max(4, Math.min(22, Math.round(pieceMeters / 0.28) + 1));
     const dstPos = new Float32Array(dstCount * 3);
     const dstPrev = new Float32Array(dstCount * 3);
@@ -708,23 +712,29 @@ export class TailPhysics {
 
     const rawCutU = clampFinite(paramU, 0.04, 0.92, 0.5);
     const candidateKeptMeters = totalMeters * rawCutU;
-    const fullDetach = candidateKeptMeters < 0.55 || rawCutU <= 0.10;
-    const cutU = fullDetach ? 0.0 : Math.min(0.90, rawCutU);
+    const fullDetach = candidateKeptMeters < 0.55 || rawCutU <= 0.10 || totalMeters < 0.9;
+    const cutU = fullDetach ? 0.0 : Math.min(0.90, candidateKeptMeters / totalMeters);
 
-    const keptMeters = fullDetach ? 0 : Math.max(0.55, totalMeters * cutU);
-    const severedMeters = Math.max(0.45, totalMeters - keptMeters);
+    const keptMeters = fullDetach
+      ? 0
+      : Math.min(totalMeters - 0.35, Math.max(0.55, totalMeters * cutU));
+    const severedMeters = Math.max(0, totalMeters - keptMeters);
 
-    // Determine natural number of pieces for the severed portion
+    // Divide severed span into multiple individual physical pieces (never just 2 halves on >=2.2m spans)
     let pieceCount = 1;
-    if (severedMeters >= 1.65) {
-      pieceCount = Math.max(2, Math.min(5, Math.round(severedMeters / 2.05)));
+    if (severedMeters >= 2.2) {
+      pieceCount = Math.max(3, Math.min(5, Math.round(severedMeters / 1.6)));
+    } else if (severedMeters >= 1.25) {
+      pieceCount = Math.max(2, Math.min(3, Math.floor(severedMeters / 0.55)));
+    } else if (severedMeters >= 0.65) {
+      pieceCount = 2;
     }
 
     const rng = createSeededRng((this.config.randomSeed ^ (seedOffset * 7919)) + 1337);
     const weights: number[] = [];
     let weightSum = 0;
     for (let p = 0; p < pieceCount; p++) {
-      const w = 0.72 + rng() * 0.56;
+      const w = 0.76 + rng() * 0.48;
       weights.push(w);
       weightSum += w;
     }
@@ -744,6 +754,7 @@ export class TailPhysics {
     for (let p = 0; p < pieceCount; p++) {
       const frac = weights[p] / weightSum;
       const uNext = p === pieceCount - 1 ? 1.0 : Math.min(1.0, uCursor + uTotalSevered * frac);
+      const exactPieceMeters = severedMeters * frac;
       const sideSign = p % 2 === 0 ? 1 : -1;
       const scatterScale = 0.85 + p * 0.42 + rng() * 0.45;
       const sepVel: Vec3Like = {
@@ -762,6 +773,7 @@ export class TailPhysics {
           uCursor,
           uNext,
           sepVel,
+          exactPieceMeters,
         ),
       );
       uCursor = uNext;
