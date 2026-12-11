@@ -984,6 +984,10 @@ export function buildInstancedNeighborhoodHouses(
     }
   }
 
+  const steelLayer = createInstancedLayer(res.unitBoxGeo, res.darkSteelMat, steelItems, false, false);
+  if (steelLayer) {
+    steelLayer.userData.isHouseMicroDetail = true;
+  }
   const layers = [
     createInstancedLayer(res.unitBoxGeo, res.concreteMat, concreteItems, castShadows, true),
     createInstancedLayer(res.unitBoxGeo, res.brickWallMat, brickItems, castShadows, true),
@@ -995,7 +999,7 @@ export function buildInstancedNeighborhoodHouses(
     createInstancedLayer(res.unitBoxGeo, res.brasilitMat, brasilitItems, castShadows, true),
     createInstancedLayer(res.unitBoxGeo, res.woodBenchMat, woodItems, castShadows, true),
     createInstancedLayer(res.unitBoxGeo, res.glassWindowMat, glassItems, false, false),
-    createInstancedLayer(res.unitBoxGeo, res.darkSteelMat, steelItems, false, false),
+    steelLayer,
     createInstancedLayer(res.tankBodyGeo, res.waterTankBlueMat, tankItems, castShadows, true),
   ];
 
@@ -1692,11 +1696,19 @@ export function buildInstancedTrees(
     }
   }
 
+  const canopyLayer = createInstancedLayer(canopyGeo, foliageMat, canopyItems, castShadows, true);
+  if (canopyLayer) {
+    canopyLayer.userData.isFoliageShadowCaster = true;
+  }
+  const palmFrondLayer = createInstancedLayer(palmBladeGeo, palmFrondMat, palmFrondItems, castShadows, true);
+  if (palmFrondLayer) {
+    palmFrondLayer.userData.isFoliageShadowCaster = true;
+  }
   const layers = [
     createInstancedLayer(trunkGeo, res.barkMat, barkItems, castShadows, true),
     createInstancedLayer(palmTrunkGeo, res.palmTrunkMat, palmTrunkItems, castShadows, true),
-    createInstancedLayer(canopyGeo, foliageMat, canopyItems, castShadows, true),
-    createInstancedLayer(palmBladeGeo, palmFrondMat, palmFrondItems, castShadows, true),
+    canopyLayer,
+    palmFrondLayer,
     createInstancedLayer(res.contactShadowGeo, res.contactShadowMat, shadowItems, false, false),
   ];
 

@@ -9,7 +9,11 @@ import {
   VARIANT_KITE_SPECS,
   variantHalfWidthAtY,
 } from './kiteModel';
-import { createDefaultCustomizationForModel } from './kiteCustomization';
+import {
+  createDefaultCustomizationForModel,
+  NOSE_ORNAMENT_CATALOG,
+  normalizeNoseOrnament,
+} from './kiteCustomization';
 
 test('kite proportions reproduce 60 : 40 : 38 Brazilian reference frame', () => {
   assert.equal(KITE_PROPORTIONS.spineLength, 0.60);
@@ -265,5 +269,71 @@ test('Raia starts strongly curved in X-Y with zero -Z pullback and scales spine 
   kiteTall.dispose();
   kiteWide.dispose();
 });
+
+test('Blue mini-kite ornament is the sole ornament, integrates onto central spine without a duplicate rod, and preserves anchors', () => {
+  assert.deepEqual(
+    NOSE_ORNAMENT_CATALOG.map((o) => o.id),
+    ['none', 'pipinha_diamante'],
+  );
+  assert.equal(normalizeNoseOrnament({ modelId: 'bandeirola_bico' as never }).modelId, 'none');
+  assert.equal(normalizeNoseOrnament({ modelId: 'estrela_bico' as never }).modelId, 'none');
+  assert.equal(normalizeNoseOrnament({ modelId: 'coroa_pontas' as never }).modelId, 'none');
+
+  const scale = 2.0;
+  const plainCfg = createDefaultCustomizationForModel('tradicional');
+  const ornCfg = createDefaultCustomizationForModel('tradicional');
+  ornCfg.noseOrnament = { modelId: 'pipinha_diamante', colorHex: '#ef4444' };
+
+  const plainKite = buildBrazilianKite({ scale, customization: plainCfg });
+  const ornKite = buildBrazilianKite({ scale, customization: ornCfg });
+
+  // No duplicate stick added; anchors & silk remain identical
+  assert.equal(ornKite.stickMeshes.length, 3);
+  assert.ok(ornKite.anchors.topTip.equals(plainKite.anchors.topTip));
+  assert.ok(ornKite.anchors.bottomTip.equals(plainKite.anchors.bottomTip));
+  assert.ok(ornKite.anchors.upperLeft.equals(plainKite.anchors.upperLeft));
+  assert.ok(ornKite.anchors.upperRight.equals(plainKite.anchors.upperRight));
+  assert.ok(ornKite.anchors.bridleTop.equals(plainKite.anchors.bridleTop));
+  assert.ok(ornKite.anchors.tailAnchor.equals(plainKite.anchors.tailAnchor));
+
+  // Single continuous spine extends upward past topTip without creating a separate mast cylinder
+  const spinePos = ornKite.stickMeshes[0].geometry.attributes.position;
+  let spineMaxY = -Infinity;
+  let spineMinY = Infinity;
+  for (let i = 0; i < spinePos.count; i++) {
+    const y = spinePos.getY(i);
+    if (y > spineMaxY) spineMaxY = y;
+    if (y < spineMinY) spineMinY = y;
+  }
+  assert.ok(spineMaxY > ornKite.anchors.topTip.y + 0.19 * scale);
+  assert.ok(Math.abs(spineMinY - ornKite.anchors.bottomTip.y) < 0.02);
+
+  const ornGroup = ornKite.group.children.find(
+    (c) => c.name === 'kite_nose_ornament_pipinha_diamante',
+  );
+  assert.ok(ornGroup, 'Expected blue mini-kite ornament group');
+  assert.equal(
+    ornGroup!.children.length,
+    4,
+    'Ornament group must have only silk diamond, tiny cross stick, and 2 guy threads (no duplicate mast rod)',
+  );
+
+  const miniSilk = ornGroup!.children.find((c) => c.name === 'nose_ornament_mini_kite_silk') as
+    | { material: { color: { getHex: () => number } }; geometry: { boundingBox: { min: { y: number }; max: { y: number } } | null; computeBoundingBox: () => void } }
+    | undefined;
+  assert.ok(miniSilk);
+  assert.equal(miniSilk!.material.color.getHex(), 0x1d4ed8, 'Mini-kite must render in royal blue');
+  miniSilk!.geometry.computeBoundingBox();
+  const bb = miniSilk!.geometry.boundingBox!;
+  assert.ok(bb.min.y > ornKite.anchors.topTip.y + 0.10 * scale);
+  assert.ok(bb.max.y > spineMaxY, 'Spine tip must end cleanly behind the blue mini-kite');
+
+  // Wing flex works cleanly with guy-threads attached
+  ornKite.setWingFlex(0.8);
+
+  plainKite.dispose();
+  ornKite.dispose();
+});
+
 
 

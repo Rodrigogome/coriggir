@@ -11,10 +11,484 @@ import type {
 export const GAME_SETTINGS_STORAGE_KEY = 'rei_da_pipa_settings_v1';
 
 export const QUALITY_OPTIONS: ReadonlyArray<{ id: GraphicsQuality; label: string }> = [
-  { id: 'baixa', label: 'Baixa' },
-  { id: 'media', label: 'Média' },
-  { id: 'alta', label: 'Alta' },
+  { id: 'muito_baixo', label: 'Muito baixo' },
+  { id: 'baixa', label: 'Baixo' },
+  { id: 'media', label: 'Médio' },
+  { id: 'alta', label: 'Alto' },
+  { id: 'ultra', label: 'Ultra' },
 ];
+
+export const QUALITY_ORDER: readonly GraphicsQuality[] = [
+  'muito_baixo',
+  'baixa',
+  'media',
+  'alta',
+  'ultra',
+];
+
+export interface GraphicsQualityProfile {
+  id: GraphicsQuality;
+  label: string;
+  renderDistanceM: number;
+  fogDensityScale: number;
+  bandRadiusM: number;
+  caneMaxDistM: number;
+  caneLod0DistM: number;
+  caneLod1DistM: number;
+  caneDensityScale: number;
+  caneReceiveShadow: boolean;
+  worldPropDistM: number;
+  foliageShadowEnabled: boolean;
+  hillTreesScale: number;
+  houseMicroDetails: boolean;
+  shadowMapSize: 0 | 512 | 1024 | 2048;
+  shadowOrthoRadius: number;
+  gtaoEnabled: boolean;
+  smaaEnabled: boolean;
+  anisotropyCap: number;
+  desktopPixelRatioCap: number;
+  mobilePixelRatioCap: number;
+  botLodFarDistM: number;
+  botVisualStrideFar: number;
+  targetFpsHint: number;
+}
+
+export const GRAPHICS_QUALITY_PROFILES: Record<GraphicsQuality, GraphicsQualityProfile> = {
+  muito_baixo: {
+    id: 'muito_baixo',
+    label: 'Muito baixo',
+    renderDistanceM: 680,
+    fogDensityScale: 1.48,
+    bandRadiusM: 400,
+    caneMaxDistM: 195,
+    caneLod0DistM: 48,
+    caneLod1DistM: 115,
+    caneDensityScale: 0.48,
+    caneReceiveShadow: false,
+    worldPropDistM: 340,
+    foliageShadowEnabled: false,
+    hillTreesScale: 0.35,
+    houseMicroDetails: false,
+    shadowMapSize: 0,
+    shadowOrthoRadius: 0,
+    gtaoEnabled: false,
+    smaaEnabled: false,
+    anisotropyCap: 1,
+    desktopPixelRatioCap: 0.78,
+    mobilePixelRatioCap: 0.74,
+    botLodFarDistM: 48,
+    botVisualStrideFar: 4,
+    targetFpsHint: 30,
+  },
+  baixa: {
+    id: 'baixa',
+    label: 'Baixo',
+    renderDistanceM: 980,
+    fogDensityScale: 1.24,
+    bandRadiusM: 540,
+    caneMaxDistM: 255,
+    caneLod0DistM: 68,
+    caneLod1DistM: 155,
+    caneDensityScale: 0.65,
+    caneReceiveShadow: false,
+    worldPropDistM: 500,
+    foliageShadowEnabled: false,
+    hillTreesScale: 0.55,
+    houseMicroDetails: false,
+    shadowMapSize: 512,
+    shadowOrthoRadius: 56,
+    gtaoEnabled: false,
+    smaaEnabled: false,
+    anisotropyCap: 2,
+    desktopPixelRatioCap: 0.88,
+    mobilePixelRatioCap: 0.9,
+    botLodFarDistM: 65,
+    botVisualStrideFar: 3,
+    targetFpsHint: 30,
+  },
+  media: {
+    id: 'media',
+    label: 'Médio',
+    renderDistanceM: 1480,
+    fogDensityScale: 1.08,
+    bandRadiusM: 760,
+    caneMaxDistM: 330,
+    caneLod0DistM: 92,
+    caneLod1DistM: 205,
+    caneDensityScale: 0.82,
+    caneReceiveShadow: false,
+    worldPropDistM: 720,
+    foliageShadowEnabled: false,
+    hillTreesScale: 0.8,
+    houseMicroDetails: true,
+    shadowMapSize: 1024,
+    shadowOrthoRadius: 78,
+    gtaoEnabled: false,
+    smaaEnabled: true,
+    anisotropyCap: 4,
+    desktopPixelRatioCap: 1.15,
+    mobilePixelRatioCap: 1.15,
+    botLodFarDistM: 85,
+    botVisualStrideFar: 3,
+    targetFpsHint: 45,
+  },
+  alta: {
+    id: 'alta',
+    label: 'Alto',
+    renderDistanceM: 2250,
+    fogDensityScale: 1.0,
+    bandRadiusM: 960,
+    caneMaxDistM: 420,
+    caneLod0DistM: 118,
+    caneLod1DistM: 255,
+    caneDensityScale: 1.0,
+    caneReceiveShadow: true,
+    worldPropDistM: 950,
+    foliageShadowEnabled: true,
+    hillTreesScale: 1.0,
+    houseMicroDetails: true,
+    shadowMapSize: 2048,
+    shadowOrthoRadius: 96,
+    gtaoEnabled: true,
+    smaaEnabled: true,
+    anisotropyCap: 8,
+    desktopPixelRatioCap: 2.0,
+    mobilePixelRatioCap: 1.35,
+    botLodFarDistM: 105,
+    botVisualStrideFar: 2,
+    targetFpsHint: 60,
+  },
+  ultra: {
+    id: 'ultra',
+    label: 'Ultra',
+    renderDistanceM: 2900,
+    fogDensityScale: 0.94,
+    bandRadiusM: 1220,
+    caneMaxDistM: 500,
+    caneLod0DistM: 150,
+    caneLod1DistM: 315,
+    caneDensityScale: 1.0,
+    caneReceiveShadow: true,
+    worldPropDistM: 1250,
+    foliageShadowEnabled: true,
+    hillTreesScale: 1.0,
+    houseMicroDetails: true,
+    shadowMapSize: 2048,
+    shadowOrthoRadius: 115,
+    gtaoEnabled: true,
+    smaaEnabled: true,
+    anisotropyCap: 16,
+    desktopPixelRatioCap: 2.0,
+    mobilePixelRatioCap: 1.55,
+    botLodFarDistM: 135,
+    botVisualStrideFar: 2,
+    targetFpsHint: 60,
+  },
+};
+
+export function getGraphicsQualityProfile(
+  quality: GraphicsQuality,
+  isMobile = false,
+): GraphicsQualityProfile {
+  const base = GRAPHICS_QUALITY_PROFILES[quality] ?? GRAPHICS_QUALITY_PROFILES.alta;
+  if (!isMobile) return base;
+  // On mobile GPUs even high/ultra manual overrides avoid heavy full-screen GTAO passes unless Ultra is explicitly chosen
+  return {
+    ...base,
+    gtaoEnabled: quality === 'ultra',
+    caneReceiveShadow: quality === 'ultra',
+    foliageShadowEnabled: quality === 'ultra',
+  };
+}
+
+export function stepGraphicsQuality(
+  current: GraphicsQuality,
+  dir: -1 | 1,
+): GraphicsQuality | null {
+  const idx = QUALITY_ORDER.indexOf(current);
+  const safeIdx = idx >= 0 ? idx : 3;
+  const next = safeIdx + dir;
+  if (next < 0 || next >= QUALITY_ORDER.length) return null;
+  return QUALITY_ORDER[next];
+}
+
+export interface AdaptiveQualityState {
+  smoothedFps: number;
+  lowFpsAccumSec: number;
+  highFpsAccumSec: number;
+  cooldownSec: number;
+  userCeiling: GraphicsQuality;
+}
+
+export function createAdaptiveQualityState(
+  initialQuality: GraphicsQuality,
+  warmupSec = 4.0,
+): AdaptiveQualityState {
+  return {
+    smoothedFps: 60,
+    lowFpsAccumSec: 0,
+    highFpsAccumSec: 0,
+    cooldownSec: warmupSec,
+    userCeiling: initialQuality,
+  };
+}
+
+export interface AdaptiveQualityStepInput {
+  state: AdaptiveQualityState;
+  currentQuality: GraphicsQuality;
+  instantFps: number;
+  dtSec: number;
+  isMobile: boolean;
+}
+
+export function evaluateAdaptiveQualityStep(
+  input: AdaptiveQualityStepInput,
+): GraphicsQuality | null {
+  const { state, currentQuality, instantFps, dtSec, isMobile } = input;
+  if (!Number.isFinite(instantFps) || instantFps <= 0 || dtSec <= 0) return null;
+  const clampedDt = Math.min(dtSec, 0.25);
+  const clampedFps = Math.max(4, Math.min(240, instantFps));
+  const alpha = 1 - Math.exp(-clampedDt / 1.2);
+  state.smoothedFps = state.smoothedFps + (clampedFps - state.smoothedFps) * alpha;
+
+  if (state.cooldownSec > 0) {
+    state.cooldownSec = Math.max(0, state.cooldownSec - clampedDt);
+    state.lowFpsAccumSec = 0;
+    state.highFpsAccumSec = 0;
+    return null;
+  }
+
+  const downThreshold = isMobile ? 25 : 42;
+  const upThreshold = isMobile ? 52 : 58;
+
+  if (state.smoothedFps < downThreshold) {
+    state.lowFpsAccumSec += clampedDt;
+    state.highFpsAccumSec = 0;
+    if (state.lowFpsAccumSec >= 4.5) {
+      const next = stepGraphicsQuality(currentQuality, -1);
+      state.lowFpsAccumSec = 0;
+      state.cooldownSec = 10;
+      return next;
+    }
+    return null;
+  }
+
+  if (state.smoothedFps >= upThreshold) {
+    state.highFpsAccumSec += clampedDt;
+    state.lowFpsAccumSec = Math.max(0, state.lowFpsAccumSec - clampedDt * 0.5);
+    if (state.highFpsAccumSec >= 14.0) {
+      const curIdx = QUALITY_ORDER.indexOf(currentQuality);
+      const ceilIdx = QUALITY_ORDER.indexOf(state.userCeiling);
+      if (curIdx >= 0 && ceilIdx >= 0 && curIdx < ceilIdx) {
+        const next = stepGraphicsQuality(currentQuality, 1);
+        state.highFpsAccumSec = 0;
+        state.cooldownSec = 12;
+        return next;
+      }
+      state.highFpsAccumSec = 0;
+    }
+    return null;
+  }
+
+  state.lowFpsAccumSec = Math.max(0, state.lowFpsAccumSec - clampedDt * 0.5);
+  state.highFpsAccumSec = Math.max(0, state.highFpsAccumSec - clampedDt * 0.5);
+  return null;
+}
+
+export type DevicePlatformKind = 'pc' | 'mobile';
+export type DevicePerformanceTier =
+  | 'mobile_low'
+  | 'mobile_mid'
+  | 'mobile_high'
+  | 'pc_low'
+  | 'pc_high';
+
+export interface DeviceDetectionHints {
+  userAgent?: string;
+  maxTouchPoints?: number;
+  coarsePointer?: boolean;
+  viewportWidth?: number;
+  viewportHeight?: number;
+  devicePixelRatio?: number;
+  hardwareConcurrency?: number;
+  deviceMemoryGb?: number | null;
+  gpuRenderer?: string;
+  isSoftwareGl?: boolean;
+}
+
+export interface DetectedDeviceProfile {
+  platform: DevicePlatformKind;
+  tier: DevicePerformanceTier;
+  isMobile: boolean;
+  isAndroid: boolean;
+  isIos: boolean;
+  isSoftwareGl: boolean;
+  hardwareConcurrency: number;
+  deviceMemoryGb: number | null;
+  recommendedQuality: GraphicsQuality;
+  recommendedResolution: ResolutionPreset;
+  recommendedShadows: ShadowQuality;
+  label: string;
+}
+
+export function detectDeviceProfile(hints?: DeviceDetectionHints): DetectedDeviceProfile {
+  const hasNav = typeof navigator !== 'undefined';
+  const hasWin = typeof window !== 'undefined';
+
+  const ua = hints?.userAgent ?? (hasNav ? navigator.userAgent : '');
+  const maxTouchPoints = hints?.maxTouchPoints ?? (hasNav ? navigator.maxTouchPoints ?? 0 : 0);
+  const coarsePointer =
+    hints?.coarsePointer ??
+    (hasWin && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(pointer: coarse)').matches
+      : false);
+  const viewportWidth = hints?.viewportWidth ?? (hasWin ? window.innerWidth || 1280 : 1280);
+  const viewportHeight = hints?.viewportHeight ?? (hasWin ? window.innerHeight || 720 : 720);
+  const hardwareConcurrency =
+    hints?.hardwareConcurrency ?? (hasNav ? navigator.hardwareConcurrency || 4 : 8);
+  const navMem = hasNav ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory : undefined;
+  const deviceMemoryGb =
+    hints?.deviceMemoryGb !== undefined ? hints.deviceMemoryGb : typeof navMem === 'number' ? navMem : null;
+  const gpuRenderer = (hints?.gpuRenderer ?? '').toLowerCase();
+  const isSoftwareGl =
+    hints?.isSoftwareGl ??
+    /swiftshader|llvmpipe|software rasterizer|softpipe/.test(gpuRenderer);
+
+  const isAndroid = /android/i.test(ua);
+  const isIos =
+    /iphone|ipad|ipod/i.test(ua) ||
+    (/macintosh/i.test(ua) && maxTouchPoints > 1);
+  const minViewport = Math.min(viewportWidth, viewportHeight);
+  const isMobile =
+    isAndroid ||
+    isIos ||
+    /mobile|tablet|silk|kindle/i.test(ua) ||
+    (coarsePointer && maxTouchPoints > 0 && minViewport <= 950);
+
+  const platform: DevicePlatformKind = isMobile ? 'mobile' : 'pc';
+
+  if (isSoftwareGl) {
+    return {
+      platform,
+      tier: isMobile ? 'mobile_low' : 'pc_low',
+      isMobile,
+      isAndroid,
+      isIos,
+      isSoftwareGl: true,
+      hardwareConcurrency,
+      deviceMemoryGb,
+      recommendedQuality: 'muito_baixo',
+      recommendedResolution: '1280x720',
+      recommendedShadows: 'desligadas',
+      label: isMobile ? 'Celular · GPU Básica' : 'PC · Modo Compatibilidade',
+    };
+  }
+
+  if (isMobile) {
+    const isWeakMobileGpu =
+      /mali-g5[0-7]|mali-g3|mali-4|mali-t|adreno.*(3\d\d|4\d\d|5\d\d|61\d)|powervr|vivante/.test(
+        gpuRenderer,
+      );
+    const isStrongMobileGpu =
+      /adreno.*(7[2-9]\d|8\d\d)|mali-g7[1-9]\d|immortalis|apple gpu/.test(gpuRenderer);
+
+    const lowRam = deviceMemoryGb !== null && deviceMemoryGb <= 3;
+    const midRam = deviceMemoryGb !== null && deviceMemoryGb <= 6;
+
+    if (lowRam || hardwareConcurrency <= 4 || (isWeakMobileGpu && !isIos)) {
+      return {
+        platform: 'mobile',
+        tier: 'mobile_low',
+        isMobile: true,
+        isAndroid,
+        isIos,
+        isSoftwareGl: false,
+        hardwareConcurrency,
+        deviceMemoryGb,
+        recommendedQuality: 'muito_baixo',
+        recommendedResolution: '1280x720',
+        recommendedShadows: 'desligadas',
+        label: isIos ? 'iPhone/iPad · Economia' : 'Android · Básico',
+      };
+    }
+
+    if (
+      (isStrongMobileGpu && (deviceMemoryGb === null || deviceMemoryGb >= 6)) ||
+      (isIos && hardwareConcurrency >= 6) ||
+      (!isWeakMobileGpu && (deviceMemoryGb ?? 0) >= 8 && hardwareConcurrency >= 8)
+    ) {
+      return {
+        platform: 'mobile',
+        tier: 'mobile_high',
+        isMobile: true,
+        isAndroid,
+        isIos,
+        isSoftwareGl: false,
+        hardwareConcurrency,
+        deviceMemoryGb,
+        recommendedQuality: 'media',
+        recommendedResolution: '1600x900',
+        recommendedShadows: 'medias',
+        label: isIos ? 'iOS · Desempenho Alto' : 'Android · Potente',
+      };
+    }
+
+    void midRam;
+    return {
+      platform: 'mobile',
+      tier: 'mobile_mid',
+      isMobile: true,
+      isAndroid,
+      isIos,
+      isSoftwareGl: false,
+      hardwareConcurrency,
+      deviceMemoryGb,
+      recommendedQuality: 'baixa',
+      recommendedResolution: '1280x720',
+      recommendedShadows: 'desligadas',
+      label: isIos ? 'iOS · Equilibrado' : 'Android · Intermediário',
+    };
+  }
+
+  // Desktop / Laptop PC
+  const isIntegratedPcGpu =
+    /intel.*(uhd|hd graphics|iris)|vega\s?[368]|radeon.*graphics/.test(gpuRenderer);
+  const lowPcSpec =
+    (hardwareConcurrency <= 4 && (deviceMemoryGb ?? 8) <= 4) ||
+    (isIntegratedPcGpu && (deviceMemoryGb ?? 8) <= 8);
+
+  if (lowPcSpec) {
+    return {
+      platform: 'pc',
+      tier: 'pc_low',
+      isMobile: false,
+      isAndroid: false,
+      isIos: false,
+      isSoftwareGl: false,
+      hardwareConcurrency,
+      deviceMemoryGb,
+      recommendedQuality: 'media',
+      recommendedResolution: '1600x900',
+      recommendedShadows: 'medias',
+      label: 'PC · Equilibrado',
+    };
+  }
+
+  return {
+    platform: 'pc',
+    tier: 'pc_high',
+    isMobile: false,
+    isAndroid: false,
+    isIos: false,
+    isSoftwareGl: false,
+    hardwareConcurrency,
+    deviceMemoryGb,
+    recommendedQuality: 'alta',
+    recommendedResolution: '1920x1080',
+    recommendedShadows: 'altas',
+    label: 'PC · Alto Desempenho',
+  };
+}
 
 export const RESOLUTION_OPTIONS: ReadonlyArray<{
   id: ResolutionPreset;
@@ -71,6 +545,7 @@ export const KEYBIND_LABELS: ReadonlyArray<{
 export function createDefaultGameSettings(): GameSettings {
   return {
     quality: 'alta',
+    autoQuality: true,
     resolution: '1920x1080',
     shadows: 'altas',
     skyTimeMode: 'dia',
@@ -91,12 +566,32 @@ export function createDefaultGameSettings(): GameSettings {
   };
 }
 
+export function getRecommendedDefaultSettings(
+  profile: DetectedDeviceProfile = detectDeviceProfile(),
+): GameSettings {
+  const base = createDefaultGameSettings();
+  return {
+    ...base,
+    quality: profile.recommendedQuality,
+    autoQuality: true,
+    resolution: profile.recommendedResolution,
+    shadows: profile.recommendedShadows,
+    reducedParticles: profile.tier === 'mobile_low' || profile.isSoftwareGl,
+  };
+}
+
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
 function isQuality(v: unknown): v is GraphicsQuality {
-  return v === 'baixa' || v === 'media' || v === 'alta';
+  return (
+    v === 'muito_baixo' ||
+    v === 'baixa' ||
+    v === 'media' ||
+    v === 'alta' ||
+    v === 'ultra'
+  );
 }
 
 function isResolution(v: unknown): v is ResolutionPreset {
@@ -128,6 +623,7 @@ export function sanitizeGameSettings(raw: unknown): GameSettings {
 
   return {
     quality: isQuality(obj.quality) ? obj.quality : def.quality,
+    autoQuality: typeof obj.autoQuality === 'boolean' ? obj.autoQuality : def.autoQuality,
     resolution: isResolution(obj.resolution) ? obj.resolution : def.resolution,
     shadows: isShadowQuality(obj.shadows) ? obj.shadows : def.shadows,
     skyTimeMode: isSkyTimeMode(obj.skyTimeMode) ? obj.skyTimeMode : def.skyTimeMode,
@@ -203,6 +699,27 @@ export function loadSavedGameSettings(storage?: Pick<Storage, 'getItem'> | null)
   }
 }
 
+export function loadSavedOrRecommendedGameSettings(
+  storage?: Pick<Storage, 'getItem'> | null,
+  hints?: DeviceDetectionHints,
+): GameSettings {
+  const store =
+    storage !== undefined
+      ? storage
+      : typeof window !== 'undefined'
+        ? window.localStorage
+        : null;
+  if (store) {
+    try {
+      const raw = store.getItem(GAME_SETTINGS_STORAGE_KEY);
+      if (raw) return sanitizeGameSettings(JSON.parse(raw));
+    } catch {
+      // Fallback to recommended settings
+    }
+  }
+  return getRecommendedDefaultSettings(detectDeviceProfile(hints));
+}
+
 export function saveGameSettings(
   settings: GameSettings,
   storage?: Pick<Storage, 'setItem'> | null,
@@ -244,18 +761,24 @@ export function computeTargetPixelRatio(
   viewportHeight: number,
   devicePixelRatio: number,
   isSoftwareGl: boolean,
+  isMobile = false,
 ): number {
   if (isSoftwareGl) {
-    return quality === 'baixa' ? 0.78 : 1.0;
+    if (quality === 'muito_baixo') return 0.72;
+    if (quality === 'baixa') return 0.78;
+    if (quality === 'media') return 0.9;
+    return 1.0;
   }
   const dpr = Math.max(1, Math.min(2, devicePixelRatio || 1));
-  const qualityCap = quality === 'baixa' ? 0.82 : quality === 'media' ? 1.15 : dpr;
+  const profile = GRAPHICS_QUALITY_PROFILES[quality] ?? GRAPHICS_QUALITY_PROFILES.alta;
+  const profileCap = isMobile ? profile.mobilePixelRatioCap : profile.desktopPixelRatioCap;
+  const qualityCap = Math.min(dpr, profileCap);
   if (resolution === 'nativa') {
-    return clamp(qualityCap, 0.7, 2.0);
+    return clamp(qualityCap, 0.65, 2.0);
   }
   const target = RESOLUTION_OPTIONS.find((r) => r.id === resolution);
   if (!target || target.width <= 0 || viewportWidth <= 0 || viewportHeight <= 0) {
-    return clamp(qualityCap, 0.7, 2.0);
+    return clamp(qualityCap, 0.65, 2.0);
   }
   const scaleX = target.width / viewportWidth;
   const scaleY = target.height / viewportHeight;

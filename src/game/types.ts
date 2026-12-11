@@ -394,7 +394,7 @@ export interface HudSnapshot {
   fps?: number;
 }
 
-export type GraphicsQuality = 'baixa' | 'media' | 'alta';
+export type GraphicsQuality = 'muito_baixo' | 'baixa' | 'media' | 'alta' | 'ultra';
 export type ResolutionPreset = '1280x720' | '1600x900' | '1920x1080' | 'nativa';
 export type ShadowQuality = 'desligadas' | 'medias' | 'altas';
 export type SkyTimeMode = 'dia' | 'noite';
@@ -414,6 +414,7 @@ export interface KeyBindingsConfig {
 
 export interface GameSettings {
   quality: GraphicsQuality;
+  autoQuality: boolean;
   resolution: ResolutionPreset;
   shadows: ShadowQuality;
   skyTimeMode: SkyTimeMode;

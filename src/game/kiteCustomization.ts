@@ -166,12 +166,7 @@ export type KiteModelId =
   | 'raia_azul'
   | 'raia_veloster';
 
-export type NoseOrnamentModelId =
-  | 'none'
-  | 'pipinha_diamante'
-  | 'bandeirola_bico'
-  | 'estrela_bico'
-  | 'coroa_pontas';
+export type NoseOrnamentModelId = 'none' | 'pipinha_diamante';
 
 export interface NoseOrnamentConfig {
   modelId: NoseOrnamentModelId;
@@ -197,34 +192,13 @@ export const NOSE_ORNAMENT_CATALOG: readonly NoseOrnamentSpec[] = [
   },
   {
     id: 'pipinha_diamante',
-    name: 'Mini-Pipa no Bico',
-    subtitle: 'Haste vertical com pipinha de seda e 2 linhas laterais esticadas.',
-  },
-  {
-    id: 'bandeirola_bico',
-    name: 'Bandeirola no Bico',
-    subtitle: 'Haste com flâmula triangular dupla colorida acima do bico.',
-  },
-  {
-    id: 'estrela_bico',
-    name: 'Estrela no Bico',
-    subtitle: 'Ponteira central com estrela de 5 pontas destacada no bico.',
-  },
-  {
-    id: 'coroa_pontas',
-    name: 'Coroa de Pontas',
-    subtitle: 'Armação em V no bico com losango central e pontas vibrantes.',
+    name: 'Mini Pipa Azul',
+    subtitle: 'Mini pipa azul presa na ponta da vareta central com duas linhas laterais.',
   },
 ];
 
 export function isValidNoseOrnamentId(id: unknown): id is NoseOrnamentModelId {
-  return (
-    id === 'none' ||
-    id === 'pipinha_diamante' ||
-    id === 'bandeirola_bico' ||
-    id === 'estrela_bico' ||
-    id === 'coroa_pontas'
-  );
+  return id === 'none' || id === 'pipinha_diamante';
 }
 
 export function normalizeNoseOrnament(

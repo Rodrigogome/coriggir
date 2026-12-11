@@ -7,6 +7,7 @@ import {
 } from '../game/botCarretilha';
 import {
   getModelId,
+  normalizeNoseOrnament,
   type KiteCustomizationConfig,
   type StickId,
 } from '../game/kiteCustomization';
@@ -82,7 +83,30 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
   const propGroupRef = useRef<THREE.Group | null>(null);
   const propDisposablesRef = useRef<Array<{ dispose: () => void }>>([]);
 
-  const orbitRef = useRef({ yaw: 0.28, pitch: 0.14, dist: 2.05 });
+  const hasBlueMiniKiteOrnament =
+    previewMode === 'kite' &&
+    !frameOnly &&
+    normalizeNoseOrnament(config.noseOrnament).modelId === 'pipinha_diamante';
+  const defaultDist = hasBlueMiniKiteOrnament ? 2.85 : 2.05;
+  const targetY = hasBlueMiniKiteOrnament ? 0.17 : 0;
+
+  const orbitRef = useRef({ yaw: 0.28, pitch: 0.14, dist: defaultDist });
+  const targetYRef = useRef(targetY);
+  targetYRef.current = targetY;
+  const defaultDistRef = useRef(defaultDist);
+  const prevDefaultDistRef = useRef(defaultDist);
+  defaultDistRef.current = defaultDist;
+
+  if (prevDefaultDistRef.current !== defaultDist) {
+    if (
+      Math.abs(orbitRef.current.dist - prevDefaultDistRef.current) < 0.05 ||
+      (hasBlueMiniKiteOrnament && orbitRef.current.dist < defaultDist)
+    ) {
+      orbitRef.current.dist = defaultDist;
+    }
+    prevDefaultDistRef.current = defaultDist;
+  }
+
   const dragRef = useRef<{ active: boolean; x: number; y: number }>({
     active: false,
     x: 0,
@@ -103,14 +127,15 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
     if (!renderer || !scene || !camera) return;
 
     const { yaw, pitch, dist } = orbitRef.current;
+    const lookY = targetYRef.current;
     const clampedPitch = Math.max(-1.25, Math.min(1.25, pitch));
     const cosP = Math.cos(clampedPitch);
     camera.position.set(
       Math.sin(yaw) * cosP * dist,
-      Math.sin(clampedPitch) * dist,
+      lookY + Math.sin(clampedPitch) * dist,
       Math.cos(yaw) * cosP * dist,
     );
-    camera.lookAt(0, 0, 0);
+    camera.lookAt(0, lookY, 0);
     renderer.render(scene, camera);
   };
 
@@ -481,14 +506,14 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
       orbitRef.current.pitch = 0.08;
       setViewAngleLabel('3D');
     } else {
-      orbitRef.current = { yaw: 0.28, pitch: 0.14, dist: 2.05 };
+      orbitRef.current = { yaw: 0.28, pitch: 0.14, dist: defaultDistRef.current };
       setViewAngleLabel('3D');
     }
     renderNow();
   };
 
   const adjustZoom = (delta: number) => {
-    orbitRef.current.dist = Math.max(1.0, Math.min(3.5, orbitRef.current.dist + delta));
+    orbitRef.current.dist = Math.max(1.0, Math.min(3.8, orbitRef.current.dist + delta));
     renderNow();
   };
 

@@ -64,12 +64,20 @@ export const FESTIVAL_TENT_LAYOUTS: FestivalTentLayoutSpec[] = [
  * automatic bots/kites so the player can place bots manually via F10 Editor),
  * and dense irregular Mata undergrowth (bushes, fern tufts, fallen logs, stray lines).
  */
+export interface FestivalWorldUpdateOptions {
+  playerX?: number;
+  maxDistM?: number;
+  detailScale?: number;
+}
+
 export class FestivalWorldManager {
   public readonly root = new THREE.Group();
   private readonly spectators: SpectatorActor[] = [];
   private readonly plantationsGroup = new THREE.Group();
   private readonly festivalGroup = new THREE.Group();
   private readonly mataPropsGroup = new THREE.Group();
+  private readonly scalableVegetation: Array<{ mesh: THREE.InstancedMesh; maxCount: number }> = [];
+  private lastDetailScale = 1;
 
   constructor(terrainHeightAt: (x: number, z: number) => number) {
     this.root.name = 'estrada-festival-mata-world';
@@ -172,6 +180,17 @@ export class FestivalWorldManager {
       }
     }
 
+    const shuffleMatrices = (arr: THREE.Matrix4[]) => {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(rand() * (i + 1));
+        const tmp = arr[i];
+        arr[i] = arr[j];
+        arr[j] = tmp;
+      }
+    };
+    shuffleMatrices(cornMatrices);
+    shuffleMatrices(hortaMatrices);
+
     const pushInstanced = (
       geo: THREE.BufferGeometry,
       mat: THREE.Material,
@@ -179,9 +198,12 @@ export class FestivalWorldManager {
       tintBaseH: number,
       tintS: number,
       tintL: number,
+      scalable = false,
     ) => {
       if (matrices.length === 0) return;
       const inst = new THREE.InstancedMesh(geo, mat, matrices.length);
+      inst.castShadow = false;
+      inst.receiveShadow = false;
       const col = new THREE.Color();
       for (let i = 0; i < matrices.length; i++) {
         inst.setMatrixAt(i, matrices[i]);
@@ -196,6 +218,9 @@ export class FestivalWorldManager {
       if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
       inst.computeBoundingSphere();
       this.plantationsGroup.add(inst);
+      if (scalable) {
+        this.scalableVegetation.push({ mesh: inst, maxCount: matrices.length });
+      }
     };
 
     pushInstanced(
@@ -205,6 +230,7 @@ export class FestivalWorldManager {
       0.07,
       0.48,
       0.27,
+      false,
     );
     pushInstanced(
       new THREE.CylinderGeometry(0.18, 0.34, 1, 5),
@@ -213,6 +239,7 @@ export class FestivalWorldManager {
       0.25,
       0.62,
       0.34,
+      true,
     );
     pushInstanced(
       new THREE.DodecahedronGeometry(0.65, 0),
@@ -221,6 +248,7 @@ export class FestivalWorldManager {
       0.31,
       0.58,
       0.35,
+      true,
     );
     pushInstanced(
       new THREE.CylinderGeometry(0.42, 0.62, 1, 6),
@@ -229,6 +257,7 @@ export class FestivalWorldManager {
       0.22,
       0.42,
       0.3,
+      false,
     );
     pushInstanced(
       new THREE.DodecahedronGeometry(0.85, 0),
@@ -237,6 +266,7 @@ export class FestivalWorldManager {
       0.29,
       0.6,
       0.32,
+      false,
     );
   }
 
@@ -541,10 +571,13 @@ export class FestivalWorldManager {
       placedBushes += 1;
     }
     bushInst.count = placedBushes;
+    bushInst.castShadow = false;
+    bushInst.receiveShadow = false;
     bushInst.instanceMatrix.needsUpdate = true;
     if (bushInst.instanceColor) bushInst.instanceColor.needsUpdate = true;
     bushInst.computeBoundingSphere();
     this.mataPropsGroup.add(bushInst);
+    this.scalableVegetation.push({ mesh: bushInst, maxCount: placedBushes });
 
     // 2. Woodland fern/undergrowth crossed-frond rosettes (deeply rooted, zero inverted flat discs) & mossy logs
     const fernCount = 700;
@@ -616,10 +649,13 @@ export class FestivalWorldManager {
       placedFerns += 1;
     }
     fernInst.count = placedFerns;
+    fernInst.castShadow = false;
+    fernInst.receiveShadow = false;
     fernInst.instanceMatrix.needsUpdate = true;
     if (fernInst.instanceColor) fernInst.instanceColor.needsUpdate = true;
     fernInst.computeBoundingSphere();
     this.mataPropsGroup.add(fernInst);
+    this.scalableVegetation.push({ mesh: fernInst, maxCount: placedFerns });
 
     const logCount = 56;
     const logGeo = new THREE.CylinderGeometry(0.24, 0.3, 4.4, 7);
@@ -646,11 +682,31 @@ export class FestivalWorldManager {
     this.mataPropsGroup.add(logInst);
   }
 
-  public update(elapsedSec: number, playerZ: number): void {
-    const showPlantations = playerZ >= 620 && playerZ <= 2150;
+  public update(
+    elapsedSec: number,
+    playerZ: number,
+    options?: FestivalWorldUpdateOptions,
+  ): void {
+    const playerX = options?.playerX ?? 0;
+    const distM = Math.min(760, Math.max(320, options?.maxDistM ?? 680));
+    const detailScale = Math.max(0.28, Math.min(1, options?.detailScale ?? 1));
+
+    if (Math.abs(detailScale - this.lastDetailScale) > 0.01) {
+      this.lastDetailScale = detailScale;
+      for (let i = 0; i < this.scalableVegetation.length; i++) {
+        const entry = this.scalableVegetation[i];
+        entry.mesh.count = Math.max(1, Math.round(entry.maxCount * detailScale));
+      }
+    }
+
+    const inWesternCorridor = playerX < 580;
+    const showPlantations =
+      inWesternCorridor && playerZ >= 1040 - distM && playerZ <= 1680 + distM;
     const showFestival =
-      playerZ >= FESTIVAL_Z_START - 680 && playerZ <= FESTIVAL_Z_END + 680;
-    const showMata = playerZ >= MATA_Z_START - 680;
+      inWesternCorridor &&
+      playerZ >= FESTIVAL_Z_START - distM &&
+      playerZ <= FESTIVAL_Z_END + distM;
+    const showMata = inWesternCorridor && playerZ >= MATA_Z_START - distM;
 
     this.plantationsGroup.visible = showPlantations;
     this.festivalGroup.visible = showFestival;

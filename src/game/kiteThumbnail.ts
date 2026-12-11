@@ -91,56 +91,24 @@ function renderNoseOrnamentSvgOverlay(
   topTip: { x: number; y: number },
   upperLeft: { x: number; y: number },
   upperRight: { x: number; y: number },
+  spineCol = '#C8A165',
 ): string {
   const orn = normalizeNoseOrnament(ornamentInput);
-  if (orn.modelId === 'none') return '';
-  const col = escapeXml(orn.colorHex || '#1d4ed8');
-  const stick = '#C8A165';
+  if (orn.modelId !== 'pipinha_diamante') return '';
+  const rawHex = (orn.colorHex || '#1d4ed8').trim().toLowerCase();
+  const isBlue = rawHex === '#1d4ed8' || rawHex === '#2563eb' || rawHex === '#3b82f6';
+  const col = escapeXml(isBlue ? rawHex : '#1d4ed8');
+  const stick = escapeXml(spineCol);
 
-  if (orn.modelId === 'pipinha_diamante') {
-    const apexY = Math.max(4, topTip.y - 17);
-    const miniMidY = apexY + 4.8;
-    const miniBotY = apexY + 9.2;
-    const miniHW = 3.8;
-    return `<g>
-      <line x1="${topTip.x.toFixed(1)}" y1="${topTip.y.toFixed(1)}" x2="${topTip.x.toFixed(1)}" y2="${miniBotY.toFixed(1)}" stroke="${stick}" stroke-width="1.35" stroke-linecap="round"/>
-      <line x1="${(topTip.x - miniHW).toFixed(1)}" y1="${miniMidY.toFixed(1)}" x2="${upperLeft.x.toFixed(1)}" y2="${upperLeft.y.toFixed(1)}" stroke="#F8FAFC" stroke-width="0.9" opacity="0.92"/>
-      <line x1="${(topTip.x + miniHW).toFixed(1)}" y1="${miniMidY.toFixed(1)}" x2="${upperRight.x.toFixed(1)}" y2="${upperRight.y.toFixed(1)}" stroke="#F8FAFC" stroke-width="0.9" opacity="0.92"/>
-      <polygon points="${topTip.x.toFixed(1)},${apexY.toFixed(1)} ${(topTip.x + miniHW).toFixed(1)},${miniMidY.toFixed(1)} ${topTip.x.toFixed(1)},${miniBotY.toFixed(1)} ${(topTip.x - miniHW).toFixed(1)},${miniMidY.toFixed(1)}" fill="${col}" stroke="rgba(15,23,42,0.45)" stroke-width="0.6"/>
-    </g>`;
-  }
-
-  if (orn.modelId === 'bandeirola_bico') {
-    const apexY = Math.max(4, topTip.y - 14);
-    return `<g>
-      <line x1="${topTip.x.toFixed(1)}" y1="${topTip.y.toFixed(1)}" x2="${topTip.x.toFixed(1)}" y2="${apexY.toFixed(1)}" stroke="${stick}" stroke-width="1.3" stroke-linecap="round"/>
-      <polygon points="${topTip.x.toFixed(1)},${apexY.toFixed(1)} ${(topTip.x + 6.5).toFixed(1)},${(apexY + 6.5).toFixed(1)} ${topTip.x.toFixed(1)},${(apexY + 3.6).toFixed(1)} ${(topTip.x - 6.5).toFixed(1)},${(apexY + 6.5).toFixed(1)}" fill="${col}" stroke="rgba(15,23,42,0.45)" stroke-width="0.6"/>
-    </g>`;
-  }
-
-  if (orn.modelId === 'estrela_bico') {
-    const cy = Math.max(8, topTip.y - 10.5);
-    const rOut = 4.6;
-    const rIn = 2.0;
-    const pts: string[] = [];
-    for (let i = 0; i < 10; i++) {
-      const a = (i * Math.PI) / 5 - Math.PI / 2;
-      const r = i % 2 === 0 ? rOut : rIn;
-      pts.push(`${(topTip.x + Math.cos(a) * r).toFixed(1)},${(cy + Math.sin(a) * r).toFixed(1)}`);
-    }
-    return `<g>
-      <line x1="${topTip.x.toFixed(1)}" y1="${topTip.y.toFixed(1)}" x2="${topTip.x.toFixed(1)}" y2="${cy.toFixed(1)}" stroke="${stick}" stroke-width="1.3" stroke-linecap="round"/>
-      <polygon points="${pts.join(' ')}" fill="${col}" stroke="rgba(15,23,42,0.45)" stroke-width="0.6"/>
-    </g>`;
-  }
-
-  // coroa_pontas
-  const yTip = Math.max(5, topTip.y - 12);
-  const w = 6.5;
+  const apexY = Math.max(4, topTip.y - 17);
+  const miniMidY = apexY + 4.8;
+  const miniBotY = apexY + 9.2;
+  const miniHW = 3.8;
   return `<g>
-    <line x1="${topTip.x.toFixed(1)}" y1="${topTip.y.toFixed(1)}" x2="${(topTip.x - w).toFixed(1)}" y2="${yTip.toFixed(1)}" stroke="${stick}" stroke-width="1.2" stroke-linecap="round"/>
-    <line x1="${topTip.x.toFixed(1)}" y1="${topTip.y.toFixed(1)}" x2="${(topTip.x + w).toFixed(1)}" y2="${yTip.toFixed(1)}" stroke="${stick}" stroke-width="1.2" stroke-linecap="round"/>
-    <polygon points="${(topTip.x - w).toFixed(1)},${yTip.toFixed(1)} ${(topTip.x - w * 0.42).toFixed(1)},${(yTip + 3.5).toFixed(1)} ${topTip.x.toFixed(1)},${(yTip - 2.2).toFixed(1)} ${(topTip.x + w * 0.42).toFixed(1)},${(yTip + 3.5).toFixed(1)} ${(topTip.x + w).toFixed(1)},${yTip.toFixed(1)} ${topTip.x.toFixed(1)},${(topTip.y - 1.5).toFixed(1)}" fill="${col}" stroke="rgba(15,23,42,0.45)" stroke-width="0.6"/>
+    <line x1="${topTip.x.toFixed(1)}" y1="${topTip.y.toFixed(1)}" x2="${topTip.x.toFixed(1)}" y2="${miniBotY.toFixed(1)}" stroke="${stick}" stroke-width="1.8" stroke-linecap="round"/>
+    <line x1="${(topTip.x - miniHW).toFixed(1)}" y1="${miniMidY.toFixed(1)}" x2="${upperLeft.x.toFixed(1)}" y2="${upperLeft.y.toFixed(1)}" stroke="#F8FAFC" stroke-width="0.9" opacity="0.92"/>
+    <line x1="${(topTip.x + miniHW).toFixed(1)}" y1="${miniMidY.toFixed(1)}" x2="${upperRight.x.toFixed(1)}" y2="${upperRight.y.toFixed(1)}" stroke="#F8FAFC" stroke-width="0.9" opacity="0.92"/>
+    <polygon points="${topTip.x.toFixed(1)},${apexY.toFixed(1)} ${(topTip.x + miniHW).toFixed(1)},${miniMidY.toFixed(1)} ${topTip.x.toFixed(1)},${miniBotY.toFixed(1)} ${(topTip.x - miniHW).toFixed(1)},${miniMidY.toFixed(1)}" fill="${col}" stroke="rgba(15,23,42,0.45)" stroke-width="0.6"/>
   </g>`;
 }
 
@@ -648,6 +616,7 @@ export function buildKiteThumbnailSvg(
       topTip,
       upperLeft,
       upperRight,
+      spineCol,
     );
 
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
@@ -879,6 +848,7 @@ export function getKiteThumbnailRealSedaLayers(
       topTip,
       upperLeft,
       upperRight,
+      spineCol,
     );
     const frameSvg = `
       <polygon points="${topTip.x.toFixed(1)},${topTip.y.toFixed(1)} ${upperRight.x.toFixed(1)},${upperRight.y.toFixed(1)} ${lowerRight.x.toFixed(1)},${lowerRight.y.toFixed(1)} ${botTip.x.toFixed(1)},${botTip.y.toFixed(1)} ${lowerLeft.x.toFixed(1)},${lowerLeft.y.toFixed(1)} ${upperLeft.x.toFixed(1)},${upperLeft.y.toFixed(1)}" fill="none" stroke="#94A3B8" stroke-width="1.1"/>

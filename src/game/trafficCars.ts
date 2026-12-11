@@ -257,6 +257,7 @@ export class BairroTrafficManager {
   private readonly cars: TrafficCarRuntime[] = [];
   private readonly surfaceHeightAt: (x: number, z: number) => number;
   private readonly _posesScratch: Array<{ routeIndex: number; x: number; z: number }> = [];
+  private readonly _carPositionsScratch: Array<{ x: number; z: number; yaw: number }> = [];
   private readonly _carStateScratch = {
     routeIndex: 0,
     waypointIndex: 0,
@@ -333,8 +334,8 @@ export class BairroTrafficManager {
 
   public update(dt: number, playerX: number, playerZ: number): void {
     const clampedDt = Math.min(0.05, Math.max(0.001, dt));
-    // Skip heavy updates when player is very far away at Festival/Mata
-    const nearBairro = playerZ < 850;
+    // Skip heavy updates when player is very far away at Festival/Mata or Pipão Rabioludo
+    const nearBairro = playerX < 580 && playerZ < 850;
     this.root.visible = nearBairro;
     if (!nearBairro) return;
 
@@ -396,7 +397,21 @@ export class BairroTrafficManager {
   }
 
   public getCarPositions(): Array<{ x: number; z: number; yaw: number }> {
-    return this.cars.map((c) => ({ x: c.x, z: c.z, yaw: c.yaw }));
+    const out = this._carPositionsScratch;
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      let slot = out[i];
+      if (!slot) {
+        slot = { x: c.x, z: c.z, yaw: c.yaw };
+        out[i] = slot;
+      } else {
+        slot.x = c.x;
+        slot.z = c.z;
+        slot.yaw = c.yaw;
+      }
+    }
+    out.length = this.cars.length;
+    return out;
   }
 
   public getNearestCarTo(

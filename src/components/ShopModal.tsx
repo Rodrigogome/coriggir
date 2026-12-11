@@ -3240,7 +3240,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                   </div>
                 </div>
 
-                {/* Enfeites no Bico (Mini-pipa, Bandeirola, Estrela, Coroa) */}
+                {/* Enfeite no Bico (Somente Mini Pipa Azul) */}
                 {(() => {
                   const activeOrnament = normalizeNoseOrnament(config.noseOrnament);
                   return (
@@ -3254,7 +3254,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                             Enfeite no Bico
                           </div>
                           <p className="text-[11px] text-[#94A3B8]">
-                            Adicione mini-pipa, bandeirola ou ponteira presa acima do bico da sua pipa.
+                            Adicione a mini pipa azul presa na ponta da vareta central.
                           </p>
                         </div>
                         {activeOrnament.modelId !== 'none' && (
@@ -3264,7 +3264,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                               commitChange((next) => {
                                 next.noseOrnament = {
                                   modelId: 'none',
-                                  colorHex: activeOrnament.colorHex,
+                                  colorHex: '#1d4ed8',
                                 };
                                 return next;
                               })
@@ -3276,7 +3276,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                         )}
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {NOSE_ORNAMENT_CATALOG.map((orn) => {
                           const isSel = activeOrnament.modelId === orn.id;
                           return (
@@ -3288,7 +3288,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                                 commitChange((next) => {
                                   next.noseOrnament = {
                                     modelId: orn.id,
-                                    colorHex: activeOrnament.colorHex,
+                                    colorHex: '#1d4ed8',
                                   };
                                   return next;
                                 })
@@ -3307,26 +3307,6 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                           );
                         })}
                       </div>
-
-                      {activeOrnament.modelId !== 'none' && (
-                        <div className="pt-1">
-                          <ColorPickerField
-                            label="Cor do Enfeite no Bico"
-                            testId="nose-ornament-color-picker"
-                            value={activeOrnament.colorHex}
-                            quickColors={QUICK_COLORS}
-                            onChange={(col) =>
-                              commitChange((next) => {
-                                next.noseOrnament = {
-                                  modelId: activeOrnament.modelId,
-                                  colorHex: col,
-                                };
-                                return next;
-                              })
-                            }
-                          />
-                        </div>
-                      )}
                     </div>
                   );
                 })()}

@@ -2996,12 +2996,18 @@ export class KiteBotWorldManager {
   private playerRabiolaPairs = new Map<string, RabiolaPicotadaPairState>();
   private botRabiolaPairs = new Map<string, RabiolaPicotadaPairState>();
   private botAparoLinks = new Map<string, BotCutAparoLinkState>();
+  private botById = new Map<string, BotVisualEntry>();
   private _cruzoBotIdsScratch = new Set<string>();
   private readonly _flyingOpponentsScratch: BotAiOpponentInfo[] = [];
+  private readonly _flyingOpponentsPool: BotAiOpponentInfo[] = [];
   private readonly _otherModelsScratch: KiteModelId[] = [];
   private readonly _rabiolaCandidatesScratch: RabiolaSnagCandidate[] = [];
+  private readonly _rabiolaCutCandidatesPool: Array<Extract<RabiolaSnagCandidate, { mode: 'cut_voada' }>> = [];
+  private readonly _rabiolaBotCandidatesPool: Array<Extract<RabiolaSnagCandidate, { mode: 'bot_flying' }>> = [];
   private readonly _cruzoCandidatesScratch: CruzoStepCandidate[] = [];
+  private readonly _cruzoCandidatesPool: CruzoStepCandidate[] = [];
   private readonly _botAparoCandidatesScratch: BotCutAparoCandidate[] = [];
+  private readonly _botAparoCandidatesPool: BotCutAparoCandidate[] = [];
   private readonly _botPinsByIdScratch = new Map<string, LineCruzoPin>();
   private readonly _botPicotadaPinsByIdScratch = new Map<string, RabiolaSnagPin>();
   private readonly _botRabiolaAparoPinsScratch = new Map<string, LineCruzoPin>();
@@ -3049,7 +3055,9 @@ export class KiteBotWorldManager {
   };
   private readonly _cutKiteStatesScratch: CutKiteEntityState[] = [];
   private readonly _aparoTargetsScratch: BotAiAparoTarget[] = [];
+  private readonly _aparoTargetsPool: BotAiAparoTarget[] = [];
   private readonly _cruzoHintsScratch = new Map<string, BotCruzoHint>();
+  private readonly _cruzoHintsPool: BotCruzoHint[] = [];
   private combatIntensityOverride: BotCombatIntensity | null = null;
   private marimbaHookState: {
     cutId: string;
@@ -3179,6 +3187,7 @@ export class KiteBotWorldManager {
         lineMaxZ: 0,
       };
       this.bots.push(entry);
+      this.botById.set(sim.id, entry);
       this.syncBotVisuals(entry, 0, 0.016, true, null, null);
     }
   }
@@ -3275,6 +3284,7 @@ export class KiteBotWorldManager {
     colliderQuery?: ColliderQueryFn,
     playerRabiola?: KiteRabiola | null,
     skipVisualUploads = false,
+    visualLodOpts?: { farDistM?: number; farStride?: number },
   ): {
     cruzoResult: CruzoStepResult;
     rabiolaSnagResult: RabiolaSnagResult;
@@ -3295,46 +3305,76 @@ export class KiteBotWorldManager {
       }
     }
 
-    // Build shared opponent snapshot & airborne aparo targets for tactical Bot AI perception
+    // Build shared opponent snapshot & airborne aparo targets for tactical Bot AI perception (pooled, zero-alloc)
     const flyingOpponents = this._flyingOpponentsScratch;
     flyingOpponents.length = 0;
+    const pushFlyingOpponent = (
+      id: string,
+      kite: KitePhysicsState,
+      lineId: string,
+      px: number | undefined,
+      py: number | undefined,
+      pz: number | undefined,
+    ) => {
+      const idx = flyingOpponents.length;
+      let slot = this._flyingOpponentsPool[idx];
+      if (!slot) {
+        slot = {
+          id,
+          kiteX: kite.x,
+          kiteY: kite.y,
+          kiteZ: kite.z,
+          kiteVx: kite.vx,
+          kiteVy: kite.vy,
+          kiteVz: kite.vz,
+          lineLength: kite.lineLength,
+          lineId,
+          isPulling: kite.isPulling,
+          tension: kite.tension,
+          playerX: px,
+          playerY: py,
+          playerZ: pz,
+        };
+        this._flyingOpponentsPool[idx] = slot;
+      } else {
+        slot.id = id;
+        slot.kiteX = kite.x;
+        slot.kiteY = kite.y;
+        slot.kiteZ = kite.z;
+        slot.kiteVx = kite.vx;
+        slot.kiteVy = kite.vy;
+        slot.kiteVz = kite.vz;
+        slot.lineLength = kite.lineLength;
+        slot.lineId = lineId;
+        slot.isPulling = kite.isPulling;
+        slot.tension = kite.tension;
+        slot.playerX = px;
+        slot.playerY = py;
+        slot.playerZ = pz;
+      }
+      flyingOpponents.push(slot);
+    };
     if (isPlaying && playerKite.mode === 'flying') {
-      flyingOpponents.push({
-        id: 'player',
-        kiteX: playerKite.x,
-        kiteY: playerKite.y,
-        kiteZ: playerKite.z,
-        kiteVx: playerKite.vx,
-        kiteVy: playerKite.vy,
-        kiteVz: playerKite.vz,
-        lineLength: playerKite.lineLength,
-        lineId: playerLineId,
-        isPulling: playerKite.isPulling,
-        tension: playerKite.tension,
-        playerX: playerPos?.x,
-        playerY: playerPos?.y,
-        playerZ: playerPos?.z,
-      });
+      pushFlyingOpponent(
+        'player',
+        playerKite,
+        playerLineId,
+        playerPos?.x,
+        playerPos?.y,
+        playerPos?.z,
+      );
     }
     for (let j = 0; j < this.bots.length; j++) {
       const bj = this.bots[j].sim;
       if (bj.kite.mode === 'flying') {
-        flyingOpponents.push({
-          id: bj.id,
-          kiteX: bj.kite.x,
-          kiteY: bj.kite.y,
-          kiteZ: bj.kite.z,
-          kiteVx: bj.kite.vx,
-          kiteVy: bj.kite.vy,
-          kiteVz: bj.kite.vz,
-          lineLength: bj.kite.lineLength,
-          lineId: bj.lineId,
-          isPulling: bj.kite.isPulling,
-          tension: bj.kite.tension,
-          playerX: bj.player.x,
-          playerY: bj.player.y,
-          playerZ: bj.player.z,
-        });
+        pushFlyingOpponent(
+          bj.id,
+          bj.kite,
+          bj.lineId,
+          bj.player.x,
+          bj.player.y,
+          bj.player.z,
+        );
       }
     }
 
@@ -3344,61 +3384,109 @@ export class KiteBotWorldManager {
       const st = this.cutKites[k].state;
       if (st.collected || st.hasLanded || st.treeSnagged || st.hookedToPlayer) continue;
       if (st.fromPlayer && st.cutElapsed < 0.75) continue;
-      aparoTargets.push({
-        cutId: st.cutId,
-        botId: st.botId,
-        kiteX: st.x,
-        kiteY: st.y,
-        kiteZ: st.z,
-        vx: st.vx,
-        vy: st.vy,
-        vz: st.vz,
-        hookedToPlayer: st.hookedToPlayer,
-        hookedToBotId: st.hookedToBotId,
-        hasLanded: st.hasLanded,
-        collected: st.collected,
-        fromPlayer: st.fromPlayer,
-      });
+      const idx = aparoTargets.length;
+      let slot = this._aparoTargetsPool[idx];
+      if (!slot) {
+        slot = {
+          cutId: st.cutId,
+          botId: st.botId,
+          kiteX: st.x,
+          kiteY: st.y,
+          kiteZ: st.z,
+          vx: st.vx,
+          vy: st.vy,
+          vz: st.vz,
+          hookedToPlayer: st.hookedToPlayer,
+          hookedToBotId: st.hookedToBotId,
+          hasLanded: st.hasLanded,
+          collected: st.collected,
+          fromPlayer: st.fromPlayer,
+        };
+        this._aparoTargetsPool[idx] = slot;
+      } else {
+        slot.cutId = st.cutId;
+        slot.botId = st.botId;
+        slot.kiteX = st.x;
+        slot.kiteY = st.y;
+        slot.kiteZ = st.z;
+        slot.vx = st.vx;
+        slot.vy = st.vy;
+        slot.vz = st.vz;
+        slot.hookedToPlayer = st.hookedToPlayer;
+        slot.hookedToBotId = st.hookedToBotId;
+        slot.hasLanded = st.hasLanded;
+        slot.collected = st.collected;
+        slot.fromPlayer = st.fromPlayer;
+      }
+      aparoTargets.push(slot);
     }
 
     // Build live cruzo line-crossing hints so bots in active cruzo saw directly across the contact plane
     const cruzoHints = this._cruzoHintsScratch;
     cruzoHints.clear();
+    let cruzoHintPoolIdx = 0;
+    const setPooledCruzoHint = (
+      botId: string,
+      cx: number,
+      cy: number,
+      cz: number,
+      dx: number,
+      dy: number,
+      dz: number,
+    ) => {
+      const len = Math.hypot(dx, dy, dz) || 1;
+      let hint = this._cruzoHintsPool[cruzoHintPoolIdx];
+      if (!hint) {
+        hint = {
+          contactPoint: { x: cx, y: cy, z: cz },
+          oppLineDir: { x: dx / len, y: dy / len, z: dz / len },
+        };
+        this._cruzoHintsPool[cruzoHintPoolIdx] = hint;
+      } else {
+        hint.contactPoint.x = cx;
+        hint.contactPoint.y = cy;
+        hint.contactPoint.z = cz;
+        hint.oppLineDir.x = dx / len;
+        hint.oppLineDir.y = dy / len;
+        hint.oppLineDir.z = dz / len;
+      }
+      cruzoHintPoolIdx += 1;
+      cruzoHints.set(botId, hint);
+    };
     if (this.cruzo.active && this.cruzo.botId && isPlaying && playerKite.mode === 'flying') {
-      const pDx = playerKite.x - (playerPos?.x ?? playerKite.x);
-      const pDy = playerKite.y - ((playerPos?.y ?? 0) + 1.4);
-      const pDz = playerKite.z - (playerPos?.z ?? playerKite.z);
-      const pLen = Math.hypot(pDx, pDy, pDz) || 1;
-      cruzoHints.set(this.cruzo.botId, {
-        contactPoint: { ...this.cruzo.contactPoint },
-        oppLineDir: { x: pDx / pLen, y: pDy / pLen, z: pDz / pLen },
-      });
+      setPooledCruzoHint(
+        this.cruzo.botId,
+        this.cruzo.contactPoint.x,
+        this.cruzo.contactPoint.y,
+        this.cruzo.contactPoint.z,
+        playerKite.x - (playerPos?.x ?? playerKite.x),
+        playerKite.y - ((playerPos?.y ?? 0) + 1.4),
+        playerKite.z - (playerPos?.z ?? playerKite.z),
+      );
     }
     for (const pair of this.botCruzoPairs.values()) {
       if (!pair.hasPrevContact) continue;
-      const bAEntry = this.bots.find((x) => x.sim.id === pair.botAId);
-      const bBEntry = this.bots.find((x) => x.sim.id === pair.botBId);
+      const bAEntry = this.botById.get(pair.botAId);
+      const bBEntry = this.botById.get(pair.botBId);
       if (!bAEntry || !bBEntry) continue;
-      const dirB = {
-        x: bBEntry.sim.kite.x - bBEntry.sim.player.x,
-        y: bBEntry.sim.kite.y - (bBEntry.sim.player.y + 1.4),
-        z: bBEntry.sim.kite.z - bBEntry.sim.player.z,
-      };
-      const lenB = Math.hypot(dirB.x, dirB.y, dirB.z) || 1;
-      cruzoHints.set(pair.botAId, {
-        contactPoint: { ...pair.contactPoint },
-        oppLineDir: { x: dirB.x / lenB, y: dirB.y / lenB, z: dirB.z / lenB },
-      });
-      const dirA = {
-        x: bAEntry.sim.kite.x - bAEntry.sim.player.x,
-        y: bAEntry.sim.kite.y - (bAEntry.sim.player.y + 1.4),
-        z: bAEntry.sim.kite.z - bAEntry.sim.player.z,
-      };
-      const lenA = Math.hypot(dirA.x, dirA.y, dirA.z) || 1;
-      cruzoHints.set(pair.botBId, {
-        contactPoint: { ...pair.contactPoint },
-        oppLineDir: { x: dirA.x / lenA, y: dirA.y / lenA, z: dirA.z / lenA },
-      });
+      setPooledCruzoHint(
+        pair.botAId,
+        pair.contactPoint.x,
+        pair.contactPoint.y,
+        pair.contactPoint.z,
+        bBEntry.sim.kite.x - bBEntry.sim.player.x,
+        bBEntry.sim.kite.y - (bBEntry.sim.player.y + 1.4),
+        bBEntry.sim.kite.z - bBEntry.sim.player.z,
+      );
+      setPooledCruzoHint(
+        pair.botBId,
+        pair.contactPoint.x,
+        pair.contactPoint.y,
+        pair.contactPoint.z,
+        bAEntry.sim.kite.x - bAEntry.sim.player.x,
+        bAEntry.sim.kite.y - (bAEntry.sim.player.y + 1.4),
+        bAEntry.sim.kite.z - bAEntry.sim.player.z,
+      );
     }
 
     // 1. Step all bot AIs and kite physics
@@ -3493,35 +3581,62 @@ export class KiteBotWorldManager {
 
       const rabiolaCandidates = this._rabiolaCandidatesScratch;
       rabiolaCandidates.length = 0;
+      let cutPoolIdx = 0;
       for (let i = 0; i < this.cutKites.length; i++) {
         const c = this.cutKites[i];
         if (!c.state.collected && !c.state.hasLanded) {
           const hasRab = Boolean(c.rabiola && c.rabiola.isInitialized());
-          rabiolaCandidates.push({
-            mode: 'cut_voada',
-            targetId: c.state.cutId,
-            targetName: c.state.kiteName,
-            cutKite: c.state,
-            rabiolaPositions: hasRab ? c.rabiola!.getSpinePositions() : EMPTY_FLOAT32,
-            rabiolaCount: hasRab ? c.rabiola!.getSpineCount() : 0,
-          });
+          let slot = this._rabiolaCutCandidatesPool[cutPoolIdx];
+          if (!slot) {
+            slot = {
+              mode: 'cut_voada',
+              targetId: c.state.cutId,
+              targetName: c.state.kiteName,
+              cutKite: c.state,
+              rabiolaPositions: hasRab ? c.rabiola!.getSpinePositions() : EMPTY_FLOAT32,
+              rabiolaCount: hasRab ? c.rabiola!.getSpineCount() : 0,
+            };
+            this._rabiolaCutCandidatesPool[cutPoolIdx] = slot;
+          } else {
+            slot.targetId = c.state.cutId;
+            slot.targetName = c.state.kiteName;
+            slot.cutKite = c.state;
+            slot.rabiolaPositions = hasRab ? c.rabiola!.getSpinePositions() : EMPTY_FLOAT32;
+            slot.rabiolaCount = hasRab ? c.rabiola!.getSpineCount() : 0;
+          }
+          cutPoolIdx += 1;
+          rabiolaCandidates.push(slot);
         }
       }
+      let botPoolIdx = 0;
       for (let i = 0; i < this.bots.length; i++) {
         const b = this.bots[i];
         if (b.sim.kite.mode === 'flying') {
           const hasRab = Boolean(
             b.rabiola && b.rabiola.isInitialized() && kiteHasRabiola(b.sim.modelId),
           );
-          rabiolaCandidates.push({
-            mode: 'bot_flying',
-            targetId: b.sim.id,
-            targetName: b.sim.name,
-            botLineId: b.sim.lineId,
-            botKite: b.sim.kite,
-            rabiolaPositions: hasRab ? b.rabiola!.getSpinePositions() : EMPTY_FLOAT32,
-            rabiolaCount: hasRab ? b.rabiola!.getSpineCount() : 0,
-          });
+          let slot = this._rabiolaBotCandidatesPool[botPoolIdx];
+          if (!slot) {
+            slot = {
+              mode: 'bot_flying',
+              targetId: b.sim.id,
+              targetName: b.sim.name,
+              botLineId: b.sim.lineId,
+              botKite: b.sim.kite,
+              rabiolaPositions: hasRab ? b.rabiola!.getSpinePositions() : EMPTY_FLOAT32,
+              rabiolaCount: hasRab ? b.rabiola!.getSpineCount() : 0,
+            };
+            this._rabiolaBotCandidatesPool[botPoolIdx] = slot;
+          } else {
+            slot.targetId = b.sim.id;
+            slot.targetName = b.sim.name;
+            slot.botLineId = b.sim.lineId;
+            slot.botKite = b.sim.kite;
+            slot.rabiolaPositions = hasRab ? b.rabiola!.getSpinePositions() : EMPTY_FLOAT32;
+            slot.rabiolaCount = hasRab ? b.rabiola!.getSpineCount() : 0;
+          }
+          botPoolIdx += 1;
+          rabiolaCandidates.push(slot);
         }
       }
 
@@ -3554,7 +3669,7 @@ export class KiteBotWorldManager {
 
       // Handle bot kite severed during direct kite_body aparo/hook
       if (rabiolaSnagResult.snagBotCutId) {
-        const targetEntry = this.bots.find((b) => b.sim.id === rabiolaSnagResult.snagBotCutId);
+        const targetEntry = this.botById.get(rabiolaSnagResult.snagBotCutId);
         if (targetEntry && targetEntry.sim.kite.mode === 'flying') {
           justCutBotName = targetEntry.sim.name;
           justCutKiteName = targetEntry.sim.kiteName;
@@ -3607,9 +3722,7 @@ export class KiteBotWorldManager {
 
       // Handle real rabiola picotada on a flying bot
       if (rabiolaSnagResult.rabiolaPicotadaTargetId) {
-        const targetEntry = this.bots.find(
-          (b) => b.sim.id === rabiolaSnagResult.rabiolaPicotadaTargetId,
-        );
+        const targetEntry = this.botById.get(rabiolaSnagResult.rabiolaPicotadaTargetId);
         if (targetEntry && targetEntry.rabiola) {
           const splitRes = targetEntry.rabiola.splitAtParam(
             rabiolaSnagResult.rabiolaPicotadaParamU ?? 0.5,
@@ -3633,14 +3746,27 @@ export class KiteBotWorldManager {
       for (let i = 0; i < this.bots.length; i++) {
         const b = this.bots[i];
         if (b.sim.kite.mode === 'flying' && b.line.sim.initialized) {
-          candidates.push({
-            botId: b.sim.id,
-            botLineId: b.sim.lineId,
-            botKite: b.sim.kite,
-            linePositions: b.line.sim.positions,
-            startNode: b.lineStartNode,
-            nodeCount: b.line.sim.nodeCount,
-          });
+          const idx = candidates.length;
+          let slot = this._cruzoCandidatesPool[idx];
+          if (!slot) {
+            slot = {
+              botId: b.sim.id,
+              botLineId: b.sim.lineId,
+              botKite: b.sim.kite,
+              linePositions: b.line.sim.positions,
+              startNode: b.lineStartNode,
+              nodeCount: b.line.sim.nodeCount,
+            };
+            this._cruzoCandidatesPool[idx] = slot;
+          } else {
+            slot.botId = b.sim.id;
+            slot.botLineId = b.sim.lineId;
+            slot.botKite = b.sim.kite;
+            slot.linePositions = b.line.sim.positions;
+            slot.startNode = b.lineStartNode;
+            slot.nodeCount = b.line.sim.nodeCount;
+          }
+          candidates.push(slot);
         }
       }
 
@@ -3662,7 +3788,7 @@ export class KiteBotWorldManager {
       );
 
       if (cruzoResult.botCut && cruzoResult.engagedBotId) {
-        const targetEntry = this.bots.find((b) => b.sim.id === cruzoResult.engagedBotId);
+        const targetEntry = this.botById.get(cruzoResult.engagedBotId);
         if (targetEntry && targetEntry.sim.kite.mode === 'flying') {
           justCutBotName = targetEntry.sim.name;
           justCutKiteName = targetEntry.sim.kiteName;
@@ -3930,51 +4056,8 @@ export class KiteBotWorldManager {
 
           // Bot-vs-Bot Rabiola Picotada when kites pass close (< 28m)
           if (kiteDistSq < 28 * 28) {
-            const checkBotRab = (cutter: BotVisualEntry, victim: BotVisualEntry) => {
-              if (
-                !victim.rabiola ||
-                !victim.rabiola.isInitialized() ||
-                !kiteHasRabiola(victim.sim.modelId)
-              ) {
-                return;
-              }
-              const rKey = `${cutter.sim.id}->${victim.sim.id}`;
-              let rPair = this.botRabiolaPairs.get(rKey);
-              if (!rPair) {
-                rPair = createRabiolaPicotadaPairState();
-                this.botRabiolaPairs.set(rKey, rPair);
-              }
-              const rRes = stepRabiolaPicotadaPair(
-                rPair,
-                cutter.line.sim.positions,
-                cutter.lineStartNode,
-                cutter.line.sim.nodeCount,
-                cutter.sim.lineId,
-                cutter.sim.kite,
-                victim.rabiola.getSpinePositions(),
-                victim.rabiola.getSpineCount(),
-                victim.sim.kite,
-                dt,
-              );
-              if (rRes.rabiolaPin && !botPicotadaPinsById.has(victim.sim.id)) {
-                botPicotadaPinsById.set(victim.sim.id, rRes.rabiolaPin);
-              }
-              if (rRes.picotada) {
-                const splitRes = victim.rabiola.splitAtParam(rRes.paramU);
-                if (splitRes) {
-                  victim.sim.rabiolaMeters = splitRes.keptMeters;
-                  victim.sim.picotadaReactionTimer = 1.4;
-                  this.spawnDetachedRabiola(
-                    splitRes.severedMeters,
-                    splitRes.severedSpineSlice,
-                    splitRes.severedNodeCount,
-                    victim.sim.rabiolaPalette,
-                  );
-                }
-              }
-            };
-            checkBotRab(bA, bB);
-            checkBotRab(bB, bA);
+            this.stepBotRabiolaPicotada(bA, bB, botPicotadaPinsById, dt);
+            this.stepBotRabiolaPicotada(bB, bA, botPicotadaPinsById, dt);
           }
         }
       }
@@ -3986,14 +4069,27 @@ export class KiteBotWorldManager {
     for (let i = 0; i < this.bots.length; i++) {
       const b = this.bots[i];
       if (b.sim.kite.mode === 'flying' && b.line.sim.initialized) {
-        botAparoCandidates.push({
-          botId: b.sim.id,
-          botPos: b.sim.player,
-          botKite: b.sim.kite,
-          linePositions: b.line.sim.positions,
-          startNode: b.lineStartNode,
-          nodeCount: b.line.sim.nodeCount,
-        });
+        const idx = botAparoCandidates.length;
+        let slot = this._botAparoCandidatesPool[idx];
+        if (!slot) {
+          slot = {
+            botId: b.sim.id,
+            botPos: b.sim.player,
+            botKite: b.sim.kite,
+            linePositions: b.line.sim.positions,
+            startNode: b.lineStartNode,
+            nodeCount: b.line.sim.nodeCount,
+          };
+          this._botAparoCandidatesPool[idx] = slot;
+        } else {
+          slot.botId = b.sim.id;
+          slot.botPos = b.sim.player;
+          slot.botKite = b.sim.kite;
+          slot.linePositions = b.line.sim.positions;
+          slot.startNode = b.lineStartNode;
+          slot.nodeCount = b.line.sim.nodeCount;
+        }
+        botAparoCandidates.push(slot);
       }
     }
 
@@ -4273,6 +4369,9 @@ export class KiteBotWorldManager {
     // line/rabiola meshes at half-rate with accumulated dt so distant vistas stay fluid without lag.
     this._visualTick = (this._visualTick + 1) & 1023;
     const allowDistThrottle = !skipVisualUploads && playerPos != null && getSharedTailCameraZoom() < 2.2;
+    const farDistM = Math.max(25, visualLodOpts?.farDistM ?? 90);
+    const farDistSq = farDistM * farDistM;
+    const farStride = Math.max(1, Math.round(visualLodOpts?.farStride ?? 2));
     const obsX = playerPos ? playerPos.x : 0;
     const obsY = playerPos ? playerPos.y : 0;
     const obsZ = playerPos ? playerPos.z : 0;
@@ -4295,21 +4394,26 @@ export class KiteBotWorldManager {
         !needsLaunchReset &&
         !botPin &&
         !botRabiolaPin &&
+        farStride > 1 &&
         b.sim.kite.mode === 'flying'
       ) {
         const kdx = b.sim.kite.x - obsX;
         const kdy = b.sim.kite.y - obsY;
         const kdz = b.sim.kite.z - obsZ;
-        if (kdx * kdx + kdy * kdy + kdz * kdz > 90 * 90) {
+        const bdx = b.sim.player.x - obsX;
+        const bdz = b.sim.player.z - obsZ;
+        const kiteDistSq = kdx * kdx + kdy * kdy + kdz * kdz;
+        const botPlayerDistSq = bdx * bdx + bdz * bdz;
+        if (Math.min(kiteDistSq, botPlayerDistSq) > farDistSq) {
           b.accumVisualDt += dt;
-          if (((i + this._visualTick) & 1) !== 0) {
+          if (((i + this._visualTick) % farStride) !== 0) {
             // Update kite transform every frame so position stays sharp, skip heavy rope/rabiola pass
             b.kite.group.position.set(b.sim.kite.x, b.sim.kite.y, b.sim.kite.z);
             b.kite.group.rotation.order = 'YXZ';
             b.kite.group.rotation.set(b.sim.kite.pitch, b.sim.kite.yaw, b.sim.kite.roll, 'YXZ');
             continue;
           }
-          stepDt = Math.min(0.05, b.accumVisualDt);
+          stepDt = Math.min(0.06, b.accumVisualDt);
           b.accumVisualDt = 0;
         } else {
           b.accumVisualDt = 0;
@@ -4345,6 +4449,55 @@ export class KiteBotWorldManager {
       playerRabiolaPicotadaByBotName,
       aparoCapturedCut,
     };
+  }
+
+  private stepBotRabiolaPicotada(
+    cutter: BotVisualEntry,
+    victim: BotVisualEntry,
+    botPicotadaPinsById: Map<string, RabiolaSnagPin>,
+    dt: number,
+  ): void {
+    if (
+      !victim.rabiola ||
+      !victim.rabiola.isInitialized() ||
+      !kiteHasRabiola(victim.sim.modelId)
+    ) {
+      return;
+    }
+    const rKey = `${cutter.sim.id}->${victim.sim.id}`;
+    let rPair = this.botRabiolaPairs.get(rKey);
+    if (!rPair) {
+      rPair = createRabiolaPicotadaPairState();
+      this.botRabiolaPairs.set(rKey, rPair);
+    }
+    const rRes = stepRabiolaPicotadaPair(
+      rPair,
+      cutter.line.sim.positions,
+      cutter.lineStartNode,
+      cutter.line.sim.nodeCount,
+      cutter.sim.lineId,
+      cutter.sim.kite,
+      victim.rabiola.getSpinePositions(),
+      victim.rabiola.getSpineCount(),
+      victim.sim.kite,
+      dt,
+    );
+    if (rRes.rabiolaPin && !botPicotadaPinsById.has(victim.sim.id)) {
+      botPicotadaPinsById.set(victim.sim.id, rRes.rabiolaPin);
+    }
+    if (rRes.picotada) {
+      const splitRes = victim.rabiola.splitAtParam(rRes.paramU);
+      if (splitRes) {
+        victim.sim.rabiolaMeters = splitRes.keptMeters;
+        victim.sim.picotadaReactionTimer = 1.4;
+        this.spawnDetachedRabiola(
+          splitRes.severedMeters,
+          splitRes.severedSpineSlice,
+          splitRes.severedNodeCount,
+          victim.sim.rabiolaPalette,
+        );
+      }
+    }
   }
 
   private buildCutKiteCabrestoAndTrailingLine(
@@ -5303,6 +5456,7 @@ export class KiteBotWorldManager {
       b.cabrestoMat.dispose();
     }
     this.bots = [];
+    this.botById.clear();
 
     for (let i = this.cutKites.length - 1; i >= 0; i--) {
       this.removeCutKiteVisual(i);

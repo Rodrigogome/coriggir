@@ -23,7 +23,7 @@ import {
   type PlayerAppearanceConfig,
 } from './game/characterAppearance';
 import {
-  loadSavedGameSettings,
+  loadSavedOrRecommendedGameSettings,
   saveGameSettings,
 } from './game/gameSettings';
 import {
@@ -225,7 +225,7 @@ export default function App() {
     createInitialInventoryState(),
   );
   const [settings, setSettings] = useState<GameSettings>(() =>
-    loadSavedGameSettings(),
+    loadSavedOrRecommendedGameSettings(),
   );
   const [playerAppearance, setPlayerAppearance] =
     useState<PlayerAppearanceConfig>(() => loadSavedPlayerAppearance());
@@ -1147,6 +1147,13 @@ export default function App() {
       },
       onEditorWorldClick: (hit) => handleEditorWorldClick(hit),
       onEditorRotateDelta: (delta) => handleEditorRotateDelta(delta),
+      onAutoQualityAdjusted: (nextQuality) => {
+        setSettings((prev) =>
+          prev.autoQuality && prev.quality !== nextQuality
+            ? { ...prev, quality: nextQuality }
+            : prev,
+        );
+      },
       onInitProgress: (pct, stageLabel) => {
         setInitProgress((prev) => ({
           enginePct: Math.max(prev.enginePct, pct),

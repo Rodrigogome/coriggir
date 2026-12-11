@@ -5,16 +5,23 @@ import test from 'node:test';
 import {
   computeEffectiveAudioGains,
   computeTargetPixelRatio,
+  createAdaptiveQualityState,
   createDefaultGameSettings,
+  detectDeviceProfile,
+  evaluateAdaptiveQualityStep,
   formatKeyCodeLabel,
+  getGraphicsQualityProfile,
   getMapDefinition,
   getMapSpawnPoint,
+  getRecommendedDefaultSettings,
   INITIAL_LOADING_TIPS,
   loadSavedGameSettings,
+  loadSavedOrRecommendedGameSettings,
   LOBBY_BACKGROUND_IMAGE,
   LOBBY_MUSIC_URL,
   MAP_DEFINITIONS,
   MAP_PREVIEW_IMAGES,
+  QUALITY_ORDER,
   saveGameSettings,
   sanitizeGameSettings,
 } from './gameSettings';
@@ -196,4 +203,122 @@ test('Lobby music asset, defaults, toggle, and phase transitions follow specific
 
   const mutedAll = sanitizeGameSettings({ ...defaults, muted: true });
   assert.equal(shouldPlayLobbyMusic('lobby', mutedAll), false);
+});
+
+test('5-tier graphics profiles scale render distance, cane density, shadows, and mobile caps coherently', () => {
+  assert.deepEqual(QUALITY_ORDER, ['muito_baixo', 'baixa', 'media', 'alta', 'ultra']);
+  for (let i = 1; i < QUALITY_ORDER.length; i++) {
+    const prev = getGraphicsQualityProfile(QUALITY_ORDER[i - 1], false);
+    const curr = getGraphicsQualityProfile(QUALITY_ORDER[i], false);
+    assert.ok(curr.renderDistanceM >= prev.renderDistanceM);
+    assert.ok(curr.caneMaxDistM >= prev.caneMaxDistM);
+    assert.ok(curr.caneDensityScale >= prev.caneDensityScale);
+    assert.ok(curr.shadowMapSize >= prev.shadowMapSize);
+  }
+  const mobileHigh = getGraphicsQualityProfile('alta', true);
+  assert.equal(mobileHigh.gtaoEnabled, false, 'Mobile high must skip expensive full-screen GTAO');
+  assert.equal(mobileHigh.foliageShadowEnabled, false);
+  assert.equal(
+    computeTargetPixelRatio('nativa', 'muito_baixo', 1920, 1080, 2, false, true),
+    0.74,
+  );
+});
+
+test('Device profile detection assigns safe defaults for Android/iOS low/mid/high and PCs', () => {
+  const lowAndroid = detectDeviceProfile({
+    userAgent: 'Mozilla/5.0 (Linux; Android 11; Moto G)',
+    hardwareConcurrency: 4,
+    deviceMemoryGb: 3,
+    gpuRenderer: 'Mali-G52',
+    isSoftwareGl: false,
+  });
+  assert.equal(lowAndroid.isMobile, true);
+  assert.equal(lowAndroid.isAndroid, true);
+  assert.equal(lowAndroid.recommendedQuality, 'muito_baixo');
+  assert.equal(lowAndroid.recommendedShadows, 'desligadas');
+
+  const midAndroid = detectDeviceProfile({
+    userAgent: 'Mozilla/5.0 (Linux; Android 13; Galaxy A54)',
+    hardwareConcurrency: 8,
+    deviceMemoryGb: 6,
+    gpuRenderer: 'Mali-G68',
+    isSoftwareGl: false,
+  });
+  assert.equal(midAndroid.recommendedQuality, 'baixa');
+
+  const iosPro = detectDeviceProfile({
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X)',
+    hardwareConcurrency: 6,
+    deviceMemoryGb: null,
+    gpuRenderer: 'Apple GPU',
+    isSoftwareGl: false,
+  });
+  assert.equal(iosPro.isMobile, true);
+  assert.equal(iosPro.isIos, true);
+  assert.equal(iosPro.recommendedQuality, 'media');
+
+  const gamingPc = detectDeviceProfile({
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+    hardwareConcurrency: 12,
+    deviceMemoryGb: 16,
+    gpuRenderer: 'NVIDIA GeForce RTX 3060',
+    isSoftwareGl: false,
+  });
+  assert.equal(gamingPc.isMobile, false);
+  assert.equal(gamingPc.recommendedQuality, 'alta');
+
+  const emptyStore = { getItem: () => null };
+  const recommended = loadSavedOrRecommendedGameSettings(emptyStore, {
+    userAgent: 'Mozilla/5.0 (Linux; Android 11; Moto G)',
+    hardwareConcurrency: 4,
+    deviceMemoryGb: 2,
+    isSoftwareGl: false,
+  });
+  assert.equal(recommended.quality, 'muito_baixo');
+  assert.equal(recommended.reducedParticles, true);
+  assert.equal(getRecommendedDefaultSettings(gamingPc).quality, 'alta');
+});
+
+test('Adaptive quality hysteresis steps down on sustained low FPS and recovers up to user ceiling', () => {
+  const state = createAdaptiveQualityState('alta', 0);
+  let quality: typeof QUALITY_ORDER[number] = 'alta';
+
+  // Sustained 28 FPS on PC should step down from 'alta' -> 'media' after ~4.5s
+  for (let i = 0; i < 60; i++) {
+    const next = evaluateAdaptiveQualityStep({
+      state,
+      currentQuality: quality,
+      instantFps: 28,
+      dtSec: 0.1,
+      isMobile: false,
+    });
+    if (next) {
+      quality = next;
+      break;
+    }
+  }
+  assert.equal(quality, 'media');
+
+  // Must respect cooldown and not immediately bounce back on first 60fps frames
+  const immediateUp = evaluateAdaptiveQualityStep({
+    state,
+    currentQuality: quality,
+    instantFps: 60,
+    dtSec: 0.1,
+    isMobile: false,
+  });
+  assert.equal(immediateUp, null);
+
+  // After cooldown + 14s of solid 60 FPS, recovers to 'alta' and never exceeds ceiling 'alta'
+  for (let i = 0; i < 280; i++) {
+    const next = evaluateAdaptiveQualityStep({
+      state,
+      currentQuality: quality,
+      instantFps: 60,
+      dtSec: 0.1,
+      isMobile: false,
+    });
+    if (next) quality = next;
+  }
+  assert.equal(quality, 'alta');
 });

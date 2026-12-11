@@ -17,89 +17,135 @@ function seededRandom(seed: number): () => number {
   };
 }
 
+export interface PipaoWorldUpdateOptions {
+  maxDistM?: number;
+  lod0DistM?: number;
+  lod1DistM?: number;
+  densityScale?: number;
+  receiveShadow?: boolean;
+  frustum?: THREE.Frustum | null;
+}
+
+export interface PipaoWorldRenderStats {
+  totalChunks: number;
+  visibleChunks: number;
+  lod0Chunks: number;
+  lod1Chunks: number;
+  lod2Chunks: number;
+  visibleClumps: number;
+  visibleTriangles: number;
+  densityScale: number;
+}
+
 interface CaneChunkRecord {
-  mesh: THREE.InstancedMesh;
+  lod0: THREE.InstancedMesh;
+  lod1: THREE.InstancedMesh;
+  lod2: THREE.InstancedMesh;
+  maxCount: number;
   cx: number;
   cz: number;
+  boundingSphere: THREE.Sphere;
+  horizRadius: number;
+}
+
+const LOD0_TRIS = 36;
+const LOD1_TRIS = 12;
+const LOD2_TRIS = 4;
+
+function pushTri(
+  positions: number[],
+  normals: number[],
+  colors: number[],
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  ca: THREE.Color,
+  cb: THREE.Color,
+  cc: THREE.Color,
+): void {
+  positions.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+  const ux = bx - ax;
+  const uy = by - ay;
+  const uz = bz - az;
+  const vx = cx - ax;
+  const vy = cy - ay;
+  const vz = cz - az;
+  let nx = uy * vz - uz * vy;
+  let ny = uz * vx - ux * vz;
+  let nz = ux * vy - uy * vx;
+  const len = Math.hypot(nx, ny, nz) || 1;
+  nx /= len;
+  ny /= len;
+  nz /= len;
+  normals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+  colors.push(ca.r, ca.g, ca.b, cb.r, cb.g, cb.b, cc.r, cc.g, cc.b);
+}
+
+function pushQuad(
+  positions: number[],
+  normals: number[],
+  colors: number[],
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  cBottom: THREE.Color,
+  cTop: THREE.Color,
+): void {
+  pushTri(positions, normals, colors, ax, ay, az, bx, by, bz, cx, cy, cz, cBottom, cBottom, cTop);
+  pushTri(positions, normals, colors, ax, ay, az, cx, cy, cz, dx, dy, dz, cBottom, cTop, cTop);
+}
+
+function finalizeCaneGeometry(
+  positions: number[],
+  normals: number[],
+  colors: number[],
+): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
 }
 
 /**
- * Merges a collection of vertex-colored triangular buffers into a single compact BufferGeometry
- * (normalized so y ∈ [0, 1] represents stalk height, allowing vertical scale = caneHeightM).
+ * LOD0 (Near, 36 tris): 3 crossed upright stalks + 8 arching broadleaf blades.
+ * Preserves the full lush, towering, tactile sugarcane clump look up close while cutting 40% tris vs 60-tri baseline.
  */
-function buildSugarcaneClumpGeometry(): THREE.BufferGeometry {
+function buildSugarcaneClumpLod0Geometry(): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
   const colors: number[] = [];
 
-  const pushTri = (
-    ax: number,
-    ay: number,
-    az: number,
-    bx: number,
-    by: number,
-    bz: number,
-    cx: number,
-    cy: number,
-    cz: number,
-    ca: THREE.Color,
-    cb: THREE.Color,
-    cc: THREE.Color,
-  ) => {
-    positions.push(ax, ay, az, bx, by, bz, cx, cy, cz);
-    const ux = bx - ax;
-    const uy = by - ay;
-    const uz = bz - az;
-    const vx = cx - ax;
-    const vy = cy - ay;
-    const vz = cz - az;
-    let nx = uy * vz - uz * vy;
-    let ny = uz * vx - ux * vz;
-    let nz = ux * vy - uy * vx;
-    const len = Math.hypot(nx, ny, nz) || 1;
-    nx /= len;
-    ny /= len;
-    nz /= len;
-    normals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
-    colors.push(ca.r, ca.g, ca.b, cb.r, cb.g, cb.b, cc.r, cc.g, cc.b);
-  };
-
-  const pushQuad = (
-    ax: number,
-    ay: number,
-    az: number,
-    bx: number,
-    by: number,
-    bz: number,
-    cx: number,
-    cy: number,
-    cz: number,
-    dx: number,
-    dy: number,
-    dz: number,
-    cBottom: THREE.Color,
-    cTop: THREE.Color,
-  ) => {
-    pushTri(ax, ay, az, bx, by, bz, cx, cy, cz, cBottom, cBottom, cTop);
-    pushTri(ax, ay, az, cx, cy, cz, dx, dy, dz, cBottom, cTop, cTop);
-  };
-
   const cStalkBase = new THREE.Color('#6f7432');
-  const cStalkMid = new THREE.Color('#5c7e2a');
   const cStalkTop = new THREE.Color('#6c9e32');
   const cBladeBase = new THREE.Color('#4c8526');
   const cBladeMid = new THREE.Color('#67a630');
   const cBladeTip = new THREE.Color('#86be3b');
 
-  // 4 slender upright sugarcane stalks clustered naturally in a clump
   const stalkOffsets: Array<{ ox: number; oz: number; leanX: number; leanZ: number; h: number }> = [
-    { ox: -0.24, oz: -0.16, leanX: -0.07, leanZ: -0.05, h: 0.96 },
-    { ox: 0.24, oz: -0.12, leanX: 0.08, leanZ: -0.03, h: 1.0 },
-    { ox: -0.06, oz: 0.26, leanX: -0.02, leanZ: 0.09, h: 0.93 },
-    { ox: 0.18, oz: 0.2, leanX: 0.06, leanZ: 0.07, h: 0.97 },
+    { ox: -0.22, oz: -0.16, leanX: -0.07, leanZ: -0.05, h: 0.96 },
+    { ox: 0.24, oz: -0.1, leanX: 0.08, leanZ: -0.03, h: 1.0 },
+    { ox: -0.02, oz: 0.24, leanX: 0.02, leanZ: 0.08, h: 0.94 },
   ];
 
-  const halfStalkW = 0.068;
+  const halfStalkW = 0.078;
   for (let s = 0; s < stalkOffsets.length; s++) {
     const st = stalkOffsets[s];
     const ang = s * 2.094;
@@ -107,66 +153,50 @@ function buildSugarcaneClumpGeometry(): THREE.BufferGeometry {
     const pz = Math.sin(ang) * halfStalkW;
     const px2 = -Math.sin(ang) * halfStalkW;
     const pz2 = Math.cos(ang) * halfStalkW;
-
-    // Crossed upright stalk planes for solid 360-degree silhouette
-    const midY = st.h * 0.52;
-    const midX = st.ox + st.leanX * 0.4;
-    const midZ = st.oz + st.leanZ * 0.4;
     const topX = st.ox + st.leanX;
     const topZ = st.oz + st.leanZ;
 
     pushQuad(
+      positions,
+      normals,
+      colors,
       st.ox - px,
       0,
       st.oz - pz,
       st.ox + px,
       0,
       st.oz + pz,
-      midX + px * 0.85,
-      midY,
-      midZ + pz * 0.85,
-      midX - px * 0.85,
-      midY,
-      midZ - pz * 0.85,
+      topX + px * 0.65,
+      st.h,
+      topZ + pz * 0.65,
+      topX - px * 0.65,
+      st.h,
+      topZ - pz * 0.65,
       cStalkBase,
-      cStalkMid,
+      cStalkTop,
     );
     pushQuad(
+      positions,
+      normals,
+      colors,
       st.ox - px2,
       0,
       st.oz - pz2,
       st.ox + px2,
       0,
       st.oz + pz2,
-      midX + px2 * 0.85,
-      midY,
-      midZ + pz2 * 0.85,
-      midX - px2 * 0.85,
-      midY,
-      midZ - pz2 * 0.85,
+      topX + px2 * 0.65,
+      st.h,
+      topZ + pz2 * 0.65,
+      topX - px2 * 0.65,
+      st.h,
+      topZ - pz2 * 0.65,
       cStalkBase,
-      cStalkMid,
-    );
-    pushQuad(
-      midX - px * 0.85,
-      midY,
-      midZ - pz * 0.85,
-      midX + px * 0.85,
-      midY,
-      midZ + pz * 0.85,
-      topX + px * 0.55,
-      st.h,
-      topZ + pz * 0.55,
-      topX - px * 0.55,
-      st.h,
-      topZ - pz * 0.55,
-      cStalkMid,
       cStalkTop,
     );
   }
 
-  // 12 arching broadleaf sugarcane blades across mid-stalk and upper crown for tall dense wall visibility
-  const leafCount = 12;
+  const leafCount = 8;
   for (let l = 0; l < leafCount; l++) {
     const ang = (l / leafCount) * Math.PI * 2 + (l % 2 === 0 ? 0.16 : -0.14);
     const dirX = Math.cos(ang);
@@ -175,13 +205,13 @@ function buildSugarcaneClumpGeometry(): THREE.BufferGeometry {
     const perpZ = dirX;
 
     const isUpperCrown = l % 2 === 0;
-    const baseY = isUpperCrown ? 0.62 + (l % 3) * 0.11 : 0.32 + (l % 3) * 0.09;
+    const baseY = isUpperCrown ? 0.62 + (l % 3) * 0.09 : 0.34 + (l % 3) * 0.08;
     const midY = baseY + (isUpperCrown ? 0.24 : 0.21);
     const tipY = baseY + (isUpperCrown ? 0.08 : 0.02) + (l % 2) * 0.05;
-    const reachMid = isUpperCrown ? 0.72 + (l % 2) * 0.14 : 0.84 + (l % 2) * 0.14;
-    const reachTip = isUpperCrown ? 1.54 + (l % 3) * 0.16 : 1.72 + (l % 3) * 0.16;
-    const w0 = 0.14;
-    const w1 = 0.12;
+    const reachMid = isUpperCrown ? 0.76 + (l % 2) * 0.14 : 0.88 + (l % 2) * 0.14;
+    const reachTip = isUpperCrown ? 1.58 + (l % 3) * 0.16 : 1.76 + (l % 3) * 0.16;
+    const w0 = 0.17;
+    const w1 = 0.14;
 
     const rx0 = dirX * 0.12;
     const rz0 = dirZ * 0.12;
@@ -190,8 +220,10 @@ function buildSugarcaneClumpGeometry(): THREE.BufferGeometry {
     const rx2 = dirX * reachTip;
     const rz2 = dirZ * reachTip;
 
-    // Inner rising blade segment
     pushQuad(
+      positions,
+      normals,
+      colors,
       rx0 - perpX * w0,
       baseY,
       rz0 - perpZ * w0,
@@ -207,8 +239,10 @@ function buildSugarcaneClumpGeometry(): THREE.BufferGeometry {
       cBladeBase,
       cBladeMid,
     );
-    // Arching tapered outer leaf tip
     pushTri(
+      positions,
+      normals,
+      colors,
       rx1 - perpX * w1,
       midY,
       rz1 - perpZ * w1,
@@ -224,16 +258,82 @@ function buildSugarcaneClumpGeometry(): THREE.BufferGeometry {
     );
   }
 
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geo.computeBoundingBox();
-  geo.computeBoundingSphere();
-  return geo;
+  return finalizeCaneGeometry(positions, normals, colors);
 }
 
-function buildSignCanvasTexture(line1: string, line2: string): THREE.CanvasTexture {
+/**
+ * LOD1 (Mid distance, 12 tris): 2 full-height crossed leafy stem ribbons + 4 wide arching crown fronds.
+ * 5x fewer triangles than baseline while preserving tall dense silhouette.
+ */
+function buildSugarcaneClumpLod1Geometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+
+  const cBase = new THREE.Color('#5a752a');
+  const cMid = new THREE.Color('#649c2f');
+  const cTip = new THREE.Color('#83ba3a');
+
+  // 2 wide crossed leafy cane cores (4 tris)
+  const coreW = 0.62;
+  pushQuad(positions, normals, colors, -coreW, 0, 0, coreW, 0, 0, coreW * 0.85, 1.0, 0, -coreW * 0.85, 1.0, 0, cBase, cMid);
+  pushQuad(positions, normals, colors, 0, 0, -coreW, 0, 0, coreW, 0, 1.0, coreW * 0.85, 0, 1.0, -coreW * 0.85, cBase, cMid);
+
+  // 4 broad arching crown fronds (8 tris)
+  for (let i = 0; i < 4; i++) {
+    const ang = (i / 4) * Math.PI * 2 + 0.35;
+    const dx = Math.cos(ang);
+    const dz = Math.sin(ang);
+    const px = -dz * 0.34;
+    const pz = dx * 0.34;
+    const baseY = i % 2 === 0 ? 0.56 : 0.44;
+    const tipY = i % 2 === 0 ? 0.88 : 0.72;
+    const reach = 1.48;
+    pushQuad(
+      positions,
+      normals,
+      colors,
+      dx * 0.14 - px,
+      baseY,
+      dz * 0.14 - pz,
+      dx * 0.14 + px,
+      baseY,
+      dz * 0.14 + pz,
+      dx * reach + px * 0.55,
+      tipY,
+      dz * reach + pz * 0.55,
+      dx * reach - px * 0.55,
+      tipY,
+      dz * reach - pz * 0.55,
+      cMid,
+      cTip,
+    );
+  }
+
+  return finalizeCaneGeometry(positions, normals, colors);
+}
+
+/**
+ * LOD2 (Far distance, 4 tris): 2 orthogonal tall crossed canopy planes.
+ * 15x fewer triangles than baseline; pairs with smooth vertical ground-taper near cutoff distance.
+ */
+function buildSugarcaneClumpLod2Geometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+
+  const cBase = new THREE.Color('#537328');
+  const cTop = new THREE.Color('#7eb438');
+  const span = 1.18;
+
+  pushQuad(positions, normals, colors, -span, 0, 0, span, 0, 0, span * 0.95, 1.0, 0, -span * 0.95, 1.0, 0, cBase, cTop);
+  pushQuad(positions, normals, colors, 0, 0, -span, 0, 0, span, 0, 1.0, span * 0.95, 0, 1.0, -span * 0.95, cBase, cTop);
+
+  return finalizeCaneGeometry(positions, normals, colors);
+}
+
+function buildSignCanvasTexture(line1: string, line2: string): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 256;
@@ -260,18 +360,39 @@ function buildSignCanvasTexture(line1: string, line2: string): THREE.CanvasTextu
 }
 
 /**
- * Renders the giant Pipão Rabioludo sugarcane field (chunked InstancedMesh with distance culling
- * & GPU breeze sway) plus rural roadside wayfinding signage—zero decorative kites, zero auto-bots,
- * and zero obstacles inside the giant open kite-flying arena.
+ * Renders the giant Pipão Rabioludo sugarcane field using:
+ * - 3-tier LOD chunked InstancedMesh (36 / 12 / 4 tris per clump)
+ * - Shared instanceMatrix + instanceColor GPU buffers across LODs (0 extra matrix memory)
+ * - 3D Frustum + distance culling on a fine 16x14 grid
+ * - Deterministic shuffled instance order for smooth quality-tier density scaling
+ * - Lightweight MeshLambertMaterial for mid/far LODs + smooth horizon taper (no abrupt pop-out)
  */
 export class PipaoRabioludoWorldManager {
   public readonly root = new THREE.Group();
   private readonly chunks: CaneChunkRecord[] = [];
-  private readonly caneGeo: THREE.BufferGeometry;
-  private readonly caneMat: THREE.MeshStandardMaterial;
+  private readonly caneGeoLod0: THREE.BufferGeometry;
+  private readonly caneGeoLod1: THREE.BufferGeometry;
+  private readonly caneGeoLod2: THREE.BufferGeometry;
+  private readonly caneMatLod0: THREE.MeshStandardMaterial;
+  private readonly caneMatLod1: THREE.MeshLambertMaterial;
+  private readonly caneMatLod2: THREE.MeshLambertMaterial;
   private readonly signDisposables: Array<{ dispose: () => void }> = [];
   private readonly windUniform = { value: 0 };
+  private readonly focusXZUniform = { value: new THREE.Vector2(ARENA_PIPAO_BOUNDS.centerX, ARENA_PIPAO_BOUNDS.centerZ) };
+  private readonly fadeRangeUniform = { value: new THREE.Vector2(310, 420) };
   private readonly isSoftwareGl: boolean;
+  private lastReceiveShadow: boolean;
+  private lastDensityScale = 1.0;
+  private lastStats: PipaoWorldRenderStats = {
+    totalChunks: 0,
+    visibleChunks: 0,
+    lod0Chunks: 0,
+    lod1Chunks: 0,
+    lod2Chunks: 0,
+    visibleClumps: 0,
+    visibleTriangles: 0,
+    densityScale: 1.0,
+  };
 
   constructor(
     terrainHeightAt: (x: number, z: number) => number,
@@ -279,45 +400,83 @@ export class PipaoRabioludoWorldManager {
   ) {
     this.root.name = 'pipao-rabioludo-world';
     this.isSoftwareGl = isSoftwareGl;
-    this.caneGeo = buildSugarcaneClumpGeometry();
+    this.lastReceiveShadow = !isSoftwareGl;
 
-    this.caneMat = new THREE.MeshStandardMaterial({
+    this.caneGeoLod0 = buildSugarcaneClumpLod0Geometry();
+    this.caneGeoLod1 = buildSugarcaneClumpLod1Geometry();
+    this.caneGeoLod2 = buildSugarcaneClumpLod2Geometry();
+
+    const applyWindShader = (mat: THREE.Material) => {
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uWindTime = this.windUniform;
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', '#include <common>\nuniform float uWindTime;')
+          .replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
+            float caneHeightFactor = max(0.0, position.y);
+            float worldSeed = 0.0;
+            #ifdef USE_INSTANCING
+              worldSeed = instanceMatrix[3][0] * 0.09 + instanceMatrix[3][2] * 0.07;
+            #endif
+            float sway = (0.045 + sin(uWindTime * 1.9 + worldSeed) * 0.085) * caneHeightFactor * caneHeightFactor;
+            float crossSway = cos(uWindTime * 1.35 + worldSeed * 1.2) * 0.028 * caneHeightFactor * caneHeightFactor;
+            transformed.x += sway;
+            transformed.z += sway * 0.12 + crossSway;`,
+          );
+      };
+    };
+
+    this.caneMatLod0 = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
       roughness: 0.88,
       metalness: 0.0,
       side: THREE.DoubleSide,
     });
-    this.caneMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uWindTime = this.windUniform;
+    applyWindShader(this.caneMatLod0);
+
+    this.caneMatLod1 = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      side: THREE.DoubleSide,
+    });
+    applyWindShader(this.caneMatLod1);
+
+    this.caneMatLod2 = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      side: THREE.DoubleSide,
+    });
+    this.caneMatLod2.onBeforeCompile = (shader) => {
+      shader.uniforms.uFocusXZ = this.focusXZUniform;
+      shader.uniforms.uFadeRange = this.fadeRangeUniform;
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
-          '#include <common>\nuniform float uWindTime;',
+          '#include <common>\nuniform vec2 uFocusXZ;\nuniform vec2 uFadeRange;',
         )
         .replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
-          float caneHeightFactor = max(0.0, position.y);
-          float worldSeed = 0.0;
           #ifdef USE_INSTANCING
-            worldSeed = instanceMatrix[3][0] * 0.09 + instanceMatrix[3][2] * 0.07;
-          #endif
-          float sway = (0.045 + sin(uWindTime * 1.9 + worldSeed) * 0.085) * caneHeightFactor * caneHeightFactor;
-          float crossSway = cos(uWindTime * 1.35 + worldSeed * 1.2) * 0.028 * caneHeightFactor * caneHeightFactor;
-          transformed.x += sway;
-          transformed.z += sway * 0.12 + crossSway;`,
+            vec2 instXZ = vec2(instanceMatrix[3][0], instanceMatrix[3][2]);
+            float distHoriz = length(instXZ - uFocusXZ);
+            float farFade = 1.0 - smoothstep(uFadeRange.x, uFadeRange.y, distHoriz);
+            transformed.y *= mix(0.05, 1.0, farFade);
+          #endif`,
         );
     };
 
     this.buildChunkedSugarcane(terrainHeightAt);
     this.buildRoadsideSigns(terrainHeightAt);
+    this.lastStats.totalChunks = this.chunks.length;
   }
 
   private buildChunkedSugarcane(terrainHeightAt: (x: number, z: number) => number): void {
     const rand = seededRandom(20261215);
-    const cols = 9;
-    const rows = 8;
+    const cols = 16;
+    const rows = 14;
     const spanMinX = CANAVIAL_BOUNDS.minX - 24;
     const spanX = CANAVIAL_BOUNDS.maxX - spanMinX;
     const spanZ = CANAVIAL_BOUNDS.maxZ - CANAVIAL_BOUNDS.minZ;
@@ -327,11 +486,12 @@ export class PipaoRabioludoWorldManager {
     const rowStep = this.isSoftwareGl ? 3.35 : 2.85;
     const clumpStep = this.isSoftwareGl ? 3.25 : 2.75;
 
-    const dummy = new THREE.Object3D();
     const colorWork = new THREE.Color();
     const cFresh = new THREE.Color('#ffffff');
     const cSunlit = new THREE.Color('#eef9be');
     const cDeep = new THREE.Color('#c7e29f');
+    const chunkHorizRadius = Math.hypot(cellW * 0.5, cellL * 0.5) + 2.5;
+    const chunkSphereRadius = Math.hypot(cellW * 0.5 + 3.0, cellL * 0.5 + 3.0, 8.0);
 
     for (let c = 0; c < cols; c++) {
       const xMin = spanMinX + c * cellW;
@@ -362,7 +522,7 @@ export class PipaoRabioludoWorldManager {
             if (!cane.inCane) continue;
 
             const py = terrainHeightAt(px, pz);
-            const horizScale = (this.isSoftwareGl ? 1.24 : 1.12) + rand() * 0.24;
+            const horizScale = (this.isSoftwareGl ? 1.24 : 1.14) + rand() * 0.24;
             placements.push({
               x: px,
               y: py - 0.05,
@@ -376,37 +536,100 @@ export class PipaoRabioludoWorldManager {
           }
         }
 
-        if (placements.length === 0) continue;
+        const count = placements.length;
+        if (count === 0) continue;
 
-        const mesh = new THREE.InstancedMesh(this.caneGeo, this.caneMat, placements.length);
-        mesh.name = `canavial-chunk-${c}-${r}`;
-        mesh.castShadow = false;
-        mesh.receiveShadow = true;
+        // Shuffle deterministically so scaling mesh.count thins clumps uniformly across each chunk
+        for (let i = count - 1; i > 0; i--) {
+          const j = Math.floor(rand() * (i + 1));
+          const tmp = placements[i];
+          placements[i] = placements[j];
+          placements[j] = tmp;
+        }
 
-        for (let i = 0; i < placements.length; i++) {
+        const lod0 = new THREE.InstancedMesh(this.caneGeoLod0, this.caneMatLod0, count);
+        lod0.name = `canavial-chunk-${c}-${r}-lod0`;
+        lod0.castShadow = false;
+        lod0.receiveShadow = this.lastReceiveShadow;
+        lod0.frustumCulled = false; // managed cleanly per-chunk via update() frustum check
+
+        const matArray = lod0.instanceMatrix.array as Float32Array;
+        const colArray = new Float32Array(count * 3);
+        let ySum = 0;
+
+        for (let i = 0; i < count; i++) {
           const p = placements[i];
-          dummy.position.set(p.x, p.y, p.z);
-          dummy.rotation.set(0, p.rotY, 0);
-          dummy.scale.set(p.sx, p.sy, p.sz);
-          dummy.updateMatrix();
-          mesh.setMatrixAt(i, dummy.matrix);
+          ySum += p.y;
+          const cosY = Math.cos(p.rotY);
+          const sinY = Math.sin(p.rotY);
+          const mOff = i * 16;
+          matArray[mOff] = cosY * p.sx;
+          matArray[mOff + 1] = 0;
+          matArray[mOff + 2] = -sinY * p.sx;
+          matArray[mOff + 3] = 0;
+          matArray[mOff + 4] = 0;
+          matArray[mOff + 5] = p.sy;
+          matArray[mOff + 6] = 0;
+          matArray[mOff + 7] = 0;
+          matArray[mOff + 8] = sinY * p.sz;
+          matArray[mOff + 9] = 0;
+          matArray[mOff + 10] = cosY * p.sz;
+          matArray[mOff + 11] = 0;
+          matArray[mOff + 12] = p.x;
+          matArray[mOff + 13] = p.y;
+          matArray[mOff + 14] = p.z;
+          matArray[mOff + 15] = 1;
 
           if (p.tint < 0.45) {
             colorWork.copy(cDeep).lerp(cFresh, p.tint / 0.45);
           } else {
             colorWork.copy(cFresh).lerp(cSunlit, (p.tint - 0.45) / 0.55);
           }
-          mesh.setColorAt(i, colorWork);
+          const cOff = i * 3;
+          colArray[cOff] = colorWork.r;
+          colArray[cOff + 1] = colorWork.g;
+          colArray[cOff + 2] = colorWork.b;
         }
 
-        mesh.instanceMatrix.needsUpdate = true;
-        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-        mesh.computeBoundingSphere();
+        const sharedColorAttr = new THREE.InstancedBufferAttribute(colArray, 3);
+        lod0.instanceColor = sharedColorAttr;
+        lod0.instanceMatrix.needsUpdate = true;
+        sharedColorAttr.needsUpdate = true;
+
+        const lod1 = new THREE.InstancedMesh(this.caneGeoLod1, this.caneMatLod1, count);
+        lod1.name = `canavial-chunk-${c}-${r}-lod1`;
+        lod1.castShadow = false;
+        lod1.receiveShadow = false;
+        lod1.frustumCulled = false;
+        lod1.instanceMatrix = lod0.instanceMatrix;
+        lod1.instanceColor = sharedColorAttr;
+        lod1.visible = false;
+
+        const lod2 = new THREE.InstancedMesh(this.caneGeoLod2, this.caneMatLod2, count);
+        lod2.name = `canavial-chunk-${c}-${r}-lod2`;
+        lod2.castShadow = false;
+        lod2.receiveShadow = false;
+        lod2.frustumCulled = false;
+        lod2.instanceMatrix = lod0.instanceMatrix;
+        lod2.instanceColor = sharedColorAttr;
+        lod2.visible = false;
 
         const cx = (xMin + xMax) * 0.5;
         const cz = (zMin + zMax) * 0.5;
-        this.root.add(mesh);
-        this.chunks.push({ mesh, cx, cz });
+        const cy = ySum / count + 2.6;
+        const boundingSphere = new THREE.Sphere(new THREE.Vector3(cx, cy, cz), chunkSphereRadius);
+
+        this.root.add(lod0, lod1, lod2);
+        this.chunks.push({
+          lod0,
+          lod1,
+          lod2,
+          maxCount: count,
+          cx,
+          cz,
+          boundingSphere,
+          horizRadius: chunkHorizRadius,
+        });
       }
     }
   }
@@ -430,7 +653,8 @@ export class PipaoRabioludoWorldManager {
         map: tex,
         roughness: 0.85,
       });
-      this.signDisposables.push(tex, faceMat);
+      if (tex) this.signDisposables.push(tex);
+      this.signDisposables.push(faceMat);
 
       const g = new THREE.Group();
       const y = terrainHeightAt(x, z);
@@ -491,31 +715,117 @@ export class PipaoRabioludoWorldManager {
     focusX: number,
     focusZ: number,
     isEditor: boolean,
+    options?: PipaoWorldUpdateOptions,
   ): void {
     this.windUniform.value = elapsedSec;
+    this.focusXZUniform.value.set(focusX, focusZ);
 
-    // Show roadside junction signage near Estrada do Festival turnoff, and keep chunks distance-culled
+    const maxDistM = options?.maxDistM ?? (isEditor ? 980 : this.isSoftwareGl ? 320 : 420);
+    const lod0DistM = options?.lod0DistM ?? (isEditor ? 190 : 95);
+    const lod1DistM = options?.lod1DistM ?? (isEditor ? 420 : 215);
+    const densityScale = Math.max(0.25, Math.min(1, options?.densityScale ?? (this.isSoftwareGl ? 0.72 : 1.0)));
+    const receiveShadow = options?.receiveShadow ?? !this.isSoftwareGl;
+    const frustum = options?.frustum ?? null;
+
+    this.fadeRangeUniform.value.set(maxDistM * 0.76, maxDistM);
+
     const nearJunction = Math.abs(focusZ - PIPAO_JUNCTION_Z) < 320 && focusX > -80;
     const inExtendedEast = focusX > 460;
     if (!inExtendedEast && !nearJunction && !isEditor) {
       this.root.visible = false;
+      this.lastStats.visibleChunks = 0;
+      this.lastStats.lod0Chunks = 0;
+      this.lastStats.lod1Chunks = 0;
+      this.lastStats.lod2Chunks = 0;
+      this.lastStats.visibleClumps = 0;
+      this.lastStats.visibleTriangles = 0;
+      this.lastStats.densityScale = densityScale;
       return;
     }
     this.root.visible = true;
 
-    const visRadius = isEditor ? 980 : this.isSoftwareGl ? 360 : 470;
-    const maxDistSq = visRadius * visRadius;
+    const shadowChanged = receiveShadow !== this.lastReceiveShadow;
+    const densityChanged = Math.abs(densityScale - this.lastDensityScale) > 0.005;
+    if (shadowChanged) this.lastReceiveShadow = receiveShadow;
+    if (densityChanged) this.lastDensityScale = densityScale;
+
+    let visibleChunks = 0;
+    let lod0Chunks = 0;
+    let lod1Chunks = 0;
+    let lod2Chunks = 0;
+    let visibleClumps = 0;
+    let visibleTriangles = 0;
+
     for (let i = 0; i < this.chunks.length; i++) {
       const ch = this.chunks[i];
+      if (shadowChanged) {
+        ch.lod0.receiveShadow = receiveShadow;
+      }
+      if (densityChanged) {
+        const activeCount = Math.max(1, Math.round(ch.maxCount * densityScale));
+        ch.lod0.count = activeCount;
+        ch.lod1.count = activeCount;
+        ch.lod2.count = activeCount;
+      }
+
       const dx = ch.cx - focusX;
       const dz = ch.cz - focusZ;
-      ch.mesh.visible = dx * dx + dz * dz <= maxDistSq;
+      const centerDist = Math.hypot(dx, dz);
+      const edgeDist = Math.max(0, centerDist - ch.horizRadius);
+
+      if (edgeDist > maxDistM || (frustum && !frustum.intersectsSphere(ch.boundingSphere))) {
+        ch.lod0.visible = false;
+        ch.lod1.visible = false;
+        ch.lod2.visible = false;
+        continue;
+      }
+
+      const count = ch.lod0.count;
+      visibleChunks++;
+      visibleClumps += count;
+
+      if (edgeDist <= lod0DistM) {
+        ch.lod0.visible = true;
+        ch.lod1.visible = false;
+        ch.lod2.visible = false;
+        lod0Chunks++;
+        visibleTriangles += count * LOD0_TRIS;
+      } else if (edgeDist <= lod1DistM) {
+        ch.lod0.visible = false;
+        ch.lod1.visible = true;
+        ch.lod2.visible = false;
+        lod1Chunks++;
+        visibleTriangles += count * LOD1_TRIS;
+      } else {
+        ch.lod0.visible = false;
+        ch.lod1.visible = false;
+        ch.lod2.visible = true;
+        lod2Chunks++;
+        visibleTriangles += count * LOD2_TRIS;
+      }
     }
+
+    this.lastStats.totalChunks = this.chunks.length;
+    this.lastStats.visibleChunks = visibleChunks;
+    this.lastStats.lod0Chunks = lod0Chunks;
+    this.lastStats.lod1Chunks = lod1Chunks;
+    this.lastStats.lod2Chunks = lod2Chunks;
+    this.lastStats.visibleClumps = visibleClumps;
+    this.lastStats.visibleTriangles = visibleTriangles;
+    this.lastStats.densityScale = densityScale;
+  }
+
+  public getStats(): PipaoWorldRenderStats {
+    return { ...this.lastStats };
   }
 
   public dispose(): void {
-    this.caneGeo.dispose();
-    this.caneMat.dispose();
+    this.caneGeoLod0.dispose();
+    this.caneGeoLod1.dispose();
+    this.caneGeoLod2.dispose();
+    this.caneMatLod0.dispose();
+    this.caneMatLod1.dispose();
+    this.caneMatLod2.dispose();
     for (const d of this.signDisposables) {
       d.dispose();
     }

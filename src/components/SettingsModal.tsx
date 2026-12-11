@@ -13,8 +13,9 @@ import {
   Check,
 } from 'lucide-react';
 import {
-  createDefaultGameSettings,
+  detectDeviceProfile,
   formatKeyCodeLabel,
+  getRecommendedDefaultSettings,
   KEYBIND_LABELS,
   QUALITY_OPTIONS,
   RESOLUTION_OPTIONS,
@@ -72,6 +73,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     keybinds: { ...settings.keybinds },
   }));
   const [capturingKey, setCapturingKey] = useState<keyof KeyBindingsConfig | null>(null);
+  const [deviceProfile] = useState(() => detectDeviceProfile());
 
   useEffect(() => {
     setDraft({
@@ -127,7 +129,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [capturingKey, onClose]);
 
   const qualityLabel =
-    QUALITY_OPTIONS.find((q) => q.id === draft.quality)?.label ?? 'Alta';
+    QUALITY_OPTIONS.find((q) => q.id === draft.quality)?.label ?? 'Alto';
   const resolutionLabel =
     RESOLUTION_OPTIONS.find((r) => r.id === draft.resolution)?.label ?? '1920 x 1080';
   const shadowLabel =
@@ -137,7 +139,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleRestoreDefaults = () => {
     setCapturingKey(null);
-    setDraft(createDefaultGameSettings());
+    setDraft(getRecommendedDefaultSettings(deviceProfile));
   };
 
   const handleApplyAndClose = () => {
@@ -210,6 +212,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="flex-1 p-4 sm:p-6 overflow-y-auto space-y-5">
             {activeTab === 'graficos' && (
               <div className="space-y-4">
+                <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-[#101319] border border-white/10 text-xs">
+                  <span className="text-[#94A3B8] font-semibold">
+                    Perfil detectado: <strong className="text-[#F8FAFC]">{deviceProfile.label}</strong>
+                  </span>
+                  <span className="text-[#FACC15] font-bold">
+                    Sugerido: {QUALITY_OPTIONS.find((q) => q.id === deviceProfile.recommendedQuality)?.label ?? 'Médio'}
+                  </span>
+                </div>
+
                 {/* Qualidade Gráfica */}
                 <div className="flex items-center justify-between gap-4 py-1.5 border-b border-white/10">
                   <div>
@@ -217,7 +228,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       Qualidade Gráfica
                     </div>
                     <div className="text-xs text-[#94A3B8]">
-                      Ajusta nitidez, pós-processamento e densidade visual
+                      Controla distância, vegetação, detalhes, LOD e pós-processamento
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -237,7 +248,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                     <span
                       data-testid="quality-value"
-                      className="w-24 text-center text-sm font-extrabold text-white"
+                      className="w-28 text-center text-sm font-extrabold text-white"
                     >
                       {qualityLabel}
                     </span>
@@ -256,6 +267,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <ChevronRight className="w-4 h-4" />
                     </button>
                   </div>
+                </div>
+
+                {/* Ajuste Automático de FPS */}
+                <div className="flex items-center justify-between gap-4 py-1.5 border-b border-white/10">
+                  <div>
+                    <div className="text-sm sm:text-base font-bold text-white">
+                      Ajuste Automático de FPS
+                    </div>
+                    <div className="text-xs text-[#94A3B8]">
+                      Adapta gráficos de forma estável se o aparelho perder FPS
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="auto-quality-btn"
+                    onClick={() =>
+                      setDraft((prev) => ({ ...prev, autoQuality: !prev.autoQuality }))
+                    }
+                    className={`px-4 py-1.5 rounded-lg text-xs font-black border cursor-pointer transition-colors ${
+                      draft.autoQuality
+                        ? 'bg-[#22C55E]/20 border-[#22C55E] text-[#86EFAC]'
+                        : 'bg-[#232834] border-white/15 text-[#CBD5E1]'
+                    }`}
+                  >
+                    {draft.autoQuality ? 'Automático' : 'Manual'}
+                  </button>
                 </div>
 
                 {/* Resolução */}

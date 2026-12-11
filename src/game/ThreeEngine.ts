@@ -305,14 +305,22 @@ import { createSunnyBlueSkyDome, NIGHT_SKY_CONSTANTS, SUN_SKY_CONSTANTS } from '
 import { createProceduralTextures } from './textures';
 import {
   computeTargetPixelRatio,
+  createAdaptiveQualityState,
   createDefaultGameSettings,
+  detectDeviceProfile,
+  evaluateAdaptiveQualityStep,
+  getGraphicsQualityProfile,
   getMapDefinition,
   getMapSpawnPoint,
-  loadSavedGameSettings,
+  loadSavedOrRecommendedGameSettings,
+  type AdaptiveQualityState,
+  type DetectedDeviceProfile,
+  type GraphicsQualityProfile,
 } from './gameSettings';
 import type {
   GamePhase,
   GameSettings,
+  GraphicsQuality,
   HudSnapshot,
   PlayableMapId,
   PlayerState,
@@ -374,18 +382,19 @@ const _vecC = new THREE.Vector3();
 const _vecD = new THREE.Vector3();
 const _mat4 = new THREE.Matrix4();
 
-function detectSoftwareGl(): boolean {
+function detectWebglCapabilities(): { isSoftwareGl: boolean; gpuRenderer: string } {
   try {
     const probe = document.createElement('canvas');
     const gl = probe.getContext('webgl2') || probe.getContext('webgl');
-    if (!gl) return true;
+    if (!gl) return { isSoftwareGl: true, gpuRenderer: '' };
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
     const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
     const gpu = String(gl.getParameter(param) || '');
     gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    const isSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    return { isSoftwareGl, gpuRenderer: gpu };
   } catch {
-    return false;
+    return { isSoftwareGl: false, gpuRenderer: '' };
   }
 }
 
@@ -410,6 +419,7 @@ export interface ThreeEngineCallbacks {
   onOpenCarSpawner?: () => void;
   onOpenInventory: () => void;
   onInventoryChanged?: (inv: InventoryState) => void;
+  onAutoQualityAdjusted?: (quality: GraphicsQuality) => void;
   onToggleEditorRequested?: () => void;
   onEditorWorldClick?: (hit: { x: number; y: number; z: number; shiftKey: boolean }) => void;
   onEditorRotateDelta?: (deltaRad: number) => void;
@@ -442,6 +452,10 @@ export class ThreeEngine {
   private colliderQuery: ColliderQueryFn = createColliderQuery(this.colliderGrid);
   private maxAnisotropy = 4;
   private castShadows = false;
+  private deviceProfile: DetectedDeviceProfile;
+  private activeProfile: GraphicsQualityProfile;
+  private adaptiveQualityState: AdaptiveQualityState;
+  private isApplyingAutoQuality = false;
   private inventoryState: InventoryState = loadSavedInventory();
   private kiteCustomization: KiteCustomizationConfig = createDefaultCustomization();
   private sharedRes: SharedBuilderResources | null = null;
@@ -464,7 +478,14 @@ export class ThreeEngine {
     xMax: number;
     zMin: number;
     zMax: number;
+    boundsBox: THREE.Box3;
+    hasBounds: boolean;
   }> = [];
+  private editableFoliageMeshes: THREE.Mesh[] = [];
+  private editableMicroDetailMeshes: THREE.Mesh[] = [];
+  private hillTreesMesh: THREE.InstancedMesh | null = null;
+  private hillTreesTotalCount = 0;
+  private baseFogDensity: number = SUN_SKY_CONSTANTS.fogDensity;
   private bikeShopGroup: THREE.Group | null = null;
   private bambooShopGroup: THREE.Group | null = null;
   private lobbyShowcase: LobbyShowcaseDiorama | null = null;
@@ -679,7 +700,7 @@ export class ThreeEngine {
   private skyFillLight: THREE.DirectionalLight | null = null;
   private hemiLight: THREE.HemisphereLight | null = null;
   private sunDir = new THREE.Vector3();
-  private readonly shadowOrthoRadius = 95;
+  private shadowOrthoRadius = 95;
   private disposeSceneAssets: (() => void) | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private resizeRafId = 0;
@@ -687,8 +708,24 @@ export class ThreeEngine {
   constructor(container: HTMLElement, callbacks: ThreeEngineCallbacks) {
     this.container = container;
     this.callbacks = callbacks;
-    this.isSoftwareGl = detectSoftwareGl();
-    this.settings = loadSavedGameSettings();
+    const webglCaps = detectWebglCapabilities();
+    this.isSoftwareGl = webglCaps.isSoftwareGl;
+    this.deviceProfile = detectDeviceProfile({
+      isSoftwareGl: webglCaps.isSoftwareGl,
+      gpuRenderer: webglCaps.gpuRenderer,
+    });
+    this.settings = loadSavedOrRecommendedGameSettings(undefined, {
+      isSoftwareGl: webglCaps.isSoftwareGl,
+      gpuRenderer: webglCaps.gpuRenderer,
+    });
+    this.activeProfile = getGraphicsQualityProfile(
+      this.settings.quality,
+      this.deviceProfile.isMobile,
+    );
+    this.adaptiveQualityState = createAdaptiveQualityState(this.settings.quality, 4.0);
+    if (this.activeProfile.shadowOrthoRadius > 0) {
+      this.shadowOrthoRadius = this.activeProfile.shadowOrthoRadius;
+    }
     this.audio = new ProceduralAudio();
     this.audio.applySettings(this.settings);
     this.player = createInitialPlayerState();
@@ -820,16 +857,26 @@ export class ThreeEngine {
 
     // 1. Renderer
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && !this.deviceProfile.isMobile,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2),
+      this.isSoftwareGl
+        ? 1
+        : Math.min(
+            window.devicePixelRatio || 1,
+            this.deviceProfile.isMobile
+              ? this.activeProfile.mobilePixelRatioCap
+              : this.activeProfile.desktopPixelRatioCap,
+          ),
     );
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.enabled =
+      !this.isSoftwareGl &&
+      this.settings.shadows !== 'desligadas' &&
+      this.activeProfile.shadowMapSize > 0;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const width = container.clientWidth || window.innerWidth;
@@ -841,14 +888,19 @@ export class ThreeEngine {
     this.renderer.domElement.setAttribute('data-testid', 'game-canvas');
     container.appendChild(this.renderer.domElement);
 
-    // 2. Scene & Camera (vivid sunny blue sky + matching horizon fog so 1000m lines & distant vistas stay crisp)
+    // 2. Scene & Camera (vivid sunny blue sky + matching horizon fog so distant vistas stay crisp)
     this.scene = new THREE.Scene();
     const horizonColor = SUN_SKY_CONSTANTS.horizonHex;
     this.scene.background = new THREE.Color(horizonColor);
     this.scene.fog = new THREE.FogExp2(horizonColor, SUN_SKY_CONSTANTS.fogDensity);
     this.scene.environmentIntensity = 0.62;
 
-    this.camera = new THREE.PerspectiveCamera(72, width / height, 0.1, 3600);
+    this.camera = new THREE.PerspectiveCamera(
+      72,
+      width / height,
+      0.1,
+      Math.max(1250, this.activeProfile.renderDistanceM + 650),
+    );
     this.camera.rotation.order = 'YXZ';
 
     // 3. Outdoor Sky + Sun + Earth Bounce PBR Environment Map
@@ -876,6 +928,7 @@ export class ThreeEngine {
         height,
         window.devicePixelRatio || 1,
         false,
+        this.deviceProfile.isMobile,
       );
       const composer = new EffectComposer(this.renderer);
       composer.setPixelRatio(pr);
@@ -938,6 +991,15 @@ export class ThreeEngine {
     void this.loadSavedWorldFromServer();
   }
 
+  private updateCameraFrustum(): void {
+    this.camera.updateMatrixWorld();
+    this._chunkFrustumMatrix.multiplyMatrices(
+      this.camera.projectionMatrix,
+      this.camera.matrixWorldInverse,
+    );
+    this._chunkFrustum.setFromProjectionMatrix(this._chunkFrustumMatrix);
+  }
+
   private updateTerrainChunkCulling(): void {
     if (this.terrainChunks.length === 0) return;
     if (this.isLobbyShowcasePhase(this.phase)) {
@@ -952,15 +1014,11 @@ export class ThreeEngine {
       }
       return;
     }
-    this.camera.updateMatrixWorld();
-    this._chunkFrustumMatrix.multiplyMatrices(
-      this.camera.projectionMatrix,
-      this.camera.matrixWorldInverse,
-    );
-    this._chunkFrustum.setFromProjectionMatrix(this._chunkFrustumMatrix);
+    this.updateCameraFrustum();
     const camX = this.camera.position.x;
     const camZ = this.camera.position.z;
-    const maxDistSq = 2450 * 2450;
+    const maxDist = Math.min(2450, this.activeProfile.renderDistanceM + 220);
+    const maxDistSq = maxDist * maxDist;
     for (let i = 0; i < this.terrainChunks.length; i++) {
       const chunk = this.terrainChunks[i];
       const dx = chunk.cx - camX;
@@ -1308,6 +1366,13 @@ export class ThreeEngine {
     }
 
     if (hillTreePoints.length > 0) {
+      // Deterministic shuffle so profile.hillTreesScale thins the hillside uniformly
+      for (let i = hillTreePoints.length - 1; i > 0; i--) {
+        const j = (i * 7919 + 104729) % (i + 1);
+        const tmp = hillTreePoints[i];
+        hillTreePoints[i] = hillTreePoints[j];
+        hillTreePoints[j] = tmp;
+      }
       const hillCanopyGeo = createLeafClusterGeo(1.85);
       const hillCanopyMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
@@ -1342,7 +1407,15 @@ export class ThreeEngine {
         treeColor.setHSL(pt.hue, 0.38 + (i % 3) * 0.05, 0.15 + (i % 5) * 0.02);
         hillTrees.setColorAt(i, treeColor);
       }
+      hillTrees.castShadow = this.castShadows && this.activeProfile.foliageShadowEnabled;
+      hillTrees.receiveShadow = this.castShadows && this.activeProfile.foliageShadowEnabled;
+      hillTrees.count = Math.max(
+        1,
+        Math.round(hillTreePoints.length * this.activeProfile.hillTreesScale),
+      );
       hillTrees.computeBoundingSphere();
+      this.hillTreesMesh = hillTrees;
+      this.hillTreesTotalCount = hillTreePoints.length;
       this.scene.add(hillTrees);
       disposables.push(hillCanopyGeo, hillCanopyMat);
     }
@@ -1530,6 +1603,10 @@ export class ThreeEngine {
       this.lobbyShowcase = null;
       this.terrainChunks = [];
       this.terrainChunkMeshes = [];
+      this.editableFoliageMeshes = [];
+      this.editableMicroDetailMeshes = [];
+      this.hillTreesMesh = null;
+      this.hillTreesTotalCount = 0;
       this.bikeShopGroup = null;
       this.bambooShopGroup = null;
       this.disposeLiveNpcManagers();
@@ -1803,26 +1880,64 @@ export class ThreeEngine {
   }
 
   private updateWorldZoneProximityVisibility(focusX: number, focusZ: number): void {
-    const bandRadius = this.phase === 'editor' ? 1450 : 950;
-    for (const band of this.editableBandGroups) {
-      band.group.visible =
+    const isEditor = this.phase === 'editor';
+    const bandRadius = isEditor ? 1450 : this.activeProfile.bandRadiusM;
+    for (let i = 0; i < this.editableBandGroups.length; i++) {
+      const band = this.editableBandGroups[i];
+      const inRange =
         focusX >= band.xMin - bandRadius &&
         focusX <= band.xMax + bandRadius &&
         focusZ >= band.zMin - bandRadius &&
         focusZ <= band.zMax + bandRadius;
+      if (!inRange) {
+        band.group.visible = false;
+      } else if (!isEditor && band.hasBounds) {
+        band.group.visible = this._chunkFrustum.intersectsBox(band.boundsBox);
+      } else {
+        band.group.visible = true;
+      }
     }
     if (this.bikeShopGroup) {
       this.bikeShopGroup.visible =
-        focusX < 620 &&
-        (this.phase === 'editor' ? focusZ < 1100 : focusZ < 760);
+        focusX < 620 && (isEditor ? focusZ < 1100 : focusZ < 760);
     }
     if (this.bambooShopGroup) {
       this.bambooShopGroup.visible =
         focusX < 620 &&
-        (this.phase === 'editor'
-          ? focusZ >= FESTIVAL_Z_START - 1250
-          : focusZ >= FESTIVAL_Z_START - 680);
+        (isEditor ? focusZ >= FESTIVAL_Z_START - 1250 : focusZ >= FESTIVAL_Z_START - 680);
     }
+  }
+
+  private updateWorldCullingForCurrentCamera(focusX: number, focusZ: number): void {
+    if (this.isLobbyShowcasePhase(this.phase)) return;
+    this.updateCameraFrustum();
+    const isEditor = this.phase === 'editor';
+    const p = this.activeProfile;
+    const pipaoMaxDist = isEditor
+      ? 980
+      : this.isSoftwareGl
+        ? Math.min(280, p.caneMaxDistM)
+        : p.caneMaxDistM;
+    const pipaoDensity = isEditor
+      ? 1.0
+      : this.isSoftwareGl
+        ? Math.min(0.65, p.caneDensityScale)
+        : p.caneDensityScale;
+
+    this.festivalWorld?.update(this.tourTime, focusZ, {
+      playerX: focusX,
+      maxDistM: isEditor ? 850 : p.worldPropDistM,
+      detailScale: isEditor ? 1.0 : p.caneDensityScale,
+    });
+    this.pipaoWorld?.update(this.tourTime, focusX, focusZ, isEditor, {
+      maxDistM: pipaoMaxDist,
+      lod0DistM: isEditor ? 190 : p.caneLod0DistM,
+      lod1DistM: isEditor ? 420 : p.caneLod1DistM,
+      densityScale: pipaoDensity,
+      receiveShadow: this.castShadows && p.caneReceiveShadow,
+      frustum: isEditor ? null : this._chunkFrustum,
+    });
+    this.updateWorldZoneProximityVisibility(focusX, focusZ);
   }
 
   private computeStaticWorldSignature(doc: WorldMapDocument): string {
@@ -1931,6 +2046,8 @@ export class ThreeEngine {
       this.editableDisposables.forEach((d) => d.dispose());
       this.editableDisposables = [];
       this.editableBandGroups = [];
+      this.editableFoliageMeshes = [];
+      this.editableMicroDetailMeshes = [];
       this.editableStaticSig = nextStaticSig;
 
     // 2D spatial band chunking keeps distant open-world regions (Morro..Mata & Estrada do Canavial..Pipão Rabioludo) hidden until nearby
@@ -2054,13 +2171,6 @@ export class ThreeEngine {
       const bandGroup = new THREE.Group();
       bandGroup.name = `editable-band-${b}`;
       group.add(bandGroup);
-      this.editableBandGroups.push({
-        group: bandGroup,
-        xMin: def.xMin,
-        xMax: def.xMax,
-        zMin: def.zMin,
-        zMax: def.zMax,
-      });
 
       if (
         asphaltByBand[b].length > 0 ||
@@ -2137,6 +2247,34 @@ export class ThreeEngine {
         bandGroup.add(laddersLayer.group);
         this.editableDisposables.push(laddersLayer);
       }
+
+      bandGroup.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const mesh = obj as THREE.Mesh;
+          if (mesh.userData?.isFoliageShadowCaster) {
+            const allowFoliageShadow =
+              this.castShadows && this.activeProfile.foliageShadowEnabled;
+            mesh.castShadow = allowFoliageShadow;
+            mesh.receiveShadow = allowFoliageShadow;
+            this.editableFoliageMeshes.push(mesh);
+          } else if (mesh.userData?.isHouseMicroDetail) {
+            mesh.visible = this.activeProfile.houseMicroDetails;
+            this.editableMicroDetailMeshes.push(mesh);
+          }
+        }
+      });
+
+      const boundsBox = new THREE.Box3().setFromObject(bandGroup);
+      const hasBounds = !boundsBox.isEmpty();
+      this.editableBandGroups.push({
+        group: bandGroup,
+        xMin: def.xMin,
+        xMax: def.xMax,
+        zMin: def.zMin,
+        zMax: def.zMax,
+        boundsBox,
+        hasBounds,
+      });
     }
     }
 
@@ -4004,7 +4142,8 @@ export class ThreeEngine {
         this.skyDomeMat.uniforms.uZenithColor.value.setHex(0x1f5dc2);
         if (this.scene.fog instanceof THREE.FogExp2) {
           this.scene.fog.color.setHex(0xeec79c);
-          this.scene.fog.density = 0.00075;
+          this.baseFogDensity = 0.00075;
+          this.scene.fog.density = this.baseFogDensity;
         }
         if (this.scene.background instanceof THREE.Color) {
           this.scene.background.setHex(0xeec79c);
@@ -4022,7 +4161,8 @@ export class ThreeEngine {
         this.skyDomeMat.uniforms.uZenithColor.value.setHex(0x1453bc);
         if (this.scene.fog instanceof THREE.FogExp2) {
           this.scene.fog.color.setHex(0xc6e5ff);
-          this.scene.fog.density = 0.00055;
+          this.baseFogDensity = 0.00055;
+          this.scene.fog.density = this.baseFogDensity;
         }
         if (this.scene.background instanceof THREE.Color) {
           this.scene.background.setHex(0xc6e5ff);
@@ -4040,7 +4180,10 @@ export class ThreeEngine {
         this.skyDomeMat.uniforms.uZenithColor.value.setHex(NIGHT_SKY_CONSTANTS.zenithHex);
         if (this.scene.fog instanceof THREE.FogExp2) {
           this.scene.fog.color.setHex(NIGHT_SKY_CONSTANTS.horizonHex);
-          this.scene.fog.density = NIGHT_SKY_CONSTANTS.fogDensity;
+          this.baseFogDensity = NIGHT_SKY_CONSTANTS.fogDensity;
+          this.scene.fog.density =
+            this.baseFogDensity *
+            (this.phase === 'editor' ? 1.0 : this.activeProfile.fogDensityScale);
         }
         if (this.scene.background instanceof THREE.Color) {
           this.scene.background.setHex(NIGHT_SKY_CONSTANTS.horizonHex);
@@ -4071,7 +4214,10 @@ export class ThreeEngine {
         this.skyDomeMat.uniforms.uZenithColor.value.setHex(SUN_SKY_CONSTANTS.zenithHex);
         if (this.scene.fog instanceof THREE.FogExp2) {
           this.scene.fog.color.setHex(SUN_SKY_CONSTANTS.horizonHex);
-          this.scene.fog.density = SUN_SKY_CONSTANTS.fogDensity;
+          this.baseFogDensity = SUN_SKY_CONSTANTS.fogDensity;
+          this.scene.fog.density =
+            this.baseFogDensity *
+            (this.phase === 'editor' ? 1.0 : this.activeProfile.fogDensityScale);
         }
         if (this.scene.background instanceof THREE.Color) {
           this.scene.background.setHex(SUN_SKY_CONSTANTS.horizonHex);
@@ -4620,10 +4766,26 @@ export class ThreeEngine {
 
   public updateSettings(next: GameSettings): void {
     const prevPullMode = this.settings.pullMode;
+    const prevQuality = this.settings.quality;
     this.settings = next;
+    const profile = getGraphicsQualityProfile(
+      next.quality,
+      this.deviceProfile.isMobile,
+    );
+    this.activeProfile = profile;
+    if (!this.isApplyingAutoQuality && (next.quality !== prevQuality || !next.autoQuality)) {
+      this.adaptiveQualityState = createAdaptiveQualityState(next.quality, 5.0);
+    }
+
     this.audio.applySettings(next);
     if (prevPullMode === 'toggle' && next.pullMode === 'hold') {
       this.lmbDown = false;
+    }
+
+    const targetFar = Math.max(1250, profile.renderDistanceM + 650);
+    if (Math.abs(this.camera.far - targetFar) > 10) {
+      this.camera.far = targetFar;
+      this.camera.updateProjectionMatrix();
     }
 
     const width = this.container.clientWidth || window.innerWidth;
@@ -4636,6 +4798,7 @@ export class ThreeEngine {
         height,
         window.devicePixelRatio || 1,
         this.isSoftwareGl,
+        this.deviceProfile.isMobile,
       );
       if (Math.abs(this.renderer.getPixelRatio() - targetPr) > 0.01) {
         this.renderer.setPixelRatio(targetPr);
@@ -4648,33 +4811,66 @@ export class ThreeEngine {
     }
 
     const wantShadows =
-      !this.isSoftwareGl && next.shadows !== 'desligadas' && next.quality !== 'baixa';
+      !this.isSoftwareGl &&
+      next.shadows !== 'desligadas' &&
+      profile.shadowMapSize > 0;
     this.castShadows = wantShadows;
     this.renderer.shadowMap.enabled = wantShadows;
     if (this.sunLight) {
       this.sunLight.castShadow = wantShadows;
       if (wantShadows) {
-        const targetMapSize = next.shadows === 'altas' && next.quality === 'alta' ? 2048 : 1024;
+        const userShadowCap = next.shadows === 'altas' ? 2048 : 1024;
+        const targetMapSize = Math.min(profile.shadowMapSize, userShadowCap);
         if (this.sunLight.shadow.mapSize.width !== targetMapSize) {
           this.sunLight.shadow.mapSize.set(targetMapSize, targetMapSize);
           this.sunLight.shadow.map?.dispose();
           this.sunLight.shadow.map = null;
           this.renderer.shadowMap.needsUpdate = true;
         }
+        const targetOrtho = Math.max(44, profile.shadowOrthoRadius || 78);
+        if (Math.abs(this.shadowOrthoRadius - targetOrtho) > 1) {
+          this.shadowOrthoRadius = targetOrtho;
+          this.sunLight.shadow.camera.left = -targetOrtho;
+          this.sunLight.shadow.camera.right = targetOrtho;
+          this.sunLight.shadow.camera.top = targetOrtho;
+          this.sunLight.shadow.camera.bottom = -targetOrtho;
+          this.sunLight.shadow.camera.updateProjectionMatrix();
+        }
       }
     }
 
+    const allowFoliageShadow = wantShadows && profile.foliageShadowEnabled;
+    for (let i = 0; i < this.editableFoliageMeshes.length; i++) {
+      const m = this.editableFoliageMeshes[i];
+      m.castShadow = allowFoliageShadow;
+      m.receiveShadow = allowFoliageShadow;
+    }
+    if (this.hillTreesMesh) {
+      this.hillTreesMesh.castShadow = allowFoliageShadow;
+      this.hillTreesMesh.receiveShadow = allowFoliageShadow;
+      this.hillTreesMesh.count = Math.max(
+        1,
+        Math.round(this.hillTreesTotalCount * profile.hillTreesScale),
+      );
+    }
+    for (let i = 0; i < this.editableMicroDetailMeshes.length; i++) {
+      this.editableMicroDetailMeshes[i].visible = profile.houseMicroDetails;
+    }
+
     if (this.gtaoPass) {
-      this.gtaoPass.enabled = next.quality === 'alta';
+      this.gtaoPass.enabled = profile.gtaoEnabled;
     }
     if (this.smaaPass) {
-      this.smaaPass.enabled = next.quality !== 'baixa';
+      this.smaaPass.enabled = profile.smaaEnabled;
     }
     if (this.dustPoints) {
       this.dustPoints.visible = !next.reducedParticles;
     }
 
     this.syncShowcaseVisibilityAndSky();
+    const focusX = this.phase === 'editor' ? this.editorCam.x : this.player.x;
+    const focusZ = this.phase === 'editor' ? this.editorCam.z : this.player.z;
+    this.updateWorldCullingForCurrentCamera(focusX, focusZ);
     this.syncKiteVisuals(0.016, false);
     this.renderFrame();
 
@@ -6957,6 +7153,35 @@ export class ThreeEngine {
       this.fpsSampleElapsed = 0;
     }
 
+    if (
+      this.phase === 'playing' &&
+      this.settings.autoQuality &&
+      !this.isSoftwareGl &&
+      rawDt > 0.001 &&
+      rawDt < 0.25
+    ) {
+      const nextQuality = evaluateAdaptiveQualityStep({
+        state: this.adaptiveQualityState,
+        currentQuality: this.settings.quality,
+        instantFps: 1 / rawDt,
+        dtSec: rawDt,
+        isMobile: this.deviceProfile.isMobile,
+      });
+      if (nextQuality && nextQuality !== this.settings.quality) {
+        this.isApplyingAutoQuality = true;
+        try {
+          const updatedSettings: GameSettings = {
+            ...this.settings,
+            quality: nextQuality,
+          };
+          this.updateSettings(updatedSettings);
+          this.callbacks.onAutoQualityAdjusted?.(nextQuality);
+        } finally {
+          this.isApplyingAutoQuality = false;
+        }
+      }
+    }
+
     // Ambient world motion (runs gently in menu/loading tour, playing & editor, pauses in paused/shops)
     if (
       this.isMenuTourPhase(this.phase) ||
@@ -7003,7 +7228,6 @@ export class ThreeEngine {
       if (this.isLobbyShowcasePhase(this.phase)) {
         this.lobbyShowcase?.update(this.tourTime, dt);
       } else {
-        // Autonomous Bairro traffic, Festival parking/tents/crowd, Mata lost/falling kites, Pipão Rabioludo canavial & 2D band culling
         const activeFocusX =
           this.phase === 'editor'
             ? this.editorCam.x
@@ -7017,10 +7241,7 @@ export class ThreeEngine {
               ? ARENA_PIPAO_BOUNDS.centerZ
               : this.player.z;
         this.trafficManager?.update(dt, activeFocusX, activeFocusZ);
-        this.festivalWorld?.update(this.tourTime, activeFocusZ);
         this.forestKiteManager?.update(dt, this.tourTime, activeFocusZ);
-        this.pipaoWorld?.update(this.tourTime, activeFocusX, activeFocusZ, this.phase === 'editor');
-        this.updateWorldZoneProximityVisibility(activeFocusX, activeFocusZ);
       }
     }
 
@@ -7058,7 +7279,7 @@ export class ThreeEngine {
         dt,
         surfaceHeightAt,
       );
-      const npcSubsteps = this.isSoftwareGl ? 6 : 1;
+      const npcSubsteps = this.isSoftwareGl ? 3 : 1;
       for (let sub = 0; sub < npcSubsteps; sub++) {
         if (sub > 0) this.tourTime += dt;
         const skipVisualUploads = sub < npcSubsteps - 1;
@@ -7077,6 +7298,10 @@ export class ThreeEngine {
             this.colliderQuery,
             null,
             skipVisualUploads,
+            {
+              farDistM: this.activeProfile.botLodFarDistM,
+              farStride: this.activeProfile.botVisualStrideFar,
+            },
           );
         }
         this.hunterManager?.update(
@@ -7497,7 +7722,7 @@ export class ThreeEngine {
       }
 
       setSharedTailCameraZoom(this.cameraZoom.currentZoom);
-      const npcExtraSubsteps = this.isSoftwareGl ? 5 : 0;
+      const npcExtraSubsteps = this.isSoftwareGl ? 2 : 0;
 
       if (this.botManager) {
         const playerLineId = this.getActiveOuterLineSpec().lineId;
@@ -7515,6 +7740,10 @@ export class ThreeEngine {
           this.colliderQuery,
           this.rabiola,
           npcExtraSubsteps > 0,
+          {
+            farDistM: this.activeProfile.botLodFarDistM,
+            farStride: this.activeProfile.botVisualStrideFar,
+          },
         );
         this.processBotManagerStepResult(botRes);
 
@@ -7561,6 +7790,10 @@ export class ThreeEngine {
             this.colliderQuery,
             this.rabiola,
             !isLastSub,
+            {
+              farDistM: this.activeProfile.botLodFarDistM,
+              farStride: this.activeProfile.botVisualStrideFar,
+            },
           );
           this.processBotManagerStepResult(subRes);
           if (isLastSub) {
@@ -8014,6 +8247,22 @@ export class ThreeEngine {
         this.playerBikeVisual.group.visible = false;
       }
       this.syncCameraForPhase();
+    }
+
+    if (!this.isLobbyShowcasePhase(this.phase)) {
+      const cullFocusX =
+        this.phase === 'editor'
+          ? this.editorCam.x
+          : this.phase === 'map_loading' && this.activeMapId === 'pipao_rabioludo'
+            ? ARENA_PIPAO_BOUNDS.centerX
+            : this.player.x;
+      const cullFocusZ =
+        this.phase === 'editor'
+          ? this.editorCam.z
+          : this.phase === 'map_loading' && this.activeMapId === 'pipao_rabioludo'
+            ? ARENA_PIPAO_BOUNDS.centerZ
+            : this.player.z;
+      this.updateWorldCullingForCurrentCamera(cullFocusX, cullFocusZ);
     }
 
     if (this.phase === 'playing') {
