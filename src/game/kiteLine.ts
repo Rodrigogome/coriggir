@@ -2277,6 +2277,31 @@ export interface MarimbaTrailingLinePin {
   strength?: number;
 }
 
+export interface DetachedLinePieceData {
+  meters: number;
+  positions: Float32Array;
+  prevPositions: Float32Array;
+  nodeCount: number;
+  phaseOffset: number;
+}
+
+export interface TrailingLineMultiSplitResult {
+  keptMeters: number;
+  severedMeters: number;
+  pieces: DetachedLinePieceData[];
+}
+
+function createLineSliceRng(seed: number): () => number {
+  let s = (seed >>> 0) || 1;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 export class CutTrailingLineSim {
   public readonly nodeCount: number;
   public readonly positions: Float32Array;
@@ -2370,6 +2395,143 @@ export class CutTrailingLineSim {
     this.initialized = true;
   }
 
+  private sampleVec3(arr: Float32Array, count: number, u: number): { x: number; y: number; z: number } {
+    const span = Math.max(1, count - 1);
+    const f = Math.max(0, Math.min(1, u)) * span;
+    const i0 = Math.min(span, Math.floor(f));
+    const i1 = Math.min(span, i0 + 1);
+    const t = f - i0;
+    const p0 = i0 * 3;
+    const p1 = i1 * 3;
+    return {
+      x: arr[p0] + (arr[p1] - arr[p0]) * t,
+      y: arr[p0 + 1] + (arr[p1 + 1] - arr[p0 + 1]) * t,
+      z: arr[p0 + 2] + (arr[p1 + 2] - arr[p0 + 2]) * t,
+    };
+  }
+
+  /**
+   * Splits the trailing line at its real contact parameter `paramU` (0 = bridle knot, 1 = tip)
+   * and breaks the severed outer span into multiple independent physical pieces.
+   */
+  public splitIntoPieces(
+    paramU: number,
+    shearDir?: { x: number; y: number; z: number } | null,
+    seedOffset = 0,
+  ): TrailingLineMultiSplitResult | null {
+    if (!this.initialized || this.totalLengthMeters < 0.35 || this.nodeCount < 4) {
+      return null;
+    }
+
+    const oldPos = new Float32Array(this.positions);
+    const oldPrev = new Float32Array(this.prevPositions);
+    const oldCount = this.nodeCount;
+    const oldTotal = this.totalLengthMeters;
+
+    const rawCutU = Number.isFinite(paramU) ? Math.max(0.03, Math.min(0.94, paramU)) : 0.5;
+    const candidateKept = oldTotal * rawCutU;
+    const fullDetach = candidateKept < 0.35 || rawCutU <= 0.08;
+    const cutU = fullDetach ? 0.0 : Math.min(0.92, rawCutU);
+
+    const keptMeters = fullDetach ? 0 : Math.max(0.35, candidateKept);
+    const severedMeters = Math.max(0.25, oldTotal - keptMeters);
+
+    let pieceCount = 1;
+    if (severedMeters >= 1.8) {
+      pieceCount = Math.max(2, Math.min(5, Math.round(severedMeters / 2.6)));
+    }
+
+    const rng = createLineSliceRng(Math.round(this.phaseOffset * 1000) + seedOffset * 7919 + 421);
+    const weights: number[] = [];
+    let weightSum = 0;
+    for (let p = 0; p < pieceCount; p++) {
+      const w = 0.72 + rng() * 0.56;
+      weights.push(w);
+      weightSum += w;
+    }
+
+    const sxRaw = shearDir?.x ?? 0.7;
+    const szRaw = shearDir?.z ?? 0.7;
+    const sLen = Math.hypot(sxRaw, szRaw) || 1;
+    const dirX = sxRaw / sLen;
+    const dirZ = szRaw / sLen;
+    const perpX = -dirZ;
+    const perpZ = dirX;
+
+    const refDt = 0.016;
+    const pieces: DetachedLinePieceData[] = [];
+    let uCursor = cutU;
+    const severedSpanU = 1.0 - cutU;
+
+    for (let p = 0; p < pieceCount; p++) {
+      const frac = weights[p] / weightSum;
+      const uNext = p === pieceCount - 1 ? 1.0 : Math.min(1.0, uCursor + severedSpanU * frac);
+      const pieceSpanU = Math.max(1e-4, uNext - uCursor);
+      const pieceMeters = Math.max(0.25, oldTotal * pieceSpanU);
+      const dstCount = Math.max(6, Math.min(18, Math.round(pieceMeters / 0.35) + 1));
+      const dstPos = new Float32Array(dstCount * 3);
+      const dstPrev = new Float32Array(dstCount * 3);
+
+      const sideSign = p % 2 === 0 ? 1 : -1;
+      const scatter = 0.9 + p * 0.45 + rng() * 0.45;
+      const sepVx = dirX * (0.45 + p * 0.28) + perpX * sideSign * scatter;
+      const sepVy = -0.45 - p * 0.32 + (rng() - 0.5) * 0.5;
+      const sepVz = dirZ * (0.45 + p * 0.28) + perpZ * sideSign * scatter;
+
+      for (let i = 0; i < dstCount; i++) {
+        const localU = i / (dstCount - 1);
+        const srcU = uCursor + localU * pieceSpanU;
+        const pt = this.sampleVec3(oldPos, oldCount, srcU);
+        const pv = this.sampleVec3(oldPrev, oldCount, srcU);
+        const idx = i * 3;
+        dstPos[idx] = pt.x;
+        dstPos[idx + 1] = pt.y;
+        dstPos[idx + 2] = pt.z;
+        dstPrev[idx] = pv.x - sepVx * refDt;
+        dstPrev[idx + 1] = pv.y - sepVy * refDt;
+        dstPrev[idx + 2] = pv.z - sepVz * refDt;
+      }
+
+      pieces.push({
+        meters: pieceMeters,
+        positions: dstPos,
+        prevPositions: dstPrev,
+        nodeCount: dstCount,
+        phaseOffset: this.phaseOffset + p * 1.73 + rng() * 2.1,
+      });
+      uCursor = uNext;
+    }
+
+    if (fullDetach) {
+      this.totalLengthMeters = 0;
+      this.initialized = false;
+      this.groundCacheValid.fill(0);
+    } else {
+      for (let i = 0; i < this.nodeCount; i++) {
+        const localU = i / (this.nodeCount - 1);
+        const srcU = localU * cutU;
+        const pt = this.sampleVec3(oldPos, oldCount, srcU);
+        const pv = this.sampleVec3(oldPrev, oldCount, srcU);
+        const idx = i * 3;
+        this.positions[idx] = pt.x;
+        this.positions[idx + 1] = pt.y;
+        this.positions[idx + 2] = pt.z;
+        this.prevPositions[idx] = pv.x;
+        this.prevPositions[idx + 1] = pv.y;
+        this.prevPositions[idx + 2] = pv.z;
+      }
+      this.totalLengthMeters = keptMeters;
+      this.groundCacheValid.fill(0);
+      this.initialized = true;
+    }
+
+    return {
+      keptMeters,
+      severedMeters,
+      pieces,
+    };
+  }
+
   public syncPrevPositions(): void {
     this.prevPositions.set(this.positions);
   }
@@ -2387,6 +2549,7 @@ export class CutTrailingLineSim {
     const dt = Math.min(Math.max(rawDt, 0), 0.05);
     if (dt <= 0) return;
     if (!this.initialized) {
+      if (this.totalLengthMeters <= 0.05) return;
       this.resetHanging(bridleKnot, wind, this.totalLengthMeters);
       return;
     }
@@ -2579,8 +2742,10 @@ export class KiteTrailingLine {
   public readonly geometry: THREE.BufferGeometry;
   public readonly material: DelicateThreadMaterial;
   public readonly lineMesh: THREE.Line;
+  private readonly visualOpts: KiteThreadVisualOptions;
 
   constructor(nodeCount = 18, phaseOffset = 0, visualOpts: KiteThreadVisualOptions = {}) {
+    this.visualOpts = { ...visualOpts };
     this.sim = new CutTrailingLineSim(nodeCount, phaseOffset);
     this.geometry = new THREE.BufferGeometry();
     this.geometry.setAttribute(
@@ -2609,6 +2774,7 @@ export class KiteTrailingLine {
     bridleKnot: { x: number; y: number; z: number },
     trailingLengthMeters: number,
   ): void {
+    this.lineMesh.visible = true;
     this.sim.resetFromLineSlice(
       sourcePos,
       startNode,
@@ -2625,8 +2791,29 @@ export class KiteTrailingLine {
     wind: { x: number; y: number; z: number },
     trailingLengthMeters: number,
   ): void {
+    this.lineMesh.visible = true;
     this.sim.resetHanging(bridleKnot, wind, trailingLengthMeters);
     (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+  }
+
+  public splitIntoPieces(
+    paramU: number,
+    shearDir?: { x: number; y: number; z: number } | null,
+    seedOffset = 0,
+  ): TrailingLineMultiSplitResult | null {
+    const res = this.sim.splitIntoPieces(paramU, shearDir, seedOffset);
+    if (!res) return null;
+    if (res.keptMeters <= 0.05 || !this.sim.initialized) {
+      this.lineMesh.visible = false;
+    } else {
+      this.lineMesh.visible = true;
+      (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    }
+    return res;
+  }
+
+  public createDetachedPiece(piece: DetachedLinePieceData): DetachedLinePieceEntity {
+    return new DetachedLinePieceEntity(piece, this.visualOpts);
   }
 
   public update(
@@ -2640,6 +2827,10 @@ export class KiteTrailingLine {
     skipVisualUpload = false,
     marimbaHookPin: MarimbaTrailingLinePin | null = null,
   ): void {
+    if (!this.sim.initialized && this.sim.totalLengthMeters <= 0.05) {
+      this.lineMesh.visible = false;
+      return;
+    }
     this.sim.step(
       bridleKnot,
       wind,
@@ -2650,6 +2841,174 @@ export class KiteTrailingLine {
       branchPin,
       marimbaHookPin,
     );
+    if (!skipVisualUpload && this.lineMesh.visible) {
+      (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    }
+  }
+
+  public dispose(): void {
+    this.geometry.dispose();
+    this.material.dispose();
+  }
+}
+
+/**
+ * Independent free-falling severed line segment created when slicing a cut kite's line.
+ * Neither endpoint is pinned; each piece reacts to gravity, wind drag, and ground contact.
+ */
+export class DetachedLinePieceEntity {
+  public readonly nodeCount: number;
+  public readonly totalLengthMeters: number;
+  public readonly positions: Float32Array;
+  private readonly prevPositions: Float32Array;
+  private readonly phaseOffset: number;
+  public readonly geometry: THREE.BufferGeometry;
+  public readonly material: DelicateThreadMaterial;
+  public readonly lineMesh: THREE.Line;
+  public hasLanded = false;
+  public ageAfterLanding = 0;
+
+  constructor(piece: DetachedLinePieceData, visualOpts: KiteThreadVisualOptions = {}) {
+    this.nodeCount = Math.max(4, piece.nodeCount);
+    this.totalLengthMeters = Math.max(0.25, piece.meters);
+    this.positions = new Float32Array(piece.positions);
+    this.prevPositions = new Float32Array(piece.prevPositions);
+    this.phaseOffset = piece.phaseOffset;
+
+    this.geometry = new THREE.BufferGeometry();
+    this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
+    this.material = createDelicateThreadMaterial({
+      color: visualOpts.color ?? 0xf1f5fa,
+      opacity: visualOpts.opacity ?? 1.0,
+      nearAlpha: visualOpts.nearAlpha ?? 0.21,
+      farAlpha: visualOpts.farAlpha ?? 0.08,
+      attenRate: visualOpts.attenRate ?? 0.095,
+      thickness: visualOpts.thickness ?? 1.0,
+      fiberScale: visualOpts.fiberScale ?? 1.0,
+    });
+    this.lineMesh = new THREE.Line(this.geometry, this.material);
+    this.lineMesh.name = 'detached_line_piece';
+    this.lineMesh.frustumCulled = false;
+  }
+
+  public getHeadPosition(): { x: number; y: number; z: number } {
+    return {
+      x: this.positions[0] ?? 0,
+      y: this.positions[1] ?? 0,
+      z: this.positions[2] ?? 0,
+    };
+  }
+
+  public update(
+    wind: { x: number; y: number; z: number },
+    elapsedTime: number,
+    rawDt: number,
+    groundHeightFn: (x: number, z: number) => number,
+    skipVisualUpload = false,
+  ): void {
+    const dt = Math.min(Math.max(rawDt, 0), 0.05);
+    if (dt <= 0) return;
+
+    if (this.hasLanded && this.ageAfterLanding > 0.85) {
+      this.ageAfterLanding += dt;
+      return;
+    }
+
+    const N = this.nodeCount;
+    const segLen = Math.max(0.025, this.totalLengthMeters / (N - 1));
+    const airHorizDamp = Math.exp(-2.8 * dt);
+    const airVertDamp = Math.exp(-0.52 * dt);
+    const groundDamp = Math.exp(-12.0 * dt);
+    const windDrag = 0.42 + 0.16 * Math.min(1, this.totalLengthMeters / 6);
+
+    for (let i = 0; i < N; i++) {
+      const u = i / (N - 1);
+      const idx = i * 3;
+      const x = this.positions[idx];
+      const y = this.positions[idx + 1];
+      const z = this.positions[idx + 2];
+
+      const gy = groundHeightFn(x, z);
+      const floorY = gy + 0.035;
+      const onGround = y <= floorY + 0.04;
+      let inCane = false;
+      if (
+        !onGround &&
+        x >= CANAVIAL_BOUNDS.minX &&
+        x <= CANAVIAL_BOUNDS.maxX &&
+        z >= CANAVIAL_BOUNDS.minZ &&
+        z <= CANAVIAL_BOUNDS.maxZ
+      ) {
+        const cane = getCaneVegetationAt(x, z);
+        if (cane.inCane && y < gy + cane.heightM) {
+          inCane = true;
+        }
+      }
+
+      const hDamp = onGround || inCane ? groundDamp : airHorizDamp;
+      const vDamp = onGround ? 0.18 : inCane ? 0.5 : airVertDamp;
+      const flutter = onGround ? 0.04 : inCane ? 0.2 : 1.0;
+
+      const vx = (x - this.prevPositions[idx]) * hDamp;
+      const vy = (y - this.prevPositions[idx + 1]) * vDamp;
+      const vz = (z - this.prevPositions[idx + 2]) * hDamp;
+
+      this.prevPositions[idx] = x;
+      this.prevPositions[idx + 1] = y;
+      this.prevPositions[idx + 2] = z;
+
+      const wave = Math.sin(elapsedTime * 3.8 + u * 4.5 + this.phaseOffset) * 0.48 * flutter;
+      const cross = Math.cos(elapsedTime * 2.9 - u * 3.4 + this.phaseOffset * 0.7) * 0.36 * flutter;
+
+      const ax = wind.x * windDrag * flutter + wave;
+      const ay = (onGround ? 0 : -7.4) + wind.y * 0.22 * flutter;
+      const az = wind.z * windDrag * flutter + cross;
+
+      this.positions[idx] = x + vx + ax * dt * dt;
+      this.positions[idx + 1] = y + vy + ay * dt * dt;
+      this.positions[idx + 2] = z + vz + az * dt * dt;
+    }
+
+    const segLenSq = segLen * segLen;
+    for (let iter = 0; iter < 6; iter++) {
+      for (let i = 0; i < N - 1; i++) {
+        const i0 = i * 3;
+        const i1 = (i + 1) * 3;
+        const dx = this.positions[i1] - this.positions[i0];
+        const dy = this.positions[i1 + 1] - this.positions[i0 + 1];
+        const dz = this.positions[i1 + 2] - this.positions[i0 + 2];
+        const distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq > segLenSq) {
+          const dist = Math.sqrt(distSq) || 1e-4;
+          const diff = ((dist - segLen) / dist) * 0.5;
+          this.positions[i0] += dx * diff;
+          this.positions[i0 + 1] += dy * diff;
+          this.positions[i0 + 2] += dz * diff;
+          this.positions[i1] -= dx * diff;
+          this.positions[i1 + 1] -= dy * diff;
+          this.positions[i1 + 2] -= dz * diff;
+        }
+      }
+    }
+
+    let maxClearance = 0;
+    for (let i = 0; i < N; i++) {
+      const idx = i * 3;
+      const gy = groundHeightFn(this.positions[idx], this.positions[idx + 2]);
+      const floorY = gy + 0.035;
+      if (this.positions[idx + 1] < floorY) {
+        this.positions[idx + 1] = floorY;
+        this.prevPositions[idx + 1] = floorY;
+      }
+      const c = this.positions[idx + 1] - gy;
+      if (c > maxClearance) maxClearance = c;
+    }
+
+    if (maxClearance < 0.28) {
+      this.hasLanded = true;
+      this.ageAfterLanding += dt;
+    }
+
     if (!skipVisualUpload) {
       (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     }

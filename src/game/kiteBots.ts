@@ -61,6 +61,7 @@ import {
   type CutKiteBambooPokeResult,
   type CutKiteEntityState,
   type CutKiteLineDragResult,
+  type CutVoadaSliceEvent,
   type GrabbableTrailingLineCandidate,
   type GrabbableTrailingLineMatch,
   type MultiCruzoState,
@@ -90,6 +91,7 @@ import {
   BOT_LINE_THREAD_VISUAL_OPTS,
   computeLocalBridleKnot,
   createDelicateThreadMaterial,
+  DetachedLinePieceEntity,
   getPlayerReelExitPosition,
   KitePhysicalLine,
   KiteTrailingLine,
@@ -115,6 +117,7 @@ import { CANAVIAL_BOUNDS } from './pipaoRabioludoLayout';
 import {
   DetachedRabiolaEntity,
   KiteRabiola,
+  type DetachedTailPieceData,
   type RabiolaSnagPin,
   type RabiolaWindState,
 } from './kiteRabiola';
@@ -3785,6 +3788,7 @@ export class KiteBotWorldManager {
   public bots: BotVisualEntry[] = [];
   public cutKites: CutKiteVisualEntry[] = [];
   public detachedRabiolas: DetachedRabiolaEntity[] = [];
+  public detachedLinePieces: DetachedLinePieceEntity[] = [];
   public multiCruzo: MultiCruzoState = createInitialMultiCruzoState();
   public multiRabiolaSnag: MultiRabiolaSnagState = createInitialMultiRabiolaSnagState();
   public get cruzo(): CruzoContactState {
@@ -4080,6 +4084,22 @@ export class KiteBotWorldManager {
     this.detachedRabiolas.push(entity);
   }
 
+  private spawnDetachedRabiolaPieces(
+    pieces: ReadonlyArray<DetachedTailPieceData>,
+    colorPalette?: readonly string[],
+  ): void {
+    const paletteCopy = colorPalette ? [...colorPalette] : undefined;
+    for (let i = 0; i < pieces.length; i++) {
+      const entity = DetachedRabiolaEntity.fromExtractedPiece(
+        pieces[i],
+        4100 + (this.detachedRabiolas.length + i) * 131,
+        paletteCopy,
+      );
+      this.scene.add(entity.rabiola.group);
+      this.detachedRabiolas.push(entity);
+    }
+  }
+
   public prewarmShaders(compileFn: (obj: THREE.Object3D) => void): void {
     for (let i = 0; i < this.bots.length; i++) {
       const b = this.bots[i];
@@ -4134,6 +4154,7 @@ export class KiteBotWorldManager {
     aparoCapturedCut: CutKiteEntityState | null;
     aparoCapturedCuts: CutKiteEntityState[];
     slicedFreeCutIds: string[];
+    cutVoadaSliceEvents: CutVoadaSliceEvent[];
     multiCruzoCount: number;
     multiAparoCount: number;
     sliceProgressPct: number;
@@ -4435,6 +4456,7 @@ export class KiteBotWorldManager {
     let aparoCapturedCut: CutKiteEntityState | null = null;
     const aparoCapturedCuts: CutKiteEntityState[] = [];
     const slicedFreeCutIds: string[] = [];
+    const cutVoadaSliceEvents: CutVoadaSliceEvent[] = [];
     let multiCruzoCount = 0;
     let multiAparoCount = 0;
     let sliceProgressPct = 0;
@@ -4453,8 +4475,19 @@ export class KiteBotWorldManager {
       for (let i = 0; i < this.cutKites.length; i++) {
         const c = this.cutKites[i];
         if (!c.state.collected && !c.state.hasLanded) {
-          const hasRab = Boolean(c.rabiola && c.rabiola.isInitialized());
-          const hasTrail = Boolean(c.trailingLine && c.trailingLine.sim.initialized);
+          const hasRab = Boolean(
+            c.rabiola &&
+            c.rabiola.isInitialized() &&
+            c.rabiola.group.visible &&
+            c.state.rabiolaMeters >= 0.45,
+          );
+          const trailMeters = c.state.trailingLineMeters ?? c.trailingLine.sim.totalLengthMeters;
+          const hasTrail = Boolean(
+            c.trailingLine &&
+            c.trailingLine.sim.initialized &&
+            c.trailingLine.lineMesh.visible &&
+            trailMeters >= 0.35,
+          );
           let slot = this._rabiolaCutCandidatesPool[cutPoolIdx];
           if (!slot) {
             slot = {
@@ -4486,7 +4519,10 @@ export class KiteBotWorldManager {
         const b = this.bots[i];
         if (b.sim.kite.mode === 'flying') {
           const hasRab = Boolean(
-            b.rabiola && b.rabiola.isInitialized() && kiteHasRabiola(b.sim.modelId),
+            b.rabiola &&
+            b.rabiola.isInitialized() &&
+            b.sim.rabiolaMeters >= 0.45 &&
+            kiteHasRabiola(b.sim.modelId),
           );
           let slot = this._rabiolaBotCandidatesPool[botPoolIdx];
           if (!slot) {
@@ -4539,6 +4575,49 @@ export class KiteBotWorldManager {
       }
       for (let i = 0; i < multiSnagRes.slicedFreeCutIds.length; i++) {
         slicedFreeCutIds.push(multiSnagRes.slicedFreeCutIds[i]);
+      }
+
+      // Split hooked cut kite rabiola or trailing line at the exact cut point into independent falling pieces
+      for (let i = 0; i < multiSnagRes.cutVoadaSliceEvents.length; i++) {
+        const ev = multiSnagRes.cutVoadaSliceEvents[i];
+        cutVoadaSliceEvents.push(ev);
+        const cutEntry = this.cutKites.find((c) => c.state.cutId === ev.cutId);
+        if (!cutEntry) continue;
+
+        if (ev.attachMode === 'rabiola' && cutEntry.rabiola && cutEntry.rabiola.isInitialized()) {
+          const splitRes = cutEntry.rabiola.splitAtParamIntoPieces(
+            ev.cutParamU,
+            ev.shearDir,
+            this.detachedRabiolas.length,
+          );
+          if (splitRes) {
+            cutEntry.state.rabiolaMeters = splitRes.keptMeters;
+            if (splitRes.keptMeters <= 0.05 || !cutEntry.rabiola.isInitialized()) {
+              this.scene.remove(cutEntry.rabiola.group);
+              cutEntry.rabiola.dispose();
+              cutEntry.rabiola = null;
+            }
+            this.spawnDetachedRabiolaPieces(splitRes.pieces, cutEntry.state.rabiolaPalette);
+          }
+        } else if (
+          ev.attachMode === 'trailing_line' &&
+          cutEntry.trailingLine &&
+          cutEntry.trailingLine.sim.initialized
+        ) {
+          const splitRes = cutEntry.trailingLine.splitIntoPieces(
+            ev.cutParamU,
+            ev.shearDir,
+            this.detachedLinePieces.length,
+          );
+          if (splitRes) {
+            cutEntry.state.trailingLineMeters = splitRes.keptMeters;
+            for (let p = 0; p < splitRes.pieces.length; p++) {
+              const dl = cutEntry.trailingLine.createDetachedPiece(splitRes.pieces[p]);
+              this.scene.add(dl.lineMesh);
+              this.detachedLinePieces.push(dl);
+            }
+          }
+        }
       }
 
       for (let i = 0; i < multiSnagRes.aparoCapturedCutIds.length; i++) {
@@ -4616,18 +4695,17 @@ export class KiteBotWorldManager {
       for (let i = 0; i < multiSnagRes.rabiolaPicotadaEvents.length; i++) {
         const picEv = multiSnagRes.rabiolaPicotadaEvents[i];
         const targetEntry = this.botById.get(picEv.targetId);
-        if (targetEntry && targetEntry.rabiola) {
-          const splitRes = targetEntry.rabiola.splitAtParam(picEv.paramU);
+        if (targetEntry && targetEntry.rabiola && targetEntry.rabiola.isInitialized()) {
+          const splitRes = targetEntry.rabiola.splitAtParamIntoPieces(
+            picEv.paramU,
+            undefined,
+            this.detachedRabiolas.length,
+          );
           if (splitRes) {
             targetEntry.sim.rabiolaMeters = splitRes.keptMeters;
             targetEntry.sim.picotadaReactionTimer = 1.4;
             justPicotadaBotName = targetEntry.sim.name;
-            this.spawnDetachedRabiola(
-              splitRes.severedMeters,
-              splitRes.severedSpineSlice,
-              splitRes.severedNodeCount,
-              targetEntry.sim.rabiolaPalette,
-            );
+            this.spawnDetachedRabiolaPieces(splitRes.pieces, targetEntry.sim.rabiolaPalette);
           }
         }
       }
@@ -4785,20 +4863,28 @@ export class KiteBotWorldManager {
             playerRabiolaPin = resLine.rabiolaPin;
           }
           if (resLine.picotada) {
-            const splitRes = playerRabiola.splitAtParam(resLine.paramU);
+            const splitRes = playerRabiola.splitAtParamIntoPieces(
+              resLine.paramU,
+              undefined,
+              this.detachedRabiolas.length,
+            );
             if (splitRes) {
               playerRabiolaPicotadaByBotName = b.sim.name;
-              this.spawnDetachedRabiola(
-                splitRes.severedMeters,
-                splitRes.severedSpineSlice,
-                splitRes.severedNodeCount,
+              this.spawnDetachedRabiolaPieces(
+                splitRes.pieces,
+                playerRabiola.tail.config.colorPalette,
               );
               break;
             }
           }
 
           // B. Player rabiola vs Bot rabiola entanglement & mutual picotada
-          if (b.rabiola && b.rabiola.isInitialized() && kiteHasRabiola(b.sim.modelId)) {
+          if (
+            b.rabiola &&
+            b.rabiola.isInitialized() &&
+            b.sim.rabiolaMeters >= 0.45 &&
+            kiteHasRabiola(b.sim.modelId)
+          ) {
             const keyRab = `playerrab->botrab:${b.sim.id}`;
             let pairRab = this.playerRabiolaPairs.get(keyRab);
             if (!pairRab) {
@@ -4818,16 +4904,16 @@ export class KiteBotWorldManager {
               dt,
             );
             if (resRab.picotada) {
-              const splitRes = b.rabiola.splitAtParam(resRab.paramU);
+              const splitRes = b.rabiola.splitAtParamIntoPieces(
+                resRab.paramU,
+                undefined,
+                this.detachedRabiolas.length,
+              );
               if (splitRes) {
                 b.sim.rabiolaMeters = splitRes.keptMeters;
                 b.sim.picotadaReactionTimer = 1.4;
                 justPicotadaBotName = b.sim.name;
-                this.spawnDetachedRabiola(
-                  splitRes.severedMeters,
-                  splitRes.severedSpineSlice,
-                  splitRes.severedNodeCount,
-                );
+                this.spawnDetachedRabiolaPieces(splitRes.pieces, b.sim.rabiolaPalette);
               }
             }
           }
@@ -5090,7 +5176,12 @@ export class KiteBotWorldManager {
         dt > 0
       ) {
         // Bot Aparo: nearby flying bots can catch drifting cut kites via rabiola/frame!
-        const hasRab = Boolean(c.rabiola && c.rabiola.isInitialized());
+        const hasRab = Boolean(
+          c.rabiola &&
+          c.rabiola.isInitialized() &&
+          c.rabiola.group.visible &&
+          c.state.rabiolaMeters >= 0.45,
+        );
         const rabPos = hasRab ? c.rabiola!.getSpinePositions() : EMPTY_FLOAT32;
         const rabCount = hasRab ? c.rabiola!.getSpineCount() : 0;
         const prevLink = this.botAparoLinks.get(c.state.cutId) ?? null;
@@ -5291,6 +5382,25 @@ export class KiteBotWorldManager {
       }
     }
 
+    // 3c. Step independent falling severed trailing line pieces
+    for (let i = this.detachedLinePieces.length - 1; i >= 0; i--) {
+      const dl = this.detachedLinePieces[i];
+      const dlHead = dl.getHeadPosition();
+      const dlWind = evaluateWindFieldAt(dlHead.x, dlHead.z, elapsedTime);
+      dl.update(
+        { x: dlWind.windX, y: dlWind.windY, z: dlWind.windZ },
+        elapsedTime,
+        dt,
+        surfaceHeightAt,
+        skipVisualUploads,
+      );
+      if (dl.ageAfterLanding > 35) {
+        this.scene.remove(dl.lineMesh);
+        dl.dispose();
+        this.detachedLinePieces.splice(i, 1);
+      }
+    }
+
     // 4. Sync bot characters, bot kites, bot rabiolas, and bot physical lines
     // Distant bots (>115m from observer and not zoomed or in active cruzo) update heavy secondary
     // line/rabiola meshes at half-rate with accumulated dt so distant vistas stay fluid without lag.
@@ -5376,6 +5486,7 @@ export class KiteBotWorldManager {
       aparoCapturedCut,
       aparoCapturedCuts,
       slicedFreeCutIds,
+      cutVoadaSliceEvents,
       multiCruzoCount,
       multiAparoCount,
       sliceProgressPct,
@@ -5391,6 +5502,7 @@ export class KiteBotWorldManager {
     if (
       !victim.rabiola ||
       !victim.rabiola.isInitialized() ||
+      victim.sim.rabiolaMeters < 0.45 ||
       !kiteHasRabiola(victim.sim.modelId)
     ) {
       return;
@@ -5417,16 +5529,15 @@ export class KiteBotWorldManager {
       botPicotadaPinsById.set(victim.sim.id, rRes.rabiolaPin);
     }
     if (rRes.picotada) {
-      const splitRes = victim.rabiola.splitAtParam(rRes.paramU);
+      const splitRes = victim.rabiola.splitAtParamIntoPieces(
+        rRes.paramU,
+        undefined,
+        this.detachedRabiolas.length,
+      );
       if (splitRes) {
         victim.sim.rabiolaMeters = splitRes.keptMeters;
         victim.sim.picotadaReactionTimer = 1.4;
-        this.spawnDetachedRabiola(
-          splitRes.severedMeters,
-          splitRes.severedSpineSlice,
-          splitRes.severedNodeCount,
-          victim.sim.rabiolaPalette,
-        );
+        this.spawnDetachedRabiolaPieces(splitRes.pieces, victim.sim.rabiolaPalette);
       }
     }
   }
@@ -5759,12 +5870,13 @@ export class KiteBotWorldManager {
     const candidates: GrabbableTrailingLineCandidate[] = [];
     for (let i = 0; i < this.cutKites.length; i++) {
       const c = this.cutKites[i];
-      if (!c.trailingLine.sim.initialized) continue;
+      const remMeters = c.state.trailingLineMeters ?? c.trailingLine.sim.totalLengthMeters;
+      if (!c.trailingLine.sim.initialized || !c.trailingLine.lineMesh.visible || remMeters < 0.35) continue;
       candidates.push({
         cutState: c.state,
         trailingPositions: c.trailingLine.sim.positions,
         trailingNodeCount: c.trailingLine.sim.nodeCount,
-        trailingLengthMeters: c.state.trailingLineMeters ?? c.trailingLine.sim.totalLengthMeters,
+        trailingLengthMeters: remMeters,
       });
     }
     if (candidates.length === 0) return null;
@@ -5791,10 +5903,16 @@ export class KiteBotWorldManager {
     this.bambooCandScratch.length = 0;
     for (let i = 0; i < this.cutKites.length; i++) {
       const c = this.cutKites[i];
+      const remMeters = c.state.trailingLineMeters ?? c.trailingLine.sim.totalLengthMeters;
+      const hasTrail = Boolean(
+        c.trailingLine.sim.initialized &&
+        c.trailingLine.lineMesh.visible &&
+        remMeters >= 0.35,
+      );
       this.bambooCandScratch.push({
         cutState: c.state,
-        trailingPositions: c.trailingLine.sim.initialized ? c.trailingLine.sim.positions : undefined,
-        trailingNodeCount: c.trailingLine.sim.initialized ? c.trailingLine.sim.nodeCount : 0,
+        trailingPositions: hasTrail ? c.trailingLine.sim.positions : undefined,
+        trailingNodeCount: hasTrail ? c.trailingLine.sim.nodeCount : 0,
       });
     }
     return stepBambooCutKiteInteraction(
@@ -5954,15 +6072,22 @@ export class KiteBotWorldManager {
     for (let i = 0; i < this.cutKites.length; i++) {
       const c = this.cutKites[i];
       if (c.state.collected) continue;
-      const hasRab = Boolean(c.rabiola && c.rabiola.isInitialized());
+      const hasRab = Boolean(
+        c.rabiola &&
+        c.rabiola.isInitialized() &&
+        c.rabiola.group.visible &&
+        c.state.rabiolaMeters >= 0.45,
+      );
+      const remTrail = c.state.trailingLineMeters ?? c.trailingLine.sim.totalLengthMeters;
+      const hasTrail = Boolean(
+        c.trailingLine.sim.initialized &&
+        c.trailingLine.lineMesh.visible &&
+        remTrail >= 0.35,
+      );
       this._marimbaCandScratch.push({
         cutState: c.state,
-        trailingPositions: c.trailingLine.sim.initialized
-          ? c.trailingLine.sim.positions
-          : undefined,
-        trailingNodeCount: c.trailingLine.sim.initialized
-          ? c.trailingLine.sim.nodeCount
-          : 0,
+        trailingPositions: hasTrail ? c.trailingLine.sim.positions : undefined,
+        trailingNodeCount: hasTrail ? c.trailingLine.sim.nodeCount : 0,
         rabiolaPositions: hasRab ? c.rabiola!.getSpinePositions() : undefined,
         rabiolaNodeCount: hasRab ? c.rabiola!.getSpineCount() : 0,
       });
@@ -6151,7 +6276,7 @@ export class KiteBotWorldManager {
     const showKite = kp.mode === 'flying';
     kite.group.visible = showKite || isLaunching;
     entry.cabrestoMesh.visible = showKite;
-    rabiola?.setVisible(showKite);
+    rabiola?.setVisible(showKite && sim.rabiolaMeters > 0.05 && rabiola.isInitialized());
 
     if (isLaunching) {
       // Hold kite visibly near the tossing right hand during launch wind-up & release
@@ -6398,6 +6523,11 @@ export class KiteBotWorldManager {
       this.detachedRabiolas[i].dispose();
     }
     this.detachedRabiolas = [];
+    for (let i = 0; i < this.detachedLinePieces.length; i++) {
+      this.scene.remove(this.detachedLinePieces[i].lineMesh);
+      this.detachedLinePieces[i].dispose();
+    }
+    this.detachedLinePieces = [];
     this.playerRabiolaPairs.clear();
     this.botRabiolaPairs.clear();
   }

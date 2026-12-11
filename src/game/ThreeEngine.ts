@@ -6621,7 +6621,9 @@ export class ThreeEngine {
       (kp.mode === 'flying' || (kp.mode === 'lost' && !this.playerCutDetached));
     const activeModelId = this.recoveredVoada?.modelId ?? equipped?.modelId ?? null;
     const showRabiola =
-      showKite && (inMenuTour || (activeModelId !== null && kiteHasRabiola(activeModelId)));
+      showKite &&
+      (inMenuTour || (activeModelId !== null && kiteHasRabiola(activeModelId))) &&
+      (resetRabiola || this.rabiola.getTotalLengthMeters() > 0.05);
 
     this.kite.group.visible = showKite;
     this.rabiola.setVisible(showRabiola);
@@ -7299,7 +7301,14 @@ export class ThreeEngine {
 
     if (botRes.slicedFreeCutIds.length > 0) {
       this.audio.playLineCut();
-      this.setKiteHint('Pipa aparada fatiada no puxão forte e liberada!', 2.8);
+      const firstSlice = botRes.cutVoadaSliceEvents[0];
+      const hintMsg =
+        firstSlice?.attachMode === 'rabiola'
+          ? 'Rabiola da pipa aparada fatiada em pedaços!'
+          : firstSlice?.attachMode === 'trailing_line'
+            ? 'Linha da pipa aparada fatiada em pedaços!'
+            : 'Pipa aparada fatiada no puxão forte e liberada!';
+      this.setKiteHint(hintMsg, 2.8);
       this.pushHudSnapshot(true);
     }
 

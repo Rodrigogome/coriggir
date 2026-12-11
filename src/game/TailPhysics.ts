@@ -90,6 +90,21 @@ export interface TailSplitResult {
   severedNodeCount: number;
 }
 
+export interface DetachedTailPieceData {
+  meters: number;
+  spinePos: Float32Array;
+  spinePrev: Float32Array;
+  spineNodeCount: number;
+  ribbonNodeCount: number;
+  ribbons: RibbonParticleChain[];
+}
+
+export interface TailMultiSplitResult {
+  keptMeters: number;
+  severedMeters: number;
+  pieces: DetachedTailPieceData[];
+}
+
 /** Gerador pseudoaleatório determinístico Mulberry32 para variação orgânica sem instabilidade. */
 function createSeededRng(seed: number): () => number {
   let state = (seed >>> 0) || 1;
@@ -374,21 +389,271 @@ export class TailPhysics {
     this.initialized = true;
   }
 
-  public splitAtParam(paramU: number, rebuildForConfig: (keptMeters: number) => TailConfig): TailSplitResult | null {
-    if (!this.initialized || this.spineNodeCount < 8) return null;
-    const totalMeters = this.getTotalLengthMeters();
-    if (totalMeters < 2.2) return null;
+  /**
+   * Initializes this TailPhysics directly from an extracted slice piece,
+   * preserving real ribbon geometry, palette indices, and Verlet velocities.
+   */
+  public initFromExtractedPiece(piece: DetachedTailPieceData): void {
+    this.spineNodeCount = Math.max(4, piece.spineNodeCount);
+    this.cordSegmentLength = Math.max(0.05, piece.meters / (this.spineNodeCount - 1));
+    this.ribbonNodeCount = Math.max(4, piece.ribbonNodeCount);
+    this.ribbonCount = Math.max(2, piece.ribbons.length);
 
-    const clampedU = Math.max(0.18, Math.min(0.84, paramU));
+    this.spinePos = new Float32Array(piece.spinePos);
+    this.spinePrev = new Float32Array(piece.spinePrev);
+    this.spineGroundCache = new Float32Array(this.spineNodeCount);
+    this.spineGroundX = new Float32Array(this.spineNodeCount);
+    this.spineGroundZ = new Float32Array(this.spineNodeCount);
+    this.spineGroundValid = new Uint8Array(this.spineNodeCount);
+
+    this.ribbons = piece.ribbons.map((rb) => ({
+      ...rb,
+      pos: new Float32Array(rb.pos),
+      prev: new Float32Array(rb.prev),
+    }));
+
+    this.config = {
+      ...this.config,
+      tailLength: piece.meters,
+      cordSegments: this.spineNodeCount - 1,
+      ribbonCount: this.ribbons.length,
+      ribbonSegments: this.ribbonNodeCount - 1,
+    };
+
+    this.freeFallMode = true;
+    this.hasPrevAnchor = false;
+    this.hasSmoothPin = false;
+    this.accumulator = 0;
+    this.initialized = true;
+  }
+
+  private sampleVec3Array(
+    arr: Float32Array,
+    nodeCount: number,
+    u: number,
+  ): { x: number; y: number; z: number } {
+    const maxSpan = Math.max(1, nodeCount - 1);
+    const f = Math.max(0, Math.min(1, u)) * maxSpan;
+    const i0 = Math.min(maxSpan, Math.floor(f));
+    const i1 = Math.min(maxSpan, i0 + 1);
+    const t = f - i0;
+    const p0 = i0 * 3;
+    const p1 = i1 * 3;
+    return {
+      x: arr[p0] + (arr[p1] - arr[p0]) * t,
+      y: arr[p0 + 1] + (arr[p1 + 1] - arr[p0 + 1]) * t,
+      z: arr[p0 + 2] + (arr[p1 + 2] - arr[p0 + 2]) * t,
+    };
+  }
+
+  private extractSlicePiece(
+    oldPos: Float32Array,
+    oldPrev: Float32Array,
+    oldCount: number,
+    oldRibbons: readonly RibbonParticleChain[],
+    oldRibbonNodeCount: number,
+    oldTotalMeters: number,
+    uStart: number,
+    uEnd: number,
+    sepVel: Vec3Like,
+  ): DetachedTailPieceData {
+    const spanU = Math.max(1e-4, uEnd - uStart);
+    const pieceMeters = Math.max(0.45, oldTotalMeters * spanU);
+    const dstCount = Math.max(4, Math.min(22, Math.round(pieceMeters / 0.28) + 1));
+    const dstPos = new Float32Array(dstCount * 3);
+    const dstPrev = new Float32Array(dstCount * 3);
+    const fixedDt = this.config.fixedTimeStep;
+
+    for (let i = 0; i < dstCount; i++) {
+      const localU = i / (dstCount - 1);
+      const srcU = uStart + localU * spanU;
+      const p = this.sampleVec3Array(oldPos, oldCount, srcU);
+      const pv = this.sampleVec3Array(oldPrev, oldCount, srcU);
+      const dst = i * 3;
+      dstPos[dst] = p.x;
+      dstPos[dst + 1] = p.y;
+      dstPos[dst + 2] = p.z;
+      dstPrev[dst] = pv.x - sepVel.x * fixedDt;
+      dstPrev[dst + 1] = pv.y - sepVel.y * fixedDt;
+      dstPrev[dst + 2] = pv.z - sepVel.z * fixedDt;
+    }
+
+    const extractedRibbons: RibbonParticleChain[] = [];
+    for (let r = 0; r < oldRibbons.length; r++) {
+      const rb = oldRibbons[r];
+      if (rb.cordU < uStart - 1e-4 || rb.cordU > uEnd + 1e-4) continue;
+      const localCordU = Math.max(0.02, Math.min(0.985, (rb.cordU - uStart) / spanU));
+      const fNode = localCordU * (dstCount - 1);
+      const anchorNode0 = Math.min(dstCount - 2, Math.max(0, Math.floor(fNode)));
+      const anchorNode1 = Math.min(dstCount - 1, anchorNode0 + 1);
+      const anchorAlpha = Math.max(0, Math.min(1, fNode - anchorNode0));
+      const posCopy = new Float32Array(rb.pos);
+      const prevCopy = new Float32Array(rb.prev);
+      for (let k = 0; k < oldRibbonNodeCount; k++) {
+        const kIdx = k * 3;
+        prevCopy[kIdx] -= sepVel.x * fixedDt;
+        prevCopy[kIdx + 1] -= sepVel.y * fixedDt;
+        prevCopy[kIdx + 2] -= sepVel.z * fixedDt;
+      }
+      extractedRibbons.push({
+        ...rb,
+        anchorNode0,
+        anchorNode1,
+        anchorAlpha,
+        cordU: localCordU,
+        pos: posCopy,
+        prev: prevCopy,
+      });
+    }
+
+    // Ensure renderer always has at least 2 ribbons even on a tiny end piece
+    if (extractedRibbons.length < 2 && oldRibbons.length > 0) {
+      const need = 2 - extractedRibbons.length;
+      for (let m = 0; m < need; m++) {
+        const srcRb = oldRibbons[Math.min(oldRibbons.length - 1, m)];
+        const localCordU = m === 0 ? 0.25 : 0.75;
+        const fNode = localCordU * (dstCount - 1);
+        const anchorNode0 = Math.min(dstCount - 2, Math.max(0, Math.floor(fNode)));
+        const anchorNode1 = Math.min(dstCount - 1, anchorNode0 + 1);
+        const anchorAlpha = Math.max(0, Math.min(1, fNode - anchorNode0));
+        const anchorPt = this.sampleVec3Array(dstPos, dstCount, localCordU);
+        const posArr = new Float32Array(oldRibbonNodeCount * 3);
+        const prevArr = new Float32Array(oldRibbonNodeCount * 3);
+        const subLen = srcRb.length / Math.max(1, oldRibbonNodeCount - 1);
+        for (let k = 0; k < oldRibbonNodeCount; k++) {
+          const kIdx = k * 3;
+          const px = anchorPt.x + (m === 0 ? 0.08 : -0.08) * k * subLen;
+          const py = anchorPt.y - k * subLen * 0.9;
+          const pz = anchorPt.z;
+          posArr[kIdx] = px;
+          posArr[kIdx + 1] = py;
+          posArr[kIdx + 2] = pz;
+          prevArr[kIdx] = px - sepVel.x * fixedDt;
+          prevArr[kIdx + 1] = py - sepVel.y * fixedDt;
+          prevArr[kIdx + 2] = pz - sepVel.z * fixedDt;
+        }
+        extractedRibbons.push({
+          ...srcRb,
+          anchorNode0,
+          anchorNode1,
+          anchorAlpha,
+          cordU: localCordU,
+          pos: posArr,
+          prev: prevArr,
+        });
+      }
+    }
+
+    return {
+      meters: pieceMeters,
+      spinePos: dstPos,
+      spinePrev: dstPrev,
+      spineNodeCount: dstCount,
+      ribbonNodeCount: oldRibbonNodeCount,
+      ribbons: extractedRibbons,
+    };
+  }
+
+  private applyKeptSlicePreserveRibbons(
+    oldPos: Float32Array,
+    oldPrev: Float32Array,
+    oldCount: number,
+    oldRibbons: readonly RibbonParticleChain[],
+    cutU: number,
+    keptMeters: number,
+    rebuildForConfig: (keptMeters: number) => TailConfig,
+  ): void {
+    const nextCfg = rebuildForConfig(keptMeters);
+    this.config = nextCfg;
+    this.spineNodeCount = Math.max(4, nextCfg.cordSegments + 1);
+    this.cordSegmentLength = keptMeters / (this.spineNodeCount - 1);
+    this.ribbonNodeCount = Math.max(4, nextCfg.ribbonSegments + 1);
+
+    this.spinePos = new Float32Array(this.spineNodeCount * 3);
+    this.spinePrev = new Float32Array(this.spineNodeCount * 3);
+    this.spineGroundCache = new Float32Array(this.spineNodeCount);
+    this.spineGroundX = new Float32Array(this.spineNodeCount);
+    this.spineGroundZ = new Float32Array(this.spineNodeCount);
+    this.spineGroundValid = new Uint8Array(this.spineNodeCount);
+
+    for (let i = 0; i < this.spineNodeCount; i++) {
+      const localU = i / Math.max(1, this.spineNodeCount - 1);
+      const srcU = localU * cutU;
+      const p = this.sampleVec3Array(oldPos, oldCount, srcU);
+      const pv = this.sampleVec3Array(oldPrev, oldCount, srcU);
+      const dst = i * 3;
+      this.spinePos[dst] = p.x;
+      this.spinePos[dst + 1] = p.y;
+      this.spinePos[dst + 2] = p.z;
+      this.spinePrev[dst] = pv.x;
+      this.spinePrev[dst + 1] = pv.y;
+      this.spinePrev[dst + 2] = pv.z;
+    }
+
+    const keptRibbons: RibbonParticleChain[] = [];
+    for (let r = 0; r < oldRibbons.length; r++) {
+      const rb = oldRibbons[r];
+      if (rb.cordU > cutU + 1e-4) continue;
+      const localU = Math.max(0.015, Math.min(0.985, rb.cordU / Math.max(1e-4, cutU)));
+      const fNode = localU * (this.spineNodeCount - 1);
+      const anchorNode0 = Math.min(this.spineNodeCount - 2, Math.max(0, Math.floor(fNode)));
+      const anchorNode1 = Math.min(this.spineNodeCount - 1, anchorNode0 + 1);
+      const anchorAlpha = Math.max(0, Math.min(1, fNode - anchorNode0));
+      keptRibbons.push({
+        ...rb,
+        anchorNode0,
+        anchorNode1,
+        anchorAlpha,
+        cordU: localU,
+        pos: new Float32Array(rb.pos),
+        prev: new Float32Array(rb.prev),
+      });
+    }
+
+    if (keptRibbons.length >= 2) {
+      this.ribbons = keptRibbons;
+      this.ribbonCount = keptRibbons.length;
+      this.config = {
+        ...this.config,
+        tailLength: keptMeters,
+        ribbonCount: keptRibbons.length,
+      };
+    } else {
+      // Fallback for tiny remaining nub: preserve spine positions & build minimal ribbons
+      const savedPos = new Float32Array(this.spinePos);
+      const savedPrev = new Float32Array(this.spinePrev);
+      this.allocateFromConfig(nextCfg);
+      this.spinePos.set(savedPos);
+      this.spinePrev.set(savedPrev);
+      this.resetRibbonsAroundSpine(0, -0.75, 0.65);
+    }
+
+    this.prevAnchor.x = this.spinePos[0];
+    this.prevAnchor.y = this.spinePos[1];
+    this.prevAnchor.z = this.spinePos[2];
+    this.hasPrevAnchor = true;
+    this.hasSmoothPin = false;
+    this.spineGroundValid.fill(0);
+    this.initialized = true;
+  }
+
+  public splitAtParam(paramU: number, rebuildForConfig: (keptMeters: number) => TailConfig): TailSplitResult | null {
+    if (!this.initialized || this.spineNodeCount < 4) return null;
+    const totalMeters = this.getTotalLengthMeters();
+    if (totalMeters < 1.1) return null;
+
+    const clampedU = Math.max(0.14, Math.min(0.88, paramU));
     const splitIdx = Math.max(
-      3,
-      Math.min(this.spineNodeCount - 4, Math.round(clampedU * (this.spineNodeCount - 1))),
+      2,
+      Math.min(this.spineNodeCount - 3, Math.round(clampedU * (this.spineNodeCount - 1))),
     );
+    const actualCutU = splitIdx / (this.spineNodeCount - 1);
 
     const oldPos = new Float32Array(this.spinePos);
     const oldPrev = new Float32Array(this.spinePrev);
     const oldCount = this.spineNodeCount;
     const oldSegLen = this.cordSegmentLength;
+    const oldRibbons = this.ribbons;
 
     const severedCount = oldCount - splitIdx;
     const severedSpineSlice = new Float32Array(severedCount * 3);
@@ -399,44 +664,129 @@ export class TailPhysics {
       severedSpineSlice[i * 3 + 2] = oldPos[s + 2];
     }
 
-    const keptMeters = Math.max(1.0, splitIdx * oldSegLen);
-    const severedMeters = Math.max(1.0, (severedCount - 1) * oldSegLen);
+    const keptMeters = Math.max(0.55, splitIdx * oldSegLen);
+    const severedMeters = Math.max(0.55, (severedCount - 1) * oldSegLen);
 
-    const nextCfg = rebuildForConfig(keptMeters);
-    this.allocateFromConfig(nextCfg);
-
-    const maxOldSpan = Math.max(1, splitIdx);
-    const newSpan = Math.max(1, this.spineNodeCount - 1);
-    for (let i = 0; i < this.spineNodeCount; i++) {
-      const u = (i / newSpan) * maxOldSpan;
-      const i0 = Math.min(splitIdx, Math.floor(u));
-      const i1 = Math.min(splitIdx, i0 + 1);
-      const t = u - i0;
-      const p0 = i0 * 3;
-      const p1 = i1 * 3;
-      const dst = i * 3;
-      this.spinePos[dst] = oldPos[p0] + (oldPos[p1] - oldPos[p0]) * t;
-      this.spinePos[dst + 1] = oldPos[p0 + 1] + (oldPos[p1 + 1] - oldPos[p0 + 1]) * t;
-      this.spinePos[dst + 2] = oldPos[p0 + 2] + (oldPos[p1 + 2] - oldPos[p0 + 2]) * t;
-      this.spinePrev[dst] = oldPrev[p0] + (oldPrev[p1] - oldPrev[p0]) * t;
-      this.spinePrev[dst + 1] = oldPrev[p0 + 1] + (oldPrev[p1 + 1] - oldPrev[p0 + 1]) * t;
-      this.spinePrev[dst + 2] = oldPrev[p0 + 2] + (oldPrev[p1 + 2] - oldPrev[p0 + 2]) * t;
-    }
-
-    this.resetRibbonsAroundSpine(0, -0.75, 0.65);
-    this.prevAnchor.x = this.spinePos[0];
-    this.prevAnchor.y = this.spinePos[1];
-    this.prevAnchor.z = this.spinePos[2];
-    this.hasPrevAnchor = true;
-    this.hasSmoothPin = false;
-    this.spineGroundValid.fill(0);
-    this.initialized = true;
+    this.applyKeptSlicePreserveRibbons(
+      oldPos,
+      oldPrev,
+      oldCount,
+      oldRibbons,
+      actualCutU,
+      keptMeters,
+      rebuildForConfig,
+    );
 
     return {
       keptMeters,
       severedMeters,
       severedSpineSlice,
       severedNodeCount: severedCount,
+    };
+  }
+
+  /**
+   * Slices the rabiola at the real contact parameter `paramU` and subdivides the severed
+   * outer portion into multiple natural individual pieces that preserve colors, ribbons,
+   * and Verlet velocities, receiving distinct separation impulses.
+   */
+  public splitAtParamIntoPieces(
+    paramU: number,
+    rebuildForConfig: (keptMeters: number) => TailConfig,
+    shearDir?: Vec3Like | null,
+    seedOffset = 0,
+  ): TailMultiSplitResult | null {
+    if (!this.initialized || this.spineNodeCount < 4) return null;
+    const totalMeters = this.getTotalLengthMeters();
+    if (totalMeters < 0.45) return null;
+
+    const oldPos = new Float32Array(this.spinePos);
+    const oldPrev = new Float32Array(this.spinePrev);
+    const oldCount = this.spineNodeCount;
+    const oldRibbons = this.ribbons;
+    const oldRibbonNodeCount = this.ribbonNodeCount;
+
+    const rawCutU = clampFinite(paramU, 0.04, 0.92, 0.5);
+    const candidateKeptMeters = totalMeters * rawCutU;
+    const fullDetach = candidateKeptMeters < 0.55 || rawCutU <= 0.10;
+    const cutU = fullDetach ? 0.0 : Math.min(0.90, rawCutU);
+
+    const keptMeters = fullDetach ? 0 : Math.max(0.55, totalMeters * cutU);
+    const severedMeters = Math.max(0.45, totalMeters - keptMeters);
+
+    // Determine natural number of pieces for the severed portion
+    let pieceCount = 1;
+    if (severedMeters >= 1.65) {
+      pieceCount = Math.max(2, Math.min(5, Math.round(severedMeters / 2.05)));
+    }
+
+    const rng = createSeededRng((this.config.randomSeed ^ (seedOffset * 7919)) + 1337);
+    const weights: number[] = [];
+    let weightSum = 0;
+    for (let p = 0; p < pieceCount; p++) {
+      const w = 0.72 + rng() * 0.56;
+      weights.push(w);
+      weightSum += w;
+    }
+
+    const sxRaw = shearDir?.x ?? 0.7;
+    const szRaw = shearDir?.z ?? 0.7;
+    const sLen = Math.hypot(sxRaw, szRaw) || 1;
+    const dirX = sxRaw / sLen;
+    const dirZ = szRaw / sLen;
+    const perpX = -dirZ;
+    const perpZ = dirX;
+
+    const pieces: DetachedTailPieceData[] = [];
+    let uCursor = cutU;
+    const uTotalSevered = 1.0 - cutU;
+
+    for (let p = 0; p < pieceCount; p++) {
+      const frac = weights[p] / weightSum;
+      const uNext = p === pieceCount - 1 ? 1.0 : Math.min(1.0, uCursor + uTotalSevered * frac);
+      const sideSign = p % 2 === 0 ? 1 : -1;
+      const scatterScale = 0.85 + p * 0.42 + rng() * 0.45;
+      const sepVel: Vec3Like = {
+        x: dirX * (0.45 + p * 0.25) + perpX * sideSign * scatterScale,
+        y: -0.35 - p * 0.28 + (rng() - 0.5) * 0.45,
+        z: dirZ * (0.45 + p * 0.25) + perpZ * sideSign * scatterScale,
+      };
+      pieces.push(
+        this.extractSlicePiece(
+          oldPos,
+          oldPrev,
+          oldCount,
+          oldRibbons,
+          oldRibbonNodeCount,
+          totalMeters,
+          uCursor,
+          uNext,
+          sepVel,
+        ),
+      );
+      uCursor = uNext;
+    }
+
+    if (fullDetach) {
+      this.initialized = false;
+      this.ribbons = [];
+      this.ribbonCount = 0;
+    } else {
+      this.applyKeptSlicePreserveRibbons(
+        oldPos,
+        oldPrev,
+        oldCount,
+        oldRibbons,
+        cutU,
+        keptMeters,
+        rebuildForConfig,
+      );
+    }
+
+    return {
+      keptMeters,
+      severedMeters,
+      pieces,
     };
   }
 

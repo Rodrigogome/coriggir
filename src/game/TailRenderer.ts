@@ -98,11 +98,11 @@ export function getSharedTailCameraZoom(): number {
  */
 export const RABIOLA_LOD_TUNING = {
   cacheKey: 'rabiola_paper_lod_std_v10',
-  maxFarHalfWidthM: 0.088,
-  distHalfWidthSlope: 0.00038,
-  maxLodScale: 9.5,
-  farGroupPull: 0.34,
-  minWorldGapSlope: 0.0030,
+  maxFarHalfWidthM: 0.046,
+  distHalfWidthSlope: 0.00024,
+  maxLodScale: 4.2,
+  farGroupPull: 0.38,
+  minWorldGapSlope: 0.0033,
 } as const;
 
 export class TailRenderer {
@@ -147,10 +147,10 @@ export class TailRenderer {
 
     this.cordLineMat = createDelicateThreadMaterial({
       color: new THREE.Color(config.cordColor).getHex(),
-      opacity: 0.56,
-      nearAlpha: 0.24,
-      farAlpha: 0.075,
-      attenRate: 0.056,
+      opacity: 0.52,
+      nearAlpha: 0.22,
+      farAlpha: 0.045,
+      attenRate: 0.068,
     });
 
     this.ribbonMat = new THREE.MeshStandardMaterial({
@@ -194,14 +194,14 @@ varying vec3 vTailAlbedo;`,
 float rViewDist = length((modelViewMatrix * vec4(transformed, 1.0)).xyz);
 float rEffDist = rViewDist / max(1.0, uZoomFactor);
 vTailEffDist = rEffDist;
-// Perto ou no zoom (<=16m): escala 1.0 fiel; à distância: espessura controlada (visível sem ficar grossa) + agrupamento suave no cordão
-float rDistRamp = smoothstep(16.0, 52.0, rEffDist);
-float rTargetHalfW = min(0.088, rDistRamp * rEffDist * 0.00038);
+// Perto ou no zoom (<=18m): escala 1.0 fiel; à distância: fitas finas, visíveis e agrupadas sem virar faixa grossa
+float rDistRamp = smoothstep(18.0, 56.0, rEffDist);
+float rTargetHalfW = min(${RABIOLA_LOD_TUNING.maxFarHalfWidthM.toFixed(4)}, rDistRamp * rEffDist * ${RABIOLA_LOD_TUNING.distHalfWidthSlope.toFixed(6)});
 float rBaseHalfW = max(0.004, length(aSideOffset));
-float rMinScale = clamp(rTargetHalfW / rBaseHalfW, 1.0, 9.5);
-float rRampScale = clamp(1.0 + max(0.0, rEffDist - 18.0) * 0.006, 1.0, 1.18);
+float rMinScale = clamp(rTargetHalfW / rBaseHalfW, 1.0, ${RABIOLA_LOD_TUNING.maxLodScale.toFixed(2)});
+float rRampScale = clamp(1.0 + max(0.0, rEffDist - 18.0) * 0.0045, 1.0, 1.12);
 float rLodScale = max(rRampScale, rMinScale);
-float rGroupPull = smoothstep(22.0, 115.0, rEffDist) * 0.34;
+float rGroupPull = smoothstep(22.0, 115.0, rEffDist) * ${RABIOLA_LOD_TUNING.farGroupPull.toFixed(3)};
 transformed += aSideOffset * (rLodScale - 1.0) - aTipOffset * rGroupPull;`,
         );
 
@@ -215,11 +215,11 @@ varying vec3 vTailAlbedo;`,
         .replace(
           '#include <opaque_fragment>',
           `#include <opaque_fragment>
-float tailFarLift = smoothstep(22.0, 95.0, vTailEffDist);
+float tailFarLift = smoothstep(22.0, 92.0, vTailEffDist);
 if (tailFarLift > 0.001) {
-  vec3 trueRibbonTone = vTailAlbedo * 1.16;
-  vec3 preservedColor = max(gl_FragColor.rgb * 0.80, trueRibbonTone);
-  gl_FragColor.rgb = mix(gl_FragColor.rgb, preservedColor, tailFarLift * 0.72);
+  float litLuma = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
+  vec3 shadedAlbedo = vTailAlbedo * clamp(0.68 + litLuma * 0.36, 0.72, 1.08);
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, shadedAlbedo, tailFarLift * 0.78);
 }`,
         );
     };

@@ -11,8 +11,10 @@ import {
 } from './tailConfig';
 import {
   TailPhysics,
+  type DetachedTailPieceData,
   type RibbonParticleChain,
   type TailKiteState,
+  type TailMultiSplitResult,
   type TailSnagPin,
   type TailSplitResult,
   type Vec3Like,
@@ -25,12 +27,14 @@ export {
   TAIL_DEFAULT_CONFIG,
   TailPhysics,
   TailRenderer,
+  type DetachedTailPieceData,
   type RibbonParticleChain,
   type TailColorPalettePreset,
   type TailConfig,
   type TailConfigOptions,
   type TailKiteState,
   type TailLodDistances,
+  type TailMultiSplitResult,
   type TailQualityTier,
   type TailSnagPin,
   type TailSplitResult,
@@ -270,6 +274,17 @@ export class KiteRabiola {
     this.tail.renderer.sync(this.tail.physics);
   }
 
+  public initFromExtractedPiece(piece: DetachedTailPieceData): void {
+    this.tail.physics.initFromExtractedPiece(piece);
+    this.baseOptions = {
+      ...this.baseOptions,
+      totalLengthMeters: piece.meters,
+    };
+    this.tail.config = this.tail.physics.config;
+    this.tail.renderer.rebuildBuffers(this.tail.config);
+    this.tail.renderer.sync(this.tail.physics);
+  }
+
   public splitAtParam(paramU: number): TailSplitResult | null {
     const result = this.tail.physics.splitAtParam(paramU, (keptMeters) =>
       resolveTailConfig({
@@ -286,11 +301,41 @@ export class KiteRabiola {
       totalLengthMeters: result.keptMeters,
     };
     this.tail.config = this.tail.physics.config;
-    if (this.alternatingPalette) {
-      this.tail.physics.setColorPalette(this.tail.config.colorPalette);
-    }
     this.tail.renderer.rebuildBuffers(this.tail.config);
     this.tail.renderer.sync(this.tail.physics);
+    return result;
+  }
+
+  public splitAtParamIntoPieces(
+    paramU: number,
+    shearDir?: Vec3Like | null,
+    seedOffset = 0,
+  ): TailMultiSplitResult | null {
+    const result = this.tail.physics.splitAtParamIntoPieces(
+      paramU,
+      (keptMeters) =>
+        resolveTailConfig({
+          ...this.baseOptions,
+          totalLengthMeters: Math.max(0.55, keptMeters),
+          tailLength: Math.max(0.55, keptMeters),
+          cordSegments: undefined,
+          ribbonCount: undefined,
+        }),
+      shearDir,
+      seedOffset,
+    );
+    if (!result) return null;
+    this.baseOptions = {
+      ...this.baseOptions,
+      totalLengthMeters: result.keptMeters,
+    };
+    this.tail.config = this.tail.physics.config;
+    if (result.keptMeters <= 0.05 || !this.tail.physics.isInitialized()) {
+      this.setVisible(false);
+    } else {
+      this.tail.renderer.rebuildBuffers(this.tail.config);
+      this.tail.renderer.sync(this.tail.physics);
+    }
     return result;
   }
 
@@ -388,14 +433,34 @@ export class DetachedRabiolaEntity {
     severedNodeCount: number,
     randomSeed = 4099,
     colorPalette?: string[],
+    extractedPiece?: DetachedTailPieceData,
   ) {
     this.rabiola = new KiteRabiola({
-      totalLengthMeters: severedMeters,
+      totalLengthMeters: extractedPiece ? extractedPiece.meters : severedMeters,
       randomSeed,
       colorPalette,
       performanceProfile: 'bot',
     });
-    this.rabiola.resetFromWorldSlice(severedSpineSlice, severedNodeCount);
+    if (extractedPiece) {
+      this.rabiola.initFromExtractedPiece(extractedPiece);
+    } else {
+      this.rabiola.resetFromWorldSlice(severedSpineSlice, severedNodeCount);
+    }
+  }
+
+  public static fromExtractedPiece(
+    piece: DetachedTailPieceData,
+    randomSeed = 4099,
+    colorPalette?: string[],
+  ): DetachedRabiolaEntity {
+    return new DetachedRabiolaEntity(
+      piece.meters,
+      piece.spinePos,
+      piece.spineNodeCount,
+      randomSeed,
+      colorPalette,
+      piece,
+    );
   }
 
   public update(

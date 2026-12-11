@@ -604,7 +604,7 @@ test('Test 10: Distant visibility preserves individual ribbon colors, zoom resto
     tail.renderer.cordLineMat.uniforms.uFarAlpha.value <= 0.10,
     'Central cord farAlpha should stay delicate so colored ribbons dominate at altitude',
   );
-  assert.equal(tail.renderer.ribbonMat.customProgramCacheKey(), 'rabiola_paper_lod_std_v9');
+  assert.equal(tail.renderer.ribbonMat.customProgramCacheKey(), 'rabiola_paper_lod_std_v10');
 
   disposeTail(tail);
 });

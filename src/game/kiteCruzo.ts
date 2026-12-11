@@ -979,6 +979,7 @@ export interface CutKiteEntityState {
   voadaSpinDir?: number;
   voadaOscPhase?: number;
   voadaSpinOmegaYaw?: number;
+  voadaSpinOmegaPitch?: number;
   voadaSpinOmegaRoll?: number;
   voadaEmboloIntensity?: number;
   voadaBicoAngVel?: number;
@@ -1695,6 +1696,7 @@ function initializeCutKiteVoadaState(
   cut.voadaSpinDir = crossTorque >= 0 ? 1 : -1;
   cut.voadaOscPhase = cut.swayPhase;
   cut.voadaSpinOmegaYaw = 0;
+  cut.voadaSpinOmegaPitch = 0;
   cut.voadaSpinOmegaRoll = 0;
   cut.voadaEmboloIntensity = 0;
   cut.voadaBicoAngVel = 0;
@@ -1830,9 +1832,13 @@ export function stepCutKiteGlideFall(
 
   cut.cutElapsed += dt;
 
-  const lineLen = cut.trailingLineMeters ?? 8.0;
-  const lineRatio = clamp((lineLen - 1.5) / 26.5, 0, 1);
+  const lineLen = cut.trailingLineMeters ?? 0;
+  const lineRatio = clamp((lineLen - 1.2) / 26.8, 0, 1);
   const shortLineFactor = 1 - lineRatio;
+  const rabRatio =
+    profile.idealRabiolaMeters > 0
+      ? clamp(cut.rabiolaMeters / profile.idealRabiolaMeters, 0, 1.35)
+      : 0.22;
   const windHoriz = Math.hypot(wind.x, wind.z);
   const wDirX = windHoriz > 0.08 ? wind.x / windHoriz : 0;
   const wDirZ = windHoriz > 0.08 ? wind.z / windHoriz : 1;
@@ -1841,15 +1847,27 @@ export function stepCutKiteGlideFall(
 
   const justKnockedFree = (cut.treeReleaseImmunitySec ?? 0) > 0;
 
-  // Stability evolution: long-line + intact rabiola stays graceful; short/tilted/tailless kites can enter spiral stall
+  // Live stability evolution coupled directly to remaining rabiola, trailing line, wind & attitude
   let stability = cut.voadaStability ?? 1.0;
   const baseInstabRate = cut.voadaInstabilityRate ?? 0;
   if (justKnockedFree) {
     stability = Math.min(stability, 0.25);
   } else {
-    const gustStress = Math.max(0, windHoriz - 4.2) * 0.018 * (1 - lineRatio * 0.65);
-    const dynamicRate = (baseInstabRate + gustStress) / Math.sqrt(profile.massInertia);
-    stability = clamp(stability - dynamicRate * dt, 0.04, 1.0);
+    const missingRabStress = Math.max(0, 1 - rabRatio) * 0.56;
+    const shortLineStress = shortLineFactor * 0.36;
+    const windStress =
+      Math.max(0, windHoriz - 3.6) *
+      0.044 *
+      (1 - lineRatio * 0.58) *
+      (1 - Math.min(0.85, rabRatio * 0.52));
+    const tiltStress = clamp((Math.abs(cut.roll) - 0.40) / 0.72, 0, 0.52) * (1 - lineRatio * 0.48);
+    const liveExcess = missingRabStress + shortLineStress + windStress + tiltStress - profile.stabilityMargin;
+    const liveRate =
+      liveExcess > 0.08
+        ? clamp(liveExcess * 0.44, 0.04, 0.62)
+        : Math.max(0, liveExcess + 0.10) * 0.14;
+    const effectiveRate = Math.max(baseInstabRate * 0.45, liveRate) + Math.max(0, windHoriz - 4.4) * 0.014 * (1 - lineRatio * 0.65);
+    stability = clamp(stability - (effectiveRate / Math.sqrt(profile.massInertia)) * dt, 0.04, 1.0);
   }
   cut.voadaStability = stability;
   const unstableFactor = clamp(1 - stability, 0, 1);
@@ -1860,11 +1878,12 @@ export function stepCutKiteGlideFall(
   const embaloDuration = 0.42 * profile.massInertia;
   const embaloWeight = hasEmbalo ? clamp(1 - (cut.cutElapsed - 0.36) / embaloDuration, 0, 1) : 0;
 
-  // Aerodynamic oscillation frequency: slower & calmer with long line, brisker with short line
+  // Aerodynamic oscillation frequency: calmer with long line + full rabiola, brisker when trimmed short
   const swayFreq =
     (profile.baseSwayFreq *
       (0.58 + 0.72 * shortLineFactor) *
-      (0.84 + Math.min(0.45, windHoriz * 0.07))) /
+      (0.84 + Math.min(0.45, windHoriz * 0.07)) *
+      (1.12 - Math.min(0.24, rabRatio * 0.18))) /
     Math.sqrt(profile.massInertia);
   const oscPhase = (cut.voadaOscPhase ?? cut.swayPhase) + swayFreq * dt;
   cut.voadaOscPhase = oscPhase;
@@ -1872,37 +1891,54 @@ export function stepCutKiteGlideFall(
   const decayStart = hasEmbalo ? 0.56 : 0.15;
   const liftDecayT = clamp((cut.cutElapsed - decayStart) / (2.35 * Math.sqrt(profile.massInertia)), 0, 1);
 
-  // Residual lift: gentle long-line glide vs progressive lift loss in unstable stall
-  const stableLift = profile.baseLift * (0.98 - liftDecayT * 0.21 + 0.04 * lineRatio);
-  const effectiveLift = clamp(stableLift - unstableFactor * 0.20, 0.54, 0.96);
+  // Kite frame orientation & true relative airflow for angle-of-attack lift & pressure torque
+  const faceNormal = rotateLocalToWorld({ x: 0, y: 0, z: 1 }, cut.yaw, cut.pitch, cut.roll);
+  const topAxis = rotateLocalToWorld({ x: 0, y: 1, z: 0 }, cut.yaw, cut.pitch, cut.roll);
+  const rightAxis = rotateLocalToWorld({ x: 1, y: 0, z: 0 }, cut.yaw, cut.pitch, cut.roll);
+
+  const relVx = wind.x - cut.vx;
+  const relVy = wind.y - cut.vy;
+  const relVz = wind.z - cut.vz;
+  const relSpeed = Math.hypot(relVx, relVy, relVz);
+  const relDirX = relSpeed > 0.06 ? relVx / relSpeed : wDirX;
+  const relDirY = relSpeed > 0.06 ? relVy / relSpeed : 0;
+  const relDirZ = relSpeed > 0.06 ? relVz / relSpeed : wDirZ;
+
+  // Sail angle-of-attack exposure: catching airflow broadside sustains lift briefly; edge-on slips downward
+  const faceDotAir = Math.abs(
+    faceNormal.x * relDirX + faceNormal.y * relDirY + faceNormal.z * relDirZ,
+  );
+  const sailCatch = 0.55 + 0.45 * Math.sin(faceDotAir * Math.PI * 0.5);
+  const aoaLiftMod = 0.88 + 0.18 * sailCatch;
+
+  // Residual lift: gentle long-line glide vs progressive lift loss with stall slip in unstable tumble
+  const stableLift = profile.baseLift * (0.98 - liftDecayT * 0.22 + 0.04 * lineRatio);
+  const effectiveLift = clamp(stableLift * aoaLiftMod - unstableFactor * 0.21, 0.46, 0.98);
   const residualLiftRatio = justKnockedFree
     ? 0.22
     : effectiveLift * (1 - embaloWeight * 0.08) + embaloWeight * 0.08;
   const gravity = 5.4;
 
-  const relVx = wind.x - cut.vx;
-  const relVz = wind.z - cut.vz;
-
   // Continuous crosswind lateral weave (gentle wide arcs on long line, lively left-right darts on short line)
   const windDriveScale = 0.65 + Math.min(1.15, windHoriz * 0.22);
   const lateralWave =
     Math.sin(oscPhase) +
-    0.34 * Math.sin(oscPhase * 1.63 + 0.85) +
-    0.16 * Math.cos(oscPhase * 0.57 - 0.4);
+    0.36 * Math.sin(oscPhase * 1.63 + 0.85) +
+    0.18 * Math.cos(oscPhase * 0.57 - 0.4);
   const lateralMag =
     profile.lateralAgility *
     windDriveScale *
     (0.85 + 1.55 * shortLineFactor) *
     (1 - embaloWeight * 0.72) *
-    (1 - unstableFactor * 0.35);
+    (1 - unstableFactor * 0.30);
   const alongGustWave =
     Math.cos(oscPhase * 0.74 + 0.5) * (0.42 + 0.38 * lineRatio) * windDriveScale * (1 - embaloWeight * 0.75);
 
-  // Spiral/irregular lateral push when losing stability ("queda descontrolada / embolando")
+  // Asymmetric sail/keel deflection pushes the tumbling kite in wide wind-blown arcs
   const spinDir = cut.voadaSpinDir ?? 1;
   const spiralStrength =
-    unstableFactor > 0.28
-      ? ((unstableFactor - 0.28) / 0.72) * 2.15 * profile.lateralAgility * (1 - embaloWeight * 0.8)
+    unstableFactor > 0.24
+      ? ((unstableFactor - 0.24) / 0.76) * 2.25 * profile.lateralAgility * (1 - embaloWeight * 0.8)
       : 0;
   const spiralAngle = cut.yaw + spinDir * 1.15;
   const spiralX = Math.sin(spiralAngle) * spiralStrength;
@@ -1930,12 +1966,12 @@ export function stepCutKiteGlideFall(
   const ax = relVx * windCoupling + swayForceX - cut.vx * linDrag + dartX;
   const az = relVz * windCoupling + swayForceZ - cut.vz * linDrag + dartZ;
 
-  // Natural up/down heave especially noticeable when gliding on a long line
+  // Natural up/down heave coupled with sail wind-catch pulses
   const heaveAmp =
     (0.42 + 0.68 * lineRatio) *
     (0.55 + Math.min(1.0, windHoriz * 0.18)) *
     (1 - embaloWeight * 0.7) *
-    (1 - unstableFactor * 0.55);
+    (1 - unstableFactor * 0.45);
   const heaveAccel = Math.sin(oscPhase * 0.78 + 0.65) * heaveAmp;
 
   const sinkDragMag =
@@ -1962,7 +1998,7 @@ export function stepCutKiteGlideFall(
     cut.vz *= s;
   }
 
-  const maxModelSink = Math.max(-1.84, -profile.stallSinkRate - unstableFactor * 0.16);
+  const maxModelSink = Math.max(-1.84, -profile.stallSinkRate - unstableFactor * 0.18);
   const minVy = (justKnockedFree ? -3.8 : maxModelSink) - embaloWeight * 8.0;
   const maxVy = 3.2 + embaloWeight * 7.0;
   if (cut.vy < minVy) {
@@ -1991,11 +2027,12 @@ export function stepCutKiteGlideFall(
     cut.vz = -Math.abs(cut.vz) * 0.4;
   }
 
-  // Visual & aerodynamic 3D rotation (yaw/pitch/roll + irregular spin & embolo)
-  const prevRoll = cut.roll;
-  const prevYaw = cut.yaw;
+  // Real physics-driven 3D rotational dynamics (inertia + wind pressure torque + rabiola damping)
   const rotBlend = 1 - Math.exp(-(3.6 + embaloWeight * 4.5) * dt);
-  const safeDt = Math.max(1e-4, dt);
+  const invInertia = 1 / Math.max(0.65, profile.massInertia);
+  let omegaYaw = cut.voadaSpinOmegaYaw ?? 0;
+  let omegaRoll = cut.voadaSpinOmegaRoll ?? 0;
+  let omegaPitch = cut.voadaSpinOmegaPitch ?? 0;
 
   if (embaloWeight > 0.12 && curSpeed > 1.1) {
     const dirX = cut.vx / curSpeed;
@@ -2014,69 +2051,113 @@ export function stepCutKiteGlideFall(
     cut.pitch += (targetPitch - cut.pitch) * rotBlend;
     const targetRoll = Math.sin(oscPhase * 1.25) * 0.28 * profile.rollAuthority;
     cut.roll += (targetRoll - cut.roll) * rotBlend;
-    cut.voadaSpinOmegaYaw = (yawDiff * rotBlend) / safeDt;
-    cut.voadaSpinOmegaRoll = (cut.roll - prevRoll) / safeDt;
-    cut.voadaEmboloIntensity = 0;
-  } else if (unstableFactor < 0.46) {
-    // Stable or gently weaving flight: long line glides calmly; short line banks & changes direction noticeably
-    const swayBank = Math.sin(oscPhase) + 0.35 * Math.sin(oscPhase * 1.63 + 0.85);
-    const bankScale = (0.38 + 0.72 * shortLineFactor) * (1 + unstableFactor * 0.45);
-    const targetRoll = clamp(swayBank * profile.rollAuthority * bankScale, -0.95, 0.95);
-    const targetPitch =
-      0.56 +
-      liftDecayT * 0.36 -
-      clamp(cut.vy * 0.14, -0.22, 0.22) +
-      Math.cos(oscPhase * 1.15) * (0.11 + 0.08 * lineRatio);
-    cut.roll += (targetRoll - cut.roll) * rotBlend;
-    cut.pitch += (targetPitch - cut.pitch) * rotBlend;
-
-    // Heading changes couple naturally to roll banking + velocity vector alignment
-    const bankTurnRate = -Math.sin(cut.roll) * profile.yawTurnCoupling * (0.55 + 0.85 * shortLineFactor);
-    const velHoriz = Math.hypot(cut.vx, cut.vz);
-    let velAlignDelta = 0;
-    if (velHoriz > 0.4) {
-      const velYaw = Math.atan2(cut.vx, cut.vz);
-      const diff = Math.atan2(Math.sin(velYaw - cut.yaw), Math.cos(velYaw - cut.yaw));
-      velAlignDelta = diff * (0.75 + 0.45 * shortLineFactor) * dt;
-    }
-    const maxYawRate = (0.75 + 0.95 * shortLineFactor) * profile.yawTurnCoupling;
-    const yawStep = clamp(bankTurnRate * dt + velAlignDelta, -maxYawRate * dt, maxYawRate * dt);
-    cut.yaw = Math.atan2(Math.sin(cut.yaw + yawStep), Math.cos(cut.yaw + yawStep));
-
-    const actualYawStep = Math.atan2(Math.sin(cut.yaw - prevYaw), Math.cos(cut.yaw - prevYaw));
-    cut.voadaSpinOmegaYaw = actualYawStep / safeDt;
-    cut.voadaSpinOmegaRoll = (cut.roll - prevRoll) / safeDt;
+    omegaYaw = (yawDiff * rotBlend) / Math.max(1e-4, dt);
+    omegaRoll = (targetRoll - cut.roll) * 2.5;
+    omegaPitch = (targetPitch - cut.pitch) * 2.5;
     cut.voadaEmboloIntensity = 0;
   } else {
-    // Uncontrolled spiral descent & embolando: slow-to-medium irregular spin + strong side bank + tumble wobble
-    const spinDrive = clamp((unstableFactor - 0.46) / 0.54, 0, 1);
-    const irregularMod = 0.85 + 0.42 * Math.sin(oscPhase * 0.73) + 0.22 * Math.cos(oscPhase * 1.37);
-    const targetOmegaYaw = spinDir * profile.spinRateScale * (0.35 + 0.85 * spinDrive) * irregularMod;
-    const prevOmegaYaw = cut.voadaSpinOmegaYaw ?? 0;
-    const omegaBlend = 1 - Math.exp(-3.2 * dt);
-    const omegaYaw = prevOmegaYaw + (targetOmegaYaw - prevOmegaYaw) * omegaBlend;
-    cut.voadaSpinOmegaYaw = omegaYaw;
+    // Orientation-dependent wind catches: rotation naturally accelerates when wings catch wind side-on
+    // and slows/resists when the rabiola trails into the stream or kite briefly passes edge-on
+    const edgeExposure = Math.abs(rightAxis.x * relDirX + rightAxis.z * relDirZ);
+    const broadExposure = Math.abs(faceNormal.x * relDirX + faceNormal.z * relDirZ);
+    const windPressure = clamp(relSpeed / 4.0, 0.25, 2.25);
 
-    const targetRoll =
-      spinDir * (0.62 + 0.44 * spinDrive) + Math.sin(oscPhase * 1.45) * (0.32 + 0.25 * spinDrive);
-    const nextRoll = cut.roll + (targetRoll - cut.roll) * (1 - Math.exp(-3.4 * dt));
-    cut.voadaSpinOmegaRoll = (nextRoll - prevRoll) / safeDt;
-    cut.roll = nextRoll;
+    // Roll torque: aerodynamic lateral weave + pendulum trailing line & rabiola restoring stiffness
+    const swayBank = Math.sin(oscPhase) + 0.36 * Math.sin(oscPhase * 1.63 + 0.85);
+    const bankExcite =
+      swayBank * profile.rollAuthority * (1.55 + 2.55 * shortLineFactor) * (0.65 + 0.45 * windPressure);
+    const unstableRollExcite =
+      unstableFactor > 0.28
+        ? spinDir * ((unstableFactor - 0.28) / 0.72) * (1.85 + 1.45 * edgeExposure) * windPressure +
+          Math.sin(oscPhase * 1.45 + cut.yaw * 0.7) * (0.95 + 1.15 * unstableFactor)
+        : 0;
+    const rollRestore = -Math.sin(cut.roll) * (2.6 + 2.2 * lineRatio + 1.1 * rabRatio);
+    const rollDamp = (2.4 + 1.4 * rabRatio + 0.9 * lineRatio) * invInertia;
+    const torqueRoll = (bankExcite + unstableRollExcite + rollRestore) * invInertia - omegaRoll * rollDamp;
 
-    const targetPitch =
-      0.86 + 0.36 * spinDrive + Math.sin(oscPhase * 1.18) * (0.26 + 0.20 * spinDrive);
-    cut.pitch += (targetPitch - cut.pitch) * (1 - Math.exp(-3.0 * dt));
+    omegaRoll = clamp(omegaRoll + torqueRoll * dt, -4.8, 4.8);
+    cut.roll += omegaRoll * dt;
+    if (unstableFactor < 0.46) {
+      cut.roll = clamp(cut.roll, -0.98, 0.98);
+    }
 
+    // Pitch torque: wind pitching moment + progressive stall nose-drop + tail drag trim
+    const targetTrimPitch =
+      0.56 +
+      liftDecayT * 0.36 +
+      unstableFactor * 0.42 -
+      clamp(cut.vy * 0.14, -0.22, 0.22) +
+      Math.cos(oscPhase * 1.15) * (0.12 + 0.08 * lineRatio) +
+      Math.sin(oscPhase * 1.18 + cut.yaw * 0.5) * unstableFactor * 0.22;
+    const pitchDiff = targetTrimPitch - cut.pitch;
+    const pitchDamp = (2.8 + 1.1 * rabRatio) * invInertia;
+    const torquePitch = pitchDiff * (5.2 * invInertia) - omegaPitch * pitchDamp;
+    omegaPitch = clamp(omegaPitch + torquePitch * dt, -3.8, 3.8);
+    cut.pitch = clamp(cut.pitch + omegaPitch * dt, -0.95, 2.35);
+
+    // Yaw torque: coupled banking turn + wind-vortex spin torque vs rabiola weathercock drag
+    const bankTurnMoment =
+      -Math.sin(cut.roll) *
+      profile.yawTurnCoupling *
+      (1.35 + 1.75 * shortLineFactor) *
+      (0.85 + 0.35 * windPressure);
+    const velHoriz = Math.hypot(cut.vx, cut.vz);
+    let velWeathercockTorque = 0;
+    if (velHoriz > 0.35) {
+      const velYaw = Math.atan2(cut.vx, cut.vz);
+      const diff = Math.atan2(Math.sin(velYaw - cut.yaw), Math.cos(velYaw - cut.yaw));
+      velWeathercockTorque = diff * (1.25 + 1.35 * rabRatio + 0.65 * lineRatio);
+    }
+    const tailAlignmentTorque =
+      -(topAxis.x * relDirZ - topAxis.z * relDirX) * (0.55 + 1.25 * rabRatio) * windPressure;
+
+    // Variable wind-driven spin torque (accelerates/decelerates organically with orientation & gusts)
+    const spinDrive = clamp((unstableFactor - 0.34) / 0.66, 0, 1);
+    const vortexPulse =
+      0.58 +
+      0.72 * edgeExposure +
+      0.30 * broadExposure +
+      0.34 * Math.sin(oscPhase * 0.79 + cut.yaw * 1.25) +
+      0.18 * Math.cos(oscPhase * 1.41 - cut.roll);
+    const windSpinTorque =
+      spinDrive > 0.02
+        ? spinDir *
+          profile.spinRateScale *
+          (1.65 + 3.15 * spinDrive) *
+          windPressure *
+          vortexPulse *
+          (1.18 - Math.min(0.42, rabRatio * 0.36))
+        : 0;
+
+    const yawDamp =
+      (1.18 + rabRatio * 1.48 + lineRatio * 0.72 + (1 - spinDrive) * 1.15) * invInertia;
+    const torqueYaw =
+      (bankTurnMoment +
+        velWeathercockTorque * (1 - spinDrive * 0.82) +
+        tailAlignmentTorque * (1 - spinDrive * 0.75) +
+        windSpinTorque) *
+        invInertia -
+      omegaYaw * yawDamp;
+
+    omegaYaw = clamp(omegaYaw + torqueYaw * dt, -5.2, 5.2);
     cut.yaw = Math.atan2(Math.sin(cut.yaw + omegaYaw * dt), Math.cos(cut.yaw + omegaYaw * dt));
 
-    const hasTail = cut.rabiolaMeters > 0.5;
-    cut.voadaEmboloIntensity = hasTail
-      ? clamp((spinDrive - 0.14) / 0.86 * (0.48 + 0.52 * shortLineFactor), 0, 1)
-      : 0;
+    const hasTail = cut.rabiolaMeters > 0.45;
+    cut.voadaEmboloIntensity =
+      hasTail && spinDrive > 0.14
+        ? clamp(
+            ((spinDrive - 0.14) / 0.86) *
+              (0.44 + 0.44 * shortLineFactor + Math.min(0.24, Math.abs(omegaYaw) * 0.12)),
+            0,
+            1,
+          )
+        : 0;
   }
 
-  cut.voadaBicoAngVel =
-    (cut.voadaSpinOmegaYaw ?? 0) * 0.85 + (cut.voadaSpinOmegaRoll ?? 0) * 0.55;
+  cut.voadaSpinOmegaYaw = omegaYaw;
+  cut.voadaSpinOmegaPitch = omegaPitch;
+  cut.voadaSpinOmegaRoll = omegaRoll;
+  cut.voadaBicoAngVel = omegaYaw * 0.85 + omegaRoll * 0.55;
 
   const rawGroundY = groundHeightFn(cut.x, cut.z);
   const floorY = rawGroundY + 0.24;
@@ -2503,6 +2584,14 @@ export type RabiolaSnagCandidate =
       trailingLineCount?: number;
     };
 
+export interface CutVoadaSliceEvent {
+  cutId: string;
+  attachMode: 'rabiola' | 'trailing_line' | 'kite_body';
+  cutParamU: number;
+  shearDir: Vec3;
+  contactPoint: Vec3;
+}
+
 export interface RabiolaSnagResult {
   active: boolean;
   mode: RabiolaSnagMode | null;
@@ -2515,6 +2604,7 @@ export interface RabiolaSnagResult {
   remainingSec: number;
   aparoCapturedCutId: string | null;
   slicedFreeCutId?: string | null;
+  cutVoadaSliceEvent?: CutVoadaSliceEvent | null;
   snagBotCutId: string | null;
   snagBotCutParam?: number | null;
   rabiolaPicotadaTargetId?: string | null;
@@ -3550,35 +3640,58 @@ export function stepRabiolaSnagSystem(
     const torqueYaw = rz * dirX - rx * dirZ;
     const torqueRoll = -(rx * dirY - ry * dirX);
 
-    const pullMult = isActivelyLettingOut ? 0.15 : isActivelyPulling ? 1.25 : 1.0;
-    const propellerSpinSpeed =
-      spinDir * (0.42 + windNorm * 1.15 + snag.hookTension * 0.35) * pullMult;
-    cut.roll += (propellerSpinSpeed + torqueRoll * 1.8 * snag.hookTension) * dt;
+    const rabDampFactor = 1.0 + clamp(cut.rabiolaMeters / 12, 0, 1.4);
+    const pullMult = isActivelyLettingOut ? 0.18 : isActivelyPulling ? 1.35 : 0.95;
+    const gustSpinTorque =
+      spinDir * (0.65 + windNorm * 1.45 + snag.hookTension * 0.55) * pullMult +
+      torqueRoll * 3.8 * snag.hookTension;
+    const rollOmega = clamp(
+      ((cut.voadaSpinOmegaRoll ?? 0) + (gustSpinTorque - (cut.voadaSpinOmegaRoll ?? 0) * 1.65 * rabDampFactor) * dt),
+      -4.6,
+      4.6,
+    );
+    cut.voadaSpinOmegaRoll = rollOmega;
+    cut.roll += rollOmega * dt;
 
     const windYaw = Math.atan2(-effectiveWind.x, -effectiveWind.z);
-    const targetYaw = windYaw + Math.sin(oscPhase * 0.75) * (0.22 + windNorm * 0.18);
+    const targetYaw = windYaw + Math.sin(oscPhase * 0.75) * (0.24 + windNorm * 0.22);
     const yawDiff = Math.atan2(
       Math.sin(targetYaw - cut.yaw),
       Math.cos(targetYaw - cut.yaw),
     );
-    cut.yaw += (yawDiff * 1.6 + torqueYaw * 2.4 * snag.hookTension) * dt;
+    const yawTorque = yawDiff * 3.2 + torqueYaw * 4.2 * snag.hookTension;
+    const yawOmega = clamp(
+      (cut.voadaSpinOmegaYaw ?? 0) + (yawTorque - (cut.voadaSpinOmegaYaw ?? 0) * 2.2 * rabDampFactor) * dt,
+      -4.2,
+      4.2,
+    );
+    cut.voadaSpinOmegaYaw = yawOmega;
+    cut.yaw = Math.atan2(Math.sin(cut.yaw + yawOmega * dt), Math.cos(cut.yaw + yawOmega * dt));
 
     const targetPitch =
       0.52 +
       Math.cos(oscPhase) * (0.14 + windNorm * 0.12) +
       clamp(-dirY * 0.35, -0.45, 0.45);
-    cut.pitch += ((targetPitch - cut.pitch) * 2.4 + torquePitch * 1.4 * snag.hookTension) * dt;
+    const pitchTorque = (targetPitch - cut.pitch) * 4.8 + torquePitch * 2.8 * snag.hookTension;
+    const pitchOmega = clamp(
+      (cut.voadaSpinOmegaPitch ?? 0) + (pitchTorque - (cut.voadaSpinOmegaPitch ?? 0) * 2.6) * dt,
+      -3.6,
+      3.6,
+    );
+    cut.voadaSpinOmegaPitch = pitchOmega;
+    cut.pitch = clamp(cut.pitch + pitchOmega * dt, -0.95, 2.35);
+    cut.voadaBicoAngVel = yawOmega * 0.85 + rollOmega * 0.55;
   }
 
   // Real very strong pull ("puxão muito forte") to slice free an aparada kite
   // Never slices automatically or on a weak button press: requires sustained high tension + real pull force & cut power
   const hasRealPullForce =
     playerKite.isPulling &&
-    playerKite.tension >= 0.72 &&
+    playerKite.tension >= 0.86 &&
     (knotSpeed >= 0.35 ||
       playerKite.reelVelocity >= 0.25 ||
       snag.hookTension >= 0.52 ||
-      playerKite.tension >= 0.8);
+      playerKite.tension >= 0.88);
 
   if (snag.elapsedSec >= 0.22 && hasRealPullForce) {
     const lineSpec = getLineTypeSpec(_playerLineId);
@@ -3588,7 +3701,7 @@ export function stepRabiolaSnagSystem(
       0.45,
       2.4,
     );
-    const tensionFactor = clamp((playerKite.tension - 0.65) / 0.35, 0.18, 1.25);
+    const tensionFactor = clamp((playerKite.tension - 0.80) / 0.20, 0.2, 1.25);
     const speedFactor =
       0.75 +
       Math.min(0.85, knotSpeed * 0.12 + Math.max(0, playerKite.reelVelocity) * 0.08);
@@ -3603,18 +3716,34 @@ export function stepRabiolaSnagSystem(
   if (snag.slicePullStress >= 1.0) {
     const slicedId = matched.targetId;
     const slicedName = matched.targetName;
+    const sliceMode = snag.attachMode;
+    const cutParamU = snag.sRabiola;
+    const shearSpeed = Math.hypot(snag.lineKnotVel.x, snag.lineKnotVel.y, snag.lineKnotVel.z);
+    const shearDir: Vec3 =
+      shearSpeed > 0.2
+        ? {
+            x: snag.lineKnotVel.x / shearSpeed,
+            y: snag.lineKnotVel.y / shearSpeed,
+            z: snag.lineKnotVel.z / shearSpeed,
+          }
+        : { x: -dirZ || 0.7, y: 0.1, z: dirX || 0.7 };
+    const contactPt = { ...snag.contactPoint };
+
     cut.hookedToPlayer = false;
-    if (snag.attachMode === 'trailing_line' && cut.trailingLineMeters !== undefined) {
-      cut.trailingLineMeters = Math.max(
-        0.5,
-        cut.trailingLineMeters * clamp(snag.sRabiola, 0.08, 0.95),
-      );
+    if (sliceMode === 'trailing_line' && cut.trailingLineMeters !== undefined) {
+      const fullDetach = cut.trailingLineMeters * cutParamU < 0.35 || cutParamU <= 0.08;
+      cut.trailingLineMeters = fullDetach ? 0 : Math.max(0.35, cut.trailingLineMeters * cutParamU);
+      cut.voadaStability = clamp((cut.voadaStability ?? 0.8) - 0.14, 0.08, 1.0);
+    } else if (sliceMode === 'rabiola' && cut.rabiolaMeters > 0) {
+      const fullDetach = cut.rabiolaMeters * cutParamU < 0.55 || cutParamU <= 0.10;
+      cut.rabiolaMeters = fullDetach ? 0 : Math.max(0.55, cut.rabiolaMeters * cutParamU);
+      cut.voadaStability = clamp((cut.voadaStability ?? 0.8) - 0.22, 0.08, 1.0);
     }
     cut.vx += effectiveWind.x * 0.35 - dirX * 1.4;
     cut.vy += 1.1;
     cut.vz += effectiveWind.z * 0.35 - dirZ * 1.4;
     snag.lastReleasedTargetId = slicedId;
-    snag.cooldownTimer = 1.6;
+    snag.cooldownTimer = 0.75;
     resetRabiolaSnagState(snag);
     return {
       active: false,
@@ -3628,6 +3757,13 @@ export function stepRabiolaSnagSystem(
       remainingSec: 0,
       aparoCapturedCutId: null,
       slicedFreeCutId: slicedId,
+      cutVoadaSliceEvent: {
+        cutId: slicedId,
+        attachMode: sliceMode,
+        cutParamU,
+        shearDir,
+        contactPoint: contactPt,
+      },
       snagBotCutId: null,
       justReleased: true,
       durabilityOverrideBotId: null,
@@ -4248,6 +4384,7 @@ export interface MultiRabiolaSnagResult {
   rabiolaPinsByTargetId: Map<string, RabiolaSnagPin>;
   aparoCapturedCutIds: string[];
   slicedFreeCutIds: string[];
+  cutVoadaSliceEvents: CutVoadaSliceEvent[];
   snagBotCutEvents: Array<{ botId: string; cutParam: number; slotIndex: number }>;
   rabiolaPicotadaEvents: Array<{ targetId: string; paramU: number; point: Vec3 | null }>;
   durabilityOverrideByBotId: Record<string, number>;
@@ -4349,6 +4486,7 @@ export function stepMultiRabiolaSnagSystem(
   const slotAttachByCutId = new Map<string, RabiolaSnagState>();
   const aparoCapturedCutIds: string[] = [];
   const slicedFreeCutIds: string[] = [];
+  const cutVoadaSliceEvents: CutVoadaSliceEvent[] = [];
   const snagBotCutEvents: Array<{ botId: string; cutParam: number; slotIndex: number }> = [];
   const rabiolaPicotadaEvents: Array<{ targetId: string; paramU: number; point: Vec3 | null }> = [];
   const durabilityOverrideByBotId: Record<string, number> = {};
@@ -4366,6 +4504,7 @@ export function stepMultiRabiolaSnagSystem(
     remainingSec: 0,
     aparoCapturedCutId: null,
     slicedFreeCutId: null,
+    cutVoadaSliceEvent: null,
     snagBotCutId: null,
     justReleased: false,
     durabilityOverrideBotId: null,
@@ -4387,6 +4526,7 @@ export function stepMultiRabiolaSnagSystem(
       rabiolaPinsByTargetId,
       aparoCapturedCutIds,
       slicedFreeCutIds,
+      cutVoadaSliceEvents,
       snagBotCutEvents,
       rabiolaPicotadaEvents,
       durabilityOverrideByBotId,
@@ -4432,8 +4572,11 @@ export function stepMultiRabiolaSnagSystem(
     if (res.aparoCapturedCutId) {
       aparoCapturedCutIds.push(res.aparoCapturedCutId);
     } else if (res.slicedFreeCutId) {
-      multi.cooldowns.set(res.slicedFreeCutId, 1.6);
+      multi.cooldowns.set(res.slicedFreeCutId, 0.75);
       slicedFreeCutIds.push(res.slicedFreeCutId);
+      if (res.cutVoadaSliceEvent) {
+        cutVoadaSliceEvents.push(res.cutVoadaSliceEvent);
+      }
     } else if (res.snagBotCutId) {
       snagBotCutEvents.push({
         botId: res.snagBotCutId,
@@ -4533,6 +4676,7 @@ export function stepMultiRabiolaSnagSystem(
       ...primary,
       aparoCapturedCutId: aparoCapturedCutIds[0] ?? primary.aparoCapturedCutId,
       slicedFreeCutId: slicedFreeCutIds[0] ?? primary.slicedFreeCutId,
+      cutVoadaSliceEvent: cutVoadaSliceEvents[0] ?? primary.cutVoadaSliceEvent,
       sliceProgress: Math.max(maxSliceProgress, primary.sliceProgress ?? 0),
     },
     activeCount: hookedCutIds.size + hookedBotIds.size,
@@ -4544,6 +4688,7 @@ export function stepMultiRabiolaSnagSystem(
     rabiolaPinsByTargetId,
     aparoCapturedCutIds,
     slicedFreeCutIds,
+    cutVoadaSliceEvents,
     snagBotCutEvents,
     rabiolaPicotadaEvents,
     durabilityOverrideByBotId,
