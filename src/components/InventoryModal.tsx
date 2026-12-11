@@ -4,6 +4,7 @@ import {
   getEffectiveRabiolaMeters,
   getEquippedKite,
   getInventoryTotalCount,
+  getLineRemainingStockMeters,
   getMaxAllowedRabiolaMeters,
   KITE_CATALOG,
   kiteHasRabiola,
@@ -752,30 +753,42 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                         {gear.category === 'linhas' ? (
                           (() => {
                             const lSpec = getLineTypeSpec(gear.id);
+                            const remM = getLineRemainingStockMeters(inventory, lSpec.id);
                             return (
-                              <svg
-                                viewBox="0 0 64 64"
-                                className="w-12 h-12 mt-2 rounded pointer-events-none"
-                                aria-label={gear.name}
-                              >
-                                <rect x="4" y="8" width="56" height="48" rx="10" fill="#0B1320" />
-                                <rect x="14" y="12" width="36" height="6" rx="2.5" fill="#cbd5e1" />
-                                <rect
-                                  x="16"
-                                  y="18"
-                                  width="32"
-                                  height="28"
-                                  rx="4"
-                                  fill={`#${lSpec.colorHex.toString(16).padStart(6, '0')}`}
-                                />
-                                <path
-                                  d="M16 23 H48 M16 29 H48 M16 35 H48 M16 41 H48"
-                                  stroke="rgba(255,255,255,0.32)"
-                                  strokeWidth="1.4"
-                                />
-                                <rect x="14" y="46" width="36" height="6" rx="2.5" fill="#94a3b8" />
-                                <circle cx="32" cy="15" r="2.2" fill="#0f172a" />
-                              </svg>
+                              <>
+                                <span
+                                  className={`absolute top-1 right-1 px-1 py-0.5 rounded text-[8px] font-black tabular-nums leading-none ${
+                                    remM <= 2
+                                      ? 'bg-[#EF4444]/90 text-white'
+                                      : 'bg-[#0F172A]/85 text-[#BAE6FD]'
+                                  }`}
+                                >
+                                  {remM.toFixed(0)}m
+                                </span>
+                                <svg
+                                  viewBox="0 0 64 64"
+                                  className="w-12 h-12 mt-2 rounded pointer-events-none"
+                                  aria-label={gear.name}
+                                >
+                                  <rect x="4" y="8" width="56" height="48" rx="10" fill="#0B1320" />
+                                  <rect x="14" y="12" width="36" height="6" rx="2.5" fill="#cbd5e1" />
+                                  <rect
+                                    x="16"
+                                    y="18"
+                                    width="32"
+                                    height="28"
+                                    rx="4"
+                                    fill={`#${lSpec.colorHex.toString(16).padStart(6, '0')}`}
+                                  />
+                                  <path
+                                    d="M16 23 H48 M16 29 H48 M16 35 H48 M16 41 H48"
+                                    stroke="rgba(255,255,255,0.32)"
+                                    strokeWidth="1.4"
+                                  />
+                                  <rect x="14" y="46" width="36" height="6" rx="2.5" fill="#94a3b8" />
+                                  <circle cx="32" cy="15" r="2.2" fill="#0f172a" />
+                                </svg>
+                              </>
                             );
                           })()
                         ) : (
@@ -905,7 +918,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                               : selectedGear.category === 'linhas'
                               ? (() => {
                                   const lSpec = getLineTypeSpec(selectedGear.id);
-                                  return `${lSpec.tierLabel} · ${lSpec.thicknessMm.toFixed(2)}mm · ${'★'.repeat(lSpec.resistanceStars)} · Corte ${lSpec.cutPower.toFixed(2)}x · ${lSpec.maxLineMeters}m`;
+                                  const remM = getLineRemainingStockMeters(inventory, lSpec.id);
+                                  return `${lSpec.tierLabel} · ${lSpec.thicknessMm.toFixed(2)}mm · ${'★'.repeat(lSpec.resistanceStars)} · Corte ${lSpec.cutPower.toFixed(2)}x · Restam ${remM.toFixed(1)}m / ${lSpec.maxLineMeters}m`;
                                 })()
                               : selectedGear.subtitle}
                           </div>

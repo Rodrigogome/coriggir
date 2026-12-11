@@ -218,6 +218,7 @@ export interface InventoryState {
   equippedCarretilhaId: string | null;
   equippedManivelaId: string | null;
   equippedLinhaId: string;
+  lineStockMetersById?: Record<string, number>;
   maxSlots: number;
 }
 
@@ -269,6 +270,9 @@ export function createInitialInventoryState(): InventoryState {
     equippedCarretilhaId: starterCarretilha.id,
     equippedManivelaId: null,
     equippedLinhaId: starterLinha.id,
+    lineStockMetersById: {
+      [starterLinha.id]: starterLinha.maxLineMeters,
+    },
     maxSlots: 100,
   };
 }
@@ -296,6 +300,7 @@ export function cloneInventoryState(state: InventoryState): InventoryState {
     equippedCarretilhaId: state.equippedCarretilhaId,
     equippedManivelaId: state.equippedManivelaId ?? null,
     equippedLinhaId: state.equippedLinhaId,
+    lineStockMetersById: { ...(state.lineStockMetersById || {}) },
     maxSlots: state.maxSlots,
   };
 }
@@ -1265,6 +1270,99 @@ export function buyManivelaFromShop(
   };
 }
 
+export function getLineRemainingStockMeters(
+  state: InventoryState,
+  lineId?: string | null,
+): number {
+  const id = lineId ?? state.equippedLinhaId;
+  const spec = getLineTypeSpec(id);
+  const map = state.lineStockMetersById;
+  if (map && typeof map[spec.id] === 'number' && Number.isFinite(map[spec.id])) {
+    return Math.max(0, Math.min(spec.maxLineMeters, Math.round(map[spec.id] * 100) / 100));
+  }
+  return spec.maxLineMeters;
+}
+
+export function setLineRemainingStockMeters(
+  state: InventoryState,
+  lineId: string,
+  meters: number,
+): InventoryState {
+  const spec = getLineTypeSpec(lineId);
+  const clamped = Math.max(
+    0,
+    Math.min(spec.maxLineMeters, Math.round((Number.isFinite(meters) ? meters : 0) * 100) / 100),
+  );
+  return {
+    ...state,
+    lineStockMetersById: {
+      ...(state.lineStockMetersById || {}),
+      [spec.id]: clamped,
+    },
+  };
+}
+
+export function consumeLineStockMeters(
+  state: InventoryState,
+  lineId: string,
+  lostMeters: number,
+): InventoryState {
+  if (!Number.isFinite(lostMeters) || lostMeters <= 0) return state;
+  const current = getLineRemainingStockMeters(state, lineId);
+  return setLineRemainingStockMeters(state, lineId, current - lostMeters);
+}
+
+export function getLinhaRefillPrice(state: InventoryState, lineId: string): number {
+  const spec = LINE_TYPE_CATALOG[lineId];
+  if (!spec) return 0;
+  const remaining = getLineRemainingStockMeters(state, spec.id);
+  if (remaining >= spec.maxLineMeters - 0.1) return 0;
+  const missingFraction = Math.max(0, Math.min(1, (spec.maxLineMeters - remaining) / Math.max(1, spec.maxLineMeters)));
+  return Math.max(3, Math.ceil(spec.price * Math.max(0.25, missingFraction)));
+}
+
+export function refillLinhaFromShop(state: InventoryState, lineId: string): BuyGearResult {
+  const spec = LINE_TYPE_CATALOG[lineId];
+  if (!spec) {
+    return { state, boughtGearId: null, alreadyOwned: false, error: 'Linha inválida.' };
+  }
+  if (!state.gear.some((g) => g.id === spec.id && g.category === 'linhas')) {
+    return buyLinhaFromShop(state, lineId);
+  }
+  const remaining = getLineRemainingStockMeters(state, spec.id);
+  if (remaining >= spec.maxLineMeters - 0.1) {
+    return {
+      state: { ...state, equippedLinhaId: spec.id },
+      boughtGearId: spec.id,
+      alreadyOwned: true,
+      error: null,
+    };
+  }
+  const refillPrice = getLinhaRefillPrice(state, spec.id);
+  if (state.coins < refillPrice) {
+    return {
+      state,
+      boughtGearId: null,
+      alreadyOwned: true,
+      error: 'Saldo insuficiente para recarregar este carretel de linha.',
+    };
+  }
+  return {
+    state: {
+      ...state,
+      coins: state.coins - refillPrice,
+      equippedLinhaId: spec.id,
+      lineStockMetersById: {
+        ...(state.lineStockMetersById || {}),
+        [spec.id]: spec.maxLineMeters,
+      },
+    },
+    boughtGearId: spec.id,
+    alreadyOwned: false,
+    error: null,
+  };
+}
+
 export function buyLinhaFromShop(state: InventoryState, lineId: string): BuyGearResult {
   const spec = LINE_TYPE_CATALOG[lineId];
   if (!spec) {
@@ -1301,6 +1399,10 @@ export function buyLinhaFromShop(state: InventoryState, lineId: string): BuyGear
       coins: state.coins - spec.price,
       gear: [...state.gear, gearItem],
       equippedLinhaId: spec.id,
+      lineStockMetersById: {
+        ...(state.lineStockMetersById || {}),
+        [spec.id]: spec.maxLineMeters,
+      },
     },
     boughtGearId: spec.id,
     alreadyOwned: false,
@@ -1422,13 +1524,22 @@ export function creditCoins(state: InventoryState, amount: number): InventorySta
 
 const INVENTORY_STORAGE_KEY = 'rei_da_pipa_inventory_v2';
 
+function getSafeStorage(): Storage | null {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    return window.localStorage;
+  }
+  const gt = globalThis as { localStorage?: Storage };
+  return gt.localStorage ?? null;
+}
+
 export function loadSavedInventory(): InventoryState {
   const def = createInitialInventoryState();
-  if (typeof window === 'undefined' || !window.localStorage) {
+  const store = getSafeStorage();
+  if (!store) {
     return def;
   }
   try {
-    const raw = window.localStorage.getItem(INVENTORY_STORAGE_KEY);
+    const raw = store.getItem(INVENTORY_STORAGE_KEY);
     if (!raw) return def;
     const parsed = JSON.parse(raw) as Partial<InventoryState>;
     if (!parsed || !Array.isArray(parsed.kites)) {
@@ -1732,6 +1843,22 @@ export function loadSavedInventory(): InventoryState {
         ? parsed.equippedRabiolaStyleId
         : DEFAULT_RABIOLA_STYLE_ID;
 
+    const lineStockMetersById: Record<string, number> = {};
+    const rawLineStocks =
+      parsed.lineStockMetersById && typeof parsed.lineStockMetersById === 'object'
+        ? (parsed.lineStockMetersById as Record<string, unknown>)
+        : {};
+    for (const g of gear) {
+      if (g.category !== 'linhas') continue;
+      const lSpec = LINE_TYPE_CATALOG[g.id];
+      if (!lSpec) continue;
+      const rawVal = rawLineStocks[g.id];
+      lineStockMetersById[g.id] =
+        typeof rawVal === 'number' && Number.isFinite(rawVal)
+          ? Math.max(0, Math.min(lSpec.maxLineMeters, Math.round(rawVal * 100) / 100))
+          : lSpec.maxLineMeters;
+    }
+
     return {
       coins: typeof parsed.coins === 'number' && Number.isFinite(parsed.coins) ? Math.max(0, Math.floor(parsed.coins)) : def.coins,
       kites,
@@ -1752,6 +1879,7 @@ export function loadSavedInventory(): InventoryState {
       equippedCarretilhaId,
       equippedManivelaId,
       equippedLinhaId,
+      lineStockMetersById,
       maxSlots: def.maxSlots,
     };
   } catch {
@@ -1760,9 +1888,10 @@ export function loadSavedInventory(): InventoryState {
 }
 
 export function saveInventoryToStorage(state: InventoryState): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
+  const store = getSafeStorage();
+  if (!store) return;
   try {
-    window.localStorage.setItem(INVENTORY_STORAGE_KEY, JSON.stringify(state));
+    store.setItem(INVENTORY_STORAGE_KEY, JSON.stringify(state));
   } catch {
     // Ignore storage quota errors
   }

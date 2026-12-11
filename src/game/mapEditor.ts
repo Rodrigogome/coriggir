@@ -1,5 +1,6 @@
 import type {
   BotPlacementSpec,
+  CollectorBotPlacementSpec,
   HouseSpec,
   PoleSpec,
   RoadSegmentSpec,
@@ -38,7 +39,8 @@ export type EditorEntityKind =
   | 'prop'
   | 'terrain'
   | 'bot'
-  | 'xepeiro';
+  | 'xepeiro'
+  | 'collector_bot';
 
 export interface EditorSelection {
   kind: EditorEntityKind;
@@ -455,6 +457,14 @@ export const EDITOR_CATALOG: EditorCatalogItem[] = [
     description: 'Pipeiro com pipa, estampa, varetas e rabiola totalmente aleatórias entre os modelos permitidos',
     entityKind: 'bot',
     presetKey: 'aleatorio',
+  },
+  {
+    id: 'bot-coletor-pipao-carro',
+    category: 'bots',
+    label: 'Bot Coletor de Pipão — Carro',
+    description: 'Patrulha o canavial de carro, estaciona ao achar pipão voado, sai a pé com marimba e recolhe sem teleporte',
+    entityKind: 'collector_bot',
+    presetKey: 'coletor_pipao_gol',
   },
 
   // Xepeiros (Categoria separada e independente)
@@ -1358,6 +1368,41 @@ export function createXepeiroFromPreset(
   }
 }
 
+export function createCollectorBotFromPreset(
+  presetKey: string,
+  x: number,
+  z: number,
+  baseY: number,
+  rotationY = 0,
+): CollectorBotPlacementSpec {
+  const id = nextEditorId('collector');
+  const vehicleKind =
+    presetKey === 'coletor_pipao_hatch'
+      ? 'hatch'
+      : presetKey === 'coletor_pipao_sedan'
+        ? 'sedan'
+        : presetKey === 'coletor_pipao_van'
+          ? 'van'
+          : 'gol_g2';
+  return {
+    id,
+    name: 'Coletor do Canavial',
+    presetKey: presetKey || 'coletor_pipao_gol',
+    x,
+    z,
+    baseY,
+    rotationY,
+    vehicleKind,
+    vehicleColorHex: '#c4c9ce',
+    shirtHex: '#0284c7',
+    shortsHex: '#0f172a',
+    capHex: '#facc15',
+    skinHex: '#b97b4c',
+    marimbaSpecId: 'marimba-carretel-reforcado',
+    marimbaColorId: 'verde',
+  };
+}
+
 export function connectPolesWithWire(
   doc: WorldMapDocument,
   fromPoleId: string,
@@ -1480,6 +1525,11 @@ export function deleteEntityFromMap(
   if (sel.kind === 'xepeiro') {
     const [next, ok] = filterById(doc.xepeiros ?? []);
     doc.xepeiros = next;
+    return ok;
+  }
+  if (sel.kind === 'collector_bot') {
+    const [next, ok] = filterById(doc.collectorBots ?? []);
+    doc.collectorBots = next;
     return ok;
   }
   return false;
@@ -1607,6 +1657,19 @@ export function duplicateEntityInMap(
     xepeiros.push(copy);
     return { kind: 'xepeiro', id: copy.id };
   }
+  if (sel.kind === 'collector_bot') {
+    const collectors = (doc.collectorBots ??= []);
+    const found = collectors.find((col) => col.id === sel.id);
+    if (!found) return null;
+    const copy: CollectorBotPlacementSpec = {
+      ...found,
+      id: nextEditorId('collector'),
+      x: found.x + offsetX,
+      z: found.z + offsetZ,
+    };
+    collectors.push(copy);
+    return { kind: 'collector_bot', id: copy.id };
+  }
   return null;
 }
 
@@ -1621,7 +1684,14 @@ export function pickEntityAtWorldPoint(
   let best: EditorSelection | null = null;
   let bestScore = Infinity;
 
-  // 0. Manually placed Bots & Xepeiros (highest pick precision so characters near houses/roads select easily)
+  // 0. Manually placed Bots, Collector Bots & Xepeiros
+  for (const col of doc.collectorBots ?? []) {
+    const d = Math.hypot(x - col.x, z - col.z);
+    if (d <= 2.45 && d < bestScore) {
+      bestScore = d;
+      best = { kind: 'collector_bot', id: col.id };
+    }
+  }
   for (const b of doc.bots ?? []) {
     const d = Math.hypot(x - b.x, z - b.z);
     if (d <= 1.65 && d < bestScore) {

@@ -640,9 +640,9 @@ export function stepCruzoSystem(
         currentTarget.linePositions,
         currentTarget.startNode,
         currentTarget.nodeCount,
-        CRUZO_CONSTANTS.minParamU,
+        0.025,
         0.985,
-        CRUZO_CONSTANTS.minParamU,
+        0.025,
         0.99,
         CRUZO_CONSTANTS.breakDistanceM,
       );
@@ -668,9 +668,9 @@ export function stepCruzoSystem(
         cand.linePositions,
         cand.startNode,
         cand.nodeCount,
-        CRUZO_CONSTANTS.minParamU,
+        0.025,
         0.985,
-        CRUZO_CONSTANTS.minParamU,
+        0.025,
         0.99,
         bestDist,
       );
@@ -946,7 +946,7 @@ export interface CutKiteEntityState {
   trailingLineMeters?: number;
   hookedToPlayer?: boolean;
   hookedToBotId?: string | null;
-  attachMode?: 'rabiola' | 'kite_body';
+  attachMode?: 'rabiola' | 'kite_body' | 'trailing_line';
   localAttachOffset?: Vec3;
   // Real momentum ("embalo") captured at the exact cut instant
   cutInitSpeed?: number;
@@ -1128,13 +1128,15 @@ export function getHookedKiteAttachWorld(
   yaw: number,
   pitch: number,
   roll: number,
-  attachMode: 'rabiola' | 'kite_body' = 'rabiola',
+  attachMode: 'rabiola' | 'kite_body' | 'trailing_line' = 'rabiola',
   localAttachOffset?: Vec3,
 ): Vec3 {
   const local =
-    attachMode === 'kite_body' && localAttachOffset
+    (attachMode === 'kite_body' || attachMode === 'trailing_line') && localAttachOffset
       ? localAttachOffset
-      : KITE_TAIL_LOCAL_OFFSET;
+      : attachMode === 'trailing_line'
+        ? { x: 0, y: 0.06, z: 0.06 }
+        : KITE_TAIL_LOCAL_OFFSET;
   const rot = rotateLocalToWorld(local, yaw, pitch, roll);
   return {
     x: kitePos.x + rot.x,
@@ -2396,7 +2398,8 @@ export interface RabiolaSnagState {
   mode: RabiolaSnagMode | null;
   targetId: string | null; // botId for 'bot_flying', cutId for 'cut_voada'
   targetName: string | null;
-  attachMode: 'rabiola' | 'kite_body';
+  targetLineId?: string;
+  attachMode: 'rabiola' | 'kite_body' | 'trailing_line';
   localAttachOffset: Vec3;
   sLine: number;
   sRabiola: number;
@@ -2407,6 +2410,7 @@ export interface RabiolaSnagState {
   idleSlackSec: number;
   initialDistanceM: number;
   aparoProgress: number; // 0..1 proximity/reeling progress toward player
+  slicePullStress: number; // 0..1 accumulated tension/cut force from strong pull to slice free
   botCutDamage: number; // 0..1 abrasion when directly hooking/cutting a flying kite body
   picotadaFriction: number; // 0..1 accumulated friction on caught rabiola fitinha/spine
   caughtLoopParam: number | null;
@@ -2427,6 +2431,7 @@ export function createInitialRabiolaSnagState(): RabiolaSnagState {
     mode: null,
     targetId: null,
     targetName: null,
+    targetLineId: 'linha-comum',
     attachMode: 'rabiola',
     localAttachOffset: { ...KITE_TAIL_LOCAL_OFFSET },
     sLine: 0.5,
@@ -2438,6 +2443,7 @@ export function createInitialRabiolaSnagState(): RabiolaSnagState {
     idleSlackSec: 0,
     initialDistanceM: 12,
     aparoProgress: 0,
+    slicePullStress: 0,
     botCutDamage: 0,
     picotadaFriction: 0,
     caughtLoopParam: null,
@@ -2458,12 +2464,14 @@ export function resetRabiolaSnagState(state: RabiolaSnagState): void {
   state.mode = null;
   state.targetId = null;
   state.targetName = null;
+  state.targetLineId = 'linha-comum';
   state.attachMode = 'rabiola';
   state.localAttachOffset = { ...KITE_TAIL_LOCAL_OFFSET };
   state.elapsedSec = 0;
   state.idleSlackSec = 0;
   state.initialDistanceM = 12;
   state.aparoProgress = 0;
+  state.slicePullStress = 0;
   state.botCutDamage = 0;
   state.picotadaFriction = 0;
   state.caughtLoopParam = null;
@@ -2491,6 +2499,8 @@ export type RabiolaSnagCandidate =
       cutKite: CutKiteEntityState;
       rabiolaPositions: Float32Array;
       rabiolaCount: number;
+      trailingLinePositions?: Float32Array;
+      trailingLineCount?: number;
     };
 
 export interface RabiolaSnagResult {
@@ -2501,8 +2511,10 @@ export interface RabiolaSnagResult {
   playerPin: LineCruzoPin | null;
   rabiolaPin: RabiolaSnagPin | null;
   aparoProgress: number;
+  sliceProgress?: number;
   remainingSec: number;
   aparoCapturedCutId: string | null;
+  slicedFreeCutId?: string | null;
   snagBotCutId: string | null;
   snagBotCutParam?: number | null;
   rabiolaPicotadaTargetId?: string | null;
@@ -2582,13 +2594,26 @@ export function transferSnagToCutKite(
   snag: RabiolaSnagState,
   cut: CutKiteEntityState,
   playerPos?: Vec3,
+  attachModeOverride?: 'rabiola' | 'kite_body' | 'trailing_line',
+  sLineOverride?: number,
+  sRabiolaOverride?: number,
 ): void {
   snag.active = true;
   snag.mode = 'cut_voada';
   snag.targetId = cut.cutId;
   snag.targetName = cut.kiteName;
+  snag.targetLineId = cut.lineId ?? 'linha-comum';
+  if (attachModeOverride) {
+    snag.attachMode = attachModeOverride;
+    if (attachModeOverride === 'trailing_line') {
+      snag.localAttachOffset = { x: 0, y: 0.06, z: 0.06 };
+    }
+  }
+  if (sLineOverride !== undefined) snag.sLine = clamp(sLineOverride, 0.04, 0.96);
+  if (sRabiolaOverride !== undefined) snag.sRabiola = clamp(sRabiolaOverride, 0.04, 0.98);
   snag.elapsedSec = 0;
   snag.idleSlackSec = 0;
+  snag.slicePullStress = 0;
   snag.botCutDamage = 0;
   snag.aparoProgress = 0;
   snag.hasPrevLineKnot = false;
@@ -2649,8 +2674,10 @@ export function stepRabiolaSnagSystem(
     playerPin: null,
     rabiolaPin: null,
     aparoProgress: 0,
+    sliceProgress: 0,
     remainingSec: 0,
     aparoCapturedCutId: null,
+    slicedFreeCutId: null,
     snagBotCutId: null,
     justReleased,
     durabilityOverrideBotId: null,
@@ -2677,7 +2704,7 @@ export function stepRabiolaSnagSystem(
 
   let matched: RabiolaSnagCandidate | null = null;
   let matchInfo: ClosestLineMatch | null = null;
-  let matchedAttachMode: 'rabiola' | 'kite_body' = snag.attachMode;
+  let matchedAttachMode: 'rabiola' | 'kite_body' | 'trailing_line' = snag.attachMode;
   let matchedLocalOffset: Vec3 = { ...snag.localAttachOffset };
 
   if (snag.active && snag.targetId) {
@@ -2727,6 +2754,30 @@ export function stepRabiolaSnagSystem(
             ptB: rabSample.point,
             dirA: lineSample.tangent,
             dirB: rabSample.tangent,
+          };
+        } else if (
+          snag.attachMode === 'trailing_line' &&
+          current.trailingLinePositions &&
+          (current.trailingLineCount ?? 0) >= 2
+        ) {
+          const trailSample = samplePolylineAtParam(
+            current.trailingLinePositions,
+            0,
+            current.trailingLineCount!,
+            snag.sRabiola,
+          );
+          matchInfo = {
+            dist: Math.hypot(
+              lineSample.point.x - trailSample.point.x,
+              lineSample.point.y - trailSample.point.y,
+              lineSample.point.z - trailSample.point.z,
+            ),
+            paramA: snag.sLine,
+            paramB: snag.sRabiola,
+            ptA: lineSample.point,
+            ptB: trailSample.point,
+            dirA: lineSample.tangent,
+            dirB: trailSample.tangent,
           };
         } else {
           matchInfo = {
@@ -2823,17 +2874,42 @@ export function stepRabiolaSnagSystem(
         bodyMaxDist,
       );
 
+      const mTrail =
+        cand.mode === 'cut_voada' &&
+        cand.trailingLinePositions &&
+        (cand.trailingLineCount ?? 0) >= 2 &&
+        (cand.cutKite.trailingLineMeters ?? 0) >= 0.45
+          ? findClosestPolylineCrossing(
+              playerLinePos,
+              playerStartNode,
+              playerNodeCount,
+              cand.trailingLinePositions,
+              0,
+              cand.trailingLineCount!,
+              RABIOLA_SNAG_CONSTANTS.minLineParamU,
+              RABIOLA_SNAG_CONSTANTS.maxLineParamU,
+              0.03,
+              0.985,
+              RABIOLA_SNAG_CONSTANTS.engageDistanceM,
+            )
+          : null;
+
       const rabHit = mRab && mRab.dist <= RABIOLA_SNAG_CONSTANTS.engageDistanceM;
       const bodyHit = mBody && mBody.dist <= bodyMaxDist;
+      const trailHit = mTrail && mTrail.dist <= RABIOLA_SNAG_CONSTANTS.engageDistanceM;
 
       let chosenMatch: ClosestLineMatch | null = null;
-      let chosenMode: 'rabiola' | 'kite_body' = 'rabiola';
+      let chosenMode: 'rabiola' | 'kite_body' | 'trailing_line' = 'rabiola';
       let chosenOffset: Vec3 = { ...KITE_TAIL_LOCAL_OFFSET };
 
       if (rabHit && (cand.mode === 'cut_voada' || !bodyHit || mRab!.dist <= mBody!.dist + 0.35)) {
         chosenMatch = mRab;
         chosenMode = 'rabiola';
         chosenOffset = { ...KITE_TAIL_LOCAL_OFFSET };
+      } else if (trailHit && (!bodyHit || mTrail!.dist <= mBody!.dist + 0.25)) {
+        chosenMatch = mTrail;
+        chosenMode = 'trailing_line';
+        chosenOffset = { x: 0, y: 0.06, z: 0.06 };
       } else if (bodyHit) {
         chosenMatch = mBody;
         chosenMode = 'kite_body';
@@ -2857,16 +2933,25 @@ export function stepRabiolaSnagSystem(
       snag.mode = matched.mode;
       snag.targetId = matched.targetId;
       snag.targetName = matched.targetName;
+      snag.targetLineId =
+        matched.mode === 'bot_flying'
+          ? matched.botLineId
+          : matched.cutKite.lineId ?? 'linha-comum';
       snag.attachMode = matchedAttachMode;
       snag.localAttachOffset = { ...matchedLocalOffset };
       snag.sLine = matchInfo.paramA;
-      snag.sRabiola = matchedAttachMode === 'rabiola' ? matchInfo.paramB : 0;
+      snag.sRabiola =
+        matchedAttachMode === 'rabiola' || matchedAttachMode === 'trailing_line'
+          ? matchInfo.paramB
+          : 0;
       snag.elapsedSec = 0;
       snag.idleSlackSec = 0;
       snag.aparoProgress = 0;
+      snag.slicePullStress = 0;
       snag.botCutDamage = 0;
       snag.picotadaFriction = 0;
-      snag.caughtLoopParam = matchedAttachMode === 'rabiola' ? Math.round(matchInfo.paramB * 12) / 12 : null;
+      snag.caughtLoopParam =
+        matchedAttachMode === 'rabiola' ? Math.round(matchInfo.paramB * 12) / 12 : null;
       snag.hasPrevContact = false;
       snag.hasPrevLineKnot = false;
       snag.lineKnotVel = { x: 0, y: 0, z: 0 };
@@ -2896,37 +2981,25 @@ export function stepRabiolaSnagSystem(
   // Release handling:
   // - 'bot_flying': pure capture/entanglement; never auto-cuts or pops off on a fixed timer.
   //   Stays hooked until the lines physically separate past breakDistanceM.
-  // - 'cut_voada': NEVER drops while reeling in or holding tension; only releases after prolonged idle slack.
-  let remainingSec = 0;
-  if (matched.mode === 'bot_flying') {
-    remainingSec = 0;
-  } else {
-    if (playerReelingIn || playerKite.isPulling || playerKite.tension >= 0.28) {
-      snag.idleSlackSec = 0;
-    } else {
-      snag.idleSlackSec += dt;
-      if (snag.idleSlackSec >= RABIOLA_SNAG_CONSTANTS.voadaAparoReleaseSec) {
-        matched.cutKite.hookedToPlayer = false;
-        snag.lastReleasedTargetId = matched.targetId;
-        snag.cooldownTimer = RABIOLA_SNAG_CONSTANTS.reSnagCooldownSec;
-        resetRabiolaSnagState(snag);
-        return inactiveResult(true);
-      }
-    }
-    remainingSec = Math.max(
-      0,
-      RABIOLA_SNAG_CONSTANTS.voadaAparoReleaseSec - snag.idleSlackSec,
-    );
+  // - 'cut_voada': NEVER auto-releases! Stays hooked indefinitely on the player's line until
+  //   reeled in & captured OR intentionally sliced free with a real very strong pull.
+  const remainingSec = 0;
+  if (matched.mode === 'cut_voada') {
+    snag.idleSlackSec = 0;
   }
 
-  // Update contact parameters along line & rabiola
+  // Update contact parameters along line & rabiola/trailing_line
   if (matched.mode === 'cut_voada') {
     if (playerReelingIn) {
       // Winding the carretilha pulls the tangled knot along the line toward the hand
-      // and draws the rabiola tether shorter toward the kite.
-      snag.sLine = Math.max(0.08, snag.sLine - dt * 0.14);
+      // and draws the rabiola or trailing-line tether shorter toward the kite.
+      snag.sLine = Math.max(0.06, snag.sLine - dt * 0.14);
       if (snag.attachMode === 'rabiola') {
         snag.sRabiola = Math.max(0.06, snag.sRabiola - dt * 0.14);
+      } else if (snag.attachMode === 'trailing_line') {
+        const totalTrail = Math.max(3.5, matched.cutKite.trailingLineMeters ?? 8);
+        const reelMps = Math.max(4.8, Math.max(0, playerKite.reelVelocity) * 1.45);
+        snag.sRabiola = Math.max(0.03, snag.sRabiola - (reelMps / totalTrail) * dt);
       }
     }
   } else {
@@ -3410,7 +3483,7 @@ export function stepRabiolaSnagSystem(
       dt,
     );
   } else {
-    // Off-center 'kite_body' snag (e.g. Raia without rabiola)
+    // Off-center 'kite_body' OR severed 'trailing_line' snag
     const attachWorld = getHookedKiteAttachWorld(
       cut,
       cut.yaw,
@@ -3428,7 +3501,10 @@ export function stepRabiolaSnagSystem(
     dirY = toKnotY / distToKnot;
     dirZ = toKnotZ / distToKnot;
 
-    const maxTether = 0.28;
+    const maxTether =
+      snag.attachMode === 'trailing_line'
+        ? Math.max(0.45, (cut.trailingLineMeters ?? 6.0) * clamp(snag.sRabiola, 0.03, 1.0))
+        : 0.28;
     const stretch = Math.max(0, distToKnot - maxTether);
 
     snag.hookTension = clamp(
@@ -3449,14 +3525,23 @@ export function stepRabiolaSnagSystem(
     cut.vy += (snag.lineKnotVel.y - cut.vy) * Math.min(0.65, motionCoupling * dt * 0.45);
     cut.vz += (snag.lineKnotVel.z - cut.vz) * Math.min(0.65, motionCoupling * dt * 0.45);
 
-    const pullGain = clamp(
-      distToKnot * 7.5 + (playerReelingIn ? 4.5 : 1.2) + (playerKite.isPulling ? 2.5 : 0),
-      1.5,
-      13.5,
-    );
-    cut.vx += (dirX * pullGain - cut.vx) * Math.min(1, 3.2 * dt);
-    cut.vy += (dirY * pullGain - cut.vy) * Math.min(1, 3.2 * dt);
-    cut.vz += (dirZ * pullGain - cut.vz) * Math.min(1, 3.2 * dt);
+    const pullGain =
+      snag.attachMode === 'trailing_line'
+        ? clamp(
+            stretch * 6.5 + (playerReelingIn ? 7.2 : 0.9) + (playerKite.isPulling ? 2.4 : 0),
+            0.8,
+            15.0,
+          )
+        : clamp(
+            distToKnot * 7.5 + (playerReelingIn ? 4.5 : 1.2) + (playerKite.isPulling ? 2.5 : 0),
+            1.5,
+            13.5,
+          );
+    if (snag.attachMode !== 'trailing_line' || stretch > 0.05 || playerReelingIn || playerKite.isPulling) {
+      cut.vx += (dirX * pullGain - cut.vx) * Math.min(1, 3.2 * dt);
+      cut.vy += (dirY * pullGain - cut.vy) * Math.min(1, 3.2 * dt);
+      cut.vz += (dirZ * pullGain - cut.vz) * Math.min(1, 3.2 * dt);
+    }
 
     const rx = attachWorld.x - cut.x;
     const ry = attachWorld.y - cut.y;
@@ -3483,6 +3568,71 @@ export function stepRabiolaSnagSystem(
       Math.cos(oscPhase) * (0.14 + windNorm * 0.12) +
       clamp(-dirY * 0.35, -0.45, 0.45);
     cut.pitch += ((targetPitch - cut.pitch) * 2.4 + torquePitch * 1.4 * snag.hookTension) * dt;
+  }
+
+  // Real very strong pull ("puxão muito forte") to slice free an aparada kite
+  // Never slices automatically or on a weak button press: requires sustained high tension + real pull force & cut power
+  const hasRealPullForce =
+    playerKite.isPulling &&
+    playerKite.tension >= 0.72 &&
+    (knotSpeed >= 0.35 ||
+      playerKite.reelVelocity >= 0.25 ||
+      snag.hookTension >= 0.52 ||
+      playerKite.tension >= 0.8);
+
+  if (snag.elapsedSec >= 0.22 && hasRealPullForce) {
+    const lineSpec = getLineTypeSpec(_playerLineId);
+    const targetSpec = getLineTypeSpec(cut.lineId ?? snag.targetLineId ?? 'linha-comum');
+    const duelRatio = clamp(
+      (lineSpec.cutPower / Math.max(0.28, targetSpec.durability)) * 0.85 + 0.35,
+      0.45,
+      2.4,
+    );
+    const tensionFactor = clamp((playerKite.tension - 0.65) / 0.35, 0.18, 1.25);
+    const speedFactor =
+      0.75 +
+      Math.min(0.85, knotSpeed * 0.12 + Math.max(0, playerKite.reelVelocity) * 0.08);
+    snag.slicePullStress = Math.min(
+      1.0,
+      snag.slicePullStress + 1.05 * duelRatio * tensionFactor * speedFactor * dt,
+    );
+  } else {
+    snag.slicePullStress = Math.max(0, snag.slicePullStress - 0.9 * dt);
+  }
+
+  if (snag.slicePullStress >= 1.0) {
+    const slicedId = matched.targetId;
+    const slicedName = matched.targetName;
+    cut.hookedToPlayer = false;
+    if (snag.attachMode === 'trailing_line' && cut.trailingLineMeters !== undefined) {
+      cut.trailingLineMeters = Math.max(
+        0.5,
+        cut.trailingLineMeters * clamp(snag.sRabiola, 0.08, 0.95),
+      );
+    }
+    cut.vx += effectiveWind.x * 0.35 - dirX * 1.4;
+    cut.vy += 1.1;
+    cut.vz += effectiveWind.z * 0.35 - dirZ * 1.4;
+    snag.lastReleasedTargetId = slicedId;
+    snag.cooldownTimer = 1.6;
+    resetRabiolaSnagState(snag);
+    return {
+      active: false,
+      mode: 'cut_voada',
+      targetId: slicedId,
+      targetName: slicedName,
+      playerPin: null,
+      rabiolaPin: null,
+      aparoProgress: 0,
+      sliceProgress: 1,
+      remainingSec: 0,
+      aparoCapturedCutId: null,
+      slicedFreeCutId: slicedId,
+      snagBotCutId: null,
+      justReleased: true,
+      durabilityOverrideBotId: null,
+      durabilityOverrideMult: 1.0,
+    };
   }
 
   // Gentle organic sag/pull on player line toward the hooked kite (zero sharp artificial V!)
@@ -3529,8 +3679,10 @@ export function stepRabiolaSnagSystem(
       playerPin: null,
       rabiolaPin: null,
       aparoProgress: 1,
+      sliceProgress: 0,
       remainingSec: 0,
       aparoCapturedCutId: capturedId,
+      slicedFreeCutId: null,
       snagBotCutId: null,
       justReleased: false,
       durabilityOverrideBotId: null,
@@ -3546,8 +3698,10 @@ export function stepRabiolaSnagSystem(
     playerPin,
     rabiolaPin,
     aparoProgress: snag.aparoProgress,
+    sliceProgress: snag.slicePullStress,
     remainingSec,
     aparoCapturedCutId: null,
+    slicedFreeCutId: null,
     snagBotCutId: null,
     justReleased: false,
     durabilityOverrideBotId: null,
@@ -3856,5 +4010,546 @@ export function stepRabiolaPicotadaPair(
     rabiolaPin,
   };
 }
+
+// === MULTI-CRUZO & MULTI-APARADA (SIMULTANEOUS LINE CROSSINGS & HOOKED KITES) ===
+
+export const MAX_SIMULTANEOUS_CRUZO_SLOTS = 6;
+export const MAX_SIMULTANEOUS_APARO_SLOTS = 6;
+
+export interface MultiCruzoState {
+  slots: CruzoContactState[];
+  cooldowns: Map<string, number>;
+}
+
+export interface MultiCruzoBotCutEvent {
+  botId: string;
+  cutParamPlayer: number;
+  cutParamBot: number;
+  cutPoint: Vec3;
+}
+
+export interface MultiCruzoResult {
+  primary: CruzoStepResult;
+  activeCount: number;
+  engagedBotIds: string[];
+  playerPins: LineCruzoPin[];
+  botPinsById: Map<string, LineCruzoPin>;
+  botCutEvents: MultiCruzoBotCutEvent[];
+  playerCut: boolean;
+  playerCutParam: number | null;
+}
+
+export function createInitialMultiCruzoState(): MultiCruzoState {
+  const slots: CruzoContactState[] = [];
+  for (let i = 0; i < MAX_SIMULTANEOUS_CRUZO_SLOTS; i++) {
+    slots.push(createInitialCruzoState());
+  }
+  return {
+    slots,
+    cooldowns: new Map(),
+  };
+}
+
+export function resetMultiCruzoState(multi: MultiCruzoState): void {
+  for (let i = 0; i < multi.slots.length; i++) {
+    resetCruzoState(multi.slots[i]);
+    multi.slots[i].cooldownTimer = 0;
+  }
+  multi.cooldowns.clear();
+}
+
+const _multiCruzoSingleCandScratch: CruzoStepCandidate[] = [];
+const _multiCruzoEngagedSetScratch = new Set<string>();
+
+export function stepMultiCruzoSystem(
+  multi: MultiCruzoState,
+  playerKite: KitePhysicsState,
+  playerLinePos: Float32Array,
+  playerStartNode: number,
+  playerNodeCount: number,
+  playerLineId: string,
+  candidates: readonly CruzoStepCandidate[],
+  dt: number,
+  botDurabilityOverrides?: Record<string, number>,
+): MultiCruzoResult {
+  if (dt > 0 && multi.cooldowns.size > 0) {
+    for (const [id, cd] of multi.cooldowns) {
+      if (cd <= dt) multi.cooldowns.delete(id);
+      else multi.cooldowns.set(id, cd - dt);
+    }
+  }
+
+  const playerPins: LineCruzoPin[] = [];
+  const botPinsById = new Map<string, LineCruzoPin>();
+  const engagedBotIds: string[] = [];
+  const botCutEvents: MultiCruzoBotCutEvent[] = [];
+  let playerCut = false;
+  let playerCutParam: number | null = null;
+  let primary: CruzoStepResult = {
+    active: false,
+    engagedBotId: null,
+    playerPin: null,
+    botPin: null,
+    botCut: false,
+    playerCut: false,
+    botCutProgress: 0,
+    playerCutProgress: 0,
+    cutParamPlayer: null,
+    cutParamBot: null,
+    cutPoint: null,
+  };
+
+  if (playerKite.mode !== 'flying' || dt <= 0) {
+    for (let i = 0; i < multi.slots.length; i++) {
+      resetCruzoState(multi.slots[i]);
+    }
+    return {
+      primary,
+      activeCount: 0,
+      engagedBotIds,
+      playerPins,
+      botPinsById,
+      botCutEvents,
+      playerCut: false,
+      playerCutParam: null,
+    };
+  }
+
+  _multiCruzoEngagedSetScratch.clear();
+
+  // 1. Step existing active cruzo slots independently against their own bot
+  for (let s = 0; s < multi.slots.length; s++) {
+    const slot = multi.slots[s];
+    slot.cooldownTimer = 0;
+    if (!slot.active || !slot.botId) continue;
+    const cand = candidates.find((c) => c.botId === slot.botId && c.botKite.mode === 'flying');
+    if (!cand) {
+      resetCruzoState(slot);
+      continue;
+    }
+    _multiCruzoSingleCandScratch.length = 1;
+    _multiCruzoSingleCandScratch[0] = cand;
+    const res = stepCruzoSystem(
+      slot,
+      playerKite,
+      playerLinePos,
+      playerStartNode,
+      playerNodeCount,
+      playerLineId,
+      _multiCruzoSingleCandScratch,
+      dt,
+      botDurabilityOverrides,
+    );
+    slot.cooldownTimer = 0;
+
+    if (res.botCut && res.engagedBotId) {
+      multi.cooldowns.set(res.engagedBotId, 0.9);
+      botCutEvents.push({
+        botId: res.engagedBotId,
+        cutParamPlayer: res.cutParamPlayer ?? 0.5,
+        cutParamBot: res.cutParamBot ?? 0.5,
+        cutPoint: res.cutPoint ?? { ...slot.contactPoint },
+      });
+    } else if (res.playerCut && !playerCut) {
+      playerCut = true;
+      playerCutParam = res.cutParamPlayer ?? 0.5;
+      primary = res;
+    } else if (res.active && res.engagedBotId) {
+      _multiCruzoEngagedSetScratch.add(res.engagedBotId);
+      engagedBotIds.push(res.engagedBotId);
+      if (res.playerPin) playerPins.push(res.playerPin);
+      if (res.botPin) botPinsById.set(res.engagedBotId, res.botPin);
+      if (!primary.active || res.botCutProgress >= primary.botCutProgress) {
+        primary = res;
+      }
+    }
+  }
+
+  // 2. Engage any additional unengaged opponent lines crossing ANY valid segment of the player's line
+  for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
+    const cand = candidates[cIdx];
+    if (cand.botKite.mode !== 'flying') continue;
+    if (_multiCruzoEngagedSetScratch.has(cand.botId)) continue;
+    if ((multi.cooldowns.get(cand.botId) ?? 0) > 0) continue;
+
+    let freeSlot: CruzoContactState | null = null;
+    for (let s = 0; s < multi.slots.length; s++) {
+      if (!multi.slots[s].active) {
+        freeSlot = multi.slots[s];
+        break;
+      }
+    }
+    if (!freeSlot) break;
+
+    freeSlot.cooldownTimer = 0;
+    _multiCruzoSingleCandScratch.length = 1;
+    _multiCruzoSingleCandScratch[0] = cand;
+    const res = stepCruzoSystem(
+      freeSlot,
+      playerKite,
+      playerLinePos,
+      playerStartNode,
+      playerNodeCount,
+      playerLineId,
+      _multiCruzoSingleCandScratch,
+      dt,
+      botDurabilityOverrides,
+    );
+    freeSlot.cooldownTimer = 0;
+
+    if (res.active && res.engagedBotId) {
+      _multiCruzoEngagedSetScratch.add(res.engagedBotId);
+      engagedBotIds.push(res.engagedBotId);
+      if (res.playerPin) playerPins.push(res.playerPin);
+      if (res.botPin) botPinsById.set(res.engagedBotId, res.botPin);
+      if (!primary.active) {
+        primary = res;
+      }
+    }
+  }
+
+  if (botCutEvents.length > 0 && !primary.botCut) {
+    const first = botCutEvents[0];
+    primary = {
+      ...primary,
+      engagedBotId: primary.engagedBotId ?? first.botId,
+      botCut: true,
+      cutParamPlayer: first.cutParamPlayer,
+      cutParamBot: first.cutParamBot,
+      cutPoint: first.cutPoint,
+    };
+  }
+
+  return {
+    primary,
+    activeCount: engagedBotIds.length,
+    engagedBotIds,
+    playerPins,
+    botPinsById,
+    botCutEvents,
+    playerCut,
+    playerCutParam,
+  };
+}
+
+export interface MultiRabiolaSnagState {
+  slots: RabiolaSnagState[];
+  cooldowns: Map<string, number>;
+}
+
+export interface MultiRabiolaSnagResult {
+  primary: RabiolaSnagResult;
+  activeCount: number;
+  hookedNames: string[];
+  hookedCutIds: Set<string>;
+  hookedBotIds: Set<string>;
+  slotAttachByCutId: Map<string, RabiolaSnagState>;
+  playerPins: LineCruzoPin[];
+  rabiolaPinsByTargetId: Map<string, RabiolaSnagPin>;
+  aparoCapturedCutIds: string[];
+  slicedFreeCutIds: string[];
+  snagBotCutEvents: Array<{ botId: string; cutParam: number; slotIndex: number }>;
+  rabiolaPicotadaEvents: Array<{ targetId: string; paramU: number; point: Vec3 | null }>;
+  durabilityOverrideByBotId: Record<string, number>;
+  maxSliceProgress: number;
+}
+
+export function createInitialMultiRabiolaSnagState(): MultiRabiolaSnagState {
+  const slots: RabiolaSnagState[] = [];
+  for (let i = 0; i < MAX_SIMULTANEOUS_APARO_SLOTS; i++) {
+    slots.push(createInitialRabiolaSnagState());
+  }
+  return {
+    slots,
+    cooldowns: new Map(),
+  };
+}
+
+export function resetMultiRabiolaSnagState(multi: MultiRabiolaSnagState): void {
+  for (let i = 0; i < multi.slots.length; i++) {
+    resetRabiolaSnagState(multi.slots[i]);
+    multi.slots[i].cooldownTimer = 0;
+  }
+  multi.cooldowns.clear();
+}
+
+export function transferMultiSnagToCutKite(
+  multi: MultiRabiolaSnagState,
+  cut: CutKiteEntityState,
+  playerPos?: Vec3,
+  options?: {
+    sourceBotId?: string | null;
+    attachModeOverride?: 'rabiola' | 'kite_body' | 'trailing_line';
+    sLineOverride?: number;
+    sRabiolaOverride?: number;
+    contactPoint?: Vec3;
+    preferredSlotIndex?: number;
+  },
+): RabiolaSnagState | null {
+  let targetSlot: RabiolaSnagState | null = null;
+  if (
+    options?.preferredSlotIndex !== undefined &&
+    options.preferredSlotIndex >= 0 &&
+    options.preferredSlotIndex < multi.slots.length
+  ) {
+    targetSlot = multi.slots[options.preferredSlotIndex];
+  }
+  if (!targetSlot && options?.sourceBotId) {
+    targetSlot =
+      multi.slots.find(
+        (s) => s.active && s.mode === 'bot_flying' && s.targetId === options.sourceBotId,
+      ) ?? null;
+  }
+  if (!targetSlot) {
+    targetSlot = multi.slots.find((s) => !s.active) ?? null;
+  }
+  if (!targetSlot) return null;
+
+  if (options?.contactPoint) {
+    targetSlot.contactPoint = { ...options.contactPoint };
+  }
+  transferSnagToCutKite(
+    targetSlot,
+    cut,
+    playerPos,
+    options?.attachModeOverride,
+    options?.sLineOverride,
+    options?.sRabiolaOverride,
+  );
+  return targetSlot;
+}
+
+const _multiSnagSingleCandScratch: RabiolaSnagCandidate[] = [];
+const _multiSnagDummyCruzo = createInitialCruzoState();
+const _multiSnagActiveIdsScratch = new Set<string>();
+
+export function stepMultiRabiolaSnagSystem(
+  multi: MultiRabiolaSnagState,
+  playerKite: KitePhysicsState,
+  playerLinePos: Float32Array,
+  playerStartNode: number,
+  playerNodeCount: number,
+  playerLineId: string,
+  candidates: readonly RabiolaSnagCandidate[],
+  dt: number,
+  options?: StepRabiolaSnagOptions,
+): MultiRabiolaSnagResult {
+  if (dt > 0 && multi.cooldowns.size > 0) {
+    for (const [id, cd] of multi.cooldowns) {
+      if (cd <= dt) multi.cooldowns.delete(id);
+      else multi.cooldowns.set(id, cd - dt);
+    }
+  }
+
+  const playerPins: LineCruzoPin[] = [];
+  const rabiolaPinsByTargetId = new Map<string, RabiolaSnagPin>();
+  const hookedNames: string[] = [];
+  const hookedCutIds = new Set<string>();
+  const hookedBotIds = new Set<string>();
+  const slotAttachByCutId = new Map<string, RabiolaSnagState>();
+  const aparoCapturedCutIds: string[] = [];
+  const slicedFreeCutIds: string[] = [];
+  const snagBotCutEvents: Array<{ botId: string; cutParam: number; slotIndex: number }> = [];
+  const rabiolaPicotadaEvents: Array<{ targetId: string; paramU: number; point: Vec3 | null }> = [];
+  const durabilityOverrideByBotId: Record<string, number> = {};
+  let maxSliceProgress = 0;
+
+  let primary: RabiolaSnagResult = {
+    active: false,
+    mode: null,
+    targetId: null,
+    targetName: null,
+    playerPin: null,
+    rabiolaPin: null,
+    aparoProgress: 0,
+    sliceProgress: 0,
+    remainingSec: 0,
+    aparoCapturedCutId: null,
+    slicedFreeCutId: null,
+    snagBotCutId: null,
+    justReleased: false,
+    durabilityOverrideBotId: null,
+    durabilityOverrideMult: 1.0,
+  };
+
+  if (playerKite.mode !== 'flying' || dt <= 0) {
+    for (let i = 0; i < multi.slots.length; i++) {
+      resetRabiolaSnagState(multi.slots[i]);
+    }
+    return {
+      primary,
+      activeCount: 0,
+      hookedNames,
+      hookedCutIds,
+      hookedBotIds,
+      slotAttachByCutId,
+      playerPins,
+      rabiolaPinsByTargetId,
+      aparoCapturedCutIds,
+      slicedFreeCutIds,
+      snagBotCutEvents,
+      rabiolaPicotadaEvents,
+      durabilityOverrideByBotId,
+      maxSliceProgress: 0,
+    };
+  }
+
+  _multiSnagActiveIdsScratch.clear();
+
+  // 1. Step every active slot independently
+  for (let s = 0; s < multi.slots.length; s++) {
+    const slot = multi.slots[s];
+    slot.cooldownTimer = 0;
+    if (!slot.active || !slot.targetId) continue;
+
+    const cand = candidates.find(
+      (c) =>
+        c.targetId === slot.targetId &&
+        c.mode === slot.mode &&
+        (c.mode === 'bot_flying' ? c.botKite.mode === 'flying' : !c.cutKite.collected),
+    );
+    if (!cand) {
+      resetRabiolaSnagState(slot);
+      continue;
+    }
+
+    _multiSnagSingleCandScratch.length = 1;
+    _multiSnagSingleCandScratch[0] = cand;
+    const res = stepRabiolaSnagSystem(
+      slot,
+      _multiSnagDummyCruzo,
+      playerKite,
+      playerLinePos,
+      playerStartNode,
+      playerNodeCount,
+      playerLineId,
+      _multiSnagSingleCandScratch,
+      dt,
+      options,
+    );
+    slot.cooldownTimer = 0;
+
+    if (res.aparoCapturedCutId) {
+      aparoCapturedCutIds.push(res.aparoCapturedCutId);
+    } else if (res.slicedFreeCutId) {
+      multi.cooldowns.set(res.slicedFreeCutId, 1.6);
+      slicedFreeCutIds.push(res.slicedFreeCutId);
+    } else if (res.snagBotCutId) {
+      snagBotCutEvents.push({
+        botId: res.snagBotCutId,
+        cutParam: res.snagBotCutParam ?? 0.96,
+        slotIndex: s,
+      });
+      _multiSnagActiveIdsScratch.add(res.snagBotCutId);
+      hookedBotIds.add(res.snagBotCutId);
+      if (res.playerPin) playerPins.push(res.playerPin);
+      if (res.rabiolaPin) rabiolaPinsByTargetId.set(res.snagBotCutId, res.rabiolaPin);
+    } else if (res.rabiolaPicotadaTargetId) {
+      multi.cooldowns.set(res.rabiolaPicotadaTargetId, 0.85);
+      rabiolaPicotadaEvents.push({
+        targetId: res.rabiolaPicotadaTargetId,
+        paramU: res.rabiolaPicotadaParamU ?? 0.5,
+        point: res.rabiolaPicotadaPoint ?? null,
+      });
+    } else if (res.justReleased && cand.targetId) {
+      multi.cooldowns.set(cand.targetId, RABIOLA_SNAG_CONSTANTS.reSnagCooldownSec);
+    } else if (res.active && res.targetId) {
+      _multiSnagActiveIdsScratch.add(res.targetId);
+      if (res.targetName) hookedNames.push(res.targetName);
+      if (res.mode === 'cut_voada') {
+        hookedCutIds.add(res.targetId);
+        slotAttachByCutId.set(res.targetId, slot);
+      } else {
+        hookedBotIds.add(res.targetId);
+      }
+      if (res.playerPin) playerPins.push(res.playerPin);
+      if (res.rabiolaPin) rabiolaPinsByTargetId.set(res.targetId, res.rabiolaPin);
+      if (res.durabilityOverrideBotId) {
+        durabilityOverrideByBotId[res.durabilityOverrideBotId] = res.durabilityOverrideMult;
+      }
+      const sp = res.sliceProgress ?? 0;
+      if (sp > maxSliceProgress) maxSliceProgress = sp;
+      if (!primary.active || (res.mode === 'cut_voada' && primary.mode !== 'cut_voada')) {
+        primary = res;
+      }
+    }
+  }
+
+  // 2. Scan remaining unhooked candidates so multiple crossed kites hook cleanly into free slots
+  for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
+    const cand = candidates[cIdx];
+    if (_multiSnagActiveIdsScratch.has(cand.targetId)) continue;
+    if ((multi.cooldowns.get(cand.targetId) ?? 0) > 0) continue;
+    if (cand.mode === 'bot_flying' && cand.botKite.mode !== 'flying') continue;
+    if (cand.mode === 'cut_voada' && (cand.cutKite.collected || cand.cutKite.hasLanded)) continue;
+
+    let freeSlot: RabiolaSnagState | null = null;
+    for (let s = 0; s < multi.slots.length; s++) {
+      if (!multi.slots[s].active) {
+        freeSlot = multi.slots[s];
+        break;
+      }
+    }
+    if (!freeSlot) break;
+
+    freeSlot.cooldownTimer = 0;
+    _multiSnagSingleCandScratch.length = 1;
+    _multiSnagSingleCandScratch[0] = cand;
+    const res = stepRabiolaSnagSystem(
+      freeSlot,
+      _multiSnagDummyCruzo,
+      playerKite,
+      playerLinePos,
+      playerStartNode,
+      playerNodeCount,
+      playerLineId,
+      _multiSnagSingleCandScratch,
+      dt,
+      options,
+    );
+    freeSlot.cooldownTimer = 0;
+
+    if (res.active && res.targetId) {
+      _multiSnagActiveIdsScratch.add(res.targetId);
+      if (res.targetName) hookedNames.push(res.targetName);
+      if (res.mode === 'cut_voada') {
+        hookedCutIds.add(res.targetId);
+        slotAttachByCutId.set(res.targetId, freeSlot);
+      } else {
+        hookedBotIds.add(res.targetId);
+      }
+      if (res.playerPin) playerPins.push(res.playerPin);
+      if (res.rabiolaPin) rabiolaPinsByTargetId.set(res.targetId, res.rabiolaPin);
+      const sp = res.sliceProgress ?? 0;
+      if (sp > maxSliceProgress) maxSliceProgress = sp;
+      if (!primary.active) {
+        primary = res;
+      }
+    }
+  }
+
+  return {
+    primary: {
+      ...primary,
+      aparoCapturedCutId: aparoCapturedCutIds[0] ?? primary.aparoCapturedCutId,
+      slicedFreeCutId: slicedFreeCutIds[0] ?? primary.slicedFreeCutId,
+      sliceProgress: Math.max(maxSliceProgress, primary.sliceProgress ?? 0),
+    },
+    activeCount: hookedCutIds.size + hookedBotIds.size,
+    hookedNames,
+    hookedCutIds,
+    hookedBotIds,
+    slotAttachByCutId,
+    playerPins,
+    rabiolaPinsByTargetId,
+    aparoCapturedCutIds,
+    slicedFreeCutIds,
+    snagBotCutEvents,
+    rabiolaPicotadaEvents,
+    durabilityOverrideByBotId,
+    maxSliceProgress,
+  };
+}
+
 
 

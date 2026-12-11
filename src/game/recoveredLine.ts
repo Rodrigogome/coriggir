@@ -117,9 +117,14 @@ function nextSegmentId(prefix: string): string {
 export function createCarretilhaLineChain(
   baseLineId?: string | null,
   overrideColorHex?: number | null,
+  availableBaseMeters?: number,
 ): CarretilhaLineChain {
   const spec = getLineTypeSpec(baseLineId);
   const profile = getLineVisualProfile(spec.id, overrideColorHex);
+  const len =
+    availableBaseMeters !== undefined && Number.isFinite(availableBaseMeters)
+      ? Math.max(0, Math.min(spec.maxLineMeters, Math.round(availableBaseMeters * 100) / 100))
+      : Math.max(10, spec.maxLineMeters);
   const baseSegment: LineChainSegment = {
     id: 'carretilha-base',
     lineId: spec.id,
@@ -127,7 +132,7 @@ export function createCarretilhaLineChain(
     colorHex: profile.colorHex,
     thickness: profile.thickness,
     fiberScale: profile.fiberScale,
-    lengthMeters: Math.max(10, spec.maxLineMeters),
+    lengthMeters: len,
     source: 'carretilha',
   };
   return {
@@ -153,10 +158,15 @@ export function recomputeChainTotal(chain: CarretilhaLineChain): number {
 export function syncCarretilhaBaseLine(
   chain: CarretilhaLineChain,
   baseLineId?: string | null,
+  availableBaseMeters?: number,
 ): CarretilhaLineChain {
   const spec = getLineTypeSpec(baseLineId);
   const profile = getLineVisualProfile(spec.id);
   const baseIdx = chain.segments.findIndex((s) => s.source === 'carretilha');
+  const len =
+    availableBaseMeters !== undefined && Number.isFinite(availableBaseMeters)
+      ? Math.max(0, Math.min(spec.maxLineMeters, Math.round(availableBaseMeters * 100) / 100))
+      : Math.max(10, spec.maxLineMeters);
   const nextBase: LineChainSegment = {
     id: baseIdx >= 0 ? chain.segments[baseIdx].id : 'carretilha-base',
     lineId: spec.id,
@@ -164,7 +174,7 @@ export function syncCarretilhaBaseLine(
     colorHex: profile.colorHex,
     thickness: profile.thickness,
     fiberScale: profile.fiberScale,
-    lengthMeters: Math.max(10, spec.maxLineMeters),
+    lengthMeters: len,
     source: 'carretilha',
   };
   if (baseIdx >= 0) {
@@ -244,6 +254,42 @@ export function trimOuterLineFromChain(
     }
   }
   return recomputeChainTotal(chain);
+}
+
+/**
+ * Consumes lost line meters from a cut/break: outer captured voada segments are trimmed first,
+ * and any remaining lost meters permanently consume the carretilha's base spool stock (down to 0m).
+ */
+export function consumeChainFromCut(
+  chain: CarretilhaLineChain,
+  lostOuterMeters: number,
+): { newTotalMeters: number; baseLostMeters: number; baseRemainingMeters: number } {
+  let remainingToTrim = Math.max(0, lostOuterMeters);
+  if (remainingToTrim > 0) {
+    while (chain.segments.length > 0 && remainingToTrim > 0.01) {
+      const outer = chain.segments[chain.segments.length - 1];
+      if (outer.source === 'carretilha') break;
+      if (outer.lengthMeters <= remainingToTrim + 0.05) {
+        remainingToTrim -= outer.lengthMeters;
+        chain.segments.pop();
+      } else {
+        outer.lengthMeters = Math.round((outer.lengthMeters - remainingToTrim) * 100) / 100;
+        remainingToTrim = 0;
+      }
+    }
+  }
+  let baseLostMeters = 0;
+  const baseSeg = chain.segments.find((s) => s.source === 'carretilha');
+  if (baseSeg && remainingToTrim > 0) {
+    baseLostMeters = Math.min(baseSeg.lengthMeters, remainingToTrim);
+    baseSeg.lengthMeters = Math.max(0, Math.round((baseSeg.lengthMeters - baseLostMeters) * 100) / 100);
+  }
+  const newTotalMeters = recomputeChainTotal(chain);
+  return {
+    newTotalMeters,
+    baseLostMeters: Math.round(baseLostMeters * 100) / 100,
+    baseRemainingMeters: baseSeg ? baseSeg.lengthMeters : 0,
+  };
 }
 
 /**

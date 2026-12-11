@@ -72,6 +72,7 @@ import {
   RABIOLA_STYLE_CATALOG,
 } from '../game/rabiolaCatalog';
 import type { BuyMarimbaResult } from '../game/kiteInventory';
+import { getLineRemainingStockMeters, getLinhaRefillPrice } from '../game/kiteInventory';
 import {
   BAMBOO_CATALOG,
   CARRETILHA_SHOP_CATALOG,
@@ -94,6 +95,7 @@ export interface ShopModalProps {
   onBuyCarretilha: (carretilhaId: string) => BuyGearResult;
   onBuyManivela: (manivelaId: string) => BuyGearResult;
   onBuyLinha: (lineId: string) => BuyGearResult;
+  onRefillLinha?: (lineId: string) => BuyGearResult;
   onBuyRabiola: (meters: number, styleId: string) => BuyRabiolaPackResult;
   onBuyRodFinish: (finishId: RodFinishId) => BuyRodFinishResult;
   onBuyBamboo: (bambooId: BambooId) => BuyBambooResult;
@@ -192,6 +194,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   onBuyCarretilha,
   onBuyManivela,
   onBuyLinha,
+  onRefillLinha,
   onBuyRabiola,
   onBuyRodFinish,
   onBuyBamboo,
@@ -1857,52 +1860,90 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                         </div>
 
                         <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1E3048]">
-                          <span className="text-[11px] font-bold text-[#CBD5E1]">
-                            {isEquipped ? (
-                              <strong className="text-[#4ADE80]">
-                                Equipada ({line.thicknessMm.toFixed(2)}mm · {line.maxLineMeters}m)
-                              </strong>
-                            ) : isOwned ? (
-                              <span className="text-[#38BDF8]">No inventário: 1</span>
-                            ) : (
-                              <span className="text-[#94A3B8]">No inventário: 0</span>
-                            )}
-                          </span>
+                          {(() => {
+                            const remMeters = isOwned
+                              ? getLineRemainingStockMeters(inventory, line.id)
+                              : line.maxLineMeters;
+                            const needsRefill = isOwned && remMeters < line.maxLineMeters - 0.1;
+                            const refillPrice = needsRefill
+                              ? getLinhaRefillPrice(inventory, line.id)
+                              : 0;
+                            const canRefill = needsRefill && inventory.coins >= refillPrice;
+                            return (
+                              <>
+                                <span className="text-[11px] font-bold text-[#CBD5E1] tabular-nums">
+                                  {isEquipped ? (
+                                    <strong className="text-[#4ADE80]">
+                                      Equipada ({remMeters.toFixed(0)}m / {line.maxLineMeters}m)
+                                    </strong>
+                                  ) : isOwned ? (
+                                    <span className={remMeters <= 2 ? 'text-[#FCA5A5]' : 'text-[#38BDF8]'}>
+                                      Restante: {remMeters.toFixed(0)}m / {line.maxLineMeters}m
+                                    </span>
+                                  ) : (
+                                    <span className="text-[#94A3B8]">No inventário: 0</span>
+                                  )}
+                                </span>
 
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              data-testid={`preview-linha-${line.id}`}
-                              onClick={() =>
-                                setPreviewSubject({ mode: 'linha', lineTypeId: line.id })
-                              }
-                              className="px-2.5 py-1.5 rounded-lg bg-[#0F1926] hover:bg-[#1E293B] border border-[#EAB308]/70 text-[11px] font-bold text-[#FDE047] cursor-pointer"
-                            >
-                              Ver 3D
-                            </button>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    data-testid={`preview-linha-${line.id}`}
+                                    onClick={() =>
+                                      setPreviewSubject({ mode: 'linha', lineTypeId: line.id })
+                                    }
+                                    className="px-2.5 py-1.5 rounded-lg bg-[#0F1926] hover:bg-[#1E293B] border border-[#EAB308]/70 text-[11px] font-bold text-[#FDE047] cursor-pointer"
+                                  >
+                                    Ver 3D
+                                  </button>
 
-                            {isOwned ? (
-                              <button
-                                type="button"
-                                data-testid={`equip-linha-${line.id}`}
-                                disabled={isEquipped}
-                                onClick={() => onEquipGear(line.id)}
-                                className="px-3 py-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0EA5E9] disabled:bg-[#14532D] disabled:text-[#86EFAC] text-white text-xs font-black uppercase tracking-wider cursor-pointer disabled:cursor-default"
-                              >
-                                {isEquipped ? 'Em Uso' : 'Equipar'}
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                data-testid={`buy-linha-${line.id}`}
-                                disabled={!canAfford}
-                                onClick={() => handleBuyLinha(line.id)}
-                                className="px-3 py-1.5 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] disabled:bg-[#334155] disabled:text-[#94A3B8] text-[#052E16] text-xs font-black uppercase tracking-wider cursor-pointer disabled:cursor-not-allowed"
-                              >
-                                Comprar
-                              </button>
-                            )}
-                          </div>
+                                  {needsRefill && onRefillLinha && (
+                                    <button
+                                      type="button"
+                                      data-testid={`refill-linha-${line.id}`}
+                                      disabled={!canRefill}
+                                      onClick={() => {
+                                        const res = onRefillLinha(line.id);
+                                        if (res.error) {
+                                          showNotice(res.error, 'error');
+                                        } else {
+                                          showNotice(
+                                            `Carretel de ${line.name} recarregado (${line.maxLineMeters}m)!`,
+                                            'ok',
+                                          );
+                                        }
+                                      }}
+                                      className="px-2.5 py-1.5 rounded-lg bg-[#EAB308] hover:bg-[#FACC15] disabled:bg-[#334155] disabled:text-[#94A3B8] text-[#111827] text-[11px] font-black uppercase tracking-wider cursor-pointer disabled:cursor-not-allowed"
+                                    >
+                                      Recarregar R$ {refillPrice}
+                                    </button>
+                                  )}
+
+                                  {isOwned ? (
+                                    <button
+                                      type="button"
+                                      data-testid={`equip-linha-${line.id}`}
+                                      disabled={isEquipped}
+                                      onClick={() => onEquipGear(line.id)}
+                                      className="px-3 py-1.5 rounded-lg bg-[#0284C7] hover:bg-[#0EA5E9] disabled:bg-[#14532D] disabled:text-[#86EFAC] text-white text-xs font-black uppercase tracking-wider cursor-pointer disabled:cursor-default"
+                                    >
+                                      {isEquipped ? 'Em Uso' : 'Equipar'}
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      data-testid={`buy-linha-${line.id}`}
+                                      disabled={!canAfford}
+                                      onClick={() => handleBuyLinha(line.id)}
+                                      className="px-3 py-1.5 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] disabled:bg-[#334155] disabled:text-[#94A3B8] text-[#052E16] text-xs font-black uppercase tracking-wider cursor-pointer disabled:cursor-not-allowed"
+                                    >
+                                      Comprar
+                                    </button>
+                                  )}
+                                </div>
+                              </>
+                            );
+                          })()}
                         </div>
                       </div>
                     );
@@ -3287,9 +3328,12 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                               data-testid={`nose-ornament-${orn.id}`}
                               onClick={() =>
                                 commitChange((next) => {
+                                  const prev = normalizeNoseOrnament(next.noseOrnament, editingModelId);
                                   next.noseOrnament = {
                                     modelId: orn.id,
                                     colorHex: '#1d4ed8',
+                                    verticalOffsetCm: prev.verticalOffsetCm ?? 0,
+                                    sizeScale: prev.sizeScale ?? 1.0,
                                   };
                                   return next;
                                 })
@@ -3308,6 +3352,70 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                           );
                         })}
                       </div>
+
+                      {activeOrnament.modelId === 'pipinha_diamante' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#38BDF8]/25">
+                          <div>
+                            <div className="flex items-center justify-between text-[11px] font-bold text-[#E2E8F0] mb-1">
+                              <span>Posição Vertical (Bico)</span>
+                              <span className="text-[#38BDF8] font-black">
+                                {(activeOrnament.verticalOffsetCm ?? 0) >= 0 ? '+' : ''}
+                                {(activeOrnament.verticalOffsetCm ?? 0).toFixed(1)} cm
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={-5}
+                              max={3.5}
+                              step={0.5}
+                              value={activeOrnament.verticalOffsetCm ?? 0}
+                              data-testid="nose-ornament-vertical-slider"
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                commitChange((next) => {
+                                  const prev = normalizeNoseOrnament(next.noseOrnament, editingModelId);
+                                  next.noseOrnament = {
+                                    ...prev,
+                                    modelId: 'pipinha_diamante',
+                                    verticalOffsetCm: val,
+                                  };
+                                  return next;
+                                });
+                              }}
+                              className="w-full accent-[#38BDF8] cursor-pointer"
+                            />
+                          </div>
+                          <div>
+                            <div className="flex items-center justify-between text-[11px] font-bold text-[#E2E8F0] mb-1">
+                              <span>Tamanho / Largura</span>
+                              <span className="text-[#38BDF8] font-black">
+                                {Math.round((activeOrnament.sizeScale ?? 1.0) * 100)}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.6}
+                              max={1.6}
+                              step={0.05}
+                              value={activeOrnament.sizeScale ?? 1.0}
+                              data-testid="nose-ornament-size-slider"
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                commitChange((next) => {
+                                  const prev = normalizeNoseOrnament(next.noseOrnament, editingModelId);
+                                  next.noseOrnament = {
+                                    ...prev,
+                                    modelId: 'pipinha_diamante',
+                                    sizeScale: val,
+                                  };
+                                  return next;
+                                });
+                              }}
+                              className="w-full accent-[#38BDF8] cursor-pointer"
+                            />
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })()}

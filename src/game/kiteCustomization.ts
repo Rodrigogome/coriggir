@@ -171,6 +171,8 @@ export type NoseOrnamentModelId = 'none' | 'pipinha_diamante';
 export interface NoseOrnamentConfig {
   modelId: NoseOrnamentModelId;
   colorHex: string;
+  verticalOffsetCm?: number; // -5..3.5 cm along central spine Y axis ONLY
+  sizeScale?: number; // 0.6..1.6 proportional size multiplier
 }
 
 export interface NoseOrnamentSpec {
@@ -179,9 +181,20 @@ export interface NoseOrnamentSpec {
   subtitle: string;
 }
 
+export const NOSE_ORNAMENT_LIMITS = {
+  minVerticalOffsetCm: -5.0,
+  maxVerticalOffsetCm: 3.5,
+  defaultVerticalOffsetCm: 0,
+  minSizeScale: 0.6,
+  maxSizeScale: 1.6,
+  defaultSizeScale: 1.0,
+} as const;
+
 export const DEFAULT_NOSE_ORNAMENT: NoseOrnamentConfig = {
   modelId: 'none',
   colorHex: '#1d4ed8',
+  verticalOffsetCm: NOSE_ORNAMENT_LIMITS.defaultVerticalOffsetCm,
+  sizeScale: NOSE_ORNAMENT_LIMITS.defaultSizeScale,
 };
 
 export function supportsNoseOrnament(modelId: KiteModelId | null | undefined): boolean {
@@ -213,14 +226,32 @@ export function normalizeNoseOrnament(
     return {
       modelId: 'none',
       colorHex: DEFAULT_NOSE_ORNAMENT.colorHex,
+      verticalOffsetCm: NOSE_ORNAMENT_LIMITS.defaultVerticalOffsetCm,
+      sizeScale: NOSE_ORNAMENT_LIMITS.defaultSizeScale,
     };
   }
+  const rawVert = Number(raw?.verticalOffsetCm);
+  const verticalOffsetCm = Number.isFinite(rawVert)
+    ? Math.max(
+        NOSE_ORNAMENT_LIMITS.minVerticalOffsetCm,
+        Math.min(NOSE_ORNAMENT_LIMITS.maxVerticalOffsetCm, Math.round(rawVert * 10) / 10),
+      )
+    : NOSE_ORNAMENT_LIMITS.defaultVerticalOffsetCm;
+  const rawSize = Number(raw?.sizeScale);
+  const sizeScale = Number.isFinite(rawSize)
+    ? Math.max(
+        NOSE_ORNAMENT_LIMITS.minSizeScale,
+        Math.min(NOSE_ORNAMENT_LIMITS.maxSizeScale, Math.round(rawSize * 100) / 100),
+      )
+    : NOSE_ORNAMENT_LIMITS.defaultSizeScale;
   return {
     modelId: isValidNoseOrnamentId(raw?.modelId) ? raw.modelId : 'none',
     colorHex:
       typeof raw?.colorHex === 'string' && raw.colorHex.trim().length > 0
         ? raw.colorHex
         : DEFAULT_NOSE_ORNAMENT.colorHex,
+    verticalOffsetCm,
+    sizeScale,
   };
 }
 

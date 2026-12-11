@@ -444,18 +444,30 @@ export function loseKite(kite: KitePhysicsState): boolean {
   return true;
 }
 
-export function launchKite(kite: KitePhysicsState, player: PlayerState): boolean {
+export function launchKite(
+  kite: KitePhysicsState,
+  player: PlayerState,
+  availableMaxLineMeters?: number,
+): boolean {
   if (kite.mode === 'flying') return false;
+  if (availableMaxLineMeters !== undefined && availableMaxLineMeters < 2.0) {
+    return false;
+  }
   const hand = getPlayerHandPosition(player);
   const sinY = Math.sin(player.yaw);
   const cosY = Math.cos(player.yaw);
 
   kite.mode = 'flying';
-  kite.maxLineLength = null;
+  kite.maxLineLength =
+    availableMaxLineMeters !== undefined && Number.isFinite(availableMaxLineMeters)
+      ? Math.max(2.0, availableMaxLineMeters)
+      : null;
   kite.minLineLength = null;
   kite.isRecoveredVoada = false;
   kite.voadaInstability = 0;
-  const nextLen = Math.max(8.5, Math.min(13.0, kite.lineLength || 10.5));
+  const cap = kite.maxLineLength ?? KITE_PHYSICS_CONSTANTS.maxLineLength;
+  const minInitial = Math.min(8.5, cap);
+  const nextLen = Math.max(minInitial, Math.min(cap, Math.min(13.0, kite.lineLength || 10.5)));
   kite.lineLength = nextLen;
   kite.targetLineLength = nextLen;
   kite.letOutSlack = 0;
@@ -580,6 +592,7 @@ export interface KiteStepResult {
   retractedToGround: boolean;
   tenteioIntensity: number;
   tensionRate: number;
+  letOutBlocked?: boolean;
 }
 
 export function stepKitePhysics(
@@ -733,7 +746,11 @@ export function stepKitePhysics(
       baseTarget - input.reelInSteps * wheelStep,
     );
   }
+  let letOutBlocked = false;
   if (input.letOutSteps > 0) {
+    if (kite.lineLength >= effectiveMaxLine - 0.05) {
+      letOutBlocked = true;
+    }
     const baseTarget = Math.max(kite.targetLineLength, kite.lineLength);
     kite.targetLineLength = Math.min(
       effectiveMaxLine,
@@ -1200,5 +1217,6 @@ export function stepKitePhysics(
     retractedToGround: false,
     tenteioIntensity,
     tensionRate,
+    letOutBlocked,
   };
 }

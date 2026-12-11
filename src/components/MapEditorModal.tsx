@@ -13,9 +13,19 @@ import {
 } from '../game/botKiteRandomizer';
 import { ROD_FINISH_LABELS, type RodFinishId } from '../game/kiteCustomization';
 import { kiteHasRabiola } from '../game/kiteInventory';
+import {
+  COLLECTOR_VEHICLE_CHOICES,
+  COLLECTOR_VEHICLE_COLOR_OPTIONS,
+} from '../game/canavialCollectorBots';
+import {
+  MARIMBA_CATALOG,
+  MARIMBA_COLOR_CATALOG,
+} from '../game/marimbaCatalog';
 import type {
   BotCombatIntensity,
   BotPlacementSpec,
+  CollectorBotPlacementSpec,
+  CollectorVehicleKind,
   HouseSpec,
   PoleSpec,
   RoadSegmentSpec,
@@ -157,6 +167,10 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
     selected?.kind === 'xepeiro'
       ? (doc.xepeiros ?? []).find((x) => x.id === selected.id)
       : undefined;
+  const selectedCollectorBot: CollectorBotPlacementSpec | undefined =
+    selected?.kind === 'collector_bot'
+      ? (doc.collectorBots ?? []).find((c) => c.id === selected.id)
+      : undefined;
 
   const hasSelectedObject = Boolean(
     selectedHouse ||
@@ -167,7 +181,8 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
       selectedProp ||
       selectedTerrainMod ||
       selectedBot ||
-      selectedXepeiro,
+      selectedXepeiro ||
+      selectedCollectorBot,
   );
 
   const handleExportJson = () => {
@@ -625,6 +640,9 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
                 <div>
                   Bots: {(doc.bots ?? []).length} · Xepeiros: {(doc.xepeiros ?? []).length}
                 </div>
+                <div>
+                  Coletores (Carro): {(doc.collectorBots ?? []).length}
+                </div>
               </div>
             </div>
           ) : (
@@ -818,7 +836,9 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
                                 ? `Bot (${selectedBot.name})`
                                 : selectedXepeiro
                                   ? `Xepeiro (${selectedXepeiro.name})`
-                                  : 'Pincel de Terreno & Montanha'}
+                                  : selectedCollectorBot
+                                    ? `Bot Coletor (${selectedCollectorBot.name})`
+                                    : 'Pincel de Terreno & Montanha'}
               </div>
             </div>
             {hasSelectedObject && (
@@ -2352,6 +2372,264 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
                       />
                     </div>
                   )}
+                </div>
+              </>
+            )}
+
+            {/* COLLECTOR BOT INSPECTOR */}
+            {selectedCollectorBot && (
+              <>
+                {renderPositionControls(
+                  selectedCollectorBot.x,
+                  selectedCollectorBot.baseY ??
+                    terrainHeightAt(selectedCollectorBot.x, selectedCollectorBot.z),
+                  selectedCollectorBot.z,
+                  selectedCollectorBot.rotationY,
+                  (nx, ny, nz) =>
+                    updateSelectedEntity(
+                      (d) =>
+                        (d.collectorBots ?? []).find(
+                          (c) => c.id === selectedCollectorBot.id,
+                        ),
+                      (c) => {
+                        c.x = nx;
+                        c.baseY = ny;
+                        c.z = nz;
+                      },
+                    ),
+                  (nrot) =>
+                    updateSelectedEntity(
+                      (d) =>
+                        (d.collectorBots ?? []).find(
+                          (c) => c.id === selectedCollectorBot.id,
+                        ),
+                      (c) => {
+                        c.rotationY = nrot;
+                      },
+                    ),
+                  () =>
+                    updateSelectedEntity(
+                      (d) =>
+                        (d.collectorBots ?? []).find(
+                          (c) => c.id === selectedCollectorBot.id,
+                        ),
+                      (c) => {
+                        c.baseY = terrainHeightAt(c.x, c.z);
+                      },
+                    ),
+                )}
+
+                <div className="space-y-2 p-2.5 rounded-lg bg-[#0F1823] border border-[#334155]">
+                  <div className="text-[11px] font-black uppercase tracking-wider text-[#FACC15]">
+                    Bot Coletor de Pipão — Carro
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-[#94A3B8] font-bold mb-0.5">
+                      Nome
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={32}
+                      value={selectedCollectorBot.name}
+                      onChange={(e) =>
+                        updateSelectedEntity(
+                          (d) =>
+                            (d.collectorBots ?? []).find(
+                              (c) => c.id === selectedCollectorBot.id,
+                            ),
+                          (c) => {
+                            c.name = e.target.value;
+                          },
+                        )
+                      }
+                      className="w-full px-2 py-1 rounded bg-[#162230] border border-[#334155] text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-[#94A3B8] font-bold mb-0.5">
+                      Veículo
+                    </label>
+                    <select
+                      data-testid="collector-vehicle-select"
+                      value={selectedCollectorBot.vehicleKind}
+                      onChange={(e) =>
+                        updateSelectedEntity(
+                          (d) =>
+                            (d.collectorBots ?? []).find(
+                              (c) => c.id === selectedCollectorBot.id,
+                            ),
+                          (c) => {
+                            c.vehicleKind = e.target.value as CollectorVehicleKind;
+                          },
+                        )
+                      }
+                      className="w-full px-2 py-1 rounded bg-[#162230] border border-[#334155] text-white"
+                    >
+                      {COLLECTOR_VEHICLE_CHOICES.map((vc) => (
+                        <option key={vc.kind} value={vc.kind}>
+                          {vc.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-[#94A3B8] font-bold mb-1">
+                      Cor do Carro
+                    </label>
+                    <div className="flex flex-wrap gap-1.5 mb-1.5">
+                      {COLLECTOR_VEHICLE_COLOR_OPTIONS.map((colOpt) => {
+                        const active =
+                          selectedCollectorBot.vehicleColorHex.toLowerCase() ===
+                          colOpt.hex.toLowerCase();
+                        return (
+                          <button
+                            key={colOpt.hex}
+                            type="button"
+                            title={colOpt.name}
+                            onClick={() =>
+                              updateSelectedEntity(
+                                (d) =>
+                                  (d.collectorBots ?? []).find(
+                                    (c) => c.id === selectedCollectorBot.id,
+                                  ),
+                                (c) => {
+                                  c.vehicleColorHex = colOpt.hex;
+                                },
+                              )
+                            }
+                            className={`w-6 h-6 rounded border cursor-pointer ${
+                              active
+                                ? 'border-[#FACC15] ring-2 ring-[#FACC15]/60'
+                                : 'border-[#475569]'
+                            }`}
+                            style={{ backgroundColor: colOpt.hex }}
+                          />
+                        );
+                      })}
+                    </div>
+                    <input
+                      type="color"
+                      value={selectedCollectorBot.vehicleColorHex}
+                      onChange={(e) =>
+                        updateSelectedEntity(
+                          (d) =>
+                            (d.collectorBots ?? []).find(
+                              (c) => c.id === selectedCollectorBot.id,
+                            ),
+                          (c) => {
+                            c.vehicleColorHex = e.target.value;
+                          },
+                        )
+                      }
+                      className="w-full h-7 rounded bg-[#162230] border border-[#334155] cursor-pointer"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-[#94A3B8] font-bold mb-0.5">
+                      Marimba Equipada
+                    </label>
+                    <select
+                      data-testid="collector-marimba-select"
+                      value={
+                        selectedCollectorBot.marimbaSpecId ??
+                        'marimba-carretel-reforcado'
+                      }
+                      onChange={(e) =>
+                        updateSelectedEntity(
+                          (d) =>
+                            (d.collectorBots ?? []).find(
+                              (c) => c.id === selectedCollectorBot.id,
+                            ),
+                          (c) => {
+                            c.marimbaSpecId = e.target.value;
+                          },
+                        )
+                      }
+                      className="w-full px-2 py-1 rounded bg-[#162230] border border-[#334155] text-white"
+                    >
+                      {MARIMBA_CATALOG.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name} ({m.maxRangeMeters}m)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-[#94A3B8] font-bold mb-0.5">
+                      Cor da Linha da Marimba
+                    </label>
+                    <select
+                      value={selectedCollectorBot.marimbaColorId ?? 'verde'}
+                      onChange={(e) =>
+                        updateSelectedEntity(
+                          (d) =>
+                            (d.collectorBots ?? []).find(
+                              (c) => c.id === selectedCollectorBot.id,
+                            ),
+                          (c) => {
+                            c.marimbaColorId = e.target.value;
+                          },
+                        )
+                      }
+                      className="w-full px-2 py-1 rounded bg-[#162230] border border-[#334155] text-white"
+                    >
+                      {MARIMBA_COLOR_CATALOG.map((mc) => (
+                        <option key={mc.id} value={mc.id}>
+                          {mc.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div>
+                      <label className="block text-[11px] text-[#94A3B8] font-bold mb-0.5">
+                        Camisa
+                      </label>
+                      <input
+                        type="color"
+                        value={selectedCollectorBot.shirtHex}
+                        onChange={(e) =>
+                          updateSelectedEntity(
+                            (d) =>
+                              (d.collectorBots ?? []).find(
+                                (c) => c.id === selectedCollectorBot.id,
+                              ),
+                            (c) => {
+                              c.shirtHex = e.target.value;
+                            },
+                          )
+                        }
+                        className="w-full h-7 rounded bg-[#162230] border border-[#334155] cursor-pointer"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-[#94A3B8] font-bold mb-0.5">
+                        Boné
+                      </label>
+                      <input
+                        type="color"
+                        value={selectedCollectorBot.capHex}
+                        onChange={(e) =>
+                          updateSelectedEntity(
+                            (d) =>
+                              (d.collectorBots ?? []).find(
+                                (c) => c.id === selectedCollectorBot.id,
+                              ),
+                            (c) => {
+                              c.capHex = e.target.value;
+                            },
+                          )
+                        }
+                        className="w-full h-7 rounded bg-[#162230] border border-[#334155] cursor-pointer"
+                      />
+                    </div>
+                  </div>
                 </div>
               </>
             )}

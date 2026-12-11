@@ -257,6 +257,26 @@ export interface XepeiroPlacementSpec {
   carretilhaVariantId?: string;
 }
 
+export type CollectorVehicleKind = 'gol_g2' | 'hatch' | 'sedan' | 'van';
+
+export interface CollectorBotPlacementSpec {
+  id: string;
+  name: string;
+  presetKey: string;
+  x: number;
+  z: number;
+  baseY?: number;
+  rotationY: number;
+  vehicleKind: CollectorVehicleKind;
+  vehicleColorHex: string;
+  shirtHex: string;
+  shortsHex: string;
+  capHex: string;
+  skinHex: string;
+  marimbaSpecId?: string;
+  marimbaColorId?: string;
+}
+
 export interface WorldMapDocument {
   version: 1;
   savedAt: string;
@@ -274,6 +294,7 @@ export interface WorldMapDocument {
   terrainMods: TerrainModSpec[];
   bots?: BotPlacementSpec[];
   xepeiros?: XepeiroPlacementSpec[];
+  collectorBots?: CollectorBotPlacementSpec[];
 }
 
 
@@ -328,11 +349,14 @@ export interface HudSnapshot {
   cruzoActive: boolean;
   cruzoProgressPct: number;
   cruzoBotName: string | null;
+  cruzoEngagedCount?: number;
   rabiolaSnagActive: boolean;
   rabiolaSnagMode: 'bot_flying' | 'cut_voada' | null;
   rabiolaSnagTargetName: string | null;
   rabiolaSnagProgressPct: number;
   rabiolaSnagRemainingSec: number;
+  aparoHookedCount?: number;
+  aparoSlicePct?: number;
   nearbyCutKiteName: string | null;
   nearbyGrabbableLineKiteName: string | null;
   isHoldingRecoveredLine: boolean;
@@ -343,6 +367,9 @@ export interface HudSnapshot {
   isTyingKnot?: boolean;
   lineSegments?: Array<{ label: string; colorHex: string; lengthMeters: number; source: 'carretilha' | 'captured' }>;
   maxLineLength: number;
+  spooledLineRemainingMeters?: number;
+  lineCapacityMeters?: number;
+  lineStockDepleted?: boolean;
   botsFlyingCount: number;
   cutKitesCount: number;
   nearBikeShopCounter: boolean;

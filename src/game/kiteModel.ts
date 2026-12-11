@@ -1555,10 +1555,13 @@ function buildNoseOrnamentGroup(
   const ornGroup = new THREE.Group();
   ornGroup.name = `kite_nose_ornament_${ornament.modelId}`;
 
-  const miniH = 0.088 * scale;
-  const miniHalfW = 0.036 * scale;
-  // Mounted directly onto the central stick tip (anchors.topTip) without extending the stick
-  const miniBaseY = topTipAnchor.y - miniH * 0.42;
+  const sizeScale = ornament.sizeScale ?? 1.0;
+  const verticalOffsetCm = ornament.verticalOffsetCm ?? 0;
+  const miniH = 0.088 * sizeScale * scale;
+  const miniHalfW = 0.036 * sizeScale * scale;
+  // Mounted directly onto the central stick tip (anchors.topTip) along spine Y axis ONLY
+  const rawBaseY = topTipAnchor.y - miniH * 0.42 + verticalOffsetCm * 0.01 * scale;
+  const miniBaseY = Math.min(topTipAnchor.y - 0.008 * scale, rawBaseY);
   const miniMidY = miniBaseY + miniH * 0.56;
   const miniTopY = miniBaseY + miniH;
   const miniZ = topTipAnchor.z + (Math.max(spineRadiusNorm, 0.0028) + 0.0010) * scale;

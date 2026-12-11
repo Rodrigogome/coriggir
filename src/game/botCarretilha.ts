@@ -1271,8 +1271,24 @@ export function computeReelWoundFillRatio(params: {
   isRetracting: boolean;
   retractProgress: number;
   baseFillAtCut?: number;
+  remainingStockMeters?: number;
+  capacityMeters?: number;
 }): number {
   const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+  if (
+    params.remainingStockMeters !== undefined &&
+    params.capacityMeters !== undefined &&
+    params.capacityMeters > 0
+  ) {
+    if (params.isRetracting) {
+      const startFill = clamp01(params.baseFillAtCut ?? 0.34);
+      const targetRatio = clamp01(params.remainingStockMeters / params.capacityMeters);
+      const targetFill = Math.max(0.02, 0.02 + targetRatio * 0.94);
+      return clamp01(startFill + (targetFill - startFill) * clamp01(params.retractProgress));
+    }
+    const stockRatio = clamp01(params.remainingStockMeters / params.capacityMeters);
+    return clamp01(0.02 + stockRatio * 0.94);
+  }
   const cap = Math.max(20, params.maxLineLength);
   if (params.isRetracting) {
     const startFill = clamp01(params.baseFillAtCut ?? 0.34);

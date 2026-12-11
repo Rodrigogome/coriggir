@@ -34,6 +34,7 @@ import { lobbyMusic } from './game/lobbyMusic';
 import {
   connectPolesWithWire,
   createBotFromPreset,
+  createCollectorBotFromPreset,
   createHouseFromPreset,
   createPoleFromPreset,
   createPropFromPreset,
@@ -723,6 +724,14 @@ export default function App() {
               xp.baseY = walkableY;
               moved = true;
             }
+          } else if (curSel.kind === 'collector_bot') {
+            const col = (current.collectorBots ?? []).find((item) => item.id === curSel.id);
+            if (col) {
+              col.x = x;
+              col.z = z;
+              col.baseY = groundY;
+              moved = true;
+            }
           } else if (curSel.kind === 'terrain') {
             const tm = current.terrainMods.find((item) => item.id === curSel.id);
             if (tm) {
@@ -897,6 +906,16 @@ export default function App() {
         );
         current.xepeiros = [...(current.xepeiros ?? []), spec];
         newSel = { kind: 'xepeiro', id: spec.id };
+      } else if (tool.entityKind === 'collector_bot') {
+        const spec = createCollectorBotFromPreset(
+          tool.presetKey,
+          x,
+          z,
+          groundY,
+          tool.rotationY,
+        );
+        current.collectorBots = [...(current.collectorBots ?? []), spec];
+        newSel = { kind: 'collector_bot', id: spec.id };
       } else if (tool.entityKind === 'terrain') {
         const mod = createTerrainModFromPreset(
           tool.presetKey,
@@ -961,6 +980,9 @@ export default function App() {
           } else if (sel.kind === 'xepeiro') {
             const xp = (d.xepeiros ?? []).find((item) => item.id === sel.id);
             if (xp) xp.rotationY += deltaRad;
+          } else if (sel.kind === 'collector_bot') {
+            const col = (d.collectorBots ?? []).find((item) => item.id === sel.id);
+            if (col) col.rotationY += deltaRad;
           }
         }, false);
       } else {
@@ -1556,6 +1578,17 @@ export default function App() {
               };
             }
             return engineRef.current.buyLinha(lineId);
+          }}
+          onRefillLinha={(lineId) => {
+            if (!engineRef.current) {
+              return {
+                state: inventory,
+                boughtGearId: null,
+                alreadyOwned: false,
+                error: 'Jogo ainda inicializando.',
+              };
+            }
+            return engineRef.current.refillLinha(lineId);
           }}
           onBuyRabiola={(meters, styleId) => {
             if (!engineRef.current) {

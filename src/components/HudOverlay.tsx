@@ -282,6 +282,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         data-tying-knot={String(Boolean(hud.isTyingKnot))}
         data-line-segments={hud.lineSegments?.length ?? 0}
         data-max-line-length={hud.maxLineLength}
+        data-spooled-remaining={hud.spooledLineRemainingMeters ?? hud.maxLineLength}
         data-equipped-bamboo={hud.equippedBambooId ?? ''}
         data-bamboo-untangle={hud.bambooUntanglePct ?? 0}
         data-bamboo-blocked={hud.bambooBlockedKind ?? ''}
@@ -338,12 +339,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <strong className="text-sm text-[#FDE68A]">
               {hud.lineLength.toFixed(1)}m
             </strong>
-            {(hud.isHoldingRecoveredLine || (hud.lineSegments?.length ?? 0) > 1) && (
-              <span className="text-[11px] font-semibold text-[#94A3B8]">
-                {' '}
-                / {hud.maxLineLength.toFixed(1)}m
-              </span>
-            )}
+            <span className="text-[11px] font-semibold text-[#94A3B8]">
+              {' '}
+              / {hud.maxLineLength.toFixed(1)}m
+            </span>
           </span>
           <span className="text-[11px] font-semibold text-[#CBD5E1]">
             {hud.isHoldingRecoveredLine || hud.equippedKiteName
@@ -351,6 +350,23 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 ? `Rabiola ${hud.equippedRabiolaMeters}m`
                 : 'Sem rabiola'
               : `Alt ${hud.kiteMode === 'flying' ? `${hud.kiteAltitude}m` : '—'}`}
+          </span>
+        </div>
+
+        <div className="mt-0.5 flex items-center justify-between text-[10px] font-bold tabular-nums">
+          <span className="text-[#94A3B8]">No carretel</span>
+          <span
+            data-testid="hud-spool-stock"
+            className={
+              hud.lineStockDepleted
+                ? 'text-[#FCA5A5]'
+                : (hud.spooledLineRemainingMeters ?? hud.maxLineLength) <= 25
+                ? 'text-[#FDE047]'
+                : 'text-[#86EFAC]'
+            }
+          >
+            {(hud.spooledLineRemainingMeters ?? hud.maxLineLength).toFixed(1)}m restantes
+            {hud.lineStockDepleted ? ' (Vazia)' : ''}
           </span>
         </div>
 
@@ -444,7 +460,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             className="mt-1.5 rounded bg-[#0B131E]/90 border border-[#FB923C]/80 px-2 py-1"
           >
             <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-[#FDBA74]">
-              <span>CRUZO vs {hud.cruzoBotName ?? 'Pipeiro'}</span>
+              <span>
+                CRUZO vs {hud.cruzoBotName ?? 'Pipeiro'}
+                {(hud.cruzoEngagedCount ?? 1) > 1 ? ` (+${(hud.cruzoEngagedCount ?? 1) - 1})` : ''}
+              </span>
               <span className="tabular-nums">{hud.cruzoProgressPct}%</span>
             </div>
             <div className="mt-1 h-1.5 w-full rounded-full bg-[#1E293B] overflow-hidden">
@@ -460,12 +479,16 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         {hud.rabiolaSnagActive && (
           <div
             data-testid="hud-rabiola-snag"
+            data-aparo-count={hud.aparoHookedCount ?? 1}
+            data-slice-pct={hud.aparoSlicePct ?? 0}
             className="mt-1.5 rounded bg-[#0B131E]/90 border border-[#38BDF8]/80 px-2 py-1"
           >
             <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-[#BAE6FD]">
               <span className="truncate">
                 {hud.rabiolaSnagMode === 'cut_voada'
-                  ? `PRESA NA LINHA · RECOLHA · ${hud.rabiolaSnagTargetName ?? 'PIPA'}`
+                  ? (hud.aparoHookedCount ?? 1) > 1
+                    ? `${hud.aparoHookedCount} PIPAS APARADAS · RECOLHA OU FATIAR`
+                    : `APARADA · RECOLHA OU PUXE P/ FATIAR · ${hud.rabiolaSnagTargetName ?? 'PIPA'}`
                   : `RABIOLA PRESA · ${hud.rabiolaSnagTargetName ?? 'BOT'}`}
               </span>
               <span className="tabular-nums shrink-0 ml-1">
@@ -475,12 +498,28 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </span>
             </div>
             {hud.rabiolaSnagMode === 'cut_voada' && (
-              <div className="mt-1 h-1.5 w-full rounded-full bg-[#1E293B] overflow-hidden">
-                <div
-                  className="h-full bg-[#38BDF8] transition-[width] duration-75"
-                  style={{ width: `${hud.rabiolaSnagProgressPct}%` }}
-                />
-              </div>
+              <>
+                <div className="mt-1 h-1.5 w-full rounded-full bg-[#1E293B] overflow-hidden">
+                  <div
+                    className="h-full bg-[#38BDF8] transition-[width] duration-75"
+                    style={{ width: `${hud.rabiolaSnagProgressPct}%` }}
+                  />
+                </div>
+                {(hud.aparoSlicePct ?? 0) > 0 && (
+                  <div className="mt-1">
+                    <div className="flex items-center justify-between text-[9px] font-black uppercase text-[#FCA5A5]">
+                      <span>Fatiando no puxão forte</span>
+                      <span className="tabular-nums">{hud.aparoSlicePct}%</span>
+                    </div>
+                    <div className="mt-0.5 h-1 w-full rounded-full bg-[#1E293B] overflow-hidden">
+                      <div
+                        className="h-full bg-[#EF4444] transition-[width] duration-75"
+                        style={{ width: `${hud.aparoSlicePct}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}

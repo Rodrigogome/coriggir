@@ -1830,6 +1830,7 @@ export function buildDefaultWorldMap(): WorldMapDocument {
       terrainMods: [],
       bots: [],
       xepeiros: [],
+      collectorBots: [],
     };
 
     syncWalkableLajesAndLadders(houses);

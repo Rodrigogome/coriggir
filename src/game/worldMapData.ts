@@ -3,6 +3,8 @@ import type {
   BotCombatIntensity,
   BotPlacementSpec,
   BotPersonality,
+  CollectorBotPlacementSpec,
+  CollectorVehicleKind,
   HouseSpec,
   PoleSpec,
   RoadSegmentSpec,
@@ -117,6 +119,7 @@ export function cloneWorldMapDocument(doc: WorldMapDocument): WorldMapDocument {
       customization: b.customization ? cloneCustomization(b.customization) : undefined,
     })),
     xepeiros: (doc.xepeiros ?? []).map((x) => ({ ...x })),
+    collectorBots: (doc.collectorBots ?? []).map((cb) => ({ ...cb })),
   };
 }
 
@@ -389,7 +392,8 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
 
   const rawBots = Array.isArray(obj.bots) ? obj.bots : [];
   const rawXepeiros = Array.isArray(obj.xepeiros) ? obj.xepeiros : [];
-  if (rawBots.length > 500 || rawXepeiros.length > 500) {
+  const rawCollectorBots = Array.isArray(obj.collectorBots) ? obj.collectorBots : [];
+  if (rawBots.length > 500 || rawXepeiros.length > 500 || rawCollectorBots.length > 64) {
     return null;
   }
 
@@ -530,6 +534,40 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
     };
   });
 
+  const collectorBots: CollectorBotPlacementSpec[] = rawCollectorBots.map((item, idx) => {
+    const cb = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    const vehicleKind: CollectorVehicleKind =
+      cb.vehicleKind === 'hatch' ||
+      cb.vehicleKind === 'sedan' ||
+      cb.vehicleKind === 'van' ||
+      cb.vehicleKind === 'gol_g2'
+        ? cb.vehicleKind
+        : 'gol_g2';
+    return {
+      id: sanitizeStr(cb.id, `collector-bot-${idx}`),
+      name: sanitizeStr(cb.name, `Coletor ${idx + 1}`, 36),
+      presetKey: sanitizeStr(cb.presetKey, 'coletor_pipao_gol', 32),
+      x: clampNum(cb.x, -1200, 3200, 1300),
+      z: clampNum(cb.z, -1200, 4200, 1950),
+      baseY: isFiniteNum(cb.baseY) ? clampNum(cb.baseY, -50, 300, 0) : undefined,
+      rotationY: normalizeRotY(cb.rotationY, 0),
+      vehicleKind,
+      vehicleColorHex: sanitizeStr(cb.vehicleColorHex, '#c4c9ce', 16),
+      shirtHex: sanitizeStr(cb.shirtHex, '#f59e0b', 16),
+      shortsHex: sanitizeStr(cb.shortsHex, '#1e293b', 16),
+      capHex: sanitizeStr(cb.capHex, '#0284c7', 16),
+      skinHex: sanitizeStr(cb.skinHex, '#b87d52', 16),
+      marimbaSpecId:
+        typeof cb.marimbaSpecId === 'string'
+          ? sanitizeStr(cb.marimbaSpecId, 'marimba-carretel-reforcado', 40)
+          : undefined,
+      marimbaColorId:
+        typeof cb.marimbaColorId === 'string'
+          ? sanitizeStr(cb.marimbaColorId, 'verde', 24)
+          : undefined,
+    };
+  });
+
   const botCombatIntensity: BotCombatIntensity | undefined =
     obj.botCombatIntensity === 'normal' ||
     obj.botCombatIntensity === 'intenso' ||
@@ -556,6 +594,7 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
     terrainMods,
     bots,
     xepeiros,
+    collectorBots,
   };
 }
 

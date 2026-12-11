@@ -64,12 +64,16 @@ export interface KiteLineStepParams {
   trees?: readonly TreeSpec[];
   colliderQuery?: ColliderQueryFn;
   cruzoPin?: LineCruzoPin | null;
+  cruzoPins?: readonly LineCruzoPin[] | null;
   slowRetract?: boolean;
   retractSpeedMax?: number;
   cameraPos?: { x: number; y: number; z: number };
   isManivelaEquipped?: boolean;
   isCarretilhaEquipped?: boolean;
 }
+
+const _activeCruzoPinsScratch: LineCruzoPin[] = [];
+const _activeCruzoPinNodesScratch: number[] = [];
 
 export interface PowerWireSpan {
   ax: number;
@@ -697,10 +701,26 @@ export class KiteLineSimulation {
     const solverPasses = params.isPulling ? 8 : 7;
     const bendSmooth = params.isPulling ? 0.38 : 0.26;
 
-    const cruzoPin = params.cruzoPin ?? null;
-    const pinNodeF = cruzoPin
-      ? handNode + Math.max(0.05, Math.min(0.95, cruzoPin.paramU)) * (spanCount - 1)
-      : -1;
+    const activePins = _activeCruzoPinsScratch;
+    const pinNodes = _activeCruzoPinNodesScratch;
+    activePins.length = 0;
+    pinNodes.length = 0;
+    if (params.cruzoPins && params.cruzoPins.length > 0) {
+      for (let p = 0; p < params.cruzoPins.length; p++) {
+        const pin = params.cruzoPins[p];
+        if (pin && pin.strength > 0.01) {
+          activePins.push(pin);
+          pinNodes.push(
+            handNode + Math.max(0.03, Math.min(0.97, pin.paramU)) * (spanCount - 1),
+          );
+        }
+      }
+    } else if (params.cruzoPin && params.cruzoPin.strength > 0.01) {
+      activePins.push(params.cruzoPin);
+      pinNodes.push(
+        handNode + Math.max(0.03, Math.min(0.97, params.cruzoPin.paramU)) * (spanCount - 1),
+      );
+    }
     const pinRadiusNodes = 3.2;
 
     for (let iter = 0; iter < solverPasses; iter++) {
@@ -718,32 +738,38 @@ export class KiteLineSimulation {
       this.positions[lastIdx + 1] = kiteAttach.y;
       this.positions[lastIdx + 2] = kiteAttach.z;
 
-      // Apply physical cruzo crossing contact + hook bend around opponent line
+      // Apply physical cruzo crossing contacts + hook bends around opposing lines
       // (preserve axial spacing along ux/uy/uz so adjacent nodes never bunch up)
-      if (cruzoPin && cruzoPin.strength > 0.01 && iter < 4) {
+      if (activePins.length > 0 && iter < 4) {
         const lineDirLen = directDist || 1;
         const ltx = dx / lineDirLen;
         const lty = dy / lineDirLen;
         const ltz = dz / lineDirLen;
-        for (let i = handNode + 1; i < N - 1; i++) {
-          const relNode = i - pinNodeF;
-          const dNode = Math.abs(relNode);
-          if (dNode <= pinRadiusNodes) {
-            const w = Math.max(0, 1 - dNode / pinRadiusNodes);
-            const maxPull = cruzoPin.softBend ? 0.34 : 0.62;
-            const pullWeight = Math.min(
-              maxPull,
-              w * cruzoPin.strength * (dNode < 0.8 ? maxPull : maxPull * 0.58),
-            );
-            const hookMag = cruzoPin.hookOffset * Math.pow(w, 1.35);
-            const axial = relNode * segLen * 0.92;
-            const targetX = cruzoPin.contactPoint.x + ltx * axial + cruzoPin.hookNormal.x * hookMag;
-            const targetY = cruzoPin.contactPoint.y + lty * axial + cruzoPin.hookNormal.y * hookMag;
-            const targetZ = cruzoPin.contactPoint.z + ltz * axial + cruzoPin.hookNormal.z * hookMag;
-            const idx = i * 3;
-            this.positions[idx] += (targetX - this.positions[idx]) * pullWeight;
-            this.positions[idx + 1] += (targetY - this.positions[idx + 1]) * pullWeight;
-            this.positions[idx + 2] += (targetZ - this.positions[idx + 2]) * pullWeight;
+        for (let p = 0; p < activePins.length; p++) {
+          const pin = activePins[p];
+          const pinNodeF = pinNodes[p];
+          const minI = Math.max(handNode + 1, Math.floor(pinNodeF - pinRadiusNodes));
+          const maxI = Math.min(N - 2, Math.ceil(pinNodeF + pinRadiusNodes));
+          for (let i = minI; i <= maxI; i++) {
+            const relNode = i - pinNodeF;
+            const dNode = Math.abs(relNode);
+            if (dNode <= pinRadiusNodes) {
+              const w = Math.max(0, 1 - dNode / pinRadiusNodes);
+              const maxPull = pin.softBend ? 0.34 : 0.62;
+              const pullWeight = Math.min(
+                maxPull,
+                w * pin.strength * (dNode < 0.8 ? maxPull : maxPull * 0.58),
+              );
+              const hookMag = pin.hookOffset * Math.pow(w, 1.35);
+              const axial = relNode * segLen * 0.92;
+              const targetX = pin.contactPoint.x + ltx * axial + pin.hookNormal.x * hookMag;
+              const targetY = pin.contactPoint.y + lty * axial + pin.hookNormal.y * hookMag;
+              const targetZ = pin.contactPoint.z + ltz * axial + pin.hookNormal.z * hookMag;
+              const idx = i * 3;
+              this.positions[idx] += (targetX - this.positions[idx]) * pullWeight;
+              this.positions[idx + 1] += (targetY - this.positions[idx + 1]) * pullWeight;
+              this.positions[idx + 2] += (targetZ - this.positions[idx + 2]) * pullWeight;
+            }
           }
         }
       }
@@ -780,7 +806,7 @@ export class KiteLineSimulation {
       }
 
       // Laplacian bending stiffness pass keeps the cotton line silky smooth without kinks
-      // (preserve crisp bend right at the cruzo contact node)
+      // (preserve crisp bend right at cruzo contact nodes)
       for (let i = handNode + 1; i < N - 1; i++) {
         const idx = i * 3;
         const prev = (i - 1) * 3;
@@ -789,10 +815,13 @@ export class KiteLineSimulation {
         const midY = (this.positions[prev + 1] + this.positions[next + 1]) * 0.5;
         const midZ = (this.positions[prev + 2] + this.positions[next + 2]) * 0.5;
         let localSmooth = bendSmooth;
-        if (cruzoPin && cruzoPin.strength > 0.01 && !cruzoPin.softBend) {
-          const dNode = Math.abs(i - pinNodeF);
-          if (dNode < 2.2) {
-            localSmooth *= Math.max(0.08, dNode / 2.2);
+        for (let p = 0; p < activePins.length; p++) {
+          const pin = activePins[p];
+          if (!pin.softBend) {
+            const dNode = Math.abs(i - pinNodes[p]);
+            if (dNode < 2.2) {
+              localSmooth = Math.min(localSmooth, bendSmooth * Math.max(0.08, dNode / 2.2));
+            }
           }
         }
         this.positions[idx] += (midX - this.positions[idx]) * localSmooth;

@@ -68,6 +68,7 @@ import {
   buyRodFinishFromShop,
   buySedaFromShop,
   cloneInventoryState,
+  consumeLineStockMeters,
   creditCoins,
   detachLostKiteFromInventory,
   equipBamboo,
@@ -85,9 +86,11 @@ import {
   getEquippedMarimba,
   getEquippedMarimbaSpec,
   getInventoryTotalCount,
+  getLineRemainingStockMeters,
   KITE_CATALOG,
   kiteHasRabiola,
   loadSavedInventory,
+  refillLinhaFromShop,
   saveInventoryToStorage,
   sellKiteFromInventory,
   toggleEquipBamboo,
@@ -140,13 +143,13 @@ import { getLineTypeSpec } from './kiteLineTypes';
 import {
   attemptTieCapturedLine,
   computeAirborneLineLayout,
+  consumeChainFromCut,
   createCapturedSegmentFromCutKite,
   createCarretilhaLineChain,
   formatLineColorBadgeHex,
   KNOT_TIE_ANIM_DURATION_SEC,
   resolveTActionDecision,
   syncCarretilhaBaseLine,
-  trimOuterLineFromChain,
   type CapturedVoadaSession,
   type CarretilhaLineChain,
 } from './recoveredLine';
@@ -167,6 +170,11 @@ import {
   normalizeBotCombatIntensity,
 } from './kiteBots';
 import { KiteHunterWorldManager } from './kiteHunters';
+import {
+  buildManualCollectorBotPreview,
+  CanavialCollectorBotManager,
+  type ManualCollectorBotPreviewActor,
+} from './canavialCollectorBots';
 import type {
   CruzoStepResult,
   CutKiteEntityState,
@@ -328,6 +336,7 @@ import type {
 } from './types';
 import {
   createBotFromPreset,
+  createCollectorBotFromPreset,
   createHouseFromPreset,
   createPoleFromPreset,
   createPropFromPreset,
@@ -525,6 +534,7 @@ export class ThreeEngine {
   private vendorHeadRefs: THREE.Object3D[] = [];
   private manualBotActors: ManualBotActor[] = [];
   private manualXepeiroActors: ManualXepeiroActor[] = [];
+  private manualCollectorActors: ManualCollectorBotPreviewActor[] = [];
   private trafficManager: BairroTrafficManager | null = null;
   private playerCarState: PlayerCarState = createInitialPlayerCarState(surfaceHeightAt);
   private playerCarVisual: PlayerCarVisual | null = null;
@@ -570,12 +580,17 @@ export class ThreeEngine {
 
   private botManager: KiteBotWorldManager | null = null;
   private hunterManager: KiteHunterWorldManager | null = null;
+  private collectorManager: CanavialCollectorBotManager | null = null;
   private _kiteAudioSourcesScratch: KiteSpatialAudioInput[] = [];
   private npcPlacementSig = '';
   private latestPlayerLinePin: LineCruzoPin | null = null;
+  private latestPlayerLinePins: LineCruzoPin[] = [];
   private latestPlayerRabiolaPin: RabiolaSnagPin | null = null;
   private latestCruzoResult: CruzoStepResult | null = null;
   private latestRabiolaSnagResult: RabiolaSnagResult | null = null;
+  private latestMultiCruzoCount = 0;
+  private latestMultiAparoCount = 0;
+  private latestAparoSlicePct = 0;
   private nearbyCutKiteName: string | null = null;
   private nearbyGrabbableLineKiteName: string | null = null;
   private dustPoints: THREE.Points | null = null;
@@ -848,7 +863,15 @@ export class ThreeEngine {
         this.player.y = surfaceHeightAt(px, pz);
       }
     }
-    this.carretilhaLineChain = createCarretilhaLineChain(this.inventoryState.equippedLinhaId);
+    const initialLineStock = getLineRemainingStockMeters(
+      this.inventoryState,
+      this.inventoryState.equippedLinhaId,
+    );
+    this.carretilhaLineChain = createCarretilhaLineChain(
+      this.inventoryState.equippedLinhaId,
+      null,
+      initialLineStock,
+    );
     this.kitePhysics = createInitialKiteState(this.player);
     // Start stowed unless an equipped kite is present (player spawns on map without flying)
     if (!getEquippedKite(this.inventoryState)) {
@@ -1587,6 +1610,7 @@ export class ThreeEngine {
       this.editorPreviewDisposables = [];
       this.manualBotActors = [];
       this.manualXepeiroActors = [];
+      this.manualCollectorActors = [];
       this.trafficManager?.dispose();
       this.trafficManager = null;
       this.playerCarVisual?.dispose();
@@ -1984,10 +2008,12 @@ export class ThreeEngine {
     const nextSig = this.computeNpcPlacementSignature(doc);
     const expectedBots = doc.bots?.length ?? 0;
     const expectedXep = doc.xepeiros?.length ?? 0;
+    const expectedCols = doc.collectorBots?.length ?? 0;
     if (
       nextSig === this.editorNpcSig &&
       this.manualBotActors.length === expectedBots &&
-      this.manualXepeiroActors.length === expectedXep
+      this.manualXepeiroActors.length === expectedXep &&
+      this.manualCollectorActors.length === expectedCols
     ) {
       npcGroup.visible = true;
       return;
@@ -2000,6 +2026,7 @@ export class ThreeEngine {
     this.editorNpcDisposables = [];
     this.manualBotActors = [];
     this.manualXepeiroActors = [];
+    this.manualCollectorActors = [];
 
     for (const botSpec of doc.bots ?? []) {
       const actor = buildManualBotActor(botSpec, { castShadow: this.castShadows });
@@ -2024,6 +2051,19 @@ export class ThreeEngine {
       actor.group.rotation.y = xpSpec.rotationY;
       npcGroup.add(actor.group);
       this.manualXepeiroActors.push(actor);
+      this.editorNpcDisposables.push(actor);
+    }
+
+    for (const colSpec of doc.collectorBots ?? []) {
+      const actor = buildManualCollectorBotPreview(colSpec, { isPreview: false });
+      actor.group.position.set(
+        colSpec.x,
+        colSpec.baseY ?? surfaceHeightAt(colSpec.x, colSpec.z),
+        colSpec.z,
+      );
+      actor.group.rotation.y = colSpec.rotationY;
+      npcGroup.add(actor.group);
+      this.manualCollectorActors.push(actor);
       this.editorNpcDisposables.push(actor);
     }
 
@@ -2306,7 +2346,11 @@ export class ThreeEngine {
       (x) =>
         `${x.id}:${x.x.toFixed(2)},${(x.baseY ?? 0).toFixed(2)},${x.z.toFixed(2)},${x.rotationY.toFixed(2)},${x.transport},${x.role ?? ''},${x.modelId ?? ''},${x.targetLineLength ?? ''}`,
     );
-    return `${bots.join(';')}||${xps.join(';')}`;
+    const cols = (doc.collectorBots ?? []).map(
+      (c) =>
+        `${c.id}:${c.x.toFixed(2)},${(c.baseY ?? 0).toFixed(2)},${c.z.toFixed(2)},${c.rotationY.toFixed(2)},${c.vehicleKind},${c.vehicleColorHex},${c.marimbaSpecId ?? ''},${c.marimbaColorId ?? ''},${c.shirtHex},${c.capHex}`,
+    );
+    return `${bots.join(';')}||${xps.join(';')}||${cols.join(';')}`;
   }
 
   private disposeLiveNpcManagers(): void {
@@ -2314,11 +2358,17 @@ export class ThreeEngine {
     this.botManager = null;
     this.hunterManager?.dispose();
     this.hunterManager = null;
+    this.collectorManager?.dispose();
+    this.collectorManager = null;
     this.npcPlacementSig = '';
     this.latestPlayerLinePin = null;
+    this.latestPlayerLinePins = [];
     this.latestPlayerRabiolaPin = null;
     this.latestCruzoResult = null;
     this.latestRabiolaSnagResult = null;
+    this.latestMultiCruzoCount = 0;
+    this.latestMultiAparoCount = 0;
+    this.latestAparoSlicePct = 0;
     this.nearbyCutKiteName = null;
     this.nearbyGrabbableLineKiteName = null;
   }
@@ -2363,6 +2413,15 @@ export class ThreeEngine {
         maxAnisotropy: this.maxAnisotropy,
       },
     );
+    const manualCollectors = doc.collectorBots ?? [];
+    if (manualCollectors.length > 0) {
+      this.collectorManager = new CanavialCollectorBotManager(
+        this.scene,
+        manualCollectors,
+        surfaceHeightAt,
+        this.castShadows,
+      );
+    }
   }
 
   private async loadSavedWorldFromServer(): Promise<void> {
@@ -2657,6 +2716,14 @@ export class ThreeEngine {
       return;
     }
 
+    if (kind === 'collector_bot') {
+      const spec = createCollectorBotFromPreset(preset, 0, 0, 0, 0);
+      const actor = buildManualCollectorBotPreview(spec, { isPreview: true });
+      grp.add(actor.group);
+      this.editorPreviewDisposables.push(actor);
+      return;
+    }
+
     const previewMat = new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
       transparent: true,
@@ -2902,6 +2969,18 @@ export class ThreeEngine {
           sd = isBike ? 1.85 : 0.9;
           sy = (xp.baseY ?? surfaceHeightAt(xp.x, xp.z)) + sh * 0.5;
           srot = xp.rotationY;
+        }
+      } else if (sel.kind === 'collector_bot') {
+        const col = (doc.collectorBots ?? []).find((item) => item.id === sel.id);
+        if (col) {
+          found = true;
+          sx = col.x;
+          sz = col.z;
+          sw = 2.1;
+          sh = 1.65;
+          sd = 4.2;
+          sy = (col.baseY ?? surfaceHeightAt(col.x, col.z)) + sh * 0.5;
+          srot = col.rotationY;
         }
       } else if (sel.kind === 'terrain') {
         const m = doc.terrainMods.find((item) => item.id === sel.id);
@@ -3442,6 +3521,23 @@ export class ThreeEngine {
       this.bikeRideState.speedMps = 0;
     }
 
+    const baseRemainingStock = getLineRemainingStockMeters(
+      this.inventoryState,
+      this.inventoryState.equippedLinhaId,
+    );
+    syncCarretilhaBaseLine(
+      this.carretilhaLineChain,
+      this.inventoryState.equippedLinhaId,
+      baseRemainingStock,
+    );
+    if (this.carretilhaLineChain.totalLengthMeters < 2.0) {
+      this.setKiteHint(
+        'Linha esgotada na carretilha! Recarregue na Loja ou troque de linha [I].',
+        3.2,
+      );
+      this.pushHudSnapshot(true);
+      return;
+    }
     this.autoCollectingKite = false;
     this.lmbDown = false;
     this.touchPullHeld = false;
@@ -3464,6 +3560,16 @@ export class ThreeEngine {
     const modelToLaunch = equipped ? equipped.modelId : anim.modelId;
     const kiteName = equipped ? equipped.name : anim.kiteName;
 
+    const baseRemainingStock = getLineRemainingStockMeters(
+      this.inventoryState,
+      this.inventoryState.equippedLinhaId,
+    );
+    syncCarretilhaBaseLine(
+      this.carretilhaLineChain,
+      this.inventoryState.equippedLinhaId,
+      baseRemainingStock,
+    );
+
     this.kiteVisualScale = 2.2;
     this.rebuildKiteMeshFromConfig(customToLaunch, 2.2);
     if (this.rabiola && kiteHasRabiola(modelToLaunch)) {
@@ -3476,9 +3582,8 @@ export class ThreeEngine {
       this.rabiola.setColorPalette(stylePalette);
       this.rabiola.setTotalLengthMeters(lenM);
     }
-    if (launchKite(this.kitePhysics, this.player)) {
+    if (launchKite(this.kitePhysics, this.player, this.carretilhaLineChain.totalLengthMeters)) {
       this.playerCutDetached = false;
-      syncCarretilhaBaseLine(this.carretilhaLineChain, this.inventoryState.equippedLinhaId);
       this.kitePhysics.maxLineLength = this.carretilhaLineChain.totalLengthMeters;
       this.spinToggled = false;
       this.reelInHoldTimer = 0;
@@ -3523,24 +3628,44 @@ export class ThreeEngine {
       const lostOuterMeters = cutState
         ? (cutState.trailingLineMeters ?? this.kitePhysics.lineLength * 0.5)
         : 0;
+      let inventoryDirty = false;
       if (this.recoveredVoada) {
         if (this.recoveredVoada.isTiedToCarretilha && cutState) {
-          trimOuterLineFromChain(this.carretilhaLineChain, lostOuterMeters);
+          const cutRes = consumeChainFromCut(this.carretilhaLineChain, lostOuterMeters);
+          if (cutRes.baseLostMeters > 0) {
+            this.inventoryState = consumeLineStockMeters(
+              this.inventoryState,
+              this.inventoryState.equippedLinhaId,
+              cutRes.baseLostMeters,
+            );
+            inventoryDirty = true;
+          }
         }
         this.recoveredVoada = null;
         this.kiteVisualScale = 2.2;
       } else {
         if (cutState) {
-          trimOuterLineFromChain(this.carretilhaLineChain, lostOuterMeters);
+          const cutRes = consumeChainFromCut(this.carretilhaLineChain, lostOuterMeters);
+          if (cutRes.baseLostMeters > 0) {
+            this.inventoryState = consumeLineStockMeters(
+              this.inventoryState,
+              this.inventoryState.equippedLinhaId,
+              cutRes.baseLostMeters,
+            );
+            inventoryDirty = true;
+          }
         }
         if (equipped) {
           this.inventoryState = detachLostKiteFromInventory(
             this.inventoryState,
             equipped.instanceId,
           );
-          saveInventoryToStorage(this.inventoryState);
-          this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+          inventoryDirty = true;
         }
+      }
+      if (inventoryDirty) {
+        saveInventoryToStorage(this.inventoryState);
+        this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
       }
 
       this.lmbDown = false;
@@ -5129,7 +5254,8 @@ export class ThreeEngine {
     const carretilhaId = this.inventoryState.equippedCarretilhaId ?? null;
     const manivelaId = this.inventoryState.equippedManivelaId ?? null;
     const lineSpec = getLineTypeSpec(this.inventoryState.equippedLinhaId);
-    syncCarretilhaBaseLine(this.carretilhaLineChain, lineSpec.id);
+    const baseRemainingStock = getLineRemainingStockMeters(this.inventoryState, lineSpec.id);
+    syncCarretilhaBaseLine(this.carretilhaLineChain, lineSpec.id, baseRemainingStock);
     this.firstPersonRig?.setCarretilhaVariant(manivelaId ? null : carretilhaId);
     this.firstPersonRig?.setManivelaVariant(manivelaId);
     this.firstPersonRig?.setLineColor(lineSpec.colorHex, lineSpec.thicknessMm, lineSpec.tier);
@@ -5253,6 +5379,19 @@ export class ThreeEngine {
 
   public buyLinha(lineId: string): BuyGearResult {
     const res = buyLinhaFromShop(this.inventoryState, lineId);
+    if (!res.error && res.boughtGearId) {
+      this.inventoryState = res.state;
+      saveInventoryToStorage(this.inventoryState);
+      this.syncEquippedGearVisuals();
+      this.renderFrame();
+      this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+      this.pushHudSnapshot(true);
+    }
+    return res;
+  }
+
+  public refillLinha(lineId: string): BuyGearResult {
+    const res = refillLinhaFromShop(this.inventoryState, lineId);
     if (!res.error && res.boughtGearId) {
       this.inventoryState = res.state;
       saveInventoryToStorage(this.inventoryState);
@@ -6180,6 +6319,17 @@ export class ThreeEngine {
           lineSpec.maxLineMeters ??
           KITE_PHYSICS_CONSTANTS.maxLineLength) * 10,
       ) / 10;
+    const airborneChainMeters =
+      this.kitePhysics.mode === 'flying' &&
+      !(this.recoveredVoada && !this.recoveredVoada.isTiedToCarretilha)
+        ? Math.min(this.carretilhaLineChain.totalLengthMeters, Math.max(0, this.kitePhysics.lineLength))
+        : 0;
+    const spooledLineRemainingMeters =
+      Math.round(
+        Math.max(0, this.carretilhaLineChain.totalLengthMeters - airborneChainMeters) * 10,
+      ) / 10;
+    const lineCapacityMeters = lineSpec.maxLineMeters;
+    const lineStockDepleted = spooledLineRemainingMeters <= 0.05;
     const lineSegments = this.carretilhaLineChain.segments.map((seg) => ({
       label: seg.label,
       colorHex: formatLineColorBadgeHex(seg.colorHex),
@@ -6202,6 +6352,8 @@ export class ThreeEngine {
         : undefined;
     const cruzoBotName = engagedBotEntry?.sim.name ?? null;
 
+    const cruzoEngagedCount = cruzoActive ? Math.max(1, this.latestMultiCruzoCount) : 0;
+
     const snagRes = this.latestRabiolaSnagResult;
     const rabiolaSnagActive = Boolean(snagRes?.active);
     const rabiolaSnagMode = snagRes?.mode ?? null;
@@ -6212,6 +6364,14 @@ export class ThreeEngine {
     const rabiolaSnagRemainingSec = rabiolaSnagActive
       ? Math.round((snagRes?.remainingSec ?? 0) * 10) / 10
       : 0;
+    const aparoHookedCount =
+      rabiolaSnagActive && rabiolaSnagMode === 'cut_voada'
+        ? Math.max(1, this.latestMultiAparoCount)
+        : 0;
+    const aparoSlicePct =
+      rabiolaSnagActive && rabiolaSnagMode === 'cut_voada'
+        ? this.latestAparoSlicePct
+        : 0;
 
     const nearbyCutKiteName = this.nearbyCutKiteName;
     const nearbyGrabbableLineKiteName = this.nearbyGrabbableLineKiteName;
@@ -6299,7 +6459,7 @@ export class ThreeEngine {
 
     const lineSegSig = lineSegments.map((s) => `${s.label}:${s.colorHex}:${s.lengthMeters}`).join(',');
     const fpsVal = this.settings.showFps ? this.currentFps : undefined;
-    const key = `${zone}|${compass.deg}|${alt}|${this.player.isGrounded}|${this.player.isSprinting}|${this.pointerLocked}|${this.cameraMode}|${this.kitePhysics.mode}|${lineLen}|${maxLineLength}|${tensionPct}|${this.kitePhysics.windSpeedKmh}|${kiteAlt}|${canCollect}|${hint}|${this.kitePhysics.isPulling}|${this.spinToggled}|${this.kitePhysics.desbiqueActive}|${bicoAngleDeg}|${lineSlackM}|${nearShopCounter}|${nearBikeShopCounter}|${nearBambooShopCounter}|${nearCarSpawner}|${nearPlayerCar}|${isDrivingCar}|${carSpeedKmh}|${carSeatIndex}|${carGear}|${Math.round(carRpm / 100)}|${carColorHex}|${equippedBambooId}|${bambooSwingActive}|${bambooTouchingKiteName}|${bambooUntanglePct}|${bambooLineTautInBranches}|${bambooBlockedKind}|${bambooInFoliage}|${forestKiteHint}|${recoveredForestKitesCount}|${equippedMarimba?.instanceId ?? 'none'}|${marimbaPhase}|${marimbaChargePct}|${marimbaDeployedM}|${marimbaHookedKiteName ?? ''}|${marimbaUntanglePct}|${isZooming}|${zoomMultiplier}|${rigPalmRollDeg}|${rigCupped}|${rigZoomDropY}|${rigReelBlend}|${equippedKiteName}|${equippedKiteModelId}|${isHoldingRecoveredLine}|${recoveredKiteName}|${recoveredLineTied}|${isTyingKnot}|${lineSegSig}|${equippedHasRabiola}|${equippedRabiolaMeters}|${coins}|${ownedBikesCount}|${equippedBikeName}|${isRidingBike}|${bikeSpeedKmh}|${activeBairroHunters}|${activeFavelaHunters}|${cutRewardCoins}|${cutRewardMessage}|${carretilhaSpec?.id ?? 'none'}|${manivelaSpec?.id ?? 'none'}|${lineSpec.id}|${fpsVal ?? ''}`;
+    const key = `${zone}|${compass.deg}|${alt}|${this.player.isGrounded}|${this.player.isSprinting}|${this.pointerLocked}|${this.cameraMode}|${this.kitePhysics.mode}|${lineLen}|${maxLineLength}|${spooledLineRemainingMeters}|${tensionPct}|${this.kitePhysics.windSpeedKmh}|${kiteAlt}|${canCollect}|${hint}|${this.kitePhysics.isPulling}|${this.spinToggled}|${this.kitePhysics.desbiqueActive}|${bicoAngleDeg}|${lineSlackM}|${nearShopCounter}|${nearBikeShopCounter}|${nearBambooShopCounter}|${nearCarSpawner}|${nearPlayerCar}|${isDrivingCar}|${carSpeedKmh}|${carSeatIndex}|${carGear}|${Math.round(carRpm / 100)}|${carColorHex}|${equippedBambooId}|${bambooSwingActive}|${bambooTouchingKiteName}|${bambooUntanglePct}|${bambooLineTautInBranches}|${bambooBlockedKind}|${bambooInFoliage}|${forestKiteHint}|${recoveredForestKitesCount}|${equippedMarimba?.instanceId ?? 'none'}|${marimbaPhase}|${marimbaChargePct}|${marimbaDeployedM}|${marimbaHookedKiteName ?? ''}|${marimbaUntanglePct}|${isZooming}|${zoomMultiplier}|${rigPalmRollDeg}|${rigCupped}|${rigZoomDropY}|${rigReelBlend}|${equippedKiteName}|${equippedKiteModelId}|${isHoldingRecoveredLine}|${recoveredKiteName}|${recoveredLineTied}|${isTyingKnot}|${lineSegSig}|${equippedHasRabiola}|${equippedRabiolaMeters}|${coins}|${ownedBikesCount}|${equippedBikeName}|${isRidingBike}|${bikeSpeedKmh}|${activeBairroHunters}|${activeFavelaHunters}|${cutRewardCoins}|${cutRewardMessage}|${carretilhaSpec?.id ?? 'none'}|${manivelaSpec?.id ?? 'none'}|${lineSpec.id}|${fpsVal ?? ''}`;
     if (!force && key === this.lastHudKey) return;
     this.lastHudKey = key;
 
@@ -6338,11 +6498,14 @@ export class ThreeEngine {
       cruzoActive,
       cruzoProgressPct,
       cruzoBotName,
+      cruzoEngagedCount,
       rabiolaSnagActive,
       rabiolaSnagMode,
       rabiolaSnagTargetName,
       rabiolaSnagProgressPct,
       rabiolaSnagRemainingSec,
+      aparoHookedCount,
+      aparoSlicePct,
       nearbyCutKiteName,
       nearbyGrabbableLineKiteName,
       isHoldingRecoveredLine,
@@ -6353,6 +6516,9 @@ export class ThreeEngine {
       isTyingKnot,
       lineSegments,
       maxLineLength,
+      spooledLineRemainingMeters,
+      lineCapacityMeters,
+      lineStockDepleted,
       botsFlyingCount,
       cutKitesCount,
       nearBikeShopCounter,
@@ -6478,6 +6644,15 @@ export class ThreeEngine {
       kp.maxLineLength && kp.maxLineLength > 0
         ? kp.maxLineLength
         : this.carretilhaLineChain.totalLengthMeters;
+    const activeLineSpecForFill = getLineTypeSpec(this.inventoryState.equippedLinhaId);
+    const airborneChainForFill =
+      kp.mode === 'flying' && !(this.recoveredVoada && !this.recoveredVoada.isTiedToCarretilha)
+        ? Math.min(this.carretilhaLineChain.totalLengthMeters, Math.max(0, kp.lineLength))
+        : 0;
+    const spooledRemainingForFill = Math.max(
+      0,
+      this.carretilhaLineChain.totalLengthMeters - airborneChainForFill,
+    );
     const playerWoundFill = computeReelWoundFillRatio({
       connected: kp.mode === 'flying',
       lineLength: kp.lineLength,
@@ -6485,6 +6660,11 @@ export class ThreeEngine {
       isRetracting: Boolean(prevAnchor?.isRetracting),
       retractProgress: this.physicalLine?.sim.retractProgress ?? 0,
       baseFillAtCut: 0.45,
+      remainingStockMeters: spooledRemainingForFill,
+      capacityMeters: Math.max(
+        activeLineSpecForFill.maxLineMeters,
+        this.carretilhaLineChain.totalLengthMeters,
+      ),
     });
     const bareHandLineMode = Boolean(
       (!this.inventoryState.equippedCarretilhaId && !this.inventoryState.equippedManivelaId) ||
@@ -7021,6 +7201,7 @@ export class ThreeEngine {
           cylinderColliders: this.worldData.cylinderColliders,
           trees: this.worldData.trees,
           cruzoPin: this.latestPlayerLinePin,
+          cruzoPins: this.latestPlayerLinePins,
           colliderQuery: this.colliderQuery,
           slowRetract: false,
           cameraPos: {
@@ -7064,7 +7245,11 @@ export class ThreeEngine {
     this.latestCruzoResult = botRes.cruzoResult;
     this.latestRabiolaSnagResult = botRes.rabiolaSnagResult;
     this.latestPlayerLinePin = botRes.playerPin;
+    this.latestPlayerLinePins = botRes.playerPins;
     this.latestPlayerRabiolaPin = botRes.playerRabiolaPin;
+    this.latestMultiCruzoCount = botRes.multiCruzoCount;
+    this.latestMultiAparoCount = botRes.multiAparoCount;
+    this.latestAparoSlicePct = botRes.sliceProgressPct;
 
     if (botRes.cruzoResult.playerCut && this.kitePhysics.mode === 'flying') {
       this.audio.playLineCut();
@@ -7112,25 +7297,44 @@ export class ThreeEngine {
       this.pushHudSnapshot(true);
     }
 
-    if (botRes.aparoCapturedCut) {
-      const captured = botRes.aparoCapturedCut;
-      const baseRab = KITE_CATALOG[captured.modelId]?.baseRabiolaMeters ?? 0;
-      const extraRab = Math.max(0, Math.round(captured.rabiolaMeters - baseRab));
-      const addRes = addCapturedKiteToInventory(this.inventoryState, {
-        cutId: captured.cutId,
-        modelId: captured.modelId,
-        name: captured.kiteName,
-        extraRabiolaMeters: extraRab,
-        customization: captured.customization,
-      });
-      if (!addRes.error) {
-        this.inventoryState = addRes.state;
-        saveInventoryToStorage(this.inventoryState);
-        this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+    if (botRes.slicedFreeCutIds.length > 0) {
+      this.audio.playLineCut();
+      this.setKiteHint('Pipa aparada fatiada no puxão forte e liberada!', 2.8);
+      this.pushHudSnapshot(true);
+    }
+
+    const capturedList =
+      botRes.aparoCapturedCuts.length > 0
+        ? botRes.aparoCapturedCuts
+        : botRes.aparoCapturedCut
+          ? [botRes.aparoCapturedCut]
+          : [];
+    if (capturedList.length > 0) {
+      for (let i = 0; i < capturedList.length; i++) {
+        const captured = capturedList[i];
+        const baseRab = KITE_CATALOG[captured.modelId]?.baseRabiolaMeters ?? 0;
+        const extraRab = Math.max(0, Math.round(captured.rabiolaMeters - baseRab));
+        const addRes = addCapturedKiteToInventory(this.inventoryState, {
+          cutId: captured.cutId,
+          modelId: captured.modelId,
+          name: captured.kiteName,
+          extraRabiolaMeters: extraRab,
+          customization: captured.customization,
+        });
+        if (!addRes.error) {
+          this.inventoryState = addRes.state;
+        }
+        this.botManager.markCutKiteCollected(captured.cutId);
       }
-      this.botManager.markCutKiteCollected(captured.cutId);
+      saveInventoryToStorage(this.inventoryState);
+      this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
       this.audio.playKiteCollect();
-      this.setKiteHint(`Aparo perfeito! "${captured.kiteName}" capturada!`, 3.0);
+      this.setKiteHint(
+        capturedList.length > 1
+          ? `Aparo múltiplo! ${capturedList.length} pipas capturadas!`
+          : `Aparo perfeito! "${capturedList[0].kiteName}" capturada!`,
+        3.0,
+      );
       this.pushHudSnapshot(true);
     }
   }
@@ -7317,6 +7521,28 @@ export class ThreeEngine {
             },
           },
         );
+        if (this.collectorManager) {
+          this.marimbaCharObstaclesScratch.length = 0;
+          this.botManager?.getCharacterObstacles(this.marimbaCharObstaclesScratch);
+          this.hunterManager?.getCharacterObstacles(this.marimbaCharObstaclesScratch);
+          const collectorHooks = this.collectorManager.update({
+            dt,
+            elapsedTime: this.tourTime,
+            playerX: this.player.x,
+            playerZ: this.player.z,
+            playerCar: { x: this.playerCarState.x, z: this.playerCarState.z },
+            surfaceHeightAt,
+            boxColliders: this.worldData.boxColliders,
+            cylinderColliders: this.worldData.cylinderColliders,
+            trees: this.worldData.trees,
+            cutKites: this.botManager?.getMarimbaCutKiteCandidates() ?? [],
+            otherCharacters: this.marimbaCharObstaclesScratch,
+            onCutKiteCollected: (cutId) => {
+              this.botManager?.markCutKiteCollected(cutId);
+            },
+          });
+          this.botManager?.setExtraMarimbaHookStates(collectorHooks);
+        }
       }
       this.syncKiteVisuals(dt, false);
 
@@ -7660,6 +7886,9 @@ export class ThreeEngine {
         surfaceHeightAt,
       );
 
+      if (kiteRes.letOutBlocked) {
+        this.setKiteHint('Linha da carretilha acabou! Recolha ou recarregue na Loja.', 1.8);
+      }
       if ((isManivelaActive || isCarretilhaActive) && isPulling && this.kitePhysics.reelVelocity > 0.25) {
         this.reelInHoldTimer = Math.max(this.reelInHoldTimer, 0.14);
       }
@@ -7770,6 +7999,29 @@ export class ThreeEngine {
           },
         },
       );
+      if (this.collectorManager) {
+        this.marimbaCharObstaclesScratch.length = 0;
+        this.botManager?.getCharacterObstacles(this.marimbaCharObstaclesScratch);
+        this.hunterManager?.getCharacterObstacles(this.marimbaCharObstaclesScratch);
+        this.collectorManager?.getCharacterObstacles(this.marimbaCharObstaclesScratch);
+        const collectorHooks = this.collectorManager.update({
+          dt,
+          elapsedTime: this.tourTime,
+          playerX: this.player.x,
+          playerZ: this.player.z,
+          playerCar: { x: this.playerCarState.x, z: this.playerCarState.z },
+          surfaceHeightAt,
+          boxColliders: this.worldData.boxColliders,
+          cylinderColliders: this.worldData.cylinderColliders,
+          trees: this.worldData.trees,
+          cutKites: this.botManager?.getMarimbaCutKiteCandidates() ?? [],
+          otherCharacters: this.marimbaCharObstaclesScratch,
+          onCutKiteCollected: (cutId) => {
+            this.botManager?.markCutKiteCollected(cutId);
+          },
+        });
+        this.botManager?.setExtraMarimbaHookStates(collectorHooks);
+      }
 
       for (let sub = 0; sub < npcExtraSubsteps; sub++) {
         this.tourTime += dt;
@@ -7818,6 +8070,28 @@ export class ThreeEngine {
             },
           },
         );
+        if (this.collectorManager) {
+          this.marimbaCharObstaclesScratch.length = 0;
+          this.botManager?.getCharacterObstacles(this.marimbaCharObstaclesScratch);
+          this.hunterManager?.getCharacterObstacles(this.marimbaCharObstaclesScratch);
+          const collectorHooks = this.collectorManager.update({
+            dt,
+            elapsedTime: this.tourTime,
+            playerX: this.player.x,
+            playerZ: this.player.z,
+            playerCar: { x: this.playerCarState.x, z: this.playerCarState.z },
+            surfaceHeightAt,
+            boxColliders: this.worldData.boxColliders,
+            cylinderColliders: this.worldData.cylinderColliders,
+            trees: this.worldData.trees,
+            cutKites: this.botManager?.getMarimbaCutKiteCandidates() ?? [],
+            otherCharacters: this.marimbaCharObstaclesScratch,
+            onCutKiteCollected: (cutId) => {
+              this.botManager?.markCutKiteCollected(cutId);
+            },
+          });
+          this.botManager?.setExtraMarimbaHookStates(collectorHooks);
+        }
       }
 
       const activeBamboo =
