@@ -5,7 +5,424 @@ import { CANAVIAL_BOUNDS, getCaneVegetationAt } from './pipaoRabioludoLayout';
 import { queryTreesInBounds, type ColliderQueryFn } from './worldLayout';
 
 const _nearbyTreeSpecsScratch: TreeSpec[] = [];
-const _nearbyTreeSpheresScratch: Array<{ x: number; y: number; z: number; r: number }> = [];
+const _nearbyWireIdxScratch: number[] = [];
+
+interface TreeCapsuleEntry {
+  ax: number;
+  ayOff: number;
+  az: number;
+  bx: number;
+  byOff: number;
+  bz: number;
+  r: number;
+}
+
+interface CachedTreeCollision {
+  x: number;
+  z: number;
+  baseY: number;
+  scale: number;
+  rotationY: number;
+  kind: TreeSpec['kind'];
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+  capsules: TreeCapsuleEntry[];
+  canopyX: number;
+  canopyY: number;
+  canopyZ: number;
+  canopyRx: number;
+  canopyRy: number;
+  canopyRz: number;
+}
+
+const TREE_LIMB_DEFS: ReadonlyArray<
+  [number, number, number, number, number, number, number, number]
+> = [
+  // [px, py, pz, rx, ry, rz, len, radius] matching organicMeshes.ts createOrganicTreeTrunkGeo
+  [0, 0.28, 0, 0, 0, 0.03, 0.58, 0.36],
+  [0.04, 1.06, 0.02, 0.03, 0, -0.05, 1.15, 0.28],
+  [0.09, 2.06, -0.02, -0.04, 0, 0.04, 1.10, 0.22],
+  [0.44, 2.78, 0.18, 0.24, 0.2, -0.58, 1.45, 0.11],
+  [-0.38, 2.72, -0.20, -0.22, -0.15, 0.54, 1.38, 0.105],
+  [-0.06, 2.94, 0.40, 0.48, 0, 0.18, 1.24, 0.095],
+];
+
+const _treeCollisionCache = new WeakMap<TreeSpec, CachedTreeCollision>();
+
+function getTreeCollisionData(
+  tr: TreeSpec,
+  groundHeightFn: (x: number, z: number) => number,
+): CachedTreeCollision {
+  const scale = tr.scale || 1;
+  const rotationY = tr.rotationY || 0;
+  const cached = _treeCollisionCache.get(tr);
+  const baseY = tr.baseY ?? (cached && cached.x === tr.x && cached.z === tr.z ? cached.baseY : groundHeightFn(tr.x, tr.z));
+  if (
+    cached &&
+    cached.x === tr.x &&
+    cached.z === tr.z &&
+    cached.baseY === baseY &&
+    cached.scale === scale &&
+    cached.rotationY === rotationY &&
+    cached.kind === tr.kind
+  ) {
+    return cached;
+  }
+
+  const capsules: TreeCapsuleEntry[] = [];
+  let canopyX = tr.x;
+  let canopyY = baseY + 3.48 * scale;
+  let canopyZ = tr.z;
+  let canopyRx = 2.34 * scale;
+  let canopyRy = 1.52 * scale;
+  let canopyRz = 2.34 * scale;
+
+  if (tr.kind === 'palm') {
+    const sinR = Math.sin(rotationY);
+    const cosR = Math.cos(rotationY);
+    // Matches curved 6-segment palm trunk in builders.ts (reaches curY ~ 6.24*s, curZ ~ 0.70*s)
+    const midOff = 0.14 * scale;
+    const midY = 3.15 * scale;
+    const tipOff = 0.70 * scale;
+    const tipY = 6.18 * scale;
+    capsules.push(
+      {
+        ax: tr.x,
+        ayOff: baseY,
+        az: tr.z,
+        bx: tr.x + sinR * midOff,
+        byOff: baseY + midY,
+        bz: tr.z + cosR * midOff,
+        r: 0.28 * scale,
+      },
+      {
+        ax: tr.x + sinR * midOff,
+        ayOff: baseY + midY,
+        az: tr.z + cosR * midOff,
+        bx: tr.x + sinR * tipOff,
+        byOff: baseY + tipY,
+        bz: tr.z + cosR * tipOff,
+        r: 0.22 * scale,
+      },
+    );
+    canopyX = tr.x + sinR * tipOff;
+    canopyY = baseY + 6.08 * scale;
+    canopyZ = tr.z + cosR * tipOff;
+    canopyRx = 2.40 * scale;
+    canopyRy = 1.32 * scale;
+    canopyRz = 2.40 * scale;
+  } else {
+    const cosTreeY = Math.cos(rotationY);
+    const sinTreeY = Math.sin(rotationY);
+    for (let i = 0; i < TREE_LIMB_DEFS.length; i++) {
+      const [px, py, pz, rx, ry, rz, len, r] = TREE_LIMB_DEFS[i];
+      const cx = Math.cos(rx);
+      const sx = Math.sin(rx);
+      const cy = Math.cos(ry);
+      const sy = Math.sin(ry);
+      const cz = Math.cos(rz);
+      const sz = Math.sin(rz);
+      const ux = -cy * sz;
+      const uy = cx * cz - sx * sy * sz;
+      const uz = sx * cz + cx * sy * sz;
+      const half = len * 0.5;
+      const laX = (px - ux * half) * scale;
+      const laY = (py - uy * half) * scale;
+      const laZ = (pz - uz * half) * scale;
+      const lbX = (px + ux * half) * scale;
+      const lbY = (py + uy * half) * scale;
+      const lbZ = (pz + uz * half) * scale;
+      capsules.push({
+        ax: tr.x + laX * cosTreeY + laZ * sinTreeY,
+        ayOff: baseY + laY,
+        az: tr.z - laX * sinTreeY + laZ * cosTreeY,
+        bx: tr.x + lbX * cosTreeY + lbZ * sinTreeY,
+        byOff: baseY + lbY,
+        bz: tr.z - lbX * sinTreeY + lbZ * cosTreeY,
+        r: r * scale,
+      });
+    }
+  }
+
+  let minX = canopyX - canopyRx;
+  let maxX = canopyX + canopyRx;
+  let minY = canopyY - canopyRy;
+  let maxY = canopyY + canopyRy;
+  let minZ = canopyZ - canopyRz;
+  let maxZ = canopyZ + canopyRz;
+  for (let c = 0; c < capsules.length; c++) {
+    const cap = capsules[c];
+    minX = Math.min(minX, cap.ax - cap.r, cap.bx - cap.r);
+    maxX = Math.max(maxX, cap.ax + cap.r, cap.bx + cap.r);
+    minY = Math.min(minY, cap.ayOff - cap.r, cap.byOff - cap.r);
+    maxY = Math.max(maxY, cap.ayOff + cap.r, cap.byOff + cap.r);
+    minZ = Math.min(minZ, cap.az - cap.r, cap.bz - cap.r);
+    maxZ = Math.max(maxZ, cap.az + cap.r, cap.bz + cap.r);
+  }
+
+  const built: CachedTreeCollision = {
+    x: tr.x,
+    z: tr.z,
+    baseY,
+    scale,
+    rotationY,
+    kind: tr.kind,
+    minX,
+    maxX,
+    minY,
+    maxY,
+    minZ,
+    maxZ,
+    capsules,
+    canopyX,
+    canopyY,
+    canopyZ,
+    canopyRx,
+    canopyRy,
+    canopyRz,
+  };
+  _treeCollisionCache.set(tr, built);
+  return built;
+}
+
+interface PowerWireSpatialIndex {
+  spanCount: number;
+  cellSize: number;
+  cells: Map<number, number[]>;
+  minX: Float32Array;
+  maxX: Float32Array;
+  minY: Float32Array;
+  maxY: Float32Array;
+  minZ: Float32Array;
+  maxZ: Float32Array;
+  globalMinY: number;
+  globalMaxY: number;
+  seenStamp: Uint32Array;
+  stampSeq: number;
+}
+
+const _wireSpatialCache = new WeakMap<readonly PowerWireSpan[], PowerWireSpatialIndex>();
+
+function wireCellKey(gx: number, gz: number): number {
+  return (gx + 8192) * 16384 + (gz + 8192);
+}
+
+function getPowerWireSpatialIndex(wires: readonly PowerWireSpan[]): PowerWireSpatialIndex {
+  const cached = _wireSpatialCache.get(wires);
+  if (cached && cached.spanCount === wires.length) {
+    return cached;
+  }
+  const n = wires.length;
+  const cellSize = 24;
+  const cells = new Map<number, number[]>();
+  const minXArr = new Float32Array(n);
+  const maxXArr = new Float32Array(n);
+  const minYArr = new Float32Array(n);
+  const maxYArr = new Float32Array(n);
+  const minZArr = new Float32Array(n);
+  const maxZArr = new Float32Array(n);
+  let globalMinY = Infinity;
+  let globalMaxY = -Infinity;
+
+  for (let i = 0; i < n; i++) {
+    const w = wires[i];
+    const x0 = Math.min(w.ax, w.mx, w.bx);
+    const x1 = Math.max(w.ax, w.mx, w.bx);
+    const y0 = Math.min(w.ay, w.my, w.by);
+    const y1 = Math.max(w.ay, w.my, w.by);
+    const z0 = Math.min(w.az, w.mz, w.bz);
+    const z1 = Math.max(w.az, w.mz, w.bz);
+    minXArr[i] = x0;
+    maxXArr[i] = x1;
+    minYArr[i] = y0;
+    maxYArr[i] = y1;
+    minZArr[i] = z0;
+    maxZArr[i] = z1;
+    if (y0 < globalMinY) globalMinY = y0;
+    if (y1 > globalMaxY) globalMaxY = y1;
+
+    const gx0 = Math.floor(x0 / cellSize);
+    const gx1 = Math.floor(x1 / cellSize);
+    const gz0 = Math.floor(z0 / cellSize);
+    const gz1 = Math.floor(z1 / cellSize);
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gz = gz0; gz <= gz1; gz++) {
+        const key = wireCellKey(gx, gz);
+        let bucket = cells.get(key);
+        if (!bucket) {
+          bucket = [];
+          cells.set(key, bucket);
+        }
+        bucket.push(i);
+      }
+    }
+  }
+
+  const built: PowerWireSpatialIndex = {
+    spanCount: n,
+    cellSize,
+    cells,
+    minX: minXArr,
+    maxX: maxXArr,
+    minY: minYArr,
+    maxY: maxYArr,
+    minZ: minZArr,
+    maxZ: maxZArr,
+    globalMinY,
+    globalMaxY,
+    seenStamp: new Uint32Array(n),
+    stampSeq: 1,
+  };
+  _wireSpatialCache.set(wires, built);
+  return built;
+}
+
+function queryPowerWiresInBounds(
+  index: PowerWireSpatialIndex,
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+  out: number[],
+): void {
+  out.length = 0;
+  if (index.spanCount === 0) return;
+  index.stampSeq += 1;
+  if (index.stampSeq >= 0xfffffffe) {
+    index.seenStamp.fill(0);
+    index.stampSeq = 1;
+  }
+  const stamp = index.stampSeq;
+  const cs = index.cellSize;
+  const gx0 = Math.floor(minX / cs);
+  const gx1 = Math.floor(maxX / cs);
+  const gz0 = Math.floor(minZ / cs);
+  const gz1 = Math.floor(maxZ / cs);
+  const seen = index.seenStamp;
+  for (let gx = gx0; gx <= gx1; gx++) {
+    for (let gz = gz0; gz <= gz1; gz++) {
+      const bucket = index.cells.get(wireCellKey(gx, gz));
+      if (!bucket) continue;
+      for (let k = 0; k < bucket.length; k++) {
+        const idx = bucket[k];
+        if (seen[idx] !== stamp) {
+          seen[idx] = stamp;
+          out.push(idx);
+        }
+      }
+    }
+  }
+}
+
+const _segPairA = {
+  u: 0,
+  v: 0,
+  c1x: 0,
+  c1y: 0,
+  c1z: 0,
+  c2x: 0,
+  c2y: 0,
+  c2z: 0,
+  distSq: 0,
+};
+
+const _segPairB = {
+  u: 0,
+  v: 0,
+  c1x: 0,
+  c1y: 0,
+  c1z: 0,
+  c2x: 0,
+  c2y: 0,
+  c2z: 0,
+  distSq: 0,
+};
+
+function closestSegmentPairInline(
+  p1x: number,
+  p1y: number,
+  p1z: number,
+  q1x: number,
+  q1y: number,
+  q1z: number,
+  p2x: number,
+  p2y: number,
+  p2z: number,
+  q2x: number,
+  q2y: number,
+  q2z: number,
+  out: typeof _segPairA,
+): void {
+  const d1x = q1x - p1x;
+  const d1y = q1y - p1y;
+  const d1z = q1z - p1z;
+  const d2x = q2x - p2x;
+  const d2y = q2y - p2y;
+  const d2z = q2z - p2z;
+  const rx = p1x - p2x;
+  const ry = p1y - p2y;
+  const rz = p1z - p2z;
+  const a = d1x * d1x + d1y * d1y + d1z * d1z;
+  const e = d2x * d2x + d2y * d2y + d2z * d2z;
+  const f = d2x * rx + d2y * ry + d2z * rz;
+
+  let s = 0;
+  let t = 0;
+  const EPS = 1e-8;
+  if (a <= EPS && e <= EPS) {
+    s = 0;
+    t = 0;
+  } else if (a <= EPS) {
+    s = 0;
+    t = Math.max(0, Math.min(1, f / e));
+  } else {
+    const c = d1x * rx + d1y * ry + d1z * rz;
+    if (e <= EPS) {
+      t = 0;
+      s = Math.max(0, Math.min(1, -c / a));
+    } else {
+      const b = d1x * d2x + d1y * d2y + d1z * d2z;
+      const denom = a * e - b * b;
+      if (denom > 1e-10 || denom < -1e-10) {
+        s = Math.max(0, Math.min(1, (b * f - c * e) / denom));
+      } else {
+        s = 0;
+      }
+      t = (b * s + f) / e;
+      if (t < 0) {
+        t = 0;
+        s = Math.max(0, Math.min(1, -c / a));
+      } else if (t > 1) {
+        t = 1;
+        s = Math.max(0, Math.min(1, (b - c) / a));
+      }
+    }
+  }
+
+  const c1x = p1x + d1x * s;
+  const c1y = p1y + d1y * s;
+  const c1z = p1z + d1z * s;
+  const c2x = p2x + d2x * t;
+  const c2y = p2y + d2y * t;
+  const c2z = p2z + d2z * t;
+  const dx = c1x - c2x;
+  const dy = c1y - c2y;
+  const dz = c1z - c2z;
+
+  out.u = s;
+  out.v = t;
+  out.c1x = c1x;
+  out.c1y = c1y;
+  out.c1z = c1z;
+  out.c2x = c2x;
+  out.c2y = c2y;
+  out.c2z = c2z;
+  out.distSq = dx * dx + dy * dy + dz * dz;
+}
 
 export interface ReelAnchorInfo {
   exitPosition: { x: number; y: number; z: number };
@@ -33,7 +450,7 @@ export interface LineObstacleContact {
   collided: boolean;
   snagged: boolean;
   snagPoint: { x: number; y: number; z: number } | null;
-  contactKind: 'tree_branch' | 'cane_stalk' | 'obstacle' | null;
+  contactKind: 'tree_branch' | 'cane_stalk' | 'power_wire' | 'obstacle' | null;
   dragStrength: number; // 0..1
 }
 
@@ -62,6 +479,7 @@ export interface KiteLineStepParams {
   boxColliders?: BoxCollider[];
   cylinderColliders?: CylinderCollider[];
   trees?: readonly TreeSpec[];
+  powerWireSpans?: readonly PowerWireSpan[];
   colliderQuery?: ColliderQueryFn;
   cruzoPin?: LineCruzoPin | null;
   cruzoPins?: readonly LineCruzoPin[] | null;
@@ -204,6 +622,8 @@ export class KiteLineSimulation {
   public readonly nodeCount: number;
   public readonly positions: Float32Array;
   private readonly prevPositions: Float32Array;
+  private readonly lastResolvedPositions: Float32Array;
+  private readonly nodeSnaggedMask: Float32Array;
 
   public initialized = false;
   public connectedToKite = true;
@@ -246,6 +666,8 @@ export class KiteLineSimulation {
     this.nodeCount = Math.max(6, nodeCount);
     this.positions = new Float32Array(this.nodeCount * 3);
     this.prevPositions = new Float32Array(this.nodeCount * 3);
+    this.lastResolvedPositions = new Float32Array(this.nodeCount * 3);
+    this.nodeSnaggedMask = new Float32Array(this.nodeCount);
     if (this.nodeCount > this._nodeGroundYScratch.length) {
       this._nodeGroundYScratch = new Float32Array(this.nodeCount);
       this._nodeGroundXCache = new Float32Array(this.nodeCount);
@@ -312,6 +734,8 @@ export class KiteLineSimulation {
       this.prevPositions[idx + 1] = y;
       this.prevPositions[idx + 2] = z;
     }
+    this.nodeSnaggedMask.fill(0);
+    this.lastResolvedPositions.set(this.positions);
     this.initialized = true;
   }
 
@@ -386,6 +810,8 @@ export class KiteLineSimulation {
       this.prevPositions[idx + 1] = y;
       this.prevPositions[idx + 2] = z;
     }
+    this.nodeSnaggedMask.fill(0);
+    this.lastResolvedPositions.set(this.positions);
     this.initialized = true;
   }
 
@@ -447,6 +873,8 @@ export class KiteLineSimulation {
     this.retractElapsed = 0;
     this.visible = true;
     this.opacity = 0.96;
+    this.nodeSnaggedMask.fill(0);
+    this.lastResolvedPositions.set(this.positions);
   }
 
   public computeCurrentCurveLength(): number {
@@ -532,11 +960,26 @@ export class KiteLineSimulation {
       ? 1.0 + tensionNorm * 0.0045
       : 1.0;
 
+    // Account for active bent detour around snag obstacle so Puxão tightens against the obstacle rather than crushing through it
+    let effectiveChordDist = directDist;
+    if (this.obstacleContact.snagged && this.obstacleContact.snagPoint) {
+      const sp = this.obstacleContact.snagPoint;
+      const dHandToSnag = Math.hypot(sp.x - reelExit.x, sp.y - reelExit.y, sp.z - reelExit.z);
+      const dSnagToKite = Math.hypot(kiteAttach.x - sp.x, kiteAttach.y - sp.y, kiteAttach.z - sp.z);
+      const detourDist = dHandToSnag + dSnagToKite;
+      if (detourDist > directDist) {
+        effectiveChordDist = Math.min(
+          Math.max(directDist + 2.6, params.lineLength + params.desbiqueSlack + 0.8),
+          detourDist,
+        );
+      }
+    }
+
     const rawDesiredArc = Math.max(
-      directDist * 1.001,
+      effectiveChordDist * 1.001,
       Math.min(
-        Math.max(directDist + 2.6, params.lineLength + params.desbiqueSlack + 0.8),
-        directDist + (params.isPulling ? targetSlackMeters * 0.14 : targetSlackMeters),
+        Math.max(effectiveChordDist + 2.6, params.lineLength + params.desbiqueSlack + 0.8),
+        effectiveChordDist + (params.isPulling ? targetSlackMeters * 0.14 : targetSlackMeters),
       ),
     ) * this.stretchRatio + tautBonus * 0.1;
 
@@ -544,8 +987,8 @@ export class KiteLineSimulation {
     const arcBlendRate = params.isPulling ? 26.0 : 9.5;
     this.currentArcLength +=
       (rawDesiredArc - this.currentArcLength) * (1 - Math.exp(-arcBlendRate * dt));
-    if (params.isPulling && this.currentArcLength > directDist * 1.02) {
-      this.currentArcLength = directDist * 1.015;
+    if (params.isPulling && this.currentArcLength > effectiveChordDist * 1.02) {
+      this.currentArcLength = effectiveChordDist * 1.015;
     }
 
     this.effectiveSag = Math.max(0.02, this.currentArcLength - directDist);
@@ -650,19 +1093,22 @@ export class KiteLineSimulation {
       const y = this.positions[idx + 1];
       const z = this.positions[idx + 2];
 
-      const vx = (x - this.prevPositions[idx]) * damping;
-      const vy = (y - this.prevPositions[idx + 1]) * damping;
-      const vz = (z - this.prevPositions[idx + 2]) * damping;
+      const snagW = this.nodeSnaggedMask[i];
+      const localDamp = snagW > 0 ? damping * (1 - 0.34 * snagW) : damping;
+      const vx = (x - this.prevPositions[idx]) * localDamp;
+      const vy = (y - this.prevPositions[idx + 1]) * localDamp;
+      const vz = (z - this.prevPositions[idx + 2]) * localDamp;
 
       this.prevPositions[idx] = x;
       this.prevPositions[idx + 1] = y;
       this.prevPositions[idx + 2] = z;
 
-      // Smooth long-wavelength wind oscillation + kite-velocity ripple (no high-freq zig-zag)
+      // Smooth long-wavelength wind oscillation + kite-velocity ripple (damped right at snagged nodes)
       const waveFreq = params.isPulling ? 8.5 : 4.0 + motionInfluence * 1.8;
       const wavePhase = params.elapsedTime * waveFreq - u * 4.2;
       const rippleAmp =
         envelope *
+        (1 - 0.72 * snagW) *
         (params.isPulling
           ? 0.14
           : 0.65 + params.desbiquePulse * 1.15 + motionInfluence * 0.45);
@@ -674,21 +1120,22 @@ export class KiteLineSimulation {
       const eqX = reelExit.x + dx * u + sideX * windBow * envelope;
       const eqY = reelExit.y + dy * u - sagAmount * envelope;
       const eqZ = reelExit.z + dz * u + sideZ * windBow * envelope;
+      const localGuide = guideSpring * (1 - 0.88 * snagW);
 
       const ax =
         (params.windX * 0.42 + sideX * crossWind * 0.18) * windScale * envelope +
         sideX * waveSide +
-        (eqX - x) * guideSpring -
+        (eqX - x) * localGuide -
         params.kiteVx * 0.06 * u * envelope;
       const ay =
         -gravityScale * envelope * 0.35 +
         params.windY * 0.25 * windScale * envelope +
         waveVert +
-        (eqY - y) * guideSpring;
+        (eqY - y) * localGuide;
       const az =
         (params.windZ * 0.42 + sideZ * crossWind * 0.18) * windScale * envelope +
         sideZ * waveSide +
-        (eqZ - z) * guideSpring -
+        (eqZ - z) * localGuide -
         params.kiteVz * 0.06 * u * envelope;
 
       this.positions[idx] = x + vx + ax * dt * dt;
@@ -696,7 +1143,7 @@ export class KiteLineSimulation {
       this.positions[idx + 2] = z + vz + az * dt * dt;
     }
 
-    // Distance constraints + Laplacian bending smoothness + ground/obstacle clearance
+    // Distance constraints + Laplacian bending smoothness + continuous ground/obstacle/tree/wire clearance
     const segLen = Math.max(0.05, this.currentArcLength / (spanCount - 1));
     const solverPasses = params.isPulling ? 8 : 7;
     const bendSmooth = params.isPulling ? 0.38 : 0.26;
@@ -806,7 +1253,7 @@ export class KiteLineSimulation {
       }
 
       // Laplacian bending stiffness pass keeps the cotton line silky smooth without kinks
-      // (preserve crisp bend right at cruzo contact nodes)
+      // (preserve crisp contact bend right at cruzo and snag contact nodes)
       for (let i = handNode + 1; i < N - 1; i++) {
         const idx = i * 3;
         const prev = (i - 1) * 3;
@@ -814,7 +1261,7 @@ export class KiteLineSimulation {
         const midX = (this.positions[prev] + this.positions[next]) * 0.5;
         const midY = (this.positions[prev + 1] + this.positions[next + 1]) * 0.5;
         const midZ = (this.positions[prev + 2] + this.positions[next + 2]) * 0.5;
-        let localSmooth = bendSmooth;
+        let localSmooth = bendSmooth * (1 - 0.78 * this.nodeSnaggedMask[i]);
         for (let p = 0; p < activePins.length; p++) {
           const pin = activePins[p];
           if (!pin.softBend) {
@@ -828,18 +1275,36 @@ export class KiteLineSimulation {
         this.positions[idx + 1] += (midY - this.positions[idx + 1]) * localSmooth;
         this.positions[idx + 2] += (midZ - this.positions[idx + 2]) * localSmooth;
       }
+
+      if (iter === 1 || iter === 3 || iter === 5) {
+        this.applyWorldClearance(
+          params.groundHeightFn,
+          params.boxColliders,
+          params.cylinderColliders,
+          handNode,
+          N,
+          true,
+          params.colliderQuery,
+          params.trees,
+          params.powerWireSpans,
+          false,
+        );
+      }
     }
 
     this.applyWorldClearance(
       params.groundHeightFn,
       params.boxColliders,
       params.cylinderColliders,
-      handNode + 1,
-      N - 1,
+      handNode,
+      N,
+      true,
       params.colliderQuery,
       params.trees,
+      params.powerWireSpans,
       true,
     );
+    this.lastResolvedPositions.set(this.positions);
   }
 
   private stepRetracting(params: KiteLineStepParams, dt: number): void {
@@ -1038,14 +1503,17 @@ export class KiteLineSimulation {
       }
     }
 
+    // NOTE: Retracting severed lines (avoadas / lost kites) intentionally do NOT pass powerWireSpans
     this.applyWorldClearance(
       params.groundHeightFn,
       params.boxColliders,
       params.cylinderColliders,
       handNode + 1,
       N,
+      false,
       params.colliderQuery,
       params.trees,
+      undefined,
       false,
     );
     // Prevent vertical ground-bounce on settled nodes (reuse groundYs populated by applyWorldClearance)
@@ -1056,24 +1524,36 @@ export class KiteLineSimulation {
         this.prevPositions[idx + 1] = Math.min(this.prevPositions[idx + 1], this.positions[idx + 1]);
       }
     }
+    this.lastResolvedPositions.set(this.positions);
   }
 
   private applyWorldClearance(
     groundHeightFn: (x: number, z: number) => number,
     boxColliders: BoxCollider[] | undefined,
     cylinderColliders: CylinderCollider[] | undefined,
-    startIdx: number,
-    endExclusive: number,
+    handOrStartIdx: number,
+    endSpanExclusive: number,
+    isConnectedSpan: boolean,
     colliderQuery?: ColliderQueryFn,
     trees?: readonly TreeSpec[],
+    powerWireSpans?: readonly PowerWireSpan[],
     recordContact = false,
   ): void {
     const margin = 0.06;
+    const freeStart = isConnectedSpan ? handOrStartIdx + 1 : handOrStartIdx;
+    const freeEnd = isConnectedSpan ? endSpanExclusive - 1 : endSpanExclusive;
+    const segStart = Math.max(0, isConnectedSpan ? handOrStartIdx : handOrStartIdx - 1);
+    const segEnd = endSpanExclusive - 1;
+
     let collided = false;
     let snagged = false;
     let snagPoint: { x: number; y: number; z: number } | null = null;
-    let contactKind: 'tree_branch' | 'cane_stalk' | 'obstacle' | null = null;
+    let contactKind: LineObstacleContact['contactKind'] = null;
     let dragStrength = 0;
+
+    if (recordContact) {
+      this.nodeSnaggedMask.fill(0);
+    }
 
     let nMinY = Infinity;
     let nMaxY = -Infinity;
@@ -1082,12 +1562,16 @@ export class KiteLineSimulation {
     let lowMinZ = Infinity;
     let lowMaxZ = -Infinity;
     let hasLowNodes = false;
-    const hasNodes = endExclusive > startIdx;
-    if (this._nodeGroundYScratch.length < endExclusive) {
-      this._nodeGroundYScratch = new Float32Array(endExclusive);
-      this._nodeGroundXCache = new Float32Array(endExclusive);
-      this._nodeGroundZCache = new Float32Array(endExclusive);
-      this._nodeGroundValid = new Uint8Array(endExclusive);
+    let wireMinX = Infinity;
+    let wireMaxX = -Infinity;
+    let wireMinZ = Infinity;
+    let wireMaxZ = -Infinity;
+
+    if (this._nodeGroundYScratch.length < endSpanExclusive) {
+      this._nodeGroundYScratch = new Float32Array(endSpanExclusive);
+      this._nodeGroundXCache = new Float32Array(endSpanExclusive);
+      this._nodeGroundZCache = new Float32Array(endSpanExclusive);
+      this._nodeGroundValid = new Uint8Array(endSpanExclusive);
     }
     if (this.lastGroundFn !== groundHeightFn) {
       this.lastGroundFn = groundHeightFn;
@@ -1097,46 +1581,442 @@ export class KiteLineSimulation {
     const gCacheX = this._nodeGroundXCache;
     const gCacheZ = this._nodeGroundZCache;
     const gValid = this._nodeGroundValid;
-    if (hasNodes) {
-      for (let i = startIdx; i < endExclusive; i++) {
-        const idx = i * 3;
-        const nx = this.positions[idx];
-        const ny = this.positions[idx + 1];
-        const nz = this.positions[idx + 2];
-        let gy: number;
-        if (gValid[i]) {
-          const prevGy = groundYs[i];
-          const thresh = ny > prevGy + 16 ? 4.5 : ny > prevGy + 2.5 ? 1.4 : 0.25;
-          if (Math.abs(nx - gCacheX[i]) < thresh && Math.abs(nz - gCacheZ[i]) < thresh) {
-            gy = prevGy;
-          } else {
-            gy = groundHeightFn(nx, nz);
-            groundYs[i] = gy;
-            gCacheX[i] = nx;
-            gCacheZ[i] = nz;
-          }
+
+    const boundStart = Math.min(freeStart, segStart);
+    for (let i = boundStart; i < endSpanExclusive; i++) {
+      const idx = i * 3;
+      const nx = this.positions[idx];
+      const ny = this.positions[idx + 1];
+      const nz = this.positions[idx + 2];
+      let gy: number;
+      if (gValid[i]) {
+        const prevGy = groundYs[i];
+        const thresh = ny > prevGy + 16 ? 4.5 : ny > prevGy + 2.5 ? 1.4 : 0.25;
+        if (Math.abs(nx - gCacheX[i]) < thresh && Math.abs(nz - gCacheZ[i]) < thresh) {
+          gy = prevGy;
         } else {
           gy = groundHeightFn(nx, nz);
           groundYs[i] = gy;
           gCacheX[i] = nx;
           gCacheZ[i] = nz;
-          gValid[i] = 1;
         }
-        if (ny < nMinY) nMinY = ny;
-        if (ny > nMaxY) nMaxY = ny;
-        // Skip spatial grid/tree lookups for sky segments high above terrain/buildings
-        if (ny < gy + 24.0) {
-          hasLowNodes = true;
-          if (nx < lowMinX) lowMinX = nx;
-          if (nx > lowMaxX) lowMaxX = nx;
-          if (nz < lowMinZ) lowMinZ = nz;
-          if (nz > lowMaxZ) lowMaxZ = nz;
-        }
+      } else {
+        gy = groundHeightFn(nx, nz);
+        groundYs[i] = gy;
+        gCacheX[i] = nx;
+        gCacheZ[i] = nz;
+        gValid[i] = 1;
+      }
+      if (ny < nMinY) nMinY = ny;
+      if (ny > nMaxY) nMaxY = ny;
+      if (nx < wireMinX) wireMinX = nx;
+      if (nx > wireMaxX) wireMaxX = nx;
+      if (nz < wireMinZ) wireMinZ = nz;
+      if (nz > wireMaxZ) wireMaxZ = nz;
+      // Skip spatial grid/tree lookups for sky segments high above terrain/buildings
+      if (ny < gy + 24.0) {
+        hasLowNodes = true;
+        if (nx < lowMinX) lowMinX = nx;
+        if (nx > lowMaxX) lowMaxX = nx;
+        if (nz < lowMinZ) lowMinZ = nz;
+        if (nz > lowMaxZ) lowMaxZ = nz;
       }
     }
 
-    let nearbyTreeCount = 0;
-    let nearbyTrees: Array<{ x: number; y: number; z: number; r: number }> | null = null;
+    const pos = this.positions;
+    const prevPos = this.prevPositions;
+    const lastRes = this.lastResolvedPositions;
+    const touchPad = recordContact ? 0.08 : 0;
+
+    // Helper: apply continuous segment-vs-capsule clearance with swept crossing prevention
+    const resolveSegmentVsCapsule = (
+      segIdxA: number,
+      segIdxB: number,
+      capAx: number,
+      capAy: number,
+      capAz: number,
+      capBx: number,
+      capBy: number,
+      capBz: number,
+      capR: number,
+      kind: LineObstacleContact['contactKind'],
+      baseDrag: number,
+      allowSnagMask: boolean,
+    ): void => {
+      const i0 = segIdxA * 3;
+      const i1 = segIdxB * 3;
+      const ax = pos[i0];
+      const ay = pos[i0 + 1];
+      const az = pos[i0 + 2];
+      const bx = pos[i1];
+      const by = pos[i1 + 1];
+      const bz = pos[i1 + 2];
+
+      const pushR = capR + margin;
+      const touchR = pushR + touchPad;
+      const segMinX = Math.min(ax, bx) - touchR;
+      const segMaxX = Math.max(ax, bx) + touchR;
+      if (segMaxX < Math.min(capAx, capBx) - capR || segMinX > Math.max(capAx, capBx) + capR) return;
+      const segMinZ = Math.min(az, bz) - touchR;
+      const segMaxZ = Math.max(az, bz) + touchR;
+      if (segMaxZ < Math.min(capAz, capBz) - capR || segMinZ > Math.max(capAz, capBz) + capR) return;
+      const segMinY = Math.min(ay, by) - touchR;
+      const segMaxY = Math.max(ay, by) + touchR;
+      if (segMaxY < Math.min(capAy, capBy) - capR || segMinY > Math.max(capAy, capBy) + capR) return;
+
+      closestSegmentPairInline(
+        ax, ay, az, bx, by, bz,
+        capAx, capAy, capAz, capBx, capBy, capBz,
+        _segPairA,
+      );
+
+      const currDx = _segPairA.c1x - _segPairA.c2x;
+      const currDy = _segPairA.c1y - _segPairA.c2y;
+      const currDz = _segPairA.c1z - _segPairA.c2z;
+      const distSq = _segPairA.distSq;
+
+      let crossed = false;
+      let prevDx = 0;
+      let prevDy = 0;
+      let prevDz = 0;
+      let prevLen = 0;
+
+      // Swept crossing test against previous frame resolved positions (only for interior obstacle spans)
+      if (_segPairA.v > 0.002 && _segPairA.v < 0.998 && distSq < 12.0) {
+        closestSegmentPairInline(
+          lastRes[i0], lastRes[i0 + 1], lastRes[i0 + 2],
+          lastRes[i1], lastRes[i1 + 1], lastRes[i1 + 2],
+          capAx, capAy, capAz, capBx, capBy, capBz,
+          _segPairB,
+        );
+        if (_segPairB.v > 0.002 && _segPairB.v < 0.998) {
+          prevDx = _segPairB.c1x - _segPairB.c2x;
+          prevDy = _segPairB.c1y - _segPairB.c2y;
+          prevDz = _segPairB.c1z - _segPairB.c2z;
+          const prevLenSq = prevDx * prevDx + prevDy * prevDy + prevDz * prevDz;
+          const dotSide = currDx * prevDx + currDy * prevDy + currDz * prevDz;
+          if (dotSide < -1e-6 && prevLenSq > 1e-8 && prevLenSq < 16.0) {
+            const ddx = currDx - prevDx;
+            const ddy = currDy - prevDy;
+            const ddz = currDz - prevDz;
+            const ddSq = ddx * ddx + ddy * ddy + ddz * ddz;
+            const pDotD = prevDx * ddx + prevDy * ddy + prevDz * ddz;
+            const minSweepDistSq = ddSq > 1e-8 ? Math.max(0, prevLenSq - (pDotD * pDotD) / ddSq) : prevLenSq;
+            if (minSweepDistSq <= (pushR + 0.16) * (pushR + 0.16)) {
+              crossed = true;
+              prevLen = Math.sqrt(prevLenSq);
+            }
+          }
+        }
+      }
+
+      if (distSq < pushR * pushR || crossed) {
+        let nx = 0;
+        let ny = 0;
+        let nz = 0;
+        let shift = 0;
+        if (crossed) {
+          const invP = 1 / (prevLen || 1);
+          nx = prevDx * invP;
+          ny = prevDy * invP;
+          nz = prevDz * invP;
+          const alongN = currDx * nx + currDy * ny + currDz * nz;
+          shift = pushR - alongN;
+        } else if (distSq > 1e-8) {
+          const dist = Math.sqrt(distSq);
+          nx = currDx / dist;
+          ny = currDy / dist;
+          nz = currDz / dist;
+          shift = pushR - dist;
+        } else {
+          // Exact centerline hit: push upward for wires/horizontal limbs, outward horizontal for vertical poles/trunks
+          const capDy = Math.abs(capBy - capAy);
+          const capHoriz = Math.hypot(capBx - capAx, capBz - capAz);
+          if (capDy > capHoriz * 1.5) {
+            nx = 1;
+            ny = 0;
+            nz = 0;
+          } else {
+            nx = 0;
+            ny = 1;
+            nz = 0;
+          }
+          shift = pushR;
+        }
+
+        const canMove0 = segIdxA >= freeStart && segIdxA < freeEnd;
+        const canMove1 = segIdxB >= freeStart && segIdxB < freeEnd;
+        const u = _segPairA.u;
+        const w0 = canMove0 ? 1 - u : 0;
+        const w1 = canMove1 ? u : 0;
+        const wSumSq = w0 * w0 + w1 * w1;
+        if (wSumSq > 1e-6 && shift > 0) {
+          const s0 = Math.min(1.25, w0 / wSumSq) * shift;
+          const s1 = Math.min(1.25, w1 / wSumSq) * shift;
+          if (canMove0 && s0 > 1e-5) {
+            pos[i0] += nx * s0;
+            pos[i0 + 1] = Math.max(groundYs[segIdxA] + 0.06, pos[i0 + 1] + ny * s0);
+            pos[i0 + 2] += nz * s0;
+            // Dampen inward velocity into obstacle
+            const vn = (pos[i0] - prevPos[i0]) * nx + (pos[i0 + 1] - prevPos[i0 + 1]) * ny + (pos[i0 + 2] - prevPos[i0 + 2]) * nz;
+            if (vn < 0) {
+              prevPos[i0] += nx * vn * 0.45;
+              prevPos[i0 + 1] += ny * vn * 0.45;
+              prevPos[i0 + 2] += nz * vn * 0.45;
+            }
+          }
+          if (canMove1 && s1 > 1e-5) {
+            pos[i1] += nx * s1;
+            pos[i1 + 1] = Math.max(groundYs[segIdxB] + 0.06, pos[i1 + 1] + ny * s1);
+            pos[i1 + 2] += nz * s1;
+            const vn = (pos[i1] - prevPos[i1]) * nx + (pos[i1 + 1] - prevPos[i1 + 1]) * ny + (pos[i1 + 2] - prevPos[i1 + 2]) * nz;
+            if (vn < 0) {
+              prevPos[i1] += nx * vn * 0.45;
+              prevPos[i1 + 1] += ny * vn * 0.45;
+              prevPos[i1 + 2] += nz * vn * 0.45;
+            }
+          }
+        }
+
+        if (allowSnagMask) {
+          if (canMove0 && u < 0.85) {
+            this.nodeSnaggedMask[segIdxA] = Math.max(this.nodeSnaggedMask[segIdxA], 1 - u * 0.6);
+          }
+          if (canMove1 && u > 0.15) {
+            this.nodeSnaggedMask[segIdxB] = Math.max(this.nodeSnaggedMask[segIdxB], 0.4 + u * 0.6);
+          }
+        }
+
+        if (recordContact) {
+          collided = true;
+          snagged = true;
+          const depth = Math.max(0.05, shift);
+          const localDrag = Math.min(0.92, baseDrag + depth * 0.35);
+          if (!contactKind || kind === 'power_wire' || kind === 'tree_branch') {
+            contactKind = kind;
+          }
+          if (localDrag >= dragStrength) {
+            dragStrength = localDrag;
+            snagPoint = {
+              x: _segPairA.c2x + nx * capR,
+              y: Math.max(groundYs[segIdxA] + 0.06, _segPairA.c2y + ny * capR),
+              z: _segPairA.c2z + nz * capR,
+            };
+          }
+        }
+      } else if (recordContact && distSq < touchR * touchR && _segPairA.v > 0.002 && _segPairA.v < 0.998) {
+        const dist = Math.sqrt(distSq) || 0.001;
+        const nx = currDx / dist;
+        const ny = currDy / dist;
+        const nz = currDz / dist;
+        collided = true;
+        snagged = true;
+        if (!contactKind || kind === 'power_wire' || kind === 'tree_branch') {
+          contactKind = kind;
+        }
+        if (allowSnagMask) {
+          const u = _segPairA.u;
+          if (segIdxA >= freeStart && segIdxA < freeEnd && u < 0.85) {
+            this.nodeSnaggedMask[segIdxA] = Math.max(this.nodeSnaggedMask[segIdxA], (1 - u * 0.6) * 0.75);
+          }
+          if (segIdxB >= freeStart && segIdxB < freeEnd && u > 0.15) {
+            this.nodeSnaggedMask[segIdxB] = Math.max(this.nodeSnaggedMask[segIdxB], (0.4 + u * 0.6) * 0.75);
+          }
+        }
+        if (baseDrag >= dragStrength) {
+          dragStrength = baseDrag;
+          snagPoint = {
+            x: _segPairA.c2x + nx * capR,
+            y: Math.max(groundYs[segIdxA] + 0.06, _segPairA.c2y + ny * capR),
+            z: _segPairA.c2z + nz * capR,
+          };
+        }
+      }
+    };
+
+    // Helper: apply continuous segment-vs-canopy ellipsoid clearance with swept crossing check
+    const resolveSegmentVsEllipsoid = (
+      segIdxA: number,
+      segIdxB: number,
+      cx: number,
+      cy: number,
+      cz: number,
+      rx: number,
+      ry: number,
+      rz: number,
+    ): void => {
+      const i0 = segIdxA * 3;
+      const i1 = segIdxB * 3;
+      const ax = pos[i0];
+      const ay = pos[i0 + 1];
+      const az = pos[i0 + 2];
+      const bx = pos[i1];
+      const by = pos[i1 + 1];
+      const bz = pos[i1 + 2];
+
+      const minR = Math.min(rx, ry, rz);
+      const padWorld = margin + touchPad;
+      const segMinX = Math.min(ax, bx) - padWorld;
+      const segMaxX = Math.max(ax, bx) + padWorld;
+      if (segMaxX < cx - rx || segMinX > cx + rx) return;
+      const segMinZ = Math.min(az, bz) - padWorld;
+      const segMaxZ = Math.max(az, bz) + padWorld;
+      if (segMaxZ < cz - rz || segMinZ > cz + rz) return;
+      const segMinY = Math.min(ay, by) - padWorld;
+      const segMaxY = Math.max(ay, by) + padWorld;
+      if (segMaxY < cy - ry || segMinY > cy + ry) return;
+
+      const invRx = 1 / rx;
+      const invRy = 1 / ry;
+      const invRz = 1 / rz;
+      const eAx = (ax - cx) * invRx;
+      const eAy = (ay - cy) * invRy;
+      const eAz = (az - cz) * invRz;
+      const eBx = (bx - cx) * invRx;
+      const eBy = (by - cy) * invRy;
+      const eBz = (bz - cz) * invRz;
+
+      const edx = eBx - eAx;
+      const edy = eBy - eAy;
+      const edz = eBz - eAz;
+      const eLenSq = edx * edx + edy * edy + edz * edz;
+      const u = eLenSq > 1e-8 ? Math.max(0, Math.min(1, -(eAx * edx + eAy * edy + eAz * edz) / eLenSq)) : 0;
+      const px = eAx + edx * u;
+      const py = eAy + edy * u;
+      const pz = eAz + edz * u;
+      const rSq = px * px + py * py + pz * pz;
+
+      const pushScale = 1 + margin / minR;
+      const touchScale = 1 + padWorld / minR;
+
+      // Swept check against lastResolvedPositions so high-speed swings don't snap to far side of canopy
+      let crossed = false;
+      let prevPx = 0;
+      let prevPy = 0;
+      let prevPz = 0;
+      let prevRLen = 0;
+      if (rSq < 6.5) {
+        const pAx = (lastRes[i0] - cx) * invRx;
+        const pAy = (lastRes[i0 + 1] - cy) * invRy;
+        const pAz = (lastRes[i0 + 2] - cz) * invRz;
+        const pBx = (lastRes[i1] - cx) * invRx;
+        const pBy = (lastRes[i1 + 1] - cy) * invRy;
+        const pBz = (lastRes[i1 + 2] - cz) * invRz;
+        const pdx = pBx - pAx;
+        const pdy = pBy - pAy;
+        const pdz = pBz - pAz;
+        const pLenSq = pdx * pdx + pdy * pdy + pdz * pdz;
+        const pu = pLenSq > 1e-8 ? Math.max(0, Math.min(1, -(pAx * pdx + pAy * pdy + pAz * pdz) / pLenSq)) : 0;
+        prevPx = pAx + pdx * pu;
+        prevPy = pAy + pdy * pu;
+        prevPz = pAz + pdz * pu;
+        const prevRSq = prevPx * prevPx + prevPy * prevPy + prevPz * prevPz;
+        const dotSide = px * prevPx + py * prevPy + pz * prevPz;
+        if (dotSide < -1e-5 && prevRSq > 1e-6 && prevRSq < 9.0) {
+          const ddx = px - prevPx;
+          const ddy = py - prevPy;
+          const ddz = pz - prevPz;
+          const ddSq = ddx * ddx + ddy * ddy + ddz * ddz;
+          const pDotD = prevPx * ddx + prevPy * ddy + prevPz * ddz;
+          const minSweepSq = ddSq > 1e-8 ? Math.max(0, prevRSq - (pDotD * pDotD) / ddSq) : prevRSq;
+          if (minSweepSq <= (pushScale + 0.08) * (pushScale + 0.08)) {
+            crossed = true;
+            prevRLen = Math.sqrt(prevRSq);
+          }
+        }
+      }
+
+      if (rSq < pushScale * pushScale || crossed) {
+        let enx = 0;
+        let eny = 1;
+        let enz = 0;
+        if (crossed) {
+          const invP = 1 / (prevRLen || 1);
+          enx = prevPx * invP;
+          eny = prevPy * invP;
+          enz = prevPz * invP;
+        } else if (rSq > 1e-8) {
+          const rLen = Math.sqrt(rSq);
+          enx = px / rLen;
+          eny = py / rLen;
+          enz = pz / rLen;
+        }
+        const surfX = cx + enx * rx * pushScale;
+        const surfY = cy + eny * ry * pushScale;
+        const surfZ = cz + enz * rz * pushScale;
+        const currWorldX = ax + (bx - ax) * u;
+        const currWorldY = ay + (by - ay) * u;
+        const currWorldZ = az + (bz - az) * u;
+        const dispX = surfX - currWorldX;
+        const dispY = surfY - currWorldY;
+        const dispZ = surfZ - currWorldZ;
+        const dispMag = Math.hypot(dispX, dispY, dispZ);
+
+        const canMove0 = segIdxA >= freeStart && segIdxA < freeEnd;
+        const canMove1 = segIdxB >= freeStart && segIdxB < freeEnd;
+        const w0 = canMove0 ? 1 - u : 0;
+        const w1 = canMove1 ? u : 0;
+        const wSumSq = w0 * w0 + w1 * w1;
+        if (wSumSq > 1e-6 && dispMag > 1e-5) {
+          const s0 = Math.min(1.25, w0 / wSumSq);
+          const s1 = Math.min(1.25, w1 / wSumSq);
+          if (canMove0) {
+            pos[i0] += dispX * s0;
+            pos[i0 + 1] = Math.max(groundYs[segIdxA] + 0.06, pos[i0 + 1] + dispY * s0);
+            pos[i0 + 2] += dispZ * s0;
+            this.nodeSnaggedMask[segIdxA] = Math.max(this.nodeSnaggedMask[segIdxA], 1 - u * 0.55);
+          }
+          if (canMove1) {
+            pos[i1] += dispX * s1;
+            pos[i1 + 1] = Math.max(groundYs[segIdxB] + 0.06, pos[i1 + 1] + dispY * s1);
+            pos[i1 + 2] += dispZ * s1;
+            this.nodeSnaggedMask[segIdxB] = Math.max(this.nodeSnaggedMask[segIdxB], 0.45 + u * 0.55);
+          }
+        }
+
+        if (recordContact) {
+          collided = true;
+          contactKind = 'tree_branch';
+          const rLen = Math.sqrt(rSq);
+          const depthWorld = Math.max(0.05, (pushScale - rLen) * minR);
+          if (eny < 0.90 || depthWorld > 0.10 || crossed) {
+            snagged = true;
+            const localDrag = Math.min(0.92, 0.46 + depthWorld * 0.42);
+            if (localDrag >= dragStrength) {
+              dragStrength = localDrag;
+              snagPoint = {
+                x: surfX,
+                y: Math.max(groundYs[segIdxA] + 0.06, surfY),
+                z: surfZ,
+              };
+            }
+          }
+        }
+      } else if (recordContact && rSq < touchScale * touchScale) {
+        const rLen = Math.sqrt(rSq) || 0.001;
+        const enx = px / rLen;
+        const eny = py / rLen;
+        const enz = pz / rLen;
+        collided = true;
+        contactKind = 'tree_branch';
+        if (eny < 0.90) {
+          snagged = true;
+          this.nodeSnaggedMask[segIdxA] = Math.max(this.nodeSnaggedMask[segIdxA], (1 - u * 0.55) * 0.7);
+          this.nodeSnaggedMask[segIdxB] = Math.max(this.nodeSnaggedMask[segIdxB], (0.45 + u * 0.55) * 0.7);
+          if (dragStrength < 0.46) {
+            dragStrength = 0.46;
+            snagPoint = {
+              x: cx + enx * rx * pushScale,
+              y: Math.max(groundYs[segIdxA] + 0.06, cy + eny * ry * pushScale),
+              z: cz + enz * rz * pushScale,
+            };
+          }
+        }
+      }
+    };
+
+    // 1. Pre-query nearby trees, colliders, and power wires once for this clearance pass
+    let nearbyTreesCount = 0;
     if (hasLowNodes && trees && trees.length > 0) {
       const pad = 7.5;
       queryTreesInBounds(
@@ -1147,38 +2027,10 @@ export class KiteLineSimulation {
         lowMaxZ + pad,
         _nearbyTreeSpecsScratch,
       );
-      for (let t = 0; t < _nearbyTreeSpecsScratch.length; t++) {
-        const tr = _nearbyTreeSpecsScratch[t];
-        if (
-          tr.x < lowMinX - pad ||
-          tr.x > lowMaxX + pad ||
-          tr.z < lowMinZ - pad ||
-          tr.z > lowMaxZ + pad
-        ) {
-          continue;
-        }
-        const scale = tr.scale || 1;
-        const baseY = tr.baseY ?? groundHeightFn(tr.x, tr.z);
-        const cy = tr.kind === 'palm' ? baseY + 5.75 * scale : baseY + 3.45 * scale;
-        const r = tr.kind === 'palm' ? 2.6 * scale * 0.92 : 2.55 * scale * 1.05;
-        let entry = _nearbyTreeSpheresScratch[nearbyTreeCount];
-        if (!entry) {
-          entry = { x: tr.x, y: cy, z: tr.z, r };
-          _nearbyTreeSpheresScratch[nearbyTreeCount] = entry;
-        } else {
-          entry.x = tr.x;
-          entry.y = cy;
-          entry.z = tr.z;
-          entry.r = r;
-        }
-        nearbyTreeCount += 1;
-      }
-      if (nearbyTreeCount > 0) {
-        nearbyTrees = _nearbyTreeSpheresScratch;
-      }
+      nearbyTreesCount = _nearbyTreeSpecsScratch.length;
     }
 
-    const qPad = margin + (recordContact ? 0.08 : 0);
+    const qPad = margin + touchPad;
     const localCols =
       hasLowNodes && colliderQuery
         ? colliderQuery(lowMinX - qPad, lowMaxX + qPad, lowMinZ - qPad, lowMaxZ + qPad)
@@ -1186,11 +2038,177 @@ export class KiteLineSimulation {
     const boxes = hasLowNodes ? (localCols ? localCols.boxes : boxColliders) : undefined;
     const cylinders = hasLowNodes ? (localCols ? localCols.cylinders : cylinderColliders) : undefined;
 
-    for (let i = startIdx; i < endExclusive; i++) {
+    let wireIndex: PowerWireSpatialIndex | null = null;
+    let nearbyWireCount = 0;
+    if (powerWireSpans && powerWireSpans.length > 0 && endSpanExclusive > boundStart) {
+      const wIdx = getPowerWireSpatialIndex(powerWireSpans);
+      const wPad = 0.25;
+      if (nMaxY >= wIdx.globalMinY - wPad && nMinY <= wIdx.globalMaxY + wPad) {
+        queryPowerWiresInBounds(
+          wIdx,
+          wireMinX - wPad,
+          wireMaxX + wPad,
+          wireMinZ - wPad,
+          wireMaxZ + wPad,
+          _nearbyWireIdxScratch,
+        );
+        wireIndex = wIdx;
+        nearbyWireCount = _nearbyWireIdxScratch.length;
+      }
+    }
+
+    // 2. Continuous segment-level clearance against trees (trunks, branches, palms, canopies), cylinders, and power wires
+    for (let s = segStart; s < segEnd; s++) {
+      // Trees & Coconut Palms
+      for (let t = 0; t < nearbyTreesCount; t++) {
+        const tc = getTreeCollisionData(_nearbyTreeSpecsScratch[t], groundHeightFn);
+        const s0 = s * 3;
+        const s1 = (s + 1) * 3;
+        const smaxX = Math.max(pos[s0], pos[s1]) + 0.5;
+        const sminX = Math.min(pos[s0], pos[s1]) - 0.5;
+        if (smaxX < tc.minX || sminX > tc.maxX) continue;
+        const smaxZ = Math.max(pos[s0 + 2], pos[s1 + 2]) + 0.5;
+        const sminZ = Math.min(pos[s0 + 2], pos[s1 + 2]) - 0.5;
+        if (smaxZ < tc.minZ || sminZ > tc.maxZ) continue;
+        const smaxY = Math.max(pos[s0 + 1], pos[s1 + 1]) + 0.5;
+        const sminY = Math.min(pos[s0 + 1], pos[s1 + 1]) - 0.5;
+        if (smaxY < tc.minY || sminY > tc.maxY) continue;
+
+        for (let c = 0; c < tc.capsules.length; c++) {
+          const cap = tc.capsules[c];
+          resolveSegmentVsCapsule(
+            s, s + 1,
+            cap.ax, cap.ayOff, cap.az,
+            cap.bx, cap.byOff, cap.bz,
+            cap.r,
+            'tree_branch',
+            0.54,
+            true,
+          );
+        }
+        resolveSegmentVsEllipsoid(
+          s, s + 1,
+          tc.canopyX, tc.canopyY, tc.canopyZ,
+          tc.canopyRx, tc.canopyRy, tc.canopyRz,
+        );
+      }
+
+      // Utility pole & structural cylinder colliders (skip if already overlapped by palm/tree cylinder inside tree capsule)
+      if (cylinders && cylinders.length > 0) {
+        for (let c = 0; c < cylinders.length; c++) {
+          const cyl = cylinders[c];
+          if (cyl.id.startsWith('tree-') && nearbyTreesCount > 0) continue;
+          resolveSegmentVsCapsule(
+            s, s + 1,
+            cyl.x, cyl.minY, cyl.z,
+            cyl.x, cyl.maxY, cyl.z,
+            cyl.radius,
+            'obstacle',
+            0.46,
+            true,
+          );
+        }
+      }
+
+      // Overhead Power Wires (catenary spans A->M and M->B)
+      if (wireIndex && nearbyWireCount > 0 && powerWireSpans) {
+        const s0 = s * 3;
+        const s1 = (s + 1) * 3;
+        const sMinX = Math.min(pos[s0], pos[s1]) - 0.25;
+        const sMaxX = Math.max(pos[s0], pos[s1]) + 0.25;
+        const sMinY = Math.min(pos[s0 + 1], pos[s1 + 1]) - 0.25;
+        const sMaxY = Math.max(pos[s0 + 1], pos[s1 + 1]) + 0.25;
+        const sMinZ = Math.min(pos[s0 + 2], pos[s1 + 2]) - 0.25;
+        const sMaxZ = Math.max(pos[s0 + 2], pos[s1 + 2]) + 0.25;
+        for (let w = 0; w < nearbyWireCount; w++) {
+          const wi = _nearbyWireIdxScratch[w];
+          if (
+            sMaxX < wireIndex.minX[wi] ||
+            sMinX > wireIndex.maxX[wi] ||
+            sMaxY < wireIndex.minY[wi] ||
+            sMinY > wireIndex.maxY[wi] ||
+            sMaxZ < wireIndex.minZ[wi] ||
+            sMinZ > wireIndex.maxZ[wi]
+          ) {
+            continue;
+          }
+          const span = powerWireSpans[wi];
+          resolveSegmentVsCapsule(
+            s, s + 1,
+            span.ax, span.ay, span.az,
+            span.mx, span.my, span.mz,
+            0.045,
+            'power_wire',
+            0.52,
+            true,
+          );
+          resolveSegmentVsCapsule(
+            s, s + 1,
+            span.mx, span.my, span.mz,
+            span.bx, span.by, span.bz,
+            0.045,
+            'power_wire',
+            0.52,
+            true,
+          );
+        }
+      }
+
+      // BoxCollider segment-midpoint safeguard so long segments don't cut building corners
+      if (boxes && boxes.length > 0 && s >= freeStart && s + 1 < freeEnd) {
+        const s0 = s * 3;
+        const s1 = (s + 1) * 3;
+        const mx = (pos[s0] + pos[s1]) * 0.5;
+        const my = (pos[s0 + 1] + pos[s1 + 1]) * 0.5;
+        const mz = (pos[s0 + 2] + pos[s1 + 2]) * 0.5;
+        for (let b = 0; b < boxes.length; b++) {
+          const box = boxes[b];
+          if (box.id.endsWith('shop-counter')) continue;
+          if (
+            mx > box.minX - margin &&
+            mx < box.maxX + margin &&
+            mz > box.minZ - margin &&
+            mz < box.maxZ + margin &&
+            my > box.minY &&
+            my < box.maxY + margin
+          ) {
+            const dTop = box.maxY + margin - my;
+            const dMinX = mx - (box.minX - margin);
+            const dMaxX = box.maxX + margin - mx;
+            const dMinZ = mz - (box.minZ - margin);
+            const dMaxZ = box.maxZ + margin - mz;
+            const minHoriz = Math.min(dMinX, dMaxX, dMinZ, dMaxZ);
+            let pushX = 0;
+            let pushY = 0;
+            let pushZ = 0;
+            if (dTop <= minHoriz * 1.35 || dTop < 1.2) {
+              pushY = dTop;
+            } else if (minHoriz === dMinX) {
+              pushX = -dMinX;
+            } else if (minHoriz === dMaxX) {
+              pushX = dMaxX;
+            } else if (minHoriz === dMinZ) {
+              pushZ = -dMinZ;
+            } else {
+              pushZ = dMaxZ;
+            }
+            pos[s0] += pushX * 0.5;
+            pos[s0 + 1] = Math.max(groundYs[s] + 0.06, pos[s0 + 1] + pushY * 0.5);
+            pos[s0 + 2] += pushZ * 0.5;
+            pos[s1] += pushX * 0.5;
+            pos[s1 + 1] = Math.max(groundYs[s + 1] + 0.06, pos[s1 + 1] + pushY * 0.5);
+            pos[s1 + 2] += pushZ * 0.5;
+          }
+        }
+      }
+    }
+
+    // 3. Node-level ground, BoxCollider, fallback CylinderCollider, and sugarcane checks
+    for (let i = freeStart; i < freeEnd; i++) {
       const idx = i * 3;
-      let x = this.positions[idx];
-      let y = this.positions[idx + 1];
-      let z = this.positions[idx + 2];
+      let x = pos[idx];
+      let y = pos[idx + 1];
+      let z = pos[idx + 2];
 
       const minGroundY = groundYs[i] + 0.06;
       if (y < minGroundY) {
@@ -1198,12 +2216,10 @@ export class KiteLineSimulation {
       }
 
       if (boxes) {
-        const touchPad = recordContact ? 0.08 : 0;
         const boxPad = margin + touchPad;
         for (let b = 0; b < boxes.length; b++) {
           const box = boxes[b];
           if (nMaxY <= box.minY || nMinY >= box.maxY + boxPad) continue;
-          // Skip player's immediate shop interior walls/counter so walking near doorway stays clean
           if (box.id.endsWith('shop-counter')) continue;
           const insideStrict =
             x > box.minX - margin &&
@@ -1263,85 +2279,6 @@ export class KiteLineSimulation {
         }
       }
 
-      if (cylinders) {
-        const touchPad = recordContact ? 0.08 : 0;
-        const cylPad = margin + touchPad;
-        for (let c = 0; c < cylinders.length; c++) {
-          const cyl = cylinders[c];
-          if (nMaxY < cyl.minY || nMinY > cyl.maxY + cylPad) continue;
-          if (y < cyl.minY || y > cyl.maxY + cylPad) continue;
-          const dx = x - cyl.x;
-          const dz = z - cyl.z;
-          const r = cyl.radius + margin;
-          const touchR = r + touchPad;
-          const distSq = dx * dx + dz * dz;
-          if (distSq < r * r) {
-            const d = Math.sqrt(distSq) || 0.001;
-            x = cyl.x + (dx / d) * r;
-            z = cyl.z + (dz / d) * r;
-            if (recordContact) {
-              collided = true;
-              if (!contactKind) contactKind = 'obstacle';
-              if (r - d > 0.1) {
-                snagged = true;
-                snagPoint = { x, y, z };
-                dragStrength = Math.max(dragStrength, 0.48);
-              }
-            }
-          } else if (recordContact && distSq < touchR * touchR) {
-            collided = true;
-            if (!contactKind) contactKind = 'obstacle';
-            snagPoint = snagPoint ?? { x, y, z };
-            dragStrength = Math.max(dragStrength, 0.35);
-          }
-        }
-      }
-
-      if (nearbyTrees) {
-        const touchPad = recordContact ? 0.08 : 0;
-        for (let t = 0; t < nearbyTreeCount; t++) {
-          const c = nearbyTrees[t];
-          const dx = x - c.x;
-          const dy = y - c.y;
-          const dz = z - c.z;
-          const pushR = c.r + margin;
-          const touchR = pushR + touchPad;
-          const distSq = dx * dx + dy * dy + dz * dz;
-          if (distSq < pushR * pushR) {
-            const d = Math.sqrt(distSq) || 0.001;
-            const nx = dx / d;
-            const ny = dy / d;
-            const nz = dz / d;
-            const depth = pushR - d;
-            x = c.x + nx * pushR;
-            y = Math.max(minGroundY, c.y + ny * pushR);
-            z = c.z + nz * pushR;
-            if (recordContact) {
-              collided = true;
-              contactKind = 'tree_branch';
-              if (ny < 0.85 || depth > 0.14) {
-                snagged = true;
-                snagPoint = { x, y, z };
-                dragStrength = Math.max(
-                  dragStrength,
-                  Math.min(0.92, 0.45 + depth * 0.45),
-                );
-              }
-            }
-          } else if (recordContact && distSq < touchR * touchR) {
-            const d = Math.sqrt(distSq) || 0.001;
-            const ny = dy / d;
-            collided = true;
-            contactKind = 'tree_branch';
-            if (ny < 0.85) {
-              snagged = true;
-              snagPoint = { x, y, z };
-              dragStrength = Math.max(dragStrength, 0.45);
-            }
-          }
-        }
-      }
-
       if (
         x >= CANAVIAL_BOUNDS.minX &&
         x <= CANAVIAL_BOUNDS.maxX &&
@@ -1353,11 +2290,10 @@ export class KiteLineSimulation {
           const caneTopY = minGroundY - 0.06 + cane.heightM;
           if (y < caneTopY) {
             const pen = caneTopY - y;
-            // Dense sugarcane leaves resist lateral whip and cushion line slightly
-            const pxPrev = this.prevPositions[idx];
-            const pzPrev = this.prevPositions[idx + 2];
-            this.prevPositions[idx] = x + (pxPrev - x) * 0.45;
-            this.prevPositions[idx + 2] = z + (pzPrev - z) * 0.45;
+            const pxPrev = prevPos[idx];
+            const pzPrev = prevPos[idx + 2];
+            prevPos[idx] = x + (pxPrev - x) * 0.45;
+            prevPos[idx + 2] = z + (pzPrev - z) * 0.45;
             y += Math.min(0.16, pen * 0.12);
             if (recordContact) {
               collided = true;
@@ -1372,9 +2308,9 @@ export class KiteLineSimulation {
         }
       }
 
-      this.positions[idx] = x;
-      this.positions[idx + 1] = y;
-      this.positions[idx + 2] = z;
+      pos[idx] = x;
+      pos[idx + 1] = y;
+      pos[idx + 2] = z;
     }
 
     if (recordContact) {
@@ -2812,8 +3748,11 @@ export class KiteTrailingLine {
     return res;
   }
 
-  public createDetachedPiece(piece: DetachedLinePieceData): DetachedLinePieceEntity {
-    return new DetachedLinePieceEntity(piece, this.visualOpts);
+  public createDetachedPiece(
+    piece: DetachedLinePieceData,
+    pieceMeta?: { id?: string; lineId?: string; colorHex?: number },
+  ): DetachedLinePieceEntity {
+    return new DetachedLinePieceEntity(piece, this.visualOpts, pieceMeta);
   }
 
   public update(
@@ -2852,11 +3791,17 @@ export class KiteTrailingLine {
   }
 }
 
+let detachedLinePieceSeq = 0;
+
 /**
  * Independent free-falling severed line segment created when slicing a cut kite's line.
- * Neither endpoint is pinned; each piece reacts to gravity, wind drag, and ground contact.
+ * Neither endpoint is pinned; each piece reacts to gravity, wind drag, ground contact,
+ * and optional hooking onto another kite's line (aparo).
  */
 export class DetachedLinePieceEntity {
+  public readonly id: string;
+  public lineId: string;
+  public colorHex: number;
   public readonly nodeCount: number;
   public readonly totalLengthMeters: number;
   public readonly positions: Float32Array;
@@ -2866,9 +3811,22 @@ export class DetachedLinePieceEntity {
   public readonly material: DelicateThreadMaterial;
   public readonly lineMesh: THREE.Line;
   public hasLanded = false;
+  public collected = false;
+  public hookedById: string | null = null;
+  public hookParamPiece = 0.5;
+  public hookParamLine = 0.5;
+  public hookElapsed = 0;
   public ageAfterLanding = 0;
 
-  constructor(piece: DetachedLinePieceData, visualOpts: KiteThreadVisualOptions = {}) {
+  constructor(
+    piece: DetachedLinePieceData,
+    visualOpts: KiteThreadVisualOptions = {},
+    pieceMeta?: { id?: string; lineId?: string; colorHex?: number },
+  ) {
+    detachedLinePieceSeq += 1;
+    this.id = pieceMeta?.id ?? `detached-line-${detachedLinePieceSeq}`;
+    this.lineId = pieceMeta?.lineId ?? 'linha-zorvex';
+    this.colorHex = pieceMeta?.colorHex ?? visualOpts.color ?? 0xf1f5fa;
     this.nodeCount = Math.max(4, piece.nodeCount);
     this.totalLengthMeters = Math.max(0.25, piece.meters);
     this.positions = new Float32Array(piece.positions);
@@ -2878,7 +3836,7 @@ export class DetachedLinePieceEntity {
     this.geometry = new THREE.BufferGeometry();
     this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
     this.material = createDelicateThreadMaterial({
-      color: visualOpts.color ?? 0xf1f5fa,
+      color: this.colorHex,
       opacity: visualOpts.opacity ?? 1.0,
       nearAlpha: visualOpts.nearAlpha ?? 0.21,
       farAlpha: visualOpts.farAlpha ?? 0.08,
@@ -2905,11 +3863,15 @@ export class DetachedLinePieceEntity {
     rawDt: number,
     groundHeightFn: (x: number, z: number) => number,
     skipVisualUpload = false,
+    hookPin: { point: { x: number; y: number; z: number }; paramU: number } | null = null,
   ): void {
     const dt = Math.min(Math.max(rawDt, 0), 0.05);
     if (dt <= 0) return;
 
-    if (this.hasLanded && this.ageAfterLanding > 0.85) {
+    if (hookPin) {
+      this.hasLanded = false;
+      this.ageAfterLanding = 0;
+    } else if (this.hasLanded && this.ageAfterLanding > 0.85) {
       this.ageAfterLanding += dt;
       return;
     }
@@ -2930,7 +3892,7 @@ export class DetachedLinePieceEntity {
 
       const gy = groundHeightFn(x, z);
       const floorY = gy + 0.035;
-      const onGround = y <= floorY + 0.04;
+      const onGround = !hookPin && y <= floorY + 0.04;
       let inCane = false;
       if (
         !onGround &&
@@ -2969,8 +3931,28 @@ export class DetachedLinePieceEntity {
       this.positions[idx + 2] = z + vz + az * dt * dt;
     }
 
+    const clampedHookU = hookPin ? Math.max(0, Math.min(1, hookPin.paramU)) : 0.5;
+    const hookNode = hookPin ? Math.round(clampedHookU * (N - 1)) : -1;
     const segLenSq = segLen * segLen;
     for (let iter = 0; iter < 6; iter++) {
+      if (hookPin && hookNode >= 0 && hookNode < N) {
+        const hi = hookNode * 3;
+        this.positions[hi] += (hookPin.point.x - this.positions[hi]) * 0.82;
+        this.positions[hi + 1] += (hookPin.point.y - this.positions[hi + 1]) * 0.82;
+        this.positions[hi + 2] += (hookPin.point.z - this.positions[hi + 2]) * 0.82;
+        if (hookNode > 0) {
+          const hPrev = (hookNode - 1) * 3;
+          this.positions[hPrev] += (hookPin.point.x - this.positions[hPrev]) * 0.35;
+          this.positions[hPrev + 1] += (hookPin.point.y - this.positions[hPrev + 1]) * 0.35;
+          this.positions[hPrev + 2] += (hookPin.point.z - this.positions[hPrev + 2]) * 0.35;
+        }
+        if (hookNode < N - 1) {
+          const hNext = (hookNode + 1) * 3;
+          this.positions[hNext] += (hookPin.point.x - this.positions[hNext]) * 0.35;
+          this.positions[hNext + 1] += (hookPin.point.y - this.positions[hNext + 1]) * 0.35;
+          this.positions[hNext + 2] += (hookPin.point.z - this.positions[hNext + 2]) * 0.35;
+        }
+      }
       for (let i = 0; i < N - 1; i++) {
         const i0 = i * 3;
         const i1 = (i + 1) * 3;
@@ -3004,7 +3986,7 @@ export class DetachedLinePieceEntity {
       if (c > maxClearance) maxClearance = c;
     }
 
-    if (maxClearance < 0.28) {
+    if (!hookPin && maxClearance < 0.28) {
       this.hasLanded = true;
       this.ageAfterLanding += dt;
     }

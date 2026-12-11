@@ -1,7 +1,7 @@
 import { cloneCustomization, type KiteCustomizationConfig, type KiteModelId } from './kiteCustomization';
 import type { LineCruzoPin } from './kiteLine';
 import { computeLineDuelRates, getLineTypeSpec } from './kiteLineTypes';
-import type { KitePhysicsState } from './kitePhysics';
+import { computeRabiolaLossProfile, type KitePhysicsState } from './kitePhysics';
 import type { RabiolaSnagPin } from './kiteRabiola';
 import { CANAVIAL_BOUNDS, getCaneVegetationAt } from './pipaoRabioludoLayout';
 import type { TreeSpec } from './types';
@@ -923,6 +923,7 @@ export interface CutKiteEntityState {
   kiteName: string;
   customization: KiteCustomizationConfig;
   rabiolaMeters: number;
+  initialRabiolaMeters?: number;
   rabiolaPalette?: string[];
   kiteScale?: number;
   lineId?: string;
@@ -953,6 +954,8 @@ export interface CutKiteEntityState {
   cutInitDirX?: number;
   cutInitDirY?: number;
   cutInitDirZ?: number;
+  cutWhileMoving?: boolean;
+  cutWasPulling?: boolean;
   // Aparada orbital/hanging state around rabiola attachment pivot
   aparoOrbitAngle?: number;
   aparoSpinOmega?: number;
@@ -1017,6 +1020,14 @@ export function createCutKiteFromPlayerState(params: {
   );
   const initSpeed = Math.hypot(playerKite.vx, playerKite.vy, playerKite.vz);
   const invSpd = initSpeed > 1e-4 ? 1 / initSpeed : 1;
+  const cutWasPulling = Boolean(playerKite.isPulling);
+  const cutWhileMoving = Boolean(
+    (cutWasPulling && initSpeed > 1.35) || initSpeed > 2.45 || playerKite.vy < -0.85,
+  );
+  const initialRab =
+    playerKite.initialRabiolaMeters !== undefined && Number.isFinite(playerKite.initialRabiolaMeters)
+      ? Math.max(0, playerKite.initialRabiolaMeters)
+      : Math.max(0, rabiolaMeters);
   return {
     cutId: `player-cut-${cutSeq}`,
     botId: 'player',
@@ -1025,6 +1036,7 @@ export function createCutKiteFromPlayerState(params: {
     kiteName,
     customization: cloneCustomization(customization),
     rabiolaMeters: Math.max(0, rabiolaMeters),
+    initialRabiolaMeters: initialRab,
     rabiolaPalette: rabiolaPalette ? [...rabiolaPalette] : undefined,
     kiteScale,
     lineId,
@@ -1051,6 +1063,8 @@ export function createCutKiteFromPlayerState(params: {
     cutInitDirX: initSpeed > 0.5 ? playerKite.vx * invSpd : 0,
     cutInitDirY: initSpeed > 0.5 ? playerKite.vy * invSpd : 0,
     cutInitDirZ: initSpeed > 0.5 ? playerKite.vz * invSpd : 0,
+    cutWhileMoving,
+    cutWasPulling,
   };
 }
 
@@ -1847,11 +1861,27 @@ export function stepCutKiteGlideFall(
 
   const justKnockedFree = (cut.treeReleaseImmunitySec ?? 0) > 0;
 
+  const rabLoss = computeRabiolaLossProfile(cut.rabiolaMeters, cut.initialRabiolaMeters);
+
   // Live stability evolution coupled directly to remaining rabiola, trailing line, wind & attitude
   let stability = cut.voadaStability ?? 1.0;
   const baseInstabRate = cut.voadaInstabilityRate ?? 0;
   if (justKnockedFree) {
     stability = Math.min(stability, 0.25);
+  } else if (rabLoss.hasInitialTail) {
+    // Explicit rabiola-loss curve: <=50% lost stays mostly stable, 50%..85% gradually destabilizes without spinning out, >=85% spins loose
+    if (rabLoss.lostFraction <= 0.5) {
+      const targetStable = clamp(0.86 - shortLineFactor * 0.14, 0.68, 0.96);
+      stability += (targetStable - stability) * (1 - Math.exp(-1.4 * dt));
+    } else if (!rabLoss.allowLooseSpin) {
+      // Between 50% and 85% rabiola lost: gradual instability target (never drops to full loose spin)
+      const targetMid = clamp(0.82 - rabLoss.instability * 0.44 - shortLineFactor * 0.08, 0.34, 0.85);
+      stability += (targetMid - stability) * (1 - Math.exp(-1.6 * dt));
+    } else {
+      const windExtra = Math.max(0, windHoriz - 3.6) * 0.04;
+      const lossRate = (0.34 + rabLoss.instability * 0.35 + windExtra) / Math.sqrt(profile.massInertia);
+      stability = clamp(stability - lossRate * dt, 0.04, 1.0);
+    }
   } else {
     const missingRabStress = Math.max(0, 1 - rabRatio) * 0.56;
     const shortLineStress = shortLineFactor * 0.36;
@@ -1872,11 +1902,32 @@ export function stepCutKiteGlideFall(
   cut.voadaStability = stability;
   const unstableFactor = clamp(1 - stability, 0, 1);
 
-  // Preserve real pre-cut momentum ("embalo") scaled by model mass/inertia
+  // Moving vs stationary cut:
+  // - Moving cut (sideways/downward or actively pulled):
+  //   1) ~0.50s embalo following pre-cut momentum
+  //   2) ~0.88s forward aerodynamic darts ("disparos") with nose forward & rabiola trailing
+  //   3) Lift loss & natural wind-influenced descent (NO immediate spin!)
+  // - Stationary cut: zero extra 0.5s impulse or darts; keeps baseline descent behavior.
   const initSpd = cut.cutInitSpeed ?? 0;
-  const hasEmbalo = initSpd > 1.2;
-  const embaloDuration = 0.42 * profile.massInertia;
-  const embaloWeight = hasEmbalo ? clamp(1 - (cut.cutElapsed - 0.36) / embaloDuration, 0, 1) : 0;
+  const isMovingCut =
+    cut.cutWhileMoving !== undefined
+      ? cut.cutWhileMoving
+      : initSpd > 2.55 || cut.vy < -0.9;
+  const embaloDuration = isMovingCut ? 0.50 * clamp(Math.sqrt(profile.massInertia), 0.88, 1.18) : 0;
+  const dartsDuration = isMovingCut ? 0.88 : 0;
+  const embaloWeight = isMovingCut
+    ? clamp(1 - Math.max(0, cut.cutElapsed - embaloDuration * 0.72) / Math.max(0.14, embaloDuration * 0.35), 0, 1)
+    : 0;
+  const inDartWindow = isMovingCut && cut.cutElapsed > embaloDuration * 0.78 && cut.cutElapsed <= embaloDuration + dartsDuration;
+  const dartFrac = inDartWindow
+    ? clamp((cut.cutElapsed - embaloDuration * 0.78) / Math.max(0.2, dartsDuration + embaloDuration * 0.22), 0, 1)
+    : 0;
+  const dartEnvelope = inDartWindow ? Math.sin(dartFrac * Math.PI) : 0;
+  // 2-3 natural aerodynamic forward darts after initial ~0.5s embalo
+  const dartPulse = inDartWindow
+    ? dartEnvelope * (0.45 + 0.55 * Math.max(0, Math.sin(dartFrac * Math.PI * 2.5)))
+    : 0;
+  const forwardNoseControl = Math.max(embaloWeight, dartEnvelope * 0.92);
 
   // Aerodynamic oscillation frequency: calmer with long line + full rabiola, brisker when trimmed short
   const swayFreq =
@@ -1888,7 +1939,7 @@ export function stepCutKiteGlideFall(
   const oscPhase = (cut.voadaOscPhase ?? cut.swayPhase) + swayFreq * dt;
   cut.voadaOscPhase = oscPhase;
 
-  const decayStart = hasEmbalo ? 0.56 : 0.15;
+  const decayStart = isMovingCut ? embaloDuration + dartsDuration * 0.72 : 0.15;
   const liftDecayT = clamp((cut.cutElapsed - decayStart) / (2.35 * Math.sqrt(profile.massInertia)), 0, 1);
 
   // Kite frame orientation & true relative airflow for angle-of-attack lift & pressure torque
@@ -1912,11 +1963,11 @@ export function stepCutKiteGlideFall(
   const aoaLiftMod = 0.88 + 0.18 * sailCatch;
 
   // Residual lift: gentle long-line glide vs progressive lift loss with stall slip in unstable tumble
-  const stableLift = profile.baseLift * (0.98 - liftDecayT * 0.22 + 0.04 * lineRatio);
-  const effectiveLift = clamp(stableLift * aoaLiftMod - unstableFactor * 0.21, 0.46, 0.98);
+  const stableLift = profile.baseLift * (0.98 - liftDecayT * 0.24 + 0.04 * lineRatio);
+  const effectiveLift = clamp(stableLift * aoaLiftMod - unstableFactor * 0.21, 0.44, 0.98);
   const residualLiftRatio = justKnockedFree
     ? 0.22
-    : effectiveLift * (1 - embaloWeight * 0.08) + embaloWeight * 0.08;
+    : effectiveLift * (1 - forwardNoseControl * 0.08) + forwardNoseControl * 0.08;
   const gravity = 5.4;
 
   // Continuous crosswind lateral weave (gentle wide arcs on long line, lively left-right darts on short line)
@@ -1929,16 +1980,17 @@ export function stepCutKiteGlideFall(
     profile.lateralAgility *
     windDriveScale *
     (0.85 + 1.55 * shortLineFactor) *
-    (1 - embaloWeight * 0.72) *
-    (1 - unstableFactor * 0.30);
+    (1 - embaloWeight * 0.78) *
+    (1 - unstableFactor * 0.28);
   const alongGustWave =
     Math.cos(oscPhase * 0.74 + 0.5) * (0.42 + 0.38 * lineRatio) * windDriveScale * (1 - embaloWeight * 0.75);
 
   // Asymmetric sail/keel deflection pushes the tumbling kite in wide wind-blown arcs
   const spinDir = cut.voadaSpinDir ?? 1;
+  const allowSpiral = !rabLoss.hasInitialTail || rabLoss.allowLooseSpin;
   const spiralStrength =
-    unstableFactor > 0.24
-      ? ((unstableFactor - 0.24) / 0.76) * 2.25 * profile.lateralAgility * (1 - embaloWeight * 0.8)
+    allowSpiral && unstableFactor > 0.24 && forwardNoseControl < 0.2
+      ? ((unstableFactor - 0.24) / 0.76) * 2.25 * profile.lateralAgility
       : 0;
   const spiralAngle = cut.yaw + spinDir * 1.15;
   const spiralX = Math.sin(spiralAngle) * spiralStrength;
@@ -1947,22 +1999,40 @@ export function stepCutKiteGlideFall(
   const swayForceX = perpX * (lateralWave * lateralMag) + wDirX * alongGustWave + spiralX;
   const swayForceZ = perpZ * (lateralWave * lateralMag) + wDirZ * alongGustWave + spiralZ;
 
-  // Forward embalo glide push
+  // Pre-cut embalo momentum & post-embalo forward aerodynamic darts ("alguns disparos")
   const curSpeed = Math.hypot(cut.vx, cut.vy, cut.vz);
   let dartX = 0;
   let dartY = 0;
   let dartZ = 0;
-  if (embaloWeight > 0.05 && curSpeed > 1.0) {
-    const dartAccel = 0.75 * embaloWeight;
-    dartX = (cut.vx / curSpeed) * dartAccel;
-    dartY = (cut.vy / curSpeed) * dartAccel * 0.7;
-    dartZ = (cut.vz / curSpeed) * dartAccel;
+  if (isMovingCut && curSpeed > 0.8) {
+    const dirX = curSpeed > 0.2 ? cut.vx / curSpeed : (cut.cutInitDirX ?? wDirX);
+    const dirY = curSpeed > 0.2 ? cut.vy / curSpeed : (cut.cutInitDirY ?? 0);
+    const dirZ = curSpeed > 0.2 ? cut.vz / curSpeed : (cut.cutInitDirZ ?? wDirZ);
+    if (embaloWeight > 0.04) {
+      const embaloCarry = 1.25 * embaloWeight;
+      dartX += dirX * embaloCarry;
+      dartY += dirY * embaloCarry * 0.75;
+      dartZ += dirZ * embaloCarry;
+    }
+    if (dartPulse > 0.04) {
+      // Forward surge aligned with travel + mild S-curve banking sideways across wind
+      const dartAccel = (4.8 + Math.min(3.2, initSpd * 0.28)) * dartPulse;
+      const bankSway = Math.sin(dartFrac * Math.PI * 3.0 + cut.swayPhase) * 2.2 * dartEnvelope;
+      const rightMoveX = -dirZ;
+      const rightMoveZ = dirX;
+      dartX += dirX * dartAccel + rightMoveX * bankSway;
+      dartY += Math.max(-1.8, dirY * dartAccel * 0.55 - 0.35 * dartFrac);
+      dartZ += dirZ * dartAccel + rightMoveZ * bankSway;
+    }
   }
 
   const windCoupling =
-    profile.windCoupling * (0.85 + 0.22 * lineRatio) * (1 - embaloWeight * 0.82);
+    profile.windCoupling *
+    (0.85 + 0.22 * lineRatio) *
+    (1 - embaloWeight * 0.78 - dartEnvelope * 0.25);
   const linDrag =
-    ((0.52 + 0.26 * lineRatio) / Math.sqrt(profile.massInertia)) * (1 - embaloWeight * 0.58);
+    ((0.52 + 0.26 * lineRatio) / Math.sqrt(profile.massInertia)) *
+    (1 - embaloWeight * 0.62 - dartEnvelope * 0.32);
   const ax = relVx * windCoupling + swayForceX - cut.vx * linDrag + dartX;
   const az = relVz * windCoupling + swayForceZ - cut.vz * linDrag + dartZ;
 
@@ -1975,11 +2045,12 @@ export function stepCutKiteGlideFall(
   const heaveAccel = Math.sin(oscPhase * 0.78 + 0.65) * heaveAmp;
 
   const sinkDragMag =
-    (cut.vy < 0 ? 1.32 - unstableFactor * 0.14 : 1.08) * (1 - embaloWeight * 0.72);
+    (cut.vy < 0 ? 1.32 - unstableFactor * 0.14 : 1.08) *
+    (1 - embaloWeight * 0.72 - dartEnvelope * 0.35);
   const sinkDrag = -cut.vy * sinkDragMag;
   const ay =
-    -gravity * (1 - residualLiftRatio) * (1 - embaloWeight * 0.55) +
-    wind.y * (0.28 + 0.14 * lineRatio) * (1 - embaloWeight * 0.6) +
+    -gravity * (1 - residualLiftRatio) * (1 - embaloWeight * 0.58 - dartEnvelope * 0.24) +
+    wind.y * (0.28 + 0.14 * lineRatio) * (1 - embaloWeight * 0.55) +
     heaveAccel +
     sinkDrag +
     dartY;
@@ -1990,7 +2061,7 @@ export function stepCutKiteGlideFall(
 
   const maxHorizSpeed =
     (6.2 + 1.8 * shortLineFactor + Math.min(2.2, windHoriz * 0.35)) +
-    embaloWeight * Math.max(0, initSpd - 6.8);
+    Math.max(embaloWeight, dartEnvelope * 0.75) * Math.max(0, initSpd - 6.2);
   const horizSpeed = Math.hypot(cut.vx, cut.vz);
   if (horizSpeed > maxHorizSpeed) {
     const s = maxHorizSpeed / horizSpeed;
@@ -1999,8 +2070,8 @@ export function stepCutKiteGlideFall(
   }
 
   const maxModelSink = Math.max(-1.84, -profile.stallSinkRate - unstableFactor * 0.18);
-  const minVy = (justKnockedFree ? -3.8 : maxModelSink) - embaloWeight * 8.0;
-  const maxVy = 3.2 + embaloWeight * 7.0;
+  const minVy = (justKnockedFree ? -3.8 : maxModelSink) - Math.max(embaloWeight, dartEnvelope * 0.55) * 8.0;
+  const maxVy = 3.2 + Math.max(embaloWeight, dartEnvelope * 0.55) * 7.0;
   if (cut.vy < minVy) {
     cut.vy = minVy;
   } else if (cut.vy > maxVy) {
@@ -2028,13 +2099,15 @@ export function stepCutKiteGlideFall(
   }
 
   // Real physics-driven 3D rotational dynamics (inertia + wind pressure torque + rabiola damping)
-  const rotBlend = 1 - Math.exp(-(3.6 + embaloWeight * 4.5) * dt);
+  const rotBlend = 1 - Math.exp(-(4.2 + forwardNoseControl * 5.2) * dt);
   const invInertia = 1 / Math.max(0.65, profile.massInertia);
   let omegaYaw = cut.voadaSpinOmegaYaw ?? 0;
   let omegaRoll = cut.voadaSpinOmegaRoll ?? 0;
   let omegaPitch = cut.voadaSpinOmegaPitch ?? 0;
 
-  if (embaloWeight > 0.12 && curSpeed > 1.1) {
+  if (forwardNoseControl > 0.14 && curSpeed > 1.0) {
+    // During embalo (~0.5s) and forward darts ("disparos"):
+    // Point bico along movement velocity with rabiola trailing behind; NEVER spin immediately!
     const dirX = cut.vx / curSpeed;
     const dirY = cut.vy / curSpeed;
     const dirZ = cut.vz / curSpeed;
@@ -2049,11 +2122,17 @@ export function stepCutKiteGlideFall(
       Math.cos(cut.yaw + yawDiff * rotBlend),
     );
     cut.pitch += (targetPitch - cut.pitch) * rotBlend;
-    const targetRoll = Math.sin(oscPhase * 1.25) * 0.28 * profile.rollAuthority;
+    const targetRoll =
+      inDartWindow
+        ? Math.sin(dartFrac * Math.PI * 3.0 + cut.swayPhase) * 0.36 * profile.rollAuthority
+        : Math.sin(oscPhase * 1.1) * 0.16 * profile.rollAuthority;
     cut.roll += (targetRoll - cut.roll) * rotBlend;
-    omegaYaw = (yawDiff * rotBlend) / Math.max(1e-4, dt);
-    omegaRoll = (targetRoll - cut.roll) * 2.5;
-    omegaPitch = (targetPitch - cut.pitch) * 2.5;
+    const rawAlignYawRate = (yawDiff * rotBlend) / Math.max(1e-4, dt);
+    const dampedAlignYaw = clamp(rawAlignYawRate * 0.35, -0.95, 0.95);
+    omegaYaw += (dampedAlignYaw - omegaYaw) * Math.min(1, 5.5 * dt);
+    omegaYaw = clamp(omegaYaw, -0.95, 0.95);
+    omegaRoll = clamp((targetRoll - cut.roll) * 1.8, -1.2, 1.2);
+    omegaPitch = clamp((targetPitch - cut.pitch) * 1.8, -1.2, 1.2);
     cut.voadaEmboloIntensity = 0;
   } else {
     // Orientation-dependent wind catches: rotation naturally accelerates when wings catch wind side-on
@@ -2068,7 +2147,9 @@ export function stepCutKiteGlideFall(
       swayBank * profile.rollAuthority * (1.55 + 2.55 * shortLineFactor) * (0.65 + 0.45 * windPressure);
     const unstableRollExcite =
       unstableFactor > 0.28
-        ? spinDir * ((unstableFactor - 0.28) / 0.72) * (1.85 + 1.45 * edgeExposure) * windPressure +
+        ? (allowSpiral
+            ? spinDir * ((unstableFactor - 0.28) / 0.72) * (1.85 + 1.45 * edgeExposure) * windPressure
+            : 0) +
           Math.sin(oscPhase * 1.45 + cut.yaw * 0.7) * (0.95 + 1.15 * unstableFactor)
         : 0;
     const rollRestore = -Math.sin(cut.roll) * (2.6 + 2.2 * lineRatio + 1.1 * rabRatio);
@@ -2077,8 +2158,8 @@ export function stepCutKiteGlideFall(
 
     omegaRoll = clamp(omegaRoll + torqueRoll * dt, -4.8, 4.8);
     cut.roll += omegaRoll * dt;
-    if (unstableFactor < 0.46) {
-      cut.roll = clamp(cut.roll, -0.98, 0.98);
+    if (!allowSpiral || unstableFactor < 0.46) {
+      cut.roll = clamp(cut.roll, -1.12, 1.12);
     }
 
     // Pitch torque: wind pitching moment + progressive stall nose-drop + tail drag trim
@@ -2111,8 +2192,13 @@ export function stepCutKiteGlideFall(
     const tailAlignmentTorque =
       -(topAxis.x * relDirZ - topAxis.z * relDirX) * (0.55 + 1.25 * rabRatio) * windPressure;
 
-    // Variable wind-driven spin torque (accelerates/decelerates organically with orientation & gusts)
-    const spinDrive = clamp((unstableFactor - 0.34) / 0.66, 0, 1);
+    // Spin gate: if initial rabiola length is tracked, NEVER engage full loose spin before ~85% loss!
+    const spinDrive = rabLoss.hasInitialTail
+      ? rabLoss.allowLooseSpin
+        ? clamp(0.62 + (rabLoss.lostFraction - 0.85) * 2.5, 0.62, 1.0)
+        : 0
+      : clamp((unstableFactor - 0.34) / 0.66, 0, 1);
+
     const vortexPulse =
       0.58 +
       0.72 * edgeExposure +
@@ -3683,17 +3769,17 @@ export function stepRabiolaSnagSystem(
     cut.voadaBicoAngVel = yawOmega * 0.85 + rollOmega * 0.55;
   }
 
-  // Real very strong pull ("puxão muito forte") to slice free an aparada kite
+  // Real very strong pull ("puxão muito forte") to slice free an aparada kite or xepar rabiola
   // Never slices automatically or on a weak button press: requires sustained high tension + real pull force & cut power
   const hasRealPullForce =
     playerKite.isPulling &&
     playerKite.tension >= 0.86 &&
-    (knotSpeed >= 0.35 ||
-      playerKite.reelVelocity >= 0.25 ||
-      snag.hookTension >= 0.52 ||
-      playerKite.tension >= 0.88);
+    (knotSpeed >= 0.45 ||
+      playerKite.reelVelocity >= 0.35 ||
+      snag.hookTension >= 0.62 ||
+      playerKite.tension >= 0.90);
 
-  if (snag.elapsedSec >= 0.22 && hasRealPullForce) {
+  if (snag.elapsedSec >= 0.28 && hasRealPullForce) {
     const lineSpec = getLineTypeSpec(_playerLineId);
     const targetSpec = getLineTypeSpec(cut.lineId ?? snag.targetLineId ?? 'linha-comum');
     const duelRatio = clamp(
@@ -3701,13 +3787,13 @@ export function stepRabiolaSnagSystem(
       0.45,
       2.4,
     );
-    const tensionFactor = clamp((playerKite.tension - 0.80) / 0.20, 0.2, 1.25);
+    const tensionFactor = clamp((playerKite.tension - 0.82) / 0.16, 0.25, 1.25);
     const speedFactor =
       0.75 +
       Math.min(0.85, knotSpeed * 0.12 + Math.max(0, playerKite.reelVelocity) * 0.08);
     snag.slicePullStress = Math.min(
       1.0,
-      snag.slicePullStress + 1.05 * duelRatio * tensionFactor * speedFactor * dt,
+      snag.slicePullStress + 0.88 * duelRatio * tensionFactor * speedFactor * dt,
     );
   } else {
     snag.slicePullStress = Math.max(0, snag.slicePullStress - 0.9 * dt);
@@ -4693,6 +4779,353 @@ export function stepMultiRabiolaSnagSystem(
     rabiolaPicotadaEvents,
     durabilityOverrideByBotId,
     maxSliceProgress,
+  };
+}
+
+// === INDEPENDENT FALLING LINE & RABIOLA PIECE COLLISION, APARO & XEPA ===
+
+export interface DetachedPieceCarrier {
+  id: string;
+  kind: 'player' | 'bot';
+  lineId: string;
+  kite: KitePhysicsState;
+  linePositions: Float32Array;
+  startNode: number;
+  nodeCount: number;
+  anchorPos: Vec3;
+  isReelingIn?: boolean;
+}
+
+export interface DetachedLinePieceInteractable {
+  id: string;
+  lineId: string;
+  colorHex: number;
+  totalLengthMeters: number;
+  positions: Float32Array;
+  nodeCount: number;
+  hasLanded: boolean;
+  collected: boolean;
+  hookedById?: string | null;
+  hookParamPiece?: number;
+  hookParamLine?: number;
+  hookElapsed?: number;
+}
+
+export interface DetachedRabiolaPieceInteractable {
+  id: string;
+  totalLengthMeters: number;
+  positions: Float32Array;
+  nodeCount: number;
+  hasLanded: boolean;
+  collected: boolean;
+  hookedById?: string | null;
+  hookParamPiece?: number;
+  hookParamLine?: number;
+  hookElapsed?: number;
+  sliceStress?: number;
+}
+
+export interface CapturedDetachedLinePieceEvent {
+  pieceId: string;
+  carrierId: string;
+  carrierKind: 'player' | 'bot';
+  lineId: string;
+  colorHex: number;
+  meters: number;
+}
+
+export interface CapturedDetachedRabiolaEvent {
+  pieceId: string;
+  carrierId: string;
+  carrierKind: 'player' | 'bot';
+  meters: number;
+}
+
+export interface SplitDetachedRabiolaEvent {
+  pieceId: string;
+  carrierId: string;
+  paramU: number;
+  shearDir: Vec3;
+}
+
+export interface DetachedPiecesInteractionResult {
+  linePiecePins: Map<string, { point: Vec3; paramU: number }>;
+  rabiolaPiecePins: Map<string, RabiolaSnagPin>;
+  carrierPinsById: Map<string, LineCruzoPin>;
+  capturedLinePieces: CapturedDetachedLinePieceEvent[];
+  capturedRabiolas: CapturedDetachedRabiolaEvent[];
+  splitRabiolas: SplitDetachedRabiolaEvent[];
+}
+
+export function stepDetachedPiecesCollisionAndAparo(
+  carriers: readonly DetachedPieceCarrier[],
+  linePieces: readonly DetachedLinePieceInteractable[],
+  rabiolaPieces: readonly DetachedRabiolaPieceInteractable[],
+  dt: number,
+): DetachedPiecesInteractionResult {
+  const linePiecePins = new Map<string, { point: Vec3; paramU: number }>();
+  const rabiolaPiecePins = new Map<string, RabiolaSnagPin>();
+  const carrierPinsById = new Map<string, LineCruzoPin>();
+  const capturedLinePieces: CapturedDetachedLinePieceEvent[] = [];
+  const capturedRabiolas: CapturedDetachedRabiolaEvent[] = [];
+  const splitRabiolas: SplitDetachedRabiolaEvent[] = [];
+
+  if (dt <= 0 || carriers.length === 0) {
+    return {
+      linePiecePins,
+      rabiolaPiecePins,
+      carrierPinsById,
+      capturedLinePieces,
+      capturedRabiolas,
+      splitRabiolas,
+    };
+  }
+
+  const carrierById = new Map<string, DetachedPieceCarrier>();
+  for (let i = 0; i < carriers.length; i++) {
+    const c = carriers[i];
+    if (c.kite.mode === 'flying' && c.nodeCount >= 4) {
+      carrierById.set(c.id, c);
+    }
+  }
+
+  // 1. Detached severed line pieces: player or bot line can collide & aparar in 3D
+  for (let i = 0; i < linePieces.length; i++) {
+    const lp = linePieces[i];
+    if (lp.collected || lp.nodeCount < 2) continue;
+
+    let carrier = lp.hookedById ? carrierById.get(lp.hookedById) : undefined;
+    if (!carrier) {
+      lp.hookedById = null;
+      if (lp.hasLanded) continue;
+
+      let bestMatch: ClosestLineMatch | null = null;
+      let bestCarrier: DetachedPieceCarrier | null = null;
+      for (let cIdx = 0; cIdx < carriers.length; cIdx++) {
+        const c = carriers[cIdx];
+        if (c.kite.mode !== 'flying' || c.nodeCount < 4) continue;
+        const m = findClosestPolylineCrossing(
+          c.linePositions,
+          c.startNode,
+          c.nodeCount,
+          lp.positions,
+          0,
+          lp.nodeCount,
+          0.05,
+          0.97,
+          0.02,
+          0.98,
+          1.25,
+        );
+        if (m && m.dist <= 1.25 && (!bestMatch || m.dist < bestMatch.dist)) {
+          bestMatch = m;
+          bestCarrier = c;
+        }
+      }
+      if (bestMatch && bestCarrier) {
+        lp.hookedById = bestCarrier.id;
+        lp.hookParamLine = bestMatch.paramA;
+        lp.hookParamPiece = bestMatch.paramB;
+        lp.hookElapsed = 0;
+        lp.hasLanded = false;
+        carrier = bestCarrier;
+      }
+    }
+
+    if (!carrier) continue;
+
+    lp.hookElapsed = (lp.hookElapsed ?? 0) + dt;
+    const pullOrReel =
+      Boolean(carrier.isReelingIn) ||
+      carrier.kite.isPulling ||
+      carrier.kite.reelVelocity > 0.15;
+    const slideSpeed = pullOrReel ? 0.34 : 0.16;
+    lp.hookParamLine = Math.max(0.06, (lp.hookParamLine ?? 0.5) - slideSpeed * dt);
+
+    const lineSample = samplePolylineAtParam(
+      carrier.linePositions,
+      carrier.startNode,
+      carrier.nodeCount,
+      lp.hookParamLine,
+    );
+    const knotPt = lineSample.point;
+
+    linePiecePins.set(lp.id, {
+      point: { ...knotPt },
+      paramU: lp.hookParamPiece ?? 0.5,
+    });
+
+    if (!carrierPinsById.has(carrier.id)) {
+      carrierPinsById.set(carrier.id, {
+        paramU: lp.hookParamLine,
+        contactPoint: { ...knotPt },
+        hookNormal: { x: 0, y: -1, z: 0 },
+        hookOffset: 0.05,
+        strength: 0.42,
+        softBend: true,
+      });
+    }
+
+    const distToAnchor = Math.hypot(
+      knotPt.x - carrier.anchorPos.x,
+      knotPt.y - (carrier.anchorPos.y + 1.1),
+      knotPt.z - carrier.anchorPos.z,
+    );
+    if (
+      lp.hookParamLine <= 0.11 ||
+      distToAnchor <= 3.6 ||
+      (lp.hookElapsed >= 1.45 && pullOrReel) ||
+      lp.hookElapsed >= 2.8
+    ) {
+      lp.collected = true;
+      lp.hookedById = null;
+      capturedLinePieces.push({
+        pieceId: lp.id,
+        carrierId: carrier.id,
+        carrierKind: carrier.kind,
+        lineId: lp.lineId,
+        colorHex: lp.colorHex,
+        meters: lp.totalLengthMeters,
+      });
+    }
+  }
+
+  // 2. Detached severed rabiola pieces: real 3D line collision -> hook/xepa or further picotada
+  for (let i = 0; i < rabiolaPieces.length; i++) {
+    const rp = rabiolaPieces[i];
+    if (rp.collected || rp.nodeCount < 3) continue;
+
+    let carrier = rp.hookedById ? carrierById.get(rp.hookedById) : undefined;
+    if (!carrier) {
+      rp.hookedById = null;
+      if (rp.hasLanded) continue;
+
+      let bestMatch: ClosestLineMatch | null = null;
+      let bestCarrier: DetachedPieceCarrier | null = null;
+      for (let cIdx = 0; cIdx < carriers.length; cIdx++) {
+        const c = carriers[cIdx];
+        if (c.kite.mode !== 'flying' || c.nodeCount < 4) continue;
+        const m = findClosestPolylineCrossing(
+          c.linePositions,
+          c.startNode,
+          c.nodeCount,
+          rp.positions,
+          0,
+          rp.nodeCount,
+          0.05,
+          0.97,
+          0.05,
+          0.95,
+          1.25,
+        );
+        if (m && m.dist <= 1.25 && (!bestMatch || m.dist < bestMatch.dist)) {
+          bestMatch = m;
+          bestCarrier = c;
+        }
+      }
+      if (bestMatch && bestCarrier) {
+        rp.hookedById = bestCarrier.id;
+        rp.hookParamLine = bestMatch.paramA;
+        rp.hookParamPiece = bestMatch.paramB;
+        rp.hookElapsed = 0;
+        rp.sliceStress = 0;
+        rp.hasLanded = false;
+        carrier = bestCarrier;
+      }
+    }
+
+    if (!carrier) continue;
+
+    rp.hookElapsed = (rp.hookElapsed ?? 0) + dt;
+    const pullOrReel =
+      Boolean(carrier.isReelingIn) ||
+      carrier.kite.reelVelocity > 0.15;
+    const strongPull = carrier.kite.isPulling && carrier.kite.tension >= 0.72;
+    const slideSpeed = pullOrReel ? 0.30 : 0.13;
+    rp.hookParamLine = Math.max(0.06, (rp.hookParamLine ?? 0.5) - slideSpeed * dt);
+
+    const lineSample = samplePolylineAtParam(
+      carrier.linePositions,
+      carrier.startNode,
+      carrier.nodeCount,
+      rp.hookParamLine,
+    );
+    const knotPt = lineSample.point;
+
+    rabiolaPiecePins.set(rp.id, {
+      paramU: rp.hookParamPiece ?? 0.5,
+      contactPoint: { ...knotPt },
+      hookNormal: { x: 0, y: 1, z: 0 },
+      hookOffset: 0.08,
+      strength: 0.92,
+      lineTangent: { ...lineSample.tangent },
+      tangleTightness: clamp(0.45 + rp.hookElapsed * 0.35, 0.45, 0.95),
+    });
+
+    if (!carrierPinsById.has(carrier.id)) {
+      carrierPinsById.set(carrier.id, {
+        paramU: rp.hookParamLine,
+        contactPoint: { ...knotPt },
+        hookNormal: { x: 0, y: -1, z: 0 },
+        hookOffset: 0.06,
+        strength: 0.45,
+        softBend: true,
+      });
+    }
+
+    // Strong pull on a long falling rabiola can slice/picotar it further before capture
+    if (strongPull && rp.totalLengthMeters >= 2.2 && rp.hookElapsed >= 0.35) {
+      const lineSpec = getLineTypeSpec(carrier.lineId);
+      rp.sliceStress = Math.min(1.0, (rp.sliceStress ?? 0) + 1.15 * lineSpec.cutPower * dt);
+      if (rp.sliceStress >= 1.0) {
+        const pieceU = clamp(rp.hookParamPiece ?? 0.5, 0.2, 0.8);
+        rp.hookedById = null;
+        rp.sliceStress = 0;
+        splitRabiolas.push({
+          pieceId: rp.id,
+          carrierId: carrier.id,
+          paramU: pieceU,
+          shearDir: {
+            x: -lineSample.tangent.z || 0.7,
+            y: 0.12,
+            z: lineSample.tangent.x || 0.7,
+          },
+        });
+        continue;
+      }
+    } else {
+      rp.sliceStress = Math.max(0, (rp.sliceStress ?? 0) - 0.65 * dt);
+    }
+
+    const distToAnchor = Math.hypot(
+      knotPt.x - carrier.anchorPos.x,
+      knotPt.y - (carrier.anchorPos.y + 1.1),
+      knotPt.z - carrier.anchorPos.z,
+    );
+    if (
+      rp.hookParamLine <= 0.12 ||
+      distToAnchor <= 3.8 ||
+      (rp.hookElapsed >= 1.65 && (pullOrReel || carrier.kite.isPulling)) ||
+      rp.hookElapsed >= 3.2
+    ) {
+      rp.collected = true;
+      rp.hookedById = null;
+      capturedRabiolas.push({
+        pieceId: rp.id,
+        carrierId: carrier.id,
+        carrierKind: carrier.kind,
+        meters: rp.totalLengthMeters,
+      });
+    }
+  }
+
+  return {
+    linePiecePins,
+    rabiolaPiecePins,
+    carrierPinsById,
+    capturedLinePieces,
+    capturedRabiolas,
+    splitRabiolas,
   };
 }
 

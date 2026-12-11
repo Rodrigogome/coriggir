@@ -391,6 +391,7 @@ export class KiteRabiola {
     groundHeightFn: (x: number, z: number) => number,
     cameraPos?: Vec3Like | null,
     skipVisualUpload = false,
+    snagPin: RabiolaSnagPin | null = null,
   ): boolean {
     this.tail.physics.setFreeFallMode(true);
     const anchor = this._freeFallAnchorScratch;
@@ -406,7 +407,7 @@ export class KiteRabiola {
       ks,
       wind,
       groundHeightFn,
-      null,
+      snagPin,
       cameraPos,
       skipVisualUpload,
     );
@@ -422,10 +423,19 @@ export class KiteRabiola {
   }
 }
 
+let detachedRabiolaSeq = 0;
+
 export class DetachedRabiolaEntity {
+  public readonly id: string;
   public readonly rabiola: KiteRabiola;
   public ageAfterLanding = 0;
   public hasLanded = false;
+  public collected = false;
+  public hookedById: string | null = null;
+  public hookParamPiece = 0.5;
+  public hookParamLine = 0.5;
+  public hookElapsed = 0;
+  public sliceStress = 0;
 
   constructor(
     severedMeters: number,
@@ -435,6 +445,8 @@ export class DetachedRabiolaEntity {
     colorPalette?: string[],
     extractedPiece?: DetachedTailPieceData,
   ) {
+    detachedRabiolaSeq += 1;
+    this.id = `detached-rab-${detachedRabiolaSeq}`;
     this.rabiola = new KiteRabiola({
       totalLengthMeters: extractedPiece ? extractedPiece.meters : severedMeters,
       randomSeed,
@@ -470,8 +482,12 @@ export class DetachedRabiolaEntity {
     groundHeightFn: (x: number, z: number) => number,
     cameraPos?: Vec3Like | null,
     skipVisualUpload = false,
+    snagPin: RabiolaSnagPin | null = null,
   ): void {
-    if (this.hasLanded && this.ageAfterLanding > 0.85) {
+    if (snagPin) {
+      this.hasLanded = false;
+      this.ageAfterLanding = 0;
+    } else if (this.hasLanded && this.ageAfterLanding > 0.85) {
       this.ageAfterLanding += dt;
       return;
     }
@@ -482,8 +498,9 @@ export class DetachedRabiolaEntity {
       groundHeightFn,
       cameraPos,
       skipVisualUpload,
+      snagPin,
     );
-    if (landed) {
+    if (!snagPin && landed) {
       this.hasLanded = true;
       this.ageAfterLanding += dt;
     }

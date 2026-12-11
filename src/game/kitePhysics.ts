@@ -1,6 +1,6 @@
 import type { PlayerState } from './types';
 import type { LineObstacleContact } from './kiteLine';
-import type { KiteModelId } from './kiteCustomization';
+import type { KiteCustomizationConfig, KiteModelId } from './kiteCustomization';
 
 export type KiteFlightMode = 'flying' | 'stowed' | 'lost';
 
@@ -56,6 +56,10 @@ export interface KitePhysicsState {
   // Recovered voada flight dynamics (natural recovery without auto-pull)
   isRecoveredVoada?: boolean;
   voadaInstability?: number; // 0 = steady, 1 = spinning/out-of-control voada needing manual recovery
+
+  // Real rabiola tracking (initial meters vs remaining meters after picotadas)
+  rabiolaMeters?: number;
+  initialRabiolaMeters?: number;
 }
 
 export interface KiteControlInput {
@@ -70,6 +74,8 @@ export interface KiteControlInput {
   isManivelaEquipped?: boolean; // true when an equipped Manivela enables LMB-hold crank pulling
   isCarretilhaEquipped?: boolean; // true when an equipped Carretilha enables LMB-hold dedeira crank pulling
   modelId?: KiteModelId; // aerodynamic profile tuning per kite geometry
+  customization?: KiteCustomizationConfig | null; // frame weights/dimensions affecting balance
+  kiteScale?: number; // physical scale factor (e.g. 2.2 normal vs 2.95+ pipão/latão)
 }
 
 /**
@@ -94,6 +100,8 @@ export interface KiteActionsInterface {
   /** Configura estado de equipamento/contato real da linha para o frame. */
   definirContexto(opts: {
     modelId?: KiteModelId;
+    customization?: KiteCustomizationConfig | null;
+    kiteScale?: number;
     isCarretilhaEquipped?: boolean;
     isManivelaEquipped?: boolean;
     reelSpeedMultiplier?: number;
@@ -154,6 +162,8 @@ export function createKiteActionsController(
     },
     definirContexto(opts) {
       if (opts.modelId !== undefined) input.modelId = opts.modelId;
+      if (opts.customization !== undefined) input.customization = opts.customization;
+      if (opts.kiteScale !== undefined) input.kiteScale = opts.kiteScale;
       if (opts.isCarretilhaEquipped !== undefined) {
         input.isCarretilhaEquipped = opts.isCarretilhaEquipped;
       }
@@ -228,6 +238,184 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   if (edge0 === edge1) return x < edge0 ? 0 : 1;
   const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
+}
+
+export interface RabiolaLossProfile {
+  hasInitialTail: boolean;
+  lostFraction: number;
+  instability: number; // 0 up to 50% loss, gradual 50%..85%, full 85%..100%
+  allowLooseSpin: boolean; // strictly false before ~85% loss
+}
+
+/**
+ * Computes progressive flight instability from actual remaining vs initial rabiola length:
+ * - Up to 50% lost: virtually stable (instability = 0, allowLooseSpin = false).
+ * - 50%..85% lost: gradual progressive wobble/instability, NEVER full loose spin.
+ * - >= 85% lost: full instability and natural loose spinning unlocked.
+ */
+export function computeRabiolaLossProfile(
+  remainingMeters?: number,
+  initialMeters?: number,
+): RabiolaLossProfile {
+  if (
+    initialMeters === undefined ||
+    initialMeters === null ||
+    !Number.isFinite(initialMeters) ||
+    initialMeters <= 0.5
+  ) {
+    return {
+      hasInitialTail: false,
+      lostFraction: 0,
+      instability: 0,
+      allowLooseSpin: false,
+    };
+  }
+  const rem =
+    remainingMeters !== undefined && Number.isFinite(remainingMeters)
+      ? Math.max(0, remainingMeters)
+      : initialMeters;
+  const lostFraction = clamp(1 - rem / initialMeters, 0, 1);
+  if (lostFraction <= 0.5) {
+    return {
+      hasInitialTail: true,
+      lostFraction,
+      instability: 0,
+      allowLooseSpin: false,
+    };
+  }
+  if (lostFraction < 0.85) {
+    const t = (lostFraction - 0.5) / 0.35;
+    const instability = clamp(t * (0.62 + 0.16 * t), 0, 0.78);
+    return {
+      hasInitialTail: true,
+      lostFraction,
+      instability,
+      allowLooseSpin: false,
+    };
+  }
+  const spinT = (lostFraction - 0.85) / 0.15;
+  return {
+    hasInitialTail: true,
+    lostFraction,
+    instability: clamp(0.84 + spinT * 0.16, 0.84, 1.0),
+    allowLooseSpin: true,
+  };
+}
+
+export interface KitePhysicalBalanceProfile {
+  massInertia: number;
+  snakeSwayAmpRad: number; // natural aerodynamic bico weave amplitude when calm aloft
+  snakeFreqRad: number; // primary vortex-shedding frequency scaling
+  snakeYawCoupling: number; // side-to-side yaw snake weave coupling
+  snakeLateralForce: number; // aerodynamic lateral weave drive
+  restoringStiffness: number;
+  rotationalDamping: number;
+}
+
+/**
+ * Derives physical rotational inertia and natural calm-hover snake-like bico motion
+ * from kite model geometry, bamboo/frame dimensions, weight/scale, and preset.
+ * - Peixinho: light & lively, sways markedly side-to-side like a snake.
+ * - Carioca grande / Latão / Pipão: heavy frame inertia & damping, sways very little.
+ * - Other models scale smoothly between light/agile and heavy/damped.
+ */
+export function resolveKitePhysicalBalanceProfile(
+  modelId: KiteModelId = 'tradicional',
+  customization?: KiteCustomizationConfig | null,
+  kiteScale?: number,
+): KitePhysicalBalanceProfile {
+  const frame = customization?.frame;
+  const presetId = frame?.presetId ?? '';
+  const spineLenCm = frame?.spine?.lengthCm ?? 58;
+  const upperLenCm = frame?.upper?.lengthCm ?? 44;
+  const avgThickMm =
+    ((frame?.spine?.thicknessMm ?? 4.0) +
+      (frame?.upper?.thicknessMm ?? 3.4) +
+      (frame?.lower?.thicknessMm ?? 3.0)) /
+    3;
+  const scaleFactor = clamp((kiteScale ?? 2.2) / 2.2, 0.8, 1.6);
+
+  const isLargeCarioca =
+    modelId === 'tradicional' &&
+    (presetId === 'latao' ||
+      presetId === 'latao_grande' ||
+      presetId === 'pipao_murcho' ||
+      spineLenCm >= 70 ||
+      (kiteScale ?? 2.2) >= 2.6);
+
+  // Dimensionless weight/size multiplier around 1.0 for standard 58cm kite
+  const frameMass = clamp(
+    ((spineLenCm * upperLenCm) / (58 * 44)) * (0.78 + avgThickMm * 0.065) * scaleFactor * scaleFactor,
+    0.52,
+    2.4,
+  );
+
+  if (modelId === 'peixinho') {
+    const inertia = clamp(0.58 * (0.85 + frameMass * 0.18), 0.52, 0.78);
+    return {
+      massInertia: inertia,
+      snakeSwayAmpRad: 0.34,
+      snakeFreqRad: 2.38,
+      snakeYawCoupling: 0.28,
+      snakeLateralForce: 2.15,
+      restoringStiffness: 8.6,
+      rotationalDamping: 2.8,
+    };
+  }
+
+  if (isLargeCarioca) {
+    const sizeExtra = presetId === 'latao_grande' ? 1.15 : 1.0;
+    const inertia = clamp(1.52 * Math.max(1.0, frameMass * 0.72) * sizeExtra, 1.42, 2.35);
+    return {
+      massInertia: inertia,
+      snakeSwayAmpRad: 0.022 / Math.sqrt(sizeExtra),
+      snakeFreqRad: 1.08,
+      snakeYawCoupling: 0.026,
+      snakeLateralForce: 0.18,
+      restoringStiffness: 12.2,
+      rotationalDamping: 8.0,
+    };
+  }
+
+  if (modelId === 'flechinha') {
+    const inertia = clamp(0.76 * (0.85 + frameMass * 0.2), 0.65, 0.96);
+    return {
+      massInertia: inertia,
+      snakeSwayAmpRad: 0.185,
+      snakeFreqRad: 2.08,
+      snakeYawCoupling: 0.17,
+      snakeLateralForce: 1.35,
+      restoringStiffness: 7.3,
+      rotationalDamping: 4.8,
+    };
+  }
+
+  if (modelId === 'raia' || modelId === 'raia_azul' || modelId === 'raia_veloster') {
+    const agility = modelId === 'raia_veloster' ? 1.16 : modelId === 'raia_azul' ? 1.07 : 1.0;
+    const inertia = clamp(0.78 / Math.sqrt(agility) * (0.88 + frameMass * 0.16), 0.64, 0.98);
+    return {
+      massInertia: inertia,
+      snakeSwayAmpRad: clamp(0.165 * agility, 0.14, 0.22),
+      snakeFreqRad: 2.15 * Math.sqrt(agility),
+      snakeYawCoupling: 0.16 * agility,
+      snakeLateralForce: 1.35 * agility,
+      restoringStiffness: 7.5,
+      rotationalDamping: 4.7,
+    };
+  }
+
+  // Standard Carioca / Tradicional (scales smoothly with carrapeta vs heavier frames)
+  const inertia = clamp(frameMass, 0.75, 1.38);
+  const ampScale = clamp(1 / inertia, 0.62, 1.38);
+  return {
+    massInertia: inertia,
+    snakeSwayAmpRad: clamp(0.080 * ampScale, 0.042, 0.115),
+    snakeFreqRad: clamp(1.75 / Math.sqrt(inertia), 1.35, 2.05),
+    snakeYawCoupling: clamp(0.095 * ampScale, 0.05, 0.14),
+    snakeLateralForce: clamp(0.72 * ampScale, 0.35, 1.05),
+    restoringStiffness: clamp(8.2 * Math.sqrt(inertia), 7.2, 10.2),
+    rotationalDamping: clamp(5.6 * Math.sqrt(inertia), 4.9, 7.0),
+  };
 }
 
 /**
@@ -382,6 +570,8 @@ export function createInitialKiteState(player: PlayerState): KitePhysicsState {
     minLineLength: null,
     isRecoveredVoada: false,
     voadaInstability: 0,
+    rabiolaMeters: undefined,
+    initialRabiolaMeters: undefined,
   };
 }
 
@@ -527,6 +717,8 @@ export function initKitePhysicsFromRecoveredVoada(
     voadaStability?: number;
     voadaSpinDir?: number;
     voadaBicoAngVel?: number;
+    rabiolaMeters?: number;
+    initialRabiolaMeters?: number;
   },
   trailingLengthMeters: number,
   groundHeightFn: (x: number, z: number) => number = () => 0,
@@ -578,6 +770,12 @@ export function initKitePhysicsFromRecoveredVoada(
   kite.lostTimer = 0;
   kite.isRecoveredVoada = true;
   kite.voadaInstability = instability;
+  if (cutState.rabiolaMeters !== undefined) {
+    kite.rabiolaMeters = cutState.rabiolaMeters;
+  }
+  if (cutState.initialRabiolaMeters !== undefined) {
+    kite.initialRabiolaMeters = cutState.initialRabiolaMeters;
+  }
 
   const w = evaluateWindFieldAt(kite.x, kite.z, 0);
   kite.windX = w.windX;
@@ -816,6 +1014,22 @@ export function stepKitePhysics(
   const relSpeed = Math.hypot(relVx, relVy, relVz);
   const crossWind = relVx * rightX + relVz * rightZ;
 
+  const balanceProfile = resolveKitePhysicalBalanceProfile(
+    input.modelId ?? 'tradicional',
+    input.customization,
+    input.kiteScale,
+  );
+  const rabLoss = computeRabiolaLossProfile(kite.rabiolaMeters, kite.initialRabiolaMeters);
+  const windNormAloft = clamp(relSpeed / 7.5, 0.35, 1.35);
+
+  // Aerodynamic multi-harmonic snake weave driven by kite balance, weight inertia, and airflow
+  const f1 = elapsedTime * balanceProfile.snakeFreqRad;
+  const f2 = elapsedTime * (balanceProfile.snakeFreqRad * 1.67) + 0.95;
+  const f3 = elapsedTime * (balanceProfile.snakeFreqRad * 0.61) - 0.55;
+  const snakeWave =
+    (Math.sin(f1) * 0.64 + Math.sin(f2) * 0.26 + Math.cos(f3) * 0.14) *
+    (0.68 + 0.32 * windNormAloft);
+
   // 4. Direct State Machine:
   //    LMB PRESSED  => PUXÃO (lock bico immediately, stretch line, accelerate along bico)
   //    LMB RELEASED => DESBIQUE (slack line; bico spins ONLY when RMB spin toggle is ON,
@@ -842,8 +1056,18 @@ export function stepKitePhysics(
     kite.isPulling = true;
     kite.isSpinning = Boolean(input.isSpinning);
     kite.desbiqueActive = false;
-    kite.bicoAngle = kite.lockedBicoAngle;
-    kite.bicoAngVel = 0;
+    if (rabLoss.allowLooseSpin) {
+      // >=85% rabiola lost: pulling becomes unruly — kite struggles to hold lock and twists slightly
+      const slipTorque =
+        (kite.desbiqueSide * 1.85 + Math.sin(elapsedTime * 5.2 + kite.bicoAngle) * 2.1) /
+        Math.sqrt(balanceProfile.massInertia);
+      kite.bicoAngVel = clamp(kite.bicoAngVel + (slipTorque - kite.bicoAngVel * 2.4) * dt, -3.6, 3.6);
+      kite.bicoAngle = wrapAngle(kite.bicoAngle + kite.bicoAngVel * dt);
+      kite.lockedBicoAngle = kite.bicoAngle;
+    } else {
+      kite.bicoAngle = kite.lockedBicoAngle;
+      kite.bicoAngVel = 0;
+    }
   } else {
     // Left Button is RELEASED => DESBIQUE active (preserves slack line & low tension)
     if (kite.isPulling) {
@@ -869,19 +1093,65 @@ export function stepKitePhysics(
       const spinAccel = (desiredVel - kite.bicoAngVel) * 11.5;
       kite.bicoAngVel += spinAccel * dt;
       kite.bicoAngle = wrapAngle(kite.bicoAngle + kite.bicoAngVel * dt);
+    } else if (rabLoss.allowLooseSpin) {
+      // >= ~85% rabiola lost: kite begins spinning loose organically with wind & aerodynamic imbalance
+      const vortexMod =
+        0.72 +
+        0.38 * Math.sin(elapsedTime * 2.4 + kite.bicoAngle * 0.8) +
+        0.22 * Math.cos(elapsedTime * 1.35);
+      const looseTarget =
+        kite.desbiqueSide *
+          (3.4 + 1.45 * windNormAloft) *
+          vortexMod /
+          Math.sqrt(balanceProfile.massInertia) +
+        Math.sin(kite.bicoAngle) * 0.75 +
+        crossWind * 0.18;
+      kite.bicoAngVel += ((looseTarget - kite.bicoAngVel) * 4.8) * dt;
+      kite.bicoAngle = wrapAngle(kite.bicoAngle + kite.bicoAngVel * dt);
     } else {
-      // Idle / stopped spinning: return smoothly ("bem suave") to natural wind-trimmed upright stance
+      // Idle / stopped spinning:
+      // - If <= 50% rabiola lost: natural model-dependent snake motion aloft ("movimento de cobra no alto")
+      // - If 50%..85% rabiola lost: progressive instability wobble (NO continuous loose spin yet!)
       const voadaInstability = kite.isRecoveredVoada ? clamp(kite.voadaInstability ?? 0, 0, 1) : 0;
-      const microSway = Math.sin(elapsedTime * 1.95) * (0.042 + voadaInstability * 0.32);
-      const naturalRestAngle = clamp(crossWind * 0.056 + microSway, -0.45, 0.45);
+      const rabInstab = rabLoss.instability;
+      const snakeRestAngle = snakeWave * balanceProfile.snakeSwayAmpRad;
+      const tailWobbleAngle =
+        rabInstab > 0
+          ? Math.sin(elapsedTime * (2.9 + rabInstab * 1.9) + kite.yaw * 0.4) *
+              (0.18 + rabInstab * 0.62) +
+            Math.cos(elapsedTime * 4.7) * (rabInstab * 0.24)
+          : 0;
+      const voadaWobbleAngle = voadaInstability > 0 ? Math.sin(elapsedTime * 1.95) * voadaInstability * 0.32 : 0;
+
+      // Crosswind trim scales inversely with rotational inertia so large heavy kites stay steady aloft
+      const windTrimScale = clamp(0.030 / Math.pow(balanceProfile.massInertia, 1.35), 0.010, 0.048);
+      const windTrimMax = clamp(0.068 / Math.pow(balanceProfile.massInertia, 1.25), 0.022, 0.11);
+      const windTrim = clamp(crossWind * windTrimScale, -windTrimMax, windTrimMax);
+      const restClamp = rabInstab > 0 ? clamp(0.24 + rabInstab * 0.95, 0.24, 1.05) : Math.max(0.235, balanceProfile.snakeSwayAmpRad + 0.11);
+      const naturalRestAngle = clamp(
+        windTrim + snakeRestAngle + tailWobbleAngle + voadaWobbleAngle,
+        -restClamp,
+        restClamp,
+      );
       const angleErr = wrapAngle(naturalRestAngle - kite.bicoAngle);
-      const restoreGain = 8.2 * (1 - voadaInstability * 0.62);
+      const restoreGain =
+        balanceProfile.restoringStiffness *
+        (1 - Math.max(voadaInstability * 0.62, rabInstab * 0.48));
       const wobbleTorque =
         voadaInstability > 0.05
           ? kite.desbiqueSide * voadaInstability * (1.25 + Math.sin(elapsedTime * 4.4) * 0.95)
+          : rabInstab > 0.04
+          ? Math.sin(elapsedTime * (3.6 + rabInstab * 2.2)) * rabInstab * 2.4 / Math.sqrt(balanceProfile.massInertia)
           : 0;
-      kite.bicoAngVel += (angleErr * restoreGain + wobbleTorque - kite.bicoAngVel * 5.6) * dt;
+      const dampGain = balanceProfile.rotationalDamping * (1 - rabInstab * 0.22);
+      kite.bicoAngVel += (angleErr * restoreGain + wobbleTorque - kite.bicoAngVel * dampGain) * dt;
       kite.bicoAngle = wrapAngle(kite.bicoAngle + kite.bicoAngVel * dt);
+
+      // Before ~85% rabiola loss (and when RMB spin is off), keep kite from spinning uncontrollably 360°
+      if (rabLoss.hasInitialTail && !rabLoss.allowLooseSpin && Math.abs(kite.bicoAngle) > 1.15 && Math.abs(angleErr) > 0.4) {
+        kite.bicoAngle = clamp(kite.bicoAngle, -1.15, 1.15);
+        kite.bicoAngVel *= 0.65;
+      }
     }
   }
 
@@ -895,7 +1165,7 @@ export function stepKitePhysics(
       kite.bicoDirY > 0.25 &&
       (kite.isPulling || kite.tension > 0.24 || kite.reelVelocity > 0.2) &&
       windHoriz > 1.5;
-    if (uprightControl && !kite.isSpinning) {
+    if (uprightControl && !kite.isSpinning && !rabLoss.allowLooseSpin) {
       inst = Math.max(0, inst - dt * (kite.isPulling ? 0.42 : 0.24));
     } else if (kite.bicoDirY < -0.15 && kite.tension < 0.22) {
       inst = Math.min(1, inst + dt * 0.16);
@@ -919,9 +1189,17 @@ export function stepKitePhysics(
     kite.pitch += (targetPitch - kite.pitch) * (1 - Math.exp(-16.0 * dt));
   } else {
     const turnBankYaw = clamp(lateralVel * 0.038, -0.24, 0.24);
+    const calmSnakeYaw =
+      !kite.isSpinning && !input.titleTour
+        ? snakeWave * balanceProfile.snakeYawCoupling
+        : 0;
     const desiredTrimYaw = kite.desbiqueActive
-      ? clamp(Math.sin(kite.bicoAngle) * 0.34 + crossWind * 0.055 + turnBankYaw, -0.55, 0.55)
-      : clamp(crossWind * 0.055 + turnBankYaw, -0.42, 0.42);
+      ? clamp(
+          Math.sin(kite.bicoAngle) * 0.34 + crossWind * 0.055 + turnBankYaw + calmSnakeYaw,
+          -0.65,
+          0.65,
+        )
+      : clamp(crossWind * 0.055 + turnBankYaw + calmSnakeYaw, -0.42, 0.42);
     kite.diagonalTrimYaw +=
       (desiredTrimYaw - kite.diagonalTrimYaw) * (1 - Math.exp(-11.0 * dt));
 
@@ -967,9 +1245,11 @@ export function stepKitePhysics(
       ? 3.2
       : 0;
   const tensionInfluence = clamp(kite.tension, 0, 1);
-  const voadaLiftPenalty = kite.isRecoveredVoada
-    ? 1.0 - activeVoadaInstability * (kite.isPulling ? 0.18 : 0.34)
-    : 1.0;
+  const totalInstability = Math.max(activeVoadaInstability, rabLoss.instability * 0.85);
+  const voadaLiftPenalty =
+    totalInstability > 0.02
+      ? 1.0 - totalInstability * (kite.isPulling ? 0.14 : 0.28)
+      : 1.0;
   const modelTuning = KITE_MODEL_FLIGHT_TUNING[input.modelId ?? 'tradicional'];
   const liftFactor =
     ((kite.desbiqueActive ? 0.92 : kite.isPulling ? 1.24 : 1.12) +
@@ -984,11 +1264,22 @@ export function stepKitePhysics(
   let ay = -KITE_PHYSICS_CONSTANTS.gravity + liftAccel + relVy * 0.96;
   let az = relVz * windPushScale;
 
-  // Unstable recovered voadas experience erratic lateral shear until stabilized by manual line control
-  if (activeVoadaInstability > 0.05) {
-    const shear = Math.sin(elapsedTime * 3.7 + kite.bicoAngle) * activeVoadaInstability * 3.4;
+  // Unstable recovered voadas or heavily cut rabiolas experience lateral shear & erratic wander
+  if (totalInstability > 0.05) {
+    const shear =
+      (Math.sin(elapsedTime * 3.7 + kite.bicoAngle) +
+        0.45 * Math.cos(elapsedTime * 5.1 - kite.yaw)) *
+      totalInstability *
+      3.4;
     ax += rightX * shear;
     az += rightZ * shear;
+  }
+
+  // Calm hover lateral snake weave coupled with aerodynamic angle-of-attack balance
+  if (kite.desbiqueActive && !kite.isSpinning && !input.titleTour && !kite.isPulling) {
+    const snakeLat = snakeWave * balanceProfile.snakeLateralForce;
+    ax += rightX * snakeLat;
+    az += rightZ * snakeLat;
   }
 
   // Lateral aerodynamic carve & crisp tenteio response when tilted or flicking during Desbique
@@ -1146,7 +1437,7 @@ export function stepKitePhysics(
     geometricTension = Math.max(0.03, (dist / effectiveLimit) * 0.16);
   }
 
-  // Physical branch/obstacle line-snag tether drag & tension feedback
+  // Physical branch/obstacle/power-wire line-snag tether drag, bent-path constraint & tension feedback
   let obstacleTensionFloor = 0;
   const snagContact = input.lineObstacleContact;
   if (snagContact?.snagged && snagContact.snagPoint && !input.titleTour) {
@@ -1156,7 +1447,7 @@ export function stepKitePhysics(
     const sdy = kite.y - sp.y;
     const sdz = kite.z - sp.z;
     const sDist = Math.hypot(sdx, sdy, sdz) || 0.001;
-    // Letting out slack (desbique) eases branch friction so climbing/maneuvering frees the line
+    // Letting out slack (desbique) eases branch/wire friction so climbing/maneuvering frees the line
     const snagDamp = Math.exp(-(kite.desbiqueActive ? 1.6 : 4.2) * drag * dt);
     kite.vx *= snagDamp;
     kite.vz *= snagDamp;
@@ -1169,7 +1460,35 @@ export function stepKitePhysics(
       kite.vx -= (sdx / sDist) * resist;
       kite.vz -= (sdz / sDist) * resist;
     }
-    obstacleTensionFloor = clamp(0.32 * drag + (kite.isPulling ? 0.24 : 0), 0, 0.88);
+
+    // Bent two-segment tether: total path (hand -> snagPoint -> kite) cannot exceed effectiveLimit
+    const handToSnag = Math.hypot(sp.x - hand.x, sp.y - hand.y, sp.z - hand.z);
+    const pathDist = handToSnag + sDist;
+    let pathTension = 0;
+    if (pathDist > effectiveLimit && sDist > 0.25 && handToSnag > 0.25) {
+      const pathStretch = pathDist - effectiveLimit;
+      const snx = sdx / sDist;
+      const sny = sdy / sDist;
+      const snz = sdz / sDist;
+      const snagCorr = Math.min(pathStretch, pathStretch * (1 - Math.exp(-20 * dt)));
+      kite.x -= snx * snagCorr;
+      kite.y -= sny * snagCorr;
+      kite.z -= snz * snagCorr;
+
+      const sVRad = kite.vx * snx + kite.vy * sny + kite.vz * snz;
+      if (sVRad > 0) {
+        const pullCancel = kite.desbiqueActive ? 0.45 : 0.85;
+        kite.vx -= snx * sVRad * pullCancel;
+        kite.vy -= sny * sVRad * pullCancel;
+        kite.vz -= snz * sVRad * pullCancel;
+      }
+      pathTension = clamp(0.38 + pathStretch * 0.48 + Math.max(0, sVRad) * 0.06, 0, 0.96);
+    }
+
+    obstacleTensionFloor = Math.max(
+      pathTension,
+      clamp(0.32 * drag + (kite.isPulling ? 0.24 : 0), 0, 0.88),
+    );
   }
 
   // During Desbique (button released), line loses tension noticeably ("zero tensão / folga")

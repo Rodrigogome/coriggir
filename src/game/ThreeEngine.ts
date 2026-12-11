@@ -147,6 +147,8 @@ import {
   createCapturedSegmentFromCutKite,
   createCarretilhaLineChain,
   formatLineColorBadgeHex,
+  getLineVisualProfile,
+  incorporateCapturedLineSegment,
   KNOT_TIE_ANIM_DURATION_SEC,
   resolveTActionDecision,
   syncCarretilhaBaseLine,
@@ -2390,6 +2392,7 @@ export class ThreeEngine {
       nextSig === this.npcPlacementSig
     ) {
       this.botManager.setWorldTrees(doc.trees);
+      this.botManager.setWorldPowerWires(this.powerWireSpans);
       this.botManager.setCombatIntensity(globalIntensity);
       return;
     }
@@ -2399,7 +2402,11 @@ export class ThreeEngine {
       this.scene,
       this.maxAnisotropy,
       this.castShadows,
-      { manualPlacements: doc.bots ?? [], trees: doc.trees },
+      {
+        manualPlacements: doc.bots ?? [],
+        trees: doc.trees,
+        powerWireSpans: this.powerWireSpans,
+      },
     );
     this.botManager.setCombatIntensity(globalIntensity);
     this.botManager.prewarmShaders((obj) => {
@@ -2501,6 +2508,7 @@ export class ThreeEngine {
     }
     this.rebuildEditableWorldLayers(rebuildTerrain);
     this.botManager?.setWorldTrees(cloned.trees);
+    this.botManager?.setWorldPowerWires(this.powerWireSpans);
     this.botManager?.setCombatIntensity(
       cloned.botCombatIntensity
         ? normalizeBotCombatIntensity(cloned.botCombatIntensity)
@@ -3572,19 +3580,24 @@ export class ThreeEngine {
 
     this.kiteVisualScale = 2.2;
     this.rebuildKiteMeshFromConfig(customToLaunch, 2.2);
-    if (this.rabiola && kiteHasRabiola(modelToLaunch)) {
-      const stylePalette = getRabiolaStyleSpecById(
-        this.inventoryState.equippedRabiolaStyleId,
-      ).palette;
-      const lenM = equipped
+    let launchedRabM = 0;
+    if (kiteHasRabiola(modelToLaunch)) {
+      launchedRabM = equipped
         ? getClampedRabiolaMetersForStock(this.inventoryState, equipped)
         : Math.min(this.inventoryState.rabiolaStockMeters ?? 20, getBaseRabiolaMeters(modelToLaunch));
-      this.rabiola.setColorPalette(stylePalette);
-      this.rabiola.setTotalLengthMeters(lenM);
+      if (this.rabiola) {
+        const stylePalette = getRabiolaStyleSpecById(
+          this.inventoryState.equippedRabiolaStyleId,
+        ).palette;
+        this.rabiola.setColorPalette(stylePalette);
+        this.rabiola.setTotalLengthMeters(launchedRabM);
+      }
     }
     if (launchKite(this.kitePhysics, this.player, this.carretilhaLineChain.totalLengthMeters)) {
       this.playerCutDetached = false;
       this.kitePhysics.maxLineLength = this.carretilhaLineChain.totalLengthMeters;
+      this.kitePhysics.initialRabiolaMeters = launchedRabM;
+      this.kitePhysics.rabiolaMeters = launchedRabM;
       this.spinToggled = false;
       this.reelInHoldTimer = 0;
       this.audio.playKiteLaunch();
@@ -7202,6 +7215,7 @@ export class ThreeEngine {
           boxColliders: this.worldData.boxColliders,
           cylinderColliders: this.worldData.cylinderColliders,
           trees: this.worldData.trees,
+          powerWireSpans: this.powerWireSpans,
           cruzoPin: this.latestPlayerLinePin,
           cruzoPins: this.latestPlayerLinePins,
           colliderQuery: this.colliderQuery,
@@ -7343,6 +7357,60 @@ export class ThreeEngine {
           ? `Aparo múltiplo! ${capturedList.length} pipas capturadas!`
           : `Aparo perfeito! "${capturedList[0].kiteName}" capturada!`,
         3.0,
+      );
+      this.pushHudSnapshot(true);
+    }
+
+    const playerCapturedLines = botRes.capturedLinePieces.filter(
+      (ev) => ev.carrierKind === 'player',
+    );
+    if (playerCapturedLines.length > 0) {
+      let totalCapturedLineM = 0;
+      for (let i = 0; i < playerCapturedLines.length; i++) {
+        const ev = playerCapturedLines[i];
+        const prof = getLineVisualProfile(ev.lineId, ev.colorHex);
+        const meters = Math.max(0.5, Math.round(ev.meters * 100) / 100);
+        incorporateCapturedLineSegment(this.carretilhaLineChain, {
+          id: `voada-piece-${ev.pieceId}`,
+          lineId: prof.lineId,
+          label: prof.label,
+          colorHex: prof.colorHex,
+          thickness: prof.thickness,
+          fiberScale: prof.fiberScale,
+          lengthMeters: meters,
+          source: 'captured',
+        });
+        totalCapturedLineM += meters;
+      }
+      this.kitePhysics.maxLineLength = this.carretilhaLineChain.totalLengthMeters;
+      this.syncPlayerLineAndSpoolVisuals();
+      this.audio.playKiteCollect();
+      this.setKiteHint(
+        `Aparou pedaço de linha (+${totalCapturedLineM.toFixed(1)}m na carretilha)!`,
+        2.6,
+      );
+      this.pushHudSnapshot(true);
+    }
+
+    const playerCapturedRabs = botRes.capturedRabiolaEvents.filter(
+      (ev) => ev.carrierKind === 'player',
+    );
+    if (playerCapturedRabs.length > 0) {
+      let totalRabM = 0;
+      for (let i = 0; i < playerCapturedRabs.length; i++) {
+        totalRabM += playerCapturedRabs[i].meters;
+      }
+      const addMeters = Math.max(1, Math.round(totalRabM));
+      this.inventoryState = {
+        ...this.inventoryState,
+        rabiolaStockMeters: Math.max(0, (this.inventoryState.rabiolaStockMeters ?? 0) + addMeters),
+      };
+      saveInventoryToStorage(this.inventoryState);
+      this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+      this.audio.playKiteCollect();
+      this.setKiteHint(
+        `Xepou pedaço de rabiola (+${addMeters}m no estoque)!`,
+        2.6,
       );
       this.pushHudSnapshot(true);
     }
@@ -7859,7 +7927,8 @@ export class ThreeEngine {
       }
       const prevLineBranchSnag = Boolean(
         this.physicalLine?.sim.obstacleContact.snagged &&
-          this.physicalLine.sim.obstacleContact.contactKind === 'tree_branch',
+          (this.physicalLine.sim.obstacleContact.contactKind === 'tree_branch' ||
+            this.physicalLine.sim.obstacleContact.contactKind === 'power_wire'),
       );
 
       const reelStats = getEquippedReelPerformanceStats(this.inventoryState.equippedManivelaId);
@@ -7872,6 +7941,7 @@ export class ThreeEngine {
           this.inventoryState.equippedCarretilhaId &&
           !(this.recoveredVoada && !this.recoveredVoada.isTiedToCarretilha),
       );
+      const equippedKite = getEquippedKite(this.inventoryState);
       const kiteRes = stepKitePhysics(
         this.kitePhysics,
         this.player,
@@ -7887,8 +7957,13 @@ export class ThreeEngine {
           isCarretilhaEquipped: isCarretilhaActive,
           modelId:
             this.recoveredVoada?.modelId ??
-            getEquippedKite(this.inventoryState)?.modelId ??
+            equippedKite?.modelId ??
             'tradicional',
+          customization:
+            this.recoveredVoada?.customization ??
+            equippedKite?.customization ??
+            null,
+          kiteScale: this.kiteVisualScale,
         },
         this.tourTime,
         dt,
@@ -8367,6 +8442,9 @@ export class ThreeEngine {
         if (curLineObstacle.contactKind === 'tree_branch') {
           this.lineBranchSnagHintCooldown = 5.5;
           this.setKiteHint('Linha encostou nos galhos! Suba a pipa ou dê linha para soltar.', 2.6);
+        } else if (curLineObstacle.contactKind === 'power_wire') {
+          this.lineBranchSnagHintCooldown = 5.5;
+          this.setKiteHint('Linha encostou no fio do poste! Mude de posição ou dê linha para soltar.', 2.6);
         } else if (curLineObstacle.contactKind === 'cane_stalk') {
           this.lineBranchSnagHintCooldown = 5.5;
           this.setKiteHint('Linha roçando no canavial! Suba a pipa para livrar da cana.', 2.4);
