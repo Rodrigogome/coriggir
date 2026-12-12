@@ -143,8 +143,9 @@ test('Etapa 5.1 & 5.3: Fatiar linha do bot divide em >= 3 pedaços físicos inde
   );
 
   // Verify stepDetachedPiecesCollisionAndAparo triggers splitLinePieces under strong pull
-  const pk = createInitialKiteState(createInitialPlayerState());
-  launchKite(pk, { x: 0, y: 0.2, z: 1 }, 20);
+  const player = createInitialPlayerState();
+  const pk = createInitialKiteState(player);
+  launchKite(pk, player, 20);
   pk.isPulling = true;
   pk.tension = 0.9;
   const playerLine = makeSegmentArray(0, 1.3, 0, 0, 18, 22, 16);
@@ -284,8 +285,9 @@ test('Etapa 5.4: Estoque da carretilha (metros disponíveis e retração) NUNCA 
 
 test('Etapa 5.5: Pipa aparada diretamente pelo corpo (kite_body) mantém voo aerodinâmico, reage ao vento, perde sustentação gradualmente e não gira bruscamente', () => {
   const snag = createInitialMultiRabiolaSnagState();
-  const pk = createInitialKiteState(createInitialPlayerState());
-  launchKite(pk, { x: 0, y: 0.2, z: 1 }, 28);
+  const player = createInitialPlayerState();
+  const pk = createInitialKiteState(player);
+  launchKite(pk, player, 28);
   pk.tension = 0.25;
   pk.isPulling = false;
 
@@ -354,10 +356,11 @@ test('Etapa 5.5: Pipa aparada diretamente pelo corpo (kite_body) mantém voo aer
 test('Etapa 5.6 & 5.7 & 5.8: Detecção exclusiva — rabiola vs linha principal nunca disparam duplo aparo no mesmo contato, e dois contatos independentes funcionam', () => {
   assert.ok(RABIOLA_SNAG_CONSTANTS.minRabiolaParamU <= 0.02, 'rabiola detection must cover near tail junction');
 
-  const pk = createInitialKiteState(createInitialPlayerState());
-  launchKite(pk, { x: 0, y: 0.2, z: 1 }, 28);
-  const botKite = createInitialKiteState(createInitialPlayerState());
-  launchKite(botKite, { x: 0, y: 0.2, z: 1 }, 28);
+  const player = createInitialPlayerState();
+  const pk = createInitialKiteState(player);
+  launchKite(pk, player, 28);
+  const botKite = createInitialKiteState(player);
+  launchKite(botKite, player, 28);
   botKite.x = 0.2;
   botKite.y = 20;
   botKite.z = 22;

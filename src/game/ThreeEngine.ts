@@ -7651,6 +7651,7 @@ export class ThreeEngine {
           this.marimbaCharObstaclesScratch.length = 0;
           this.botManager?.getCharacterObstacles(this.marimbaCharObstaclesScratch);
           this.hunterManager?.getCharacterObstacles(this.marimbaCharObstaclesScratch);
+          this.collectorManager?.getCharacterObstacles(this.marimbaCharObstaclesScratch);
           const collectorHooks = this.collectorManager.update({
             dt,
             elapsedTime: this.tourTime,
@@ -8207,6 +8208,7 @@ export class ThreeEngine {
           this.marimbaCharObstaclesScratch.length = 0;
           this.botManager?.getCharacterObstacles(this.marimbaCharObstaclesScratch);
           this.hunterManager?.getCharacterObstacles(this.marimbaCharObstaclesScratch);
+          this.collectorManager?.getCharacterObstacles(this.marimbaCharObstaclesScratch);
           const collectorHooks = this.collectorManager.update({
             dt,
             elapsedTime: this.tourTime,

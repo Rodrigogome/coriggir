@@ -79,6 +79,15 @@ export interface CollectorCarRuntimeState {
   speed: number;
   steerAngle: number;
   wheelSpin: number;
+  bodyPitch: number;
+  bodyRoll: number;
+  maneuverMode: 'forward' | 'reverse';
+  reverseTimer: number;
+  reverseCooldown: number;
+  reverseSteerSign: number;
+  carStuckTimer: number;
+  lastCarCheckX: number;
+  lastCarCheckZ: number;
 }
 
 export interface CollectorMarimbaHookRef {
@@ -118,12 +127,18 @@ export interface CollectorBotSimState {
   targetAimPoint: Vec3;
   targetAimKind: 'trailing_line' | 'rabiola' | 'kite_body' | 'branch_line';
   parkTarget: { x: number; z: number; yaw: number } | null;
+  parkTargetAimRef: { x: number; z: number } | null;
+
+  exitStart: { x: number; z: number } | null;
+  exitTarget: { x: number; z: number } | null;
 
   routeWaypoints: Array<{ x: number; z: number }>;
   routeCursor: number;
 
   lastProgressDist: number;
   stuckTimer: number;
+  carRouteProgressDist: number;
+  carRouteStuckTimer: number;
   alternateRouteAttempts: number;
   unreachableCooldowns: Map<string, number>;
 
@@ -136,6 +151,7 @@ export interface CollectorBotSimState {
   } | null;
 
   patrolForwardDir: 1 | -1;
+  patrolStopIndex: number;
 }
 
 export interface StepCollectorBotOptions {
@@ -147,7 +163,7 @@ export interface StepCollectorBotOptions {
   trees: readonly TreeSpec[];
   cutKites: readonly MarimbaCutKiteCandidate[];
   otherCharacters?: readonly MarimbaCharacterObstacle[];
-  otherVehicles?: readonly { id: string; x: number; z: number }[];
+  otherVehicles?: readonly { id: string; x: number; z: number; yaw?: number; speed?: number }[];
   claimedCutIds?: Set<string>;
   onCutKiteCollected?: (cutId: string) => void;
 }
@@ -168,6 +184,7 @@ export const COLLECTOR_VEHICLE_COLOR_OPTIONS = PLAYER_CAR_COLOR_OPTIONS;
 
 const MAX_CAR_PATROL_SPEED = 11.2;
 const MAX_CAR_PARK_SPEED = 9.2;
+const MAX_CAR_REVERSE_SPEED = 3.6;
 const COLLECTOR_WALK_SPEED = 4.35;
 const COLLECTOR_RUN_SPEED = 6.2;
 
@@ -185,6 +202,15 @@ function normalizeAngle(rad: number): number {
 function lerpAngle(current: number, target: number, alpha: number): number {
   const diff = normalizeAngle(target - current);
   return normalizeAngle(current + diff * clamp(alpha, 0, 1));
+}
+
+function hashStringSeed(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
 }
 
 // ============================================================
@@ -257,18 +283,46 @@ function isDrivableEdgeClearOfCane(
   return true;
 }
 
+function intersectSegments2D(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  cx: number,
+  cz: number,
+  dx: number,
+  dz: number,
+): { x: number; z: number; tA: number; tB: number } | null {
+  const rX = bx - ax;
+  const rZ = bz - az;
+  const sX = dx - cx;
+  const sZ = dz - cz;
+  const denom = rX * sZ - rZ * sX;
+  if (Math.abs(denom) < 1e-6) return null;
+  const qpx = cx - ax;
+  const qpz = cz - az;
+  const tA = (qpx * sZ - qpz * sX) / denom;
+  const tB = (qpx * rZ - qpz * rX) / denom;
+  if (tA < -0.02 || tA > 1.02 || tB < -0.02 || tB > 1.02) return null;
+  const ctA = clamp(tA, 0, 1);
+  return {
+    x: ax + rX * ctA,
+    z: az + rZ * ctA,
+    tA: ctA,
+    tB: clamp(tB, 0, 1),
+  };
+}
+
 function getCanavialNavGraph(): { nodes: GraphNode[] } {
   if (cachedGraph) return cachedGraph;
   const nodes: GraphNode[] = [];
 
-  // 1. Estrada do Canavial spine (from rural approach x=720 through deep Canavial x=2565)
-  const highwayIds: number[] = [];
-  for (let x = 720; x <= PIPAO_HIGHWAY_END_X - 10; x += 28) {
+  // 1. Estrada do Canavial spine (from rural approach x=40 all the way through deep Canavial x=2570)
+  const highwayPoints: Array<{ x: number; idx: number }> = [];
+  for (let x = 40; x <= PIPAO_HIGHWAY_END_X - 10; x += 28) {
     const z = estradaCanavialCenterZ(x);
-    highwayIds.push(findOrAddNode(nodes, x, z, true, 3.5));
-  }
-  for (let i = 0; i < highwayIds.length - 1; i++) {
-    addEdge(nodes, highwayIds[i], highwayIds[i + 1]);
+    const idx = findOrAddNode(nodes, x, z, true, 3.5);
+    highwayPoints.push({ x, idx });
   }
 
   // 2. Turnaround hub & Arena entrance apron
@@ -295,67 +349,85 @@ function getCanavialNavGraph(): { nodes: GraphNode[] } {
   );
   addEdge(nodes, arenaNorthIdx, arenaCenterIdx);
 
-  // 3. Drivable Canavial Carreadores (dense nodes + explicit intersection links with Estrada do Canavial)
-  const carreadorChains: number[][] = [];
-  for (const c of CANAVIAL_CARREADORES) {
+  // 3. Drivable Canavial Carreadores (dense nodes + exact intersections with highway & other carreadores)
+  const carreadorEntries: Array<Array<{ t: number; idx: number }>> = [];
+  for (let cIdx = 0; cIdx < CANAVIAL_CARREADORES.length; cIdx++) {
+    const c = CANAVIAL_CARREADORES[cIdx];
     const totalLen = Math.hypot(c.x1 - c.x0, c.z1 - c.z0);
     const steps = Math.max(4, Math.round(totalLen / 30));
-    const chain: number[] = [];
+    const entries: Array<{ t: number; idx: number }> = [];
     for (let s = 0; s <= steps; s++) {
       const t = s / steps;
       const nx = c.x0 + (c.x1 - c.x0) * t;
       const nz = c.z0 + (c.z1 - c.z0) * t;
-      chain.push(findOrAddNode(nodes, nx, nz, true, 6));
+      entries.push({ t, idx: findOrAddNode(nodes, nx, nz, true, 5.5) });
     }
 
-    // If this carreador runs roughly N-S and crosses Estrada do Canavial, splice in the exact intersection node
-    const spanZ = Math.abs(c.z1 - c.z0);
-    if (spanZ > 300) {
-      let approxX = (c.x0 + c.x1) * 0.5;
-      for (let iter = 0; iter < 3; iter++) {
+    // Splice exact intersection with Estrada do Canavial for any carreador crossing it
+    const minCZ = Math.min(c.z0, c.z1);
+    const maxCZ = Math.max(c.z0, c.z1);
+    const midX = (c.x0 + c.x1) * 0.5;
+    const approxHwyZ = estradaCanavialCenterZ(midX);
+    if (approxHwyZ >= minCZ - 18 && approxHwyZ <= maxCZ + 18) {
+      let approxX = midX;
+      let crossT = 0.5;
+      for (let iter = 0; iter < 4; iter++) {
         const hz = estradaCanavialCenterZ(approxX);
-        const t = clamp((hz - c.z0) / (c.z1 - c.z0), 0, 1);
-        approxX = c.x0 + (c.x1 - c.x0) * t;
+        const denomZ = c.z1 - c.z0;
+        crossT = Math.abs(denomZ) > 1e-4 ? clamp((hz - c.z0) / denomZ, 0, 1) : 0.5;
+        approxX = c.x0 + (c.x1 - c.x0) * crossT;
       }
       const crossZ = estradaCanavialCenterZ(approxX);
-      const crossIdx = findOrAddNode(nodes, approxX, crossZ, true, 5);
-      // Connect intersection node into the highway chain cleanly
-      let bestPrevHwy = -1;
-      let bestNextHwy = -1;
-      let bestPrevD = Infinity;
-      let bestNextD = Infinity;
-      for (let h = 0; h < highwayIds.length; h++) {
-        const hn = nodes[highwayIds[h]];
-        const dx = hn.x - approxX;
-        if (dx <= 0 && -dx < bestPrevD) {
-          bestPrevD = -dx;
-          bestPrevHwy = highwayIds[h];
-        }
-        if (dx >= 0 && dx < bestNextD) {
-          bestNextD = dx;
-          bestNextHwy = highwayIds[h];
-        }
+      const crossIdx = findOrAddNode(nodes, approxX, crossZ, true, 5.0);
+      if (!highwayPoints.some((hp) => hp.idx === crossIdx)) {
+        highwayPoints.push({ x: approxX, idx: crossIdx });
       }
-      if (bestPrevHwy >= 0) addEdge(nodes, crossIdx, bestPrevHwy);
-      if (bestNextHwy >= 0) addEdge(nodes, crossIdx, bestNextHwy);
-
-      // Insert crossIdx at matching Z order inside carreador chain
-      let insertAt = chain.length;
-      for (let k = 0; k < chain.length; k++) {
-        if (nodes[chain[k]].z >= crossZ) {
-          insertAt = k;
-          break;
-        }
-      }
-      if (!chain.includes(crossIdx)) {
-        chain.splice(insertAt, 0, crossIdx);
+      if (!entries.some((e) => e.idx === crossIdx)) {
+        entries.push({ t: crossT, idx: crossIdx });
       }
     }
 
-    for (let s = 0; s < chain.length - 1; s++) {
-      addEdge(nodes, chain[s], chain[s + 1]);
+    carreadorEntries.push(entries);
+  }
+
+  // Splice every carreador-to-carreador intersection (e.g. N-S carreadores crossing Norte & Sul E-W carreadores)
+  for (let i = 0; i < CANAVIAL_CARREADORES.length; i++) {
+    const a = CANAVIAL_CARREADORES[i];
+    for (let j = i + 1; j < CANAVIAL_CARREADORES.length; j++) {
+      const b = CANAVIAL_CARREADORES[j];
+      const hit = intersectSegments2D(a.x0, a.z0, a.x1, a.z1, b.x0, b.z0, b.x1, b.z1);
+      if (!hit) continue;
+      const interIdx = findOrAddNode(nodes, hit.x, hit.z, true, 5.0);
+      if (!carreadorEntries[i].some((e) => e.idx === interIdx)) {
+        carreadorEntries[i].push({ t: hit.tA, idx: interIdx });
+      }
+      if (!carreadorEntries[j].some((e) => e.idx === interIdx)) {
+        carreadorEntries[j].push({ t: hit.tB, idx: interIdx });
+      }
     }
-    carreadorChains.push(chain);
+  }
+
+  // Link sorted highway chain
+  highwayPoints.sort((a, b) => a.x - b.x);
+  for (let i = 0; i < highwayPoints.length - 1; i++) {
+    addEdge(nodes, highwayPoints[i].idx, highwayPoints[i + 1].idx);
+  }
+
+  // Link each sorted carreador chain
+  for (let i = 0; i < carreadorEntries.length; i++) {
+    const entries = carreadorEntries[i];
+    entries.sort((a, b) => a.t - b.t);
+    for (let s = 0; s < entries.length - 1; s++) {
+      addEdge(nodes, entries[s].idx, entries[s + 1].idx);
+    }
+  }
+
+  // Connect Arena entrance apron directly to carreador-entrada-arena south end
+  for (let i = 0; i < nodes.length; i++) {
+    if (!nodes[i].drivable) continue;
+    if (i !== arenaNorthIdx && Math.hypot(nodes[i].x - nodes[arenaNorthIdx].x, nodes[i].z - nodes[arenaNorthIdx].z) < 28) {
+      addEdge(nodes, arenaNorthIdx, i);
+    }
   }
 
   // Connect intersecting drivable roads ONLY when the full segment stays clear of sugarcane
@@ -369,6 +441,7 @@ function getCanavialNavGraph(): { nodes: GraphNode[] } {
       }
     }
   }
+
   // Ensure turnaround connects smoothly to nearby carreador/highway without crossing cane
   for (let i = 0; i < nodes.length; i++) {
     if (i === turnIdx || !nodes[i].drivable) continue;
@@ -391,20 +464,28 @@ function getCanavialNavGraph(): { nodes: GraphNode[] } {
     for (let s = 0; s < chain.length - 1; s++) {
       addEdge(nodes, chain[s], chain[s + 1]);
     }
+
     // Connect trail endpoints (and close midpoints) to nearest drivable road nodes
-    for (const endIdx of [chain[0], chain[chain.length - 1]]) {
+    for (let c = 0; c < chain.length; c++) {
+      const nodeIdx = chain[c];
+      const isEnd = c === 0 || c === chain.length - 1;
+      const maxSearch = isEnd ? 75 : 34;
       let bestRoad = -1;
-      let bestDist = 75;
+      let bestDist = maxSearch;
       for (let r = 0; r < nodes.length; r++) {
         if (!nodes[r].drivable) continue;
-        const d = Math.hypot(nodes[r].x - nodes[endIdx].x, nodes[r].z - nodes[endIdx].z);
+        const d = Math.hypot(nodes[r].x - nodes[nodeIdx].x, nodes[r].z - nodes[nodeIdx].z);
         if (d < bestDist) {
-          bestDist = d;
-          bestRoad = r;
+          const mx = (nodes[r].x + nodes[nodeIdx].x) * 0.5;
+          const mz = (nodes[r].z + nodes[nodeIdx].z) * 0.5;
+          if (!getCaneVegetationAt(mx, mz).inCane || isEnd) {
+            bestDist = d;
+            bestRoad = r;
+          }
         }
       }
       if (bestRoad >= 0) {
-        addEdge(nodes, endIdx, bestRoad);
+        addEdge(nodes, nodeIdx, bestRoad);
       }
     }
   }
@@ -425,30 +506,92 @@ function getCanavialNavGraph(): { nodes: GraphNode[] } {
     }
   }
 
-  void carreadorChains;
   cachedGraph = { nodes };
   return cachedGraph;
+}
+
+interface GraphPathObstacles {
+  boxColliders?: readonly BoxCollider[];
+  cylinderColliders?: readonly CylinderCollider[];
+  trees?: readonly TreeSpec[];
+  surfaceHeightAt?: (x: number, z: number, hintY?: number) => number;
+  avoidPoint?: { x: number; z: number; radius: number };
+}
+
+function isGraphPointBlocked(
+  x: number,
+  z: number,
+  drivable: boolean,
+  obs?: GraphPathObstacles,
+): boolean {
+  if (!obs) return false;
+  if (obs.avoidPoint && Math.hypot(x - obs.avoidPoint.x, z - obs.avoidPoint.z) < obs.avoidPoint.radius) {
+    return true;
+  }
+  const y = obs.surfaceHeightAt ? obs.surfaceHeightAt(x, z) : 0;
+  const rad = drivable ? 1.15 : 0.4;
+  if (obs.boxColliders && obs.boxColliders.length > 0) {
+    const res = resolveHorizontalCollisions(
+      x,
+      z,
+      y,
+      obs.boxColliders as BoxCollider[],
+      (obs.cylinderColliders ?? []) as CylinderCollider[],
+      rad,
+      1.7,
+    );
+    if (Math.hypot(res.x - x, res.z - z) > 0.1) return true;
+  } else if (obs.cylinderColliders && obs.cylinderColliders.length > 0) {
+    const res = resolveHorizontalCollisions(
+      x,
+      z,
+      y,
+      [],
+      obs.cylinderColliders as CylinderCollider[],
+      rad,
+      1.7,
+    );
+    if (Math.hypot(res.x - x, res.z - z) > 0.1) return true;
+  }
+  if (obs.trees) {
+    for (let i = 0; i < obs.trees.length; i++) {
+      const tr = obs.trees[i];
+      const trunkR = 0.42 * (tr.scale ?? 1) + rad;
+      if (Math.hypot(x - tr.x, z - tr.z) < trunkR) return true;
+    }
+  }
+  return false;
 }
 
 function findNearestGraphNode(
   x: number,
   z: number,
   drivableOnly: boolean,
+  obs?: GraphPathObstacles,
 ): number {
   const { nodes } = getCanavialNavGraph();
   let best = -1;
   let bestSq = Infinity;
+  let fallback = -1;
+  let fallbackSq = Infinity;
   for (let i = 0; i < nodes.length; i++) {
     if (drivableOnly && !nodes[i].drivable) continue;
     const dx = nodes[i].x - x;
     const dz = nodes[i].z - z;
     const dSq = dx * dx + dz * dz;
+    if (dSq < fallbackSq) {
+      fallbackSq = dSq;
+      fallback = i;
+    }
+    if (obs && isGraphPointBlocked(nodes[i].x, nodes[i].z, drivableOnly, obs)) {
+      continue;
+    }
     if (dSq < bestSq) {
       bestSq = dSq;
       best = i;
     }
   }
-  return best;
+  return best >= 0 ? best : fallback;
 }
 
 function computeGraphPath(
@@ -457,10 +600,11 @@ function computeGraphPath(
   goalX: number,
   goalZ: number,
   drivableOnly: boolean,
+  obs?: GraphPathObstacles,
 ): Array<{ x: number; z: number }> {
   const { nodes } = getCanavialNavGraph();
   const startIdx = findNearestGraphNode(startX, startZ, drivableOnly);
-  const goalIdx = findNearestGraphNode(goalX, goalZ, drivableOnly);
+  const goalIdx = findNearestGraphNode(goalX, goalZ, drivableOnly, obs);
   if (startIdx < 0 || goalIdx < 0) return [{ x: goalX, z: goalZ }];
 
   if (startIdx === goalIdx) {
@@ -489,7 +633,20 @@ function computeGraphPath(
     for (let e = 0; e < edges.length; e++) {
       const edge = edges[e];
       if (drivableOnly && !nodes[edge.idx].drivable) continue;
-      const alt = dist[u] + edge.dist;
+      let penalty = 0;
+      if (obs && edge.idx !== startIdx) {
+        const na = nodes[u];
+        const nb = nodes[edge.idx];
+        const mx = (na.x + nb.x) * 0.5;
+        const mz = (na.z + nb.z) * 0.5;
+        if (
+          isGraphPointBlocked(nb.x, nb.z, drivableOnly, obs) ||
+          isGraphPointBlocked(mx, mz, drivableOnly, obs)
+        ) {
+          penalty = 600;
+        }
+      }
+      const alt = dist[u] + edge.dist + penalty;
       if (alt < dist[edge.idx]) {
         dist[edge.idx] = alt;
         prev[edge.idx] = u;
@@ -510,8 +667,8 @@ function computeGraphPath(
   }
   chain.reverse();
 
-  // Drop starting node if already very close so car doesn't spin backward
-  if (chain.length > 1 && Math.hypot(chain[0].x - startX, chain[0].z - startZ) < 10) {
+  // Drop starting node if already very close or behind direct heading to node 1
+  if (chain.length > 1 && Math.hypot(chain[0].x - startX, chain[0].z - startZ) < 11) {
     chain.shift();
   }
   chain.push({ x: goalX, z: goalZ });
@@ -529,6 +686,7 @@ export function isFootPositionClearOfObstacles(
   boxColliders: readonly BoxCollider[],
   cylinderColliders: readonly CylinderCollider[],
   radius = 0.42,
+  trees?: readonly TreeSpec[],
 ): boolean {
   // 1. Sugarcane clumps (solid stalks: check center + 4 perimeter points)
   if (getCaneVegetationAt(x, z).inCane) return false;
@@ -554,6 +712,16 @@ export function isFootPositionClearOfObstacles(
   if (Math.hypot(resolved.x - x, resolved.z - z) > 0.06) {
     return false;
   }
+
+  if (trees) {
+    for (let i = 0; i < trees.length; i++) {
+      const tr = trees[i];
+      const trunkR = 0.38 * (tr.scale ?? 1) + radius;
+      if (Math.hypot(x - tr.x, z - tr.z) < trunkR) {
+        return false;
+      }
+    }
+  }
   return true;
 }
 
@@ -565,6 +733,8 @@ export function isCarPositionSafeAndClear(
   cylinderColliders: readonly CylinderCollider[],
   otherVehicles?: readonly { id: string; x: number; z: number }[],
   selfId?: string,
+  trees?: readonly TreeSpec[],
+  minVehicleSep = 4.5,
 ): boolean {
   if (isPointBlockedForVehicleByCane(x, z, 1.48)) return false;
 
@@ -581,11 +751,21 @@ export function isCarPositionSafeAndClear(
     return false;
   }
 
+  if (trees) {
+    for (let i = 0; i < trees.length; i++) {
+      const tr = trees[i];
+      const trunkR = 0.42 * (tr.scale ?? 1) + 1.22;
+      if (Math.hypot(x - tr.x, z - tr.z) < trunkR) {
+        return false;
+      }
+    }
+  }
+
   if (otherVehicles) {
     for (let i = 0; i < otherVehicles.length; i++) {
       const ov = otherVehicles[i];
       if (ov.id === selfId) continue;
-      if (Math.hypot(x - ov.x, z - ov.z) < 4.5) return false;
+      if (Math.hypot(x - ov.x, z - ov.z) < minVehicleSep) return false;
     }
   }
   return true;
@@ -599,14 +779,14 @@ export function findSafeRoadParkingSpot(
   cylinderColliders: readonly CylinderCollider[],
   otherVehicles?: readonly { id: string; x: number; z: number }[],
   selfId?: string,
+  trees?: readonly TreeSpec[],
 ): { x: number; z: number; yaw: number } {
   const { nodes } = getCanavialNavGraph();
-  const candidates: Array<{ x: number; z: number; yaw: number; dist: number }> = [];
+  const candidates: Array<{ x: number; z: number; yaw: number; dist: number; shoulderBonus: number }> = [];
 
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i];
     if (!n.drivable) continue;
-    // Pick road direction from first drivable neighbor
     let dirX = 1;
     let dirZ = 0;
     for (const edge of n.neighbors) {
@@ -620,10 +800,9 @@ export function findSafeRoadParkingSpot(
       }
     }
     const yaw = Math.atan2(-dirX, -dirZ);
-    // Offset slightly to right shoulder so car parks neatly without blocking center
     const rightX = -dirZ;
     const rightZ = dirX;
-    for (const shoulder of [1.4, 0, -1.4]) {
+    for (const shoulder of [1.45, -1.45, 0]) {
       const px = n.x + rightX * shoulder;
       const pz = n.z + rightZ * shoulder;
       candidates.push({
@@ -631,65 +810,117 @@ export function findSafeRoadParkingSpot(
         z: pz,
         yaw,
         dist: Math.hypot(px - targetX, pz - targetZ),
+        shoulderBonus: shoulder !== 0 ? -1.8 : 0,
       });
     }
   }
 
-  // Also sample interpolated points along each Canavial carreador close to target
+  // Also sample interpolated points + shifted offsets along each Canavial carreador close to target
   for (const c of CANAVIAL_CARREADORES) {
     const dx = c.x1 - c.x0;
     const dz = c.z1 - c.z0;
     const lenSq = dx * dx + dz * dz;
     if (lenSq < 1) continue;
-    const t = clamp(((targetX - c.x0) * dx + (targetZ - c.z0) * dz) / lenSq, 0.04, 0.96);
-    const px = c.x0 + dx * t;
-    const pz = c.z0 + dz * t;
     const l = Math.sqrt(lenSq);
+    const baseT = clamp(((targetX - c.x0) * dx + (targetZ - c.z0) * dz) / lenSq, 0.04, 0.96);
     const yaw = Math.atan2(-dx / l, -dz / l);
     const rightX = -dz / l;
     const rightZ = dx / l;
-    for (const shoulder of [1.3, 0]) {
-      const sx = px + rightX * shoulder;
-      const sz = pz + rightZ * shoulder;
+    for (const alongM of [0, 12, -12, 24, -24]) {
+      const t = clamp(baseT + alongM / l, 0.03, 0.97);
+      const px = c.x0 + dx * t;
+      const pz = c.z0 + dz * t;
+      for (const shoulder of [1.35, -1.35, 0]) {
+        const sx = px + rightX * shoulder;
+        const sz = pz + rightZ * shoulder;
+        candidates.push({
+          x: sx,
+          z: sz,
+          yaw,
+          dist: Math.hypot(sx - targetX, sz - targetZ),
+          shoulderBonus: shoulder !== 0 ? -2.0 : 0,
+        });
+      }
+    }
+  }
+
+  // Sample Estrada do Canavial around targetX (clamped to highway bounds)
+  const baseHX = clamp(targetX, 60, PIPAO_HIGHWAY_END_X - 20);
+  for (const alongX of [0, 14, -14, 28, -28]) {
+    const hX = clamp(baseHX + alongX, 60, PIPAO_HIGHWAY_END_X - 20);
+    const hZ = estradaCanavialCenterZ(hX);
+    const hZNext = estradaCanavialCenterZ(hX + 4);
+    const hLen = Math.hypot(4, hZNext - hZ) || 1;
+    const dirX = 4 / hLen;
+    const dirZ = (hZNext - hZ) / hLen;
+    const rightX = -dirZ;
+    const rightZ = dirX;
+    const yaw = Math.atan2(-dirX, -dirZ);
+    for (const shoulder of [1.55, -1.55, 0]) {
+      const sx = hX + rightX * shoulder;
+      const sz = hZ + rightZ * shoulder;
       candidates.push({
         x: sx,
         z: sz,
         yaw,
         dist: Math.hypot(sx - targetX, sz - targetZ),
+        shoulderBonus: shoulder !== 0 ? -1.8 : 0,
       });
     }
   }
 
-  // Sample Estrada do Canavial at targetX (clamped to Canavial/highway bounds)
-  const hX = clamp(targetX, 740, PIPAO_HIGHWAY_END_X - 20);
-  const hZ = estradaCanavialCenterZ(hX);
-  const hZNext = estradaCanavialCenterZ(hX + 4);
-  const hLen = Math.hypot(4, hZNext - hZ) || 1;
-  candidates.push({
-    x: hX,
-    z: hZ + 1.5,
-    yaw: Math.atan2(-4 / hLen, -(hZNext - hZ) / hLen),
-    dist: Math.hypot(hX - targetX, hZ + 1.5 - targetZ),
-  });
-
-  candidates.sort((a, b) => a.dist - b.dist);
+  candidates.sort((a, b) => a.dist + a.shoulderBonus - (b.dist + b.shoulderBonus));
 
   for (let i = 0; i < candidates.length; i++) {
     const c = candidates[i];
     const py = surfaceHeightAt(c.x, c.z);
-    if (!isCarPositionSafeAndClear(c.x, c.z, py, boxColliders, cylinderColliders, otherVehicles, selfId)) {
+    if (
+      !isCarPositionSafeAndClear(
+        c.x,
+        c.z,
+        py,
+        boxColliders,
+        cylinderColliders,
+        otherVehicles,
+        selfId,
+        trees,
+        5.5,
+      )
+    ) {
       continue;
     }
-    // Check driver left exit door point (local +X = +1.35) is clear for walking out
-    const exitPt = carLocalToWorld({ x: c.x, y: py, z: c.z, yaw: c.yaw }, 1.35, 0, 0.15);
-    if (!isFootPositionClearOfObstacles(exitPt.x, exitPt.z, py, boxColliders, cylinderColliders, 0.42)) {
+    const leftDoor = carLocalToWorld({ x: c.x, y: py, z: c.z, yaw: c.yaw }, 1.38, 0, 0.15);
+    const rightDoor = carLocalToWorld({ x: c.x, y: py, z: c.z, yaw: c.yaw }, -1.38, 0, 0.15);
+    const leftClear = isFootPositionClearOfObstacles(
+      leftDoor.x,
+      leftDoor.z,
+      py,
+      boxColliders,
+      cylinderColliders,
+      0.42,
+      trees,
+    );
+    const rightClear = isFootPositionClearOfObstacles(
+      rightDoor.x,
+      rightDoor.z,
+      py,
+      boxColliders,
+      cylinderColliders,
+      0.42,
+      trees,
+    );
+    if (!leftClear && !rightClear) {
       continue;
     }
     return { x: c.x, z: c.z, yaw: c.yaw };
   }
 
-  // Fallback to nearest drivable node
-  const fallbackIdx = findNearestGraphNode(targetX, targetZ, true);
+  const fallbackIdx = findNearestGraphNode(targetX, targetZ, true, {
+    boxColliders,
+    cylinderColliders,
+    trees,
+    surfaceHeightAt,
+  });
   if (fallbackIdx >= 0) {
     const fn = nodes[fallbackIdx];
     return { x: fn.x, z: fn.z, yaw: 0 };
@@ -705,23 +936,28 @@ function sampleCandidateAimPoint(
   cand: MarimbaCutKiteCandidate,
   fromX: number,
   fromZ: number,
+  preferredKind?: 'trailing_line' | 'rabiola' | 'kite_body' | 'branch_line',
 ): { point: Vec3; kind: 'trailing_line' | 'rabiola' | 'kite_body' | 'branch_line' } {
   const k = cand.cutState;
   let bestPt: Vec3 = { x: k.x, y: k.y, z: k.z };
   let bestKind: 'trailing_line' | 'rabiola' | 'kite_body' | 'branch_line' = 'kite_body';
-  let bestDist = Math.hypot(k.x - fromX, k.z - fromZ);
+  let bestDist =
+    Math.hypot(k.x - fromX, k.z - fromZ) + (preferredKind && preferredKind !== 'kite_body' ? 3.5 : 0);
 
-  // Prefer accessible point along trailing line (especially when kite itself is in dense cane or high in a tree!)
   if (cand.trailingPositions && (cand.trailingNodeCount ?? 0) >= 2) {
     const pos = cand.trailingPositions;
     const nCount = Math.min(cand.trailingNodeCount!, Math.floor(pos.length / 3));
     const step = Math.max(1, Math.floor(nCount / 10));
+    const prefBonus = preferredKind === 'trailing_line' ? 3.5 : 0;
     for (let i = 0; i < nCount; i += step) {
       const idx = i * 3;
       const px = pos[idx];
       const py = pos[idx + 1];
       const pz = pos[idx + 2];
-      const d = Math.hypot(px - fromX, pz - fromZ) - (getCaneVegetationAt(px, pz).inCane ? 0 : 4.0);
+      const d =
+        Math.hypot(px - fromX, pz - fromZ) -
+        (getCaneVegetationAt(px, pz).inCane ? 0 : 4.0) -
+        prefBonus;
       if (d < bestDist) {
         bestDist = d;
         bestPt = { x: px, y: py, z: pz };
@@ -732,7 +968,10 @@ function sampleCandidateAimPoint(
     const lx = pos[lastIdx];
     const ly = pos[lastIdx + 1];
     const lz = pos[lastIdx + 2];
-    const ld = Math.hypot(lx - fromX, lz - fromZ) - (getCaneVegetationAt(lx, lz).inCane ? 0 : 4.5);
+    const ld =
+      Math.hypot(lx - fromX, lz - fromZ) -
+      (getCaneVegetationAt(lx, lz).inCane ? 0 : 4.5) -
+      prefBonus;
     if (ld < bestDist) {
       bestDist = ld;
       bestPt = { x: lx, y: ly, z: lz };
@@ -744,12 +983,16 @@ function sampleCandidateAimPoint(
     const rPos = cand.rabiolaPositions;
     const rCount = Math.min(cand.rabiolaNodeCount!, Math.floor(rPos.length / 3));
     const step = Math.max(1, Math.floor(rCount / 8));
+    const prefBonus = preferredKind === 'rabiola' ? 4.5 : 0;
     for (let i = 0; i < rCount; i += step) {
       const idx = i * 3;
       const px = rPos[idx];
       const py = rPos[idx + 1];
       const pz = rPos[idx + 2];
-      const d = Math.hypot(px - fromX, pz - fromZ) - (getCaneVegetationAt(px, pz).inCane ? 0 : 2.5);
+      const d =
+        Math.hypot(px - fromX, pz - fromZ) -
+        (getCaneVegetationAt(px, pz).inCane ? 0 : 2.5) -
+        prefBonus;
       if (d < bestDist) {
         bestDist = d;
         bestPt = { x: px, y: py, z: pz };
@@ -782,7 +1025,6 @@ function isVoadaInCollectorTerritory(
     k.z <= CANAVIAL_BOUNDS.maxZ + 140;
   if (inCanavialOrArena) return true;
 
-  // Also check if trailing line reaches into Canavial/Arena
   if (cand.trailingPositions && (cand.trailingNodeCount ?? 0) >= 2) {
     const pos = cand.trailingPositions;
     const lastIdx = (Math.min(cand.trailingNodeCount!, Math.floor(pos.length / 3)) - 1) * 3;
@@ -791,9 +1033,8 @@ function isVoadaInCollectorTerritory(
     }
   }
 
-  // If collector was manually placed outside Canavial by user in F10, allow local radius
   const dCar = Math.hypot(k.x - sim.car.x, k.z - sim.car.z);
-  return dCar <= 260;
+  return dCar <= 360;
 }
 
 function selectTargetVoada(
@@ -825,7 +1066,6 @@ function selectTargetVoada(
     }
     if (!isVoadaInCollectorTerritory(cand, sim)) continue;
 
-    // Prefer kites low enough / landed / snagged or gliding below 34m so car chases real recoverable pipões
     if (k.y > 48 && !k.hasLanded && !k.treeSnagged && (cand.trailingNodeCount ?? 0) < 2) {
       continue;
     }
@@ -861,12 +1101,18 @@ export function createCollectorBotSimState(
     MARIMBA_CATALOG[1] ??
     MARIMBA_CATALOG[0];
   const mColorId: MarimbaColorId = (spec.marimbaColorId as MarimbaColorId) ?? 'verde';
+
+  // F10 preview mesh uses +Z forward at rotationY = 0; physics yaw uses -Z forward.
+  // Therefore car.yaw = spec.rotationY + Math.PI keeps gameplay facing identical to F10 preview!
+  const initialYaw = normalizeAngle(spec.rotationY + Math.PI);
+  const driverSeatY = 0.05 + (CAR_SEATS[0].seatY - 0.42);
   const driverPos = carLocalToWorld(
-    { x: spec.x, y: startY, z: spec.z, yaw: spec.rotationY },
+    { x: spec.x, y: startY, z: spec.z, yaw: initialYaw },
     CAR_SEATS[0].localX,
-    CAR_SEATS[0].seatY,
+    driverSeatY,
     CAR_SEATS[0].localZ,
   );
+  const seed = hashStringSeed(spec.id);
 
   return {
     id: spec.id,
@@ -878,15 +1124,24 @@ export function createCollectorBotSimState(
       x: spec.x,
       y: startY,
       z: spec.z,
-      yaw: spec.rotationY,
+      yaw: initialYaw,
       speed: 0,
       steerAngle: 0,
       wheelSpin: 0,
+      bodyPitch: 0,
+      bodyRoll: 0,
+      maneuverMode: 'forward',
+      reverseTimer: 0,
+      reverseCooldown: 0,
+      reverseSteerSign: 1,
+      carStuckTimer: 0,
+      lastCarCheckX: spec.x,
+      lastCarCheckZ: spec.z,
     },
     personX: driverPos.x,
     personY: startY,
     personZ: driverPos.z,
-    personYaw: spec.rotationY,
+    personYaw: initialYaw,
     personSpeed: 0,
     walkDistance: 0,
     marimbaSpec: mSpec,
@@ -901,52 +1156,77 @@ export function createCollectorBotSimState(
     targetAimPoint: { x: spec.x, y: startY, z: spec.z },
     targetAimKind: 'kite_body',
     parkTarget: null,
+    parkTargetAimRef: null,
+    exitStart: null,
+    exitTarget: null,
     routeWaypoints: [],
     routeCursor: 0,
     lastProgressDist: Infinity,
     stuckTimer: 0,
+    carRouteProgressDist: Infinity,
+    carRouteStuckTimer: 0,
     alternateRouteAttempts: 0,
     unreachableCooldowns: new Map(),
     collectedCount: 0,
     stowedKiteInfo: null,
-    patrolForwardDir: 1,
+    patrolForwardDir: seed % 2 === 0 ? 1 : -1,
+    patrolStopIndex: seed % 10,
   };
 }
 
-function buildPatrolRouteForCollector(sim: CollectorBotSimState): Array<{ x: number; z: number }> {
-  // Patrol along Estrada do Canavial & Carreadores inside Canavial so collector scans the full cane plantation
-  const patrolStops: Array<{ x: number; z: number }> =
-    sim.patrolForwardDir > 0
-      ? [
-          { x: 1300, z: estradaCanavialCenterZ(1300) },
-          { x: 1515, z: PIPAO_TURNAROUND_CENTER.z },
-          { x: 1935, z: estradaCanavialCenterZ(1935) },
-          { x: 2330, z: 1735 },
-          { x: 2330, z: 2445 },
-          { x: 1550, z: 2475 },
-        ]
-      : [
-          { x: 1550, z: 2475 },
-          { x: 2330, z: 2445 },
-          { x: 2330, z: 1735 },
-          { x: 1935, z: estradaCanavialCenterZ(1935) },
-          { x: 1515, z: PIPAO_TURNAROUND_CENTER.z },
-          { x: 1300, z: estradaCanavialCenterZ(1300) },
-        ];
-  sim.patrolForwardDir = sim.patrolForwardDir > 0 ? -1 : 1;
+const CANAVIAL_PATROL_STOPS: ReadonlyArray<{ x: number; z: number }> = [
+  { x: 1280, z: 1705 }, // Carreador Oeste x Norte
+  { x: 1515, z: 1715 }, // Carreador Virada x Norte
+  { x: 1920, z: 1725 }, // Carreador Central x Norte
+  { x: 2315, z: 1735 }, // Carreador Leste x Norte
+  { x: 2345, z: 2445 }, // Carreador Leste x Sul
+  { x: 1950, z: 2455 }, // Carreador Central x Sul
+  { x: 1565, z: 2470 }, // Carreador Virada x Sul
+  { x: 1315, z: 2480 }, // Carreador Oeste x Sul
+  { x: 1515, z: PIPAO_TURNAROUND_CENTER.z }, // Viradouro central
+  { x: 2150, z: estradaCanavialCenterZ(2150) }, // Estrada do Canavial Leste
+];
 
-  // Find closest stop to jump cleanly onto the Canavial loop from current car pose
-  let bestStopIdx = 0;
-  let bestD = Infinity;
-  for (let i = 0; i < patrolStops.length; i++) {
-    const d = Math.hypot(patrolStops[i].x - sim.car.x, patrolStops[i].z - sim.car.z);
-    if (d > 24 && d < bestD) {
-      bestD = d;
-      bestStopIdx = i;
+function buildPatrolRouteForCollector(
+  sim: CollectorBotSimState,
+  obs?: GraphPathObstacles,
+): Array<{ x: number; z: number }> {
+  const n = CANAVIAL_PATROL_STOPS.length;
+  const fwdX = -Math.sin(sim.car.yaw);
+  const fwdZ = -Math.cos(sim.car.yaw);
+
+  let bestStopIdx = ((sim.patrolStopIndex + sim.patrolForwardDir) % n + n) % n;
+  let bestRoute: Array<{ x: number; z: number }> | null = null;
+  let bestScore = -Infinity;
+
+  for (let step = 1; step <= n; step++) {
+    const idx = ((sim.patrolStopIndex + step * sim.patrolForwardDir) % n + n) % n;
+    const cand = CANAVIAL_PATROL_STOPS[idx];
+    const d = Math.hypot(cand.x - sim.car.x, cand.z - sim.car.z);
+    if (d < 45) continue;
+
+    const route = computeGraphPath(sim.car.x, sim.car.z, cand.x, cand.z, true, obs);
+    const probePt = route.length >= 2 ? route[1] : route[0] ?? cand;
+    const rdx = probePt.x - sim.car.x;
+    const rdz = probePt.z - sim.car.z;
+    const rLen = Math.hypot(rdx, rdz) || 1;
+    const dotFwd = (rdx * fwdX + rdz * fwdZ) / rLen;
+
+    // Strongly prefer patrol legs whose initial heading goes forward along the car's nose
+    const score = dotFwd * 2.5 - step * 0.08 + Math.min(1, d / 350) * 0.25;
+    if (score > bestScore) {
+      bestScore = score;
+      bestStopIdx = idx;
+      bestRoute = route;
     }
   }
-  const dest = patrolStops[bestStopIdx];
-  return computeGraphPath(sim.car.x, sim.car.z, dest.x, dest.z, true);
+
+  sim.patrolStopIndex = bestStopIdx;
+  if (bestRoute && bestRoute.length > 0) {
+    return bestRoute;
+  }
+  const fallbackDest = CANAVIAL_PATROL_STOPS[sim.patrolStopIndex];
+  return computeGraphPath(sim.car.x, sim.car.z, fallbackDest.x, fallbackDest.z, true, obs);
 }
 
 function advanceCollectorCarAlongRoute(
@@ -956,78 +1236,246 @@ function advanceCollectorCarAlongRoute(
   surfaceHeightAt: (x: number, z: number, hintY?: number) => number,
   boxColliders: readonly BoxCollider[],
   cylinderColliders: readonly CylinderCollider[],
-  otherVehicles?: readonly { id: string; x: number; z: number }[],
+  otherVehicles?: readonly { id: string; x: number; z: number; yaw?: number; speed?: number }[],
+  trees?: readonly TreeSpec[],
 ): { reachedEnd: boolean; blockedDist: number } {
+  const prevSpeed = sim.car.speed;
+  sim.car.reverseCooldown = Math.max(0, sim.car.reverseCooldown - dt);
+
+  const settleStopped = (reachedEnd: boolean): { reachedEnd: boolean; blockedDist: number } => {
+    if (Math.abs(sim.car.speed) <= 14 * dt) {
+      sim.car.speed = 0;
+    } else {
+      sim.car.speed -= Math.sign(sim.car.speed) * 14 * dt;
+    }
+    const accel = (sim.car.speed - prevSpeed) / dt;
+    const targetPitch = clamp(-accel * 0.0038, -0.034, 0.038);
+    sim.car.bodyPitch += (targetPitch - sim.car.bodyPitch) * Math.min(1, dt * 10);
+    sim.car.bodyRoll += (0 - sim.car.bodyRoll) * Math.min(1, dt * 10);
+    sim.car.steerAngle += (0 - sim.car.steerAngle) * Math.min(1, dt * 8);
+    return { reachedEnd, blockedDist: 0 };
+  };
+
   if (sim.routeWaypoints.length === 0 || sim.routeCursor >= sim.routeWaypoints.length) {
-    sim.car.speed = Math.max(0, sim.car.speed - 14 * dt);
-    return { reachedEnd: true, blockedDist: 0 };
+    return settleStopped(true);
   }
 
-  let wp = sim.routeWaypoints[sim.routeCursor];
-  let dx = wp.x - sim.car.x;
-  let dz = wp.z - sim.car.z;
-  let dist = Math.hypot(dx, dz);
-
-  const isLast = sim.routeCursor >= sim.routeWaypoints.length - 1;
-  const reachRadius = isLast ? 2.1 : 6.2;
-  if (dist <= reachRadius) {
-    if (!isLast) {
+  // Advance route cursor cleanly across intermediate nodes (including passed nodes)
+  while (sim.routeCursor < sim.routeWaypoints.length - 1) {
+    const wp = sim.routeWaypoints[sim.routeCursor];
+    const nextWp = sim.routeWaypoints[sim.routeCursor + 1];
+    const dWp = Math.hypot(wp.x - sim.car.x, wp.z - sim.car.z);
+    if (dWp <= 5.8) {
       sim.routeCursor += 1;
-      wp = sim.routeWaypoints[sim.routeCursor];
-      dx = wp.x - sim.car.x;
-      dz = wp.z - sim.car.z;
-      dist = Math.hypot(dx, dz);
-    } else {
-      sim.car.speed = Math.max(0, sim.car.speed - 18 * dt);
-      return { reachedEnd: true, blockedDist: 0 };
+      continue;
+    }
+    const segX = nextWp.x - wp.x;
+    const segZ = nextWp.z - wp.z;
+    const segLenSq = segX * segX + segZ * segZ;
+    if (segLenSq > 1 && dWp < 12) {
+      const proj = ((sim.car.x - wp.x) * segX + (sim.car.z - wp.z) * segZ) / segLenSq;
+      if (proj > 0.12) {
+        sim.routeCursor += 1;
+        continue;
+      }
+    }
+    break;
+  }
+
+  const lastWp = sim.routeWaypoints[sim.routeWaypoints.length - 1];
+  const distToFinal = Math.hypot(lastWp.x - sim.car.x, lastWp.z - sim.car.z);
+  const isLast = sim.routeCursor >= sim.routeWaypoints.length - 1;
+  if (isLast && distToFinal <= 2.1) {
+    return settleStopped(true);
+  }
+
+  // Pure-pursuit polyline lookahead for natural curve following
+  const lookaheadDist = isLast
+    ? Math.min(distToFinal, 3.4)
+    : clamp(3.4 + Math.abs(sim.car.speed) * 0.5, 3.6, 9.2);
+  let lookTarget = sim.routeWaypoints[sim.routeCursor];
+  {
+    let prevPt = { x: sim.car.x, z: sim.car.z };
+    let remaining = lookaheadDist;
+    for (let idx = sim.routeCursor; idx < sim.routeWaypoints.length; idx++) {
+      const pt = sim.routeWaypoints[idx];
+      const segDx = pt.x - prevPt.x;
+      const segDz = pt.z - prevPt.z;
+      const segL = Math.hypot(segDx, segDz);
+      if (segL >= remaining && segL > 1e-4) {
+        const f = remaining / segL;
+        lookTarget = { x: prevPt.x + segDx * f, z: prevPt.z + segDz * f };
+        break;
+      }
+      remaining -= segL;
+      lookTarget = pt;
+      prevPt = pt;
     }
   }
 
+  const dx = lookTarget.x - sim.car.x;
+  const dz = lookTarget.z - sim.car.z;
   const desiredYaw = Math.atan2(-dx, -dz);
   const yawDiff = normalizeAngle(desiredYaw - sim.car.yaw);
 
-  // Check if another vehicle is right ahead
+  const curFwdX = -Math.sin(sim.car.yaw);
+  const curFwdZ = -Math.cos(sim.car.yaw);
+  const curRightX = Math.cos(sim.car.yaw);
+  const curRightZ = -Math.sin(sim.car.yaw);
+
+  // Car-to-car traffic awareness & keep-right lateral passing
   let trafficSlowFactor = 1.0;
+  let trafficLateralBias = 0;
+  let blockedAheadByVehicle = false;
   if (otherVehicles) {
-    const fwdX = -Math.sin(sim.car.yaw);
-    const fwdZ = -Math.cos(sim.car.yaw);
     for (let i = 0; i < otherVehicles.length; i++) {
       const ov = otherVehicles[i];
       if (ov.id === sim.id) continue;
       const odx = ov.x - sim.car.x;
       const odz = ov.z - sim.car.z;
       const d = Math.hypot(odx, odz);
-      if (d > 0.1 && d < 9.5) {
-        const dot = (odx / d) * fwdX + (odz / d) * fwdZ;
-        if (dot > 0.65) {
-          trafficSlowFactor = d < 5.0 ? 0.0 : 0.35;
-          break;
+      if (d < 13.5 && d > 0.05) {
+        const longDist = odx * curFwdX + odz * curFwdZ;
+        const latDist = odx * curRightX + odz * curRightZ;
+        if (longDist > -0.5 && longDist < 12.0 && Math.abs(latDist) < 3.0) {
+          // Steer slightly right to pass safely around parked or oncoming car
+          const rightTestX = sim.car.x + curFwdX * 2.5 + curRightX * 1.65;
+          const rightTestZ = sim.car.z + curFwdZ * 2.5 + curRightZ * 1.65;
+          const rightClear = isCarPositionSafeAndClear(
+            rightTestX,
+            rightTestZ,
+            surfaceHeightAt(rightTestX, rightTestZ, sim.car.y),
+            boxColliders,
+            cylinderColliders,
+            undefined,
+            sim.id,
+            trees,
+          );
+          if (rightClear && latDist > -1.8 && latDist < 1.1) {
+            trafficLateralBias = -0.55;
+          } else if (latDist >= 1.1) {
+            trafficLateralBias = 0.42;
+          }
+          if (longDist < 5.2 && Math.abs(latDist) < 2.2) {
+            const shouldYield = sim.id > ov.id || (ov.speed !== undefined && Math.abs(ov.speed) < 0.3);
+            if (shouldYield) {
+              trafficSlowFactor = 0.0;
+              blockedAheadByVehicle = true;
+            } else {
+              trafficSlowFactor = 0.35;
+            }
+          } else if (longDist < 9.5 && Math.abs(latDist) < 2.4) {
+            trafficSlowFactor = Math.min(trafficSlowFactor, 0.45);
+          }
         }
       }
     }
   }
 
-  // Slow gently for tight turns or final parking approach
-  const turnFactor = 1 - Math.min(0.62, Math.abs(yawDiff) / Math.PI);
-  const finalApproachFactor = isLast && dist < 14 ? clamp(dist / 14, 0.28, 1) : 1;
-  const goalSpeed = targetSpeed * turnFactor * finalApproachFactor * trafficSlowFactor;
+  // Probe forward & rear clearances to decide if reverse maneuver is genuinely needed
+  const probeAtDist = (distMeters: number, yawVal: number): boolean => {
+    const px = sim.car.x + -Math.sin(yawVal) * distMeters;
+    const pz = sim.car.z + -Math.cos(yawVal) * distMeters;
+    const py = surfaceHeightAt(px, pz, sim.car.y);
+    return isCarPositionSafeAndClear(
+      px,
+      pz,
+      py,
+      boxColliders,
+      cylinderColliders,
+      otherVehicles,
+      sim.id,
+      trees,
+      3.85,
+    );
+  };
 
-  if (sim.car.speed < goalSpeed) {
-    sim.car.speed = Math.min(goalSpeed, sim.car.speed + 8.5 * dt);
-  } else {
-    sim.car.speed = Math.max(goalSpeed, sim.car.speed - 13.0 * dt);
+  const probeFwdNear = probeAtDist(1.85, sim.car.yaw);
+  const probeFwdFar = probeAtDist(3.25, sim.car.yaw);
+  const probeFwdClear = probeFwdNear && probeFwdFar;
+  const turnSign = yawDiff >= 0 ? 1 : -1;
+  const turnArcClear =
+    probeAtDist(2.2, sim.car.yaw + turnSign * 0.42) &&
+    probeAtDist(3.4, sim.car.yaw + turnSign * 0.72);
+  const probeRearNear = probeAtDist(-1.75, sim.car.yaw);
+  const probeRearFar = probeAtDist(-2.95, sim.car.yaw);
+  const probeRearClear = probeRearNear && probeRearFar;
+
+  // Stuck progress detector while trying to advance
+  const checkDistMoved = Math.hypot(sim.car.x - sim.car.lastCarCheckX, sim.car.z - sim.car.lastCarCheckZ);
+  if (checkDistMoved > 0.45) {
+    sim.car.lastCarCheckX = sim.car.x;
+    sim.car.lastCarCheckZ = sim.car.z;
+    sim.car.carStuckTimer = 0;
+  } else if (sim.car.maneuverMode === 'forward' && !blockedAheadByVehicle) {
+    sim.car.carStuckTimer += dt;
   }
 
-  // Steer smoothly using bicycle-like steering limit
-  const targetSteer = clamp(yawDiff * 0.9, -0.52, 0.52);
-  sim.car.steerAngle += (targetSteer - sim.car.steerAngle) * Math.min(1, dt * 8);
-  const turnRate = 2.45 * clamp(Math.abs(sim.car.speed) / 3.2 + 0.35, 0.35, 1.0);
-  sim.car.yaw = lerpAngle(sim.car.yaw, desiredYaw, dt * turnRate);
+  // Trigger reverse ONLY when genuinely needed (blocked ahead, tight U-turn without forward clearance, or pinned)
+  if (sim.car.maneuverMode === 'forward' && sim.car.reverseCooldown <= 0 && probeRearNear) {
+    const needTightTurnReverse = Math.abs(yawDiff) > 1.85 && !turnArcClear;
+    const needObstacleReverse = !probeFwdNear || (!probeFwdFar && !turnArcClear);
+    const needUnstickReverse = sim.car.carStuckTimer >= 0.95;
+    if (needTightTurnReverse || needObstacleReverse || needUnstickReverse) {
+      sim.car.maneuverMode = 'reverse';
+      sim.car.reverseTimer = 0;
+      sim.car.carStuckTimer = 0;
+      // Steer front wheels opposite to desired yaw direction so nose swings toward desiredYaw while reversing
+      sim.car.reverseSteerSign = yawDiff >= 0 ? -1 : 1;
+    }
+  } else if (sim.car.maneuverMode === 'reverse') {
+    sim.car.reverseTimer += dt;
+    const alignedAndClear = Math.abs(yawDiff) < 0.85 && probeFwdClear;
+    const backedEnoughAndClear = sim.car.reverseTimer >= 1.9 && probeFwdNear;
+    const rearBlocked = !probeRearNear || (sim.car.reverseTimer > 0.35 && !probeRearFar && Math.abs(yawDiff) < 1.35);
+    const maxReverseReached = sim.car.reverseTimer >= 2.8;
+    if (alignedAndClear || backedEnoughAndClear || rearBlocked || maxReverseReached) {
+      sim.car.maneuverMode = 'forward';
+      sim.car.reverseTimer = 0;
+      sim.car.reverseCooldown = 0.85;
+      sim.car.carStuckTimer = 0;
+    }
+  }
+
+  let goalSpeed: number;
+  let targetSteer: number;
+  if (sim.car.maneuverMode === 'reverse') {
+    goalSpeed = -MAX_CAR_REVERSE_SPEED * (isLast && distToFinal < 6 ? 0.72 : 1.0);
+    targetSteer = sim.car.reverseSteerSign * 0.56;
+  } else {
+    // Forward driving: natural cornering slowdown and lookahead steering
+    const turnFactor = 1 - Math.min(0.68, Math.abs(yawDiff) / Math.PI);
+    const finalApproachFactor = isLast && distToFinal < 14 ? clamp(distToFinal / 14, 0.24, 1) : 1;
+    const aheadFactor = probeFwdClear ? 1 : turnArcClear ? 0.55 : 0.0;
+    goalSpeed = targetSpeed * turnFactor * finalApproachFactor * trafficSlowFactor * aheadFactor;
+    targetSteer = clamp(yawDiff * 0.96 + trafficLateralBias, -0.56, 0.56);
+  }
+
+  if (sim.car.speed < goalSpeed) {
+    sim.car.speed = Math.min(goalSpeed, sim.car.speed + 8.8 * dt);
+  } else {
+    sim.car.speed = Math.max(goalSpeed, sim.car.speed - 14.5 * dt);
+  }
+
+  sim.car.steerAngle += (targetSteer - sim.car.steerAngle) * Math.min(1, dt * 8.5);
+
+  // Speed-coupled bicycle kinematics (zero tank-turning at 0 speed)
+  if (Math.abs(sim.car.speed) > 0.08) {
+    const wheelbase = 2.35;
+    const angularVel = (sim.car.speed / wheelbase) * Math.tan(sim.car.steerAngle);
+    sim.car.yaw = normalizeAngle(sim.car.yaw + angularVel * dt);
+  }
+
+  // Natural suspension pitch (accel squat / brake dive) & roll (cornering lean)
+  const accel = (sim.car.speed - prevSpeed) / dt;
+  const targetPitch = clamp(-accel * 0.0038, -0.034, 0.038);
+  const targetRoll = clamp(sim.car.speed * Math.sin(sim.car.steerAngle) * 0.0082, -0.044, 0.044);
+  sim.car.bodyPitch += (targetPitch - sim.car.bodyPitch) * Math.min(1, dt * 9.5);
+  sim.car.bodyRoll += (targetRoll - sim.car.bodyRoll) * Math.min(1, dt * 9.5);
 
   const fwdX = -Math.sin(sim.car.yaw);
   const fwdZ = -Math.cos(sim.car.yaw);
 
-  // Lookahead probe to steer around cane edges or tree trunks without clipping
   let nextX = sim.car.x + fwdX * sim.car.speed * dt;
   let nextZ = sim.car.z + fwdZ * sim.car.speed * dt;
   let probeYawOffset = 0;
@@ -1039,44 +1487,69 @@ function advanceCollectorCarAlongRoute(
     probeY,
     boxColliders,
     cylinderColliders,
-    undefined,
+    otherVehicles,
     sim.id,
+    trees,
+    3.85,
   );
-  if (!probeClear) {
-    // Test small left/right avoidance angles to stay on drivable lane clear of cane/trees
-    const angles = [0.28, -0.28, 0.56, -0.56, 0.9, -0.9];
+  if (!probeClear && Math.abs(sim.car.speed) > 0.01) {
+    const angles = [0.24, -0.24, 0.48, -0.48, 0.78, -0.78];
     let foundClear = false;
     for (let a = 0; a < angles.length; a++) {
       const testYaw = sim.car.yaw + angles[a];
       const tx = sim.car.x + -Math.sin(testYaw) * sim.car.speed * dt;
       const tz = sim.car.z + -Math.cos(testYaw) * sim.car.speed * dt;
       const ty = surfaceHeightAt(tx, tz, sim.car.y);
-      if (isCarPositionSafeAndClear(tx, tz, ty, boxColliders, cylinderColliders, undefined, sim.id)) {
+      if (
+        isCarPositionSafeAndClear(
+          tx,
+          tz,
+          ty,
+          boxColliders,
+          cylinderColliders,
+          otherVehicles,
+          sim.id,
+          trees,
+          3.85,
+        )
+      ) {
         nextX = tx;
         nextZ = tz;
-        probeYawOffset = angles[a] * 0.45;
+        probeYawOffset = angles[a] * 0.4;
         foundClear = true;
         break;
       }
     }
     if (!foundClear) {
-      // Fall back to hard collider pushback + cane boundary enforcement
       const resolved = resolveHorizontalCollisions(
         nextX,
         nextZ,
         sim.car.y,
         boxColliders as BoxCollider[],
         cylinderColliders as CylinderCollider[],
-        1.15,
+        1.18,
         1.7,
       );
-      if (!isPointBlockedForVehicleByCane(resolved.x, resolved.z, 1.25)) {
+      if (
+        !isPointBlockedForVehicleByCane(resolved.x, resolved.z, 1.32) &&
+        isCarPositionSafeAndClear(
+          resolved.x,
+          resolved.z,
+          sim.car.y,
+          boxColliders,
+          cylinderColliders,
+          otherVehicles,
+          sim.id,
+          trees,
+          3.75,
+        )
+      ) {
         nextX = resolved.x;
         nextZ = resolved.z;
       } else {
         nextX = sim.car.x;
         nextZ = sim.car.z;
-        sim.car.speed *= 0.2;
+        sim.car.speed *= 0.25;
       }
     }
   }
@@ -1085,14 +1558,15 @@ function advanceCollectorCarAlongRoute(
   sim.car.x = nextX;
   sim.car.z = nextZ;
   sim.car.y = surfaceHeightAt(sim.car.x, sim.car.z, sim.car.y);
-  sim.car.yaw = normalizeAngle(sim.car.yaw + probeYawOffset * dt * 3.0);
+  sim.car.yaw = normalizeAngle(sim.car.yaw + probeYawOffset * dt * 2.5);
   sim.car.wheelSpin += sim.car.speed * dt * 3.1;
 
-  // Keep driver seated right inside driver seat while inside car
+  // Keep driver seated properly inside driver seat while inside car
+  const driverSeatY = 0.05 + (CAR_SEATS[0].seatY - 0.42);
   const seatWorld = carLocalToWorld(
     sim.car,
     CAR_SEATS[0].localX,
-    CAR_SEATS[0].seatY,
+    driverSeatY,
     CAR_SEATS[0].localZ,
   );
   sim.personX = seatWorld.x;
@@ -1100,7 +1574,7 @@ function advanceCollectorCarAlongRoute(
   sim.personZ = seatWorld.z;
   sim.personYaw = sim.car.yaw;
 
-  const expectedStep = Math.max(0.01, sim.car.speed * dt);
+  const expectedStep = Math.max(0.01, Math.abs(sim.car.speed) * dt);
   return {
     reachedEnd: false,
     blockedDist: Math.max(0, expectedStep - movedDist),
@@ -1116,8 +1590,8 @@ function stepFootNavigationTowards(
   surfaceHeightAt: (x: number, z: number, hintY?: number) => number,
   boxColliders: readonly BoxCollider[],
   cylinderColliders: readonly CylinderCollider[],
+  trees?: readonly TreeSpec[],
 ): { moved: number; distToGoal: number } {
-  // Follow graph waypoints first if routeWaypoints remain, else direct goal
   let targetX = goalX;
   let targetZ = goalZ;
   if (sim.routeWaypoints.length > 0 && sim.routeCursor < sim.routeWaypoints.length) {
@@ -1144,7 +1618,6 @@ function stepFootNavigationTowards(
   const desiredYaw = Math.atan2(-dx, -dz);
   const stepDist = Math.min(distToTarget, speedMps * dt);
 
-  // Test fan of steering angles to weave cleanly around trees, houses, walls, and sugarcane stalks
   const candidateAngles = [
     0,
     0.36,
@@ -1170,7 +1643,6 @@ function stepFootNavigationTowards(
     const vx = -Math.sin(tryYaw);
     const vz = -Math.cos(tryYaw);
 
-    // Look slightly ahead (~0.85m) so bot smoothly steers around trunks & cane edge before touching
     const lookX = sim.personX + vx * Math.max(stepDist, 0.78);
     const lookZ = sim.personZ + vz * Math.max(stepDist, 0.78);
     const lookY = surfaceHeightAt(lookX, lookZ, sim.personY);
@@ -1183,6 +1655,7 @@ function stepFootNavigationTowards(
         boxColliders,
         cylinderColliders,
         0.44,
+        trees,
       )
     ) {
       const tx = sim.personX + vx * stepDist;
@@ -1196,6 +1669,7 @@ function stepFootNavigationTowards(
           boxColliders,
           cylinderColliders,
           0.38,
+          trees,
         )
       ) {
         const score = Math.cos(offset) - Math.abs(offset) * 0.12;
@@ -1212,7 +1686,6 @@ function stepFootNavigationTowards(
   }
 
   if (!foundClear) {
-    // Try gentle collider-resolved nudge without entering sugarcane
     const vx = -Math.sin(desiredYaw);
     const vz = -Math.cos(desiredYaw);
     const rawX = sim.personX + vx * stepDist * 0.6;
@@ -1226,7 +1699,17 @@ function stepFootNavigationTowards(
       0.42,
       1.78,
     );
-    if (!getCaneVegetationAt(resolved.x, resolved.z).inCane) {
+    if (
+      isFootPositionClearOfObstacles(
+        resolved.x,
+        resolved.z,
+        sim.personY,
+        boxColliders,
+        cylinderColliders,
+        0.38,
+        trees,
+      )
+    ) {
       bestX = resolved.x;
       bestZ = resolved.z;
     }
@@ -1243,6 +1726,53 @@ function stepFootNavigationTowards(
   return { moved, distToGoal: Math.hypot(goalX - sim.personX, goalZ - sim.personZ) };
 }
 
+function hasClearThrowSight(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  boxColliders: readonly BoxCollider[],
+  cylinderColliders: readonly CylinderCollider[],
+  trees?: readonly TreeSpec[],
+): boolean {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const len = Math.hypot(dx, dz);
+  if (len < 0.8) return true;
+  const steps = Math.max(4, Math.ceil(len / 0.85));
+  for (let s = 1; s < steps; s++) {
+    const t = s / steps;
+    const px = ax + dx * t;
+    const pz = az + dz * t;
+    // Parabolic throw passes around 1.2..2.8m high; check obstacles reaching into throw corridor
+    for (let i = 0; i < boxColliders.length; i++) {
+      const b = boxColliders[i];
+      if (b.maxY < 1.1 || b.minY > 3.2) continue;
+      if (px >= b.minX - 0.35 && px <= b.maxX + 0.35 && pz >= b.minZ - 0.35 && pz <= b.maxZ + 0.35) {
+        return false;
+      }
+    }
+    for (let i = 0; i < cylinderColliders.length; i++) {
+      const c = cylinderColliders[i];
+      if (c.maxY < 1.1 || c.minY > 3.2) continue;
+      const r = c.radius + 0.35;
+      if ((px - c.x) * (px - c.x) + (pz - c.z) * (pz - c.z) <= r * r) {
+        return false;
+      }
+    }
+    if (trees) {
+      for (let i = 0; i < trees.length; i++) {
+        const tr = trees[i];
+        const r = 0.52 * tr.scale;
+        if ((px - tr.x) * (px - tr.x) + (pz - tr.z) * (pz - tr.z) <= r * r) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 function findAlternateFootAccessPoint(
   sim: CollectorBotSimState,
   targetCand: MarimbaCutKiteCandidate | null,
@@ -1251,8 +1781,8 @@ function findAlternateFootAccessPoint(
   surfaceHeightAt: (x: number, z: number, hintY?: number) => number,
   boxColliders: readonly BoxCollider[],
   cylinderColliders: readonly CylinderCollider[],
+  trees?: readonly TreeSpec[],
 ): Array<{ x: number; z: number }> {
-  // Check if another node along the target's trailing line or rabiola sits on open trail/carreador
   let altGoalX = goalX;
   let altGoalZ = goalZ;
   if (targetCand) {
@@ -1263,7 +1793,7 @@ function findAlternateFootAccessPoint(
       const px = pos![i * 3];
       const pz = pos![i * 3 + 2];
       const py = surfaceHeightAt(px, pz);
-      if (isFootPositionClearOfObstacles(px, pz, py, boxColliders, cylinderColliders, 0.44)) {
+      if (isFootPositionClearOfObstacles(px, pz, py, boxColliders, cylinderColliders, 0.44, trees)) {
         const d = Math.hypot(px - sim.personX, pz - sim.personZ);
         if (d < bestClearDist) {
           bestClearDist = d;
@@ -1274,29 +1804,75 @@ function findAlternateFootAccessPoint(
     }
   }
 
-  // Find clear staging spot around altGoal within marimba throw range (5..14m)
-  const range = Math.min(13.5, sim.marimbaSpec.maxRangeMeters * 0.72);
+  // Prefer clear staging spot at comfortable marimba throw distance (3.5..13.5m) with clear throw sight
+  const range = Math.min(13.0, sim.marimbaSpec.maxRangeMeters * 0.72);
   let bestSpot = { x: altGoalX, z: altGoalZ };
   let bestScore = Infinity;
-  const radii = [3.5, 6.5, 9.5, range];
+  const radii = [4.0, 6.5, 9.5, range];
   for (let rIdx = 0; rIdx < radii.length; rIdx++) {
     const rad = radii[rIdx];
-    for (let a = 0; a < 10; a++) {
-      const ang = (a / 10) * Math.PI * 2;
+    for (let a = 0; a < 16; a++) {
+      const ang = (a / 16) * Math.PI * 2;
       const sx = altGoalX + Math.cos(ang) * rad;
       const sz = altGoalZ + Math.sin(ang) * rad;
       const sy = surfaceHeightAt(sx, sz);
-      if (isFootPositionClearOfObstacles(sx, sz, sy, boxColliders, cylinderColliders, 0.45)) {
+      if (isFootPositionClearOfObstacles(sx, sz, sy, boxColliders, cylinderColliders, 0.45, trees)) {
         const dFromMe = Math.hypot(sx - sim.personX, sz - sim.personZ);
-        if (dFromMe < bestScore) {
-          bestScore = dFromMe;
+        const clearThrow = hasClearThrowSight(sx, sz, goalX, goalZ, boxColliders, cylinderColliders, trees);
+        const penalty = (clearThrow ? 0 : 120) + (dFromMe < 1.8 ? 14 : 0);
+        const score = dFromMe + penalty;
+        if (score < bestScore) {
+          bestScore = score;
           bestSpot = { x: sx, z: sz };
         }
       }
     }
   }
 
-  return computeGraphPath(sim.personX, sim.personZ, bestSpot.x, bestSpot.z, false);
+  const graphRoute = computeGraphPath(sim.personX, sim.personZ, bestSpot.x, bestSpot.z, false, {
+    boxColliders,
+    cylinderColliders,
+    trees,
+    surfaceHeightAt,
+  });
+  return [...graphRoute, bestSpot];
+}
+
+function getBestCarDoorPoint(
+  car: Pick<CollectorCarRuntimeState, 'x' | 'y' | 'z' | 'yaw'>,
+  boxColliders: readonly BoxCollider[],
+  cylinderColliders: readonly CylinderCollider[],
+  trees?: readonly TreeSpec[],
+): Vec3 {
+  const leftDoor = carLocalToWorld(car, 1.38, 0, 0.15);
+  if (
+    isFootPositionClearOfObstacles(
+      leftDoor.x,
+      leftDoor.z,
+      car.y,
+      boxColliders,
+      cylinderColliders,
+      0.4,
+      trees,
+    )
+  ) {
+    return leftDoor;
+  }
+  const rightDoor = carLocalToWorld(car, -1.38, 0, 0.15);
+  if (
+    isFootPositionClearOfObstacles(
+      rightDoor.x,
+      rightDoor.z,
+      car.y,
+      boxColliders,
+      cylinderColliders,
+      0.4,
+      trees,
+    )
+  ) {
+    return rightDoor;
+  }
+  return leftDoor;
 }
 
 export function stepCollectorBotSimulation(
@@ -1317,6 +1893,13 @@ export function stepCollectorBotSimulation(
     onCutKiteCollected,
   } = opts;
 
+  const pathObs: GraphPathObstacles = {
+    boxColliders,
+    cylinderColliders,
+    trees,
+    surfaceHeightAt,
+  };
+
   sim.phaseTimer += dt;
   sim.marimbaThrowAnimTimer = Math.max(0, sim.marimbaThrowAnimTimer - dt);
   sim.retryDelayTimer = Math.max(0, sim.retryDelayTimer - dt);
@@ -1327,15 +1910,22 @@ export function stepCollectorBotSimulation(
     z: sim.personZ + Math.sin(sim.personYaw) * 0.24 - Math.cos(sim.personYaw) * 0.28,
   };
 
-  // Validate active target still exists and is not already collected
   const targetCand = sim.targetCutId
     ? cutKites.find((c) => c.cutState.cutId === sim.targetCutId && !c.cutState.collected) ?? null
     : null;
 
+  const segmentCycle: ReadonlyArray<'trailing_line' | 'rabiola' | 'kite_body' | 'branch_line'> = [
+    'trailing_line',
+    'rabiola',
+    'kite_body',
+    'branch_line',
+  ];
+  const preferredSeg =
+    sim.throwAttempts > 0 ? segmentCycle[sim.throwAttempts % segmentCycle.length] : undefined;
+
   if (targetCand) {
     claimedCutIds?.add(targetCand.cutState.cutId);
-    // Keep aim point fresh with real moving kite / trailing line
-    const sampled = sampleCandidateAimPoint(targetCand, sim.personX, sim.personZ);
+    const sampled = sampleCandidateAimPoint(targetCand, sim.personX, sim.personZ, preferredSeg);
     sim.targetAimPoint = sampled.point;
     sim.targetAimKind = sampled.kind;
   } else if (
@@ -1343,44 +1933,55 @@ export function stepCollectorBotSimulation(
     sim.phase !== 'returning_to_car' &&
     sim.phase !== 'entering_car'
   ) {
-    // Target disappeared / collected by someone else -> reset marimba cleanly and check next or return to car
     resetMarimbaPhysicsState(sim.marimba, handOrigin);
     sim.targetCutId = null;
     const nextMatch = selectTargetVoada(sim, cutKites, elapsedTime, claimedCutIds);
-    if (nextMatch && !sim.isInsideCar) {
+    if (nextMatch && !sim.isInsideCar && sim.phase !== 'exiting_car') {
       sim.targetCutId = nextMatch.candidate.cutState.cutId;
       sim.targetAimPoint = nextMatch.aimPoint;
       sim.targetAimKind = nextMatch.aimKind;
       claimedCutIds?.add(sim.targetCutId);
       sim.phase = 'walking_to_target';
       sim.phaseTimer = 0;
-      sim.routeWaypoints = computeGraphPath(
-        sim.personX,
-        sim.personZ,
+      sim.routeWaypoints = findAlternateFootAccessPoint(
+        sim,
+        nextMatch.candidate,
         sim.targetAimPoint.x,
         sim.targetAimPoint.z,
-        false,
+        surfaceHeightAt,
+        boxColliders,
+        cylinderColliders,
+        trees,
       );
       sim.routeCursor = 0;
       sim.stuckTimer = 0;
       sim.alternateRouteAttempts = 0;
-    } else if (!sim.isInsideCar) {
-      const doorPos = carLocalToWorld(sim.car, 1.35, 0, 0.15);
+    } else if (!sim.isInsideCar && sim.phase !== 'exiting_car') {
+      const doorPos = getBestCarDoorPoint(sim.car, boxColliders, cylinderColliders, trees);
       sim.phase = 'returning_to_car';
       sim.phaseTimer = 0;
-      sim.routeWaypoints = computeGraphPath(sim.personX, sim.personZ, doorPos.x, doorPos.z, false);
+      sim.routeWaypoints = computeGraphPath(
+        sim.personX,
+        sim.personZ,
+        doorPos.x,
+        doorPos.z,
+        false,
+        pathObs,
+      );
       sim.routeCursor = 0;
     } else {
+      sim.isInsideCar = true;
       sim.phase = 'driving_patrol';
       sim.phaseTimer = 0;
       sim.parkTarget = null;
-      sim.routeWaypoints = buildPatrolRouteForCollector(sim);
+      sim.parkTargetAimRef = null;
+      sim.routeWaypoints = buildPatrolRouteForCollector(sim, pathObs);
       sim.routeCursor = 0;
     }
   }
 
   // ----------------------------------------------------------------
-  // PHASE 1: DRIVING PATROL (inside car along Canavial roads)
+  // PHASE 1: DRIVING PATROL (inside car along Estrada & Canavial carreadores)
   // ----------------------------------------------------------------
   if (sim.phase === 'driving_patrol') {
     sim.isInsideCar = true;
@@ -1399,18 +2000,24 @@ export function stepCollectorBotSimulation(
         cylinderColliders,
         otherVehicles,
         sim.id,
+        trees,
       );
       sim.parkTarget = park;
-      sim.routeWaypoints = computeGraphPath(sim.car.x, sim.car.z, park.x, park.z, true);
+      sim.parkTargetAimRef = { x: sim.targetAimPoint.x, z: sim.targetAimPoint.z };
+      sim.routeWaypoints = computeGraphPath(sim.car.x, sim.car.z, park.x, park.z, true, pathObs);
       sim.routeCursor = 0;
+      sim.carRouteProgressDist = Math.hypot(park.x - sim.car.x, park.z - sim.car.z);
+      sim.carRouteStuckTimer = 0;
+      sim.alternateRouteAttempts = 0;
       sim.phase = 'driving_to_park';
       sim.phaseTimer = 0;
       return null;
     }
 
     if (sim.routeWaypoints.length === 0 || sim.routeCursor >= sim.routeWaypoints.length) {
-      sim.routeWaypoints = buildPatrolRouteForCollector(sim);
+      sim.routeWaypoints = buildPatrolRouteForCollector(sim, pathObs);
       sim.routeCursor = 0;
+      sim.carRouteStuckTimer = 0;
     }
     const step = advanceCollectorCarAlongRoute(
       sim,
@@ -1420,9 +2027,16 @@ export function stepCollectorBotSimulation(
       boxColliders,
       cylinderColliders,
       otherVehicles,
+      trees,
     );
-    if (step.reachedEnd) {
-      sim.routeWaypoints = buildPatrolRouteForCollector(sim);
+    if (step.blockedDist > 0.08 && Math.abs(sim.car.speed) < 0.6) {
+      sim.carRouteStuckTimer += dt;
+    } else {
+      sim.carRouteStuckTimer = Math.max(0, sim.carRouteStuckTimer - dt * 0.5);
+    }
+    if (step.reachedEnd || sim.carRouteStuckTimer > 4.5) {
+      sim.carRouteStuckTimer = 0;
+      sim.routeWaypoints = buildPatrolRouteForCollector(sim, pathObs);
       sim.routeCursor = 0;
     }
     return null;
@@ -1433,7 +2047,14 @@ export function stepCollectorBotSimulation(
   // ----------------------------------------------------------------
   if (sim.phase === 'driving_to_park') {
     sim.isInsideCar = true;
-    if (!sim.parkTarget) {
+    const aimMovedFar =
+      sim.parkTargetAimRef !== null &&
+      Math.hypot(
+        sim.targetAimPoint.x - sim.parkTargetAimRef.x,
+        sim.targetAimPoint.z - sim.parkTargetAimRef.z,
+      ) > 14;
+
+    if (!sim.parkTarget || aimMovedFar) {
       sim.parkTarget = findSafeRoadParkingSpot(
         sim.targetAimPoint.x,
         sim.targetAimPoint.z,
@@ -1442,15 +2063,52 @@ export function stepCollectorBotSimulation(
         cylinderColliders,
         otherVehicles,
         sim.id,
+        trees,
       );
+      sim.parkTargetAimRef = { x: sim.targetAimPoint.x, z: sim.targetAimPoint.z };
       sim.routeWaypoints = computeGraphPath(
         sim.car.x,
         sim.car.z,
         sim.parkTarget.x,
         sim.parkTarget.z,
         true,
+        pathObs,
       );
       sim.routeCursor = 0;
+      sim.carRouteProgressDist = Math.hypot(sim.parkTarget.x - sim.car.x, sim.parkTarget.z - sim.car.z);
+      sim.carRouteStuckTimer = 0;
+    }
+
+    const distToPark = Math.hypot(sim.car.x - sim.parkTarget.x, sim.car.z - sim.parkTarget.z);
+    if (distToPark <= 2.6) {
+      // Slow gently to a safe stop before opening door
+      sim.car.speed = Math.abs(sim.car.speed) <= 18 * dt ? 0 : sim.car.speed - Math.sign(sim.car.speed) * 18 * dt;
+      sim.car.bodyPitch += (0 - sim.car.bodyPitch) * Math.min(1, dt * 10);
+      sim.car.bodyRoll += (0 - sim.car.bodyRoll) * Math.min(1, dt * 10);
+      if (Math.abs(sim.car.speed) <= 0.25) {
+        sim.car.speed = 0;
+        sim.car.bodyPitch = 0;
+        sim.car.bodyRoll = 0;
+        const driverSeatY = 0.05 + (CAR_SEATS[0].seatY - 0.42);
+        const seatWorld = carLocalToWorld(
+          sim.car,
+          CAR_SEATS[0].localX,
+          driverSeatY,
+          CAR_SEATS[0].localZ,
+        );
+        const exitPt = getBestCarDoorPoint(sim.car, boxColliders, cylinderColliders, trees);
+        sim.isInsideCar = false;
+        sim.personX = seatWorld.x;
+        sim.personY = sim.car.y;
+        sim.personZ = seatWorld.z;
+        sim.personYaw = sim.car.yaw;
+        sim.personSpeed = 0;
+        sim.exitStart = { x: seatWorld.x, z: seatWorld.z };
+        sim.exitTarget = { x: exitPt.x, z: exitPt.z };
+        sim.phase = 'exiting_car';
+        sim.phaseTimer = 0;
+      }
+      return null;
     }
 
     const step = advanceCollectorCarAlongRoute(
@@ -1461,47 +2119,105 @@ export function stepCollectorBotSimulation(
       boxColliders,
       cylinderColliders,
       otherVehicles,
+      trees,
     );
 
-    const distToPark = Math.hypot(sim.car.x - sim.parkTarget.x, sim.car.z - sim.parkTarget.z);
-    if (step.reachedEnd || distToPark <= 2.4 || sim.phaseTimer > 28) {
+    const newDistToPark = Math.hypot(sim.car.x - sim.parkTarget.x, sim.car.z - sim.parkTarget.z);
+    if (step.reachedEnd && newDistToPark <= 5.8) {
       sim.car.speed = 0;
-      // Align gracefully if already right beside park shoulder
+      const driverSeatY = 0.05 + (CAR_SEATS[0].seatY - 0.42);
+      const seatWorld = carLocalToWorld(
+        sim.car,
+        CAR_SEATS[0].localX,
+        driverSeatY,
+        CAR_SEATS[0].localZ,
+      );
+      const exitPt = getBestCarDoorPoint(sim.car, boxColliders, cylinderColliders, trees);
+      sim.isInsideCar = false;
+      sim.personX = seatWorld.x;
+      sim.personY = sim.car.y;
+      sim.personZ = seatWorld.z;
+      sim.personYaw = sim.car.yaw;
+      sim.personSpeed = 0;
+      sim.exitStart = { x: seatWorld.x, z: seatWorld.z };
+      sim.exitTarget = { x: exitPt.x, z: exitPt.z };
       sim.phase = 'exiting_car';
       sim.phaseTimer = 0;
       return null;
+    }
+
+    if (newDistToPark < sim.carRouteProgressDist - 0.65) {
+      sim.carRouteProgressDist = newDistToPark;
+      sim.carRouteStuckTimer = 0;
+    } else {
+      sim.carRouteStuckTimer += dt;
+      if (sim.carRouteStuckTimer >= 5.5) {
+        sim.carRouteStuckTimer = 0;
+        sim.alternateRouteAttempts += 1;
+        if (sim.alternateRouteAttempts <= 2) {
+          sim.routeWaypoints = computeGraphPath(
+            sim.car.x,
+            sim.car.z,
+            sim.parkTarget.x,
+            sim.parkTarget.z,
+            true,
+            {
+              ...pathObs,
+              avoidPoint: { x: sim.car.x, z: sim.car.z, radius: 10 },
+            },
+          );
+          sim.routeCursor = 0;
+        } else {
+          // Route to kite is blocked -> cooldown and pick another kite or resume patrol
+          if (sim.targetCutId) {
+            sim.unreachableCooldowns.set(sim.targetCutId, elapsedTime + 15);
+          }
+          sim.targetCutId = null;
+          sim.parkTarget = null;
+          sim.parkTargetAimRef = null;
+          sim.phase = 'driving_patrol';
+          sim.phaseTimer = 0;
+          sim.routeWaypoints = buildPatrolRouteForCollector(sim, pathObs);
+          sim.routeCursor = 0;
+        }
+      }
     }
     return null;
   }
 
   // ----------------------------------------------------------------
-  // PHASE 3: CHARACTER EXITS PARKED CAR
+  // PHASE 3: CHARACTER EXITS PARKED CAR SMOOTHLY (WALK STEP-OUT ANIMATION)
   // ----------------------------------------------------------------
   if (sim.phase === 'exiting_car') {
     sim.car.speed = 0;
-    const leftDoor = carLocalToWorld(sim.car, 1.38, 0, 0.15);
-    const doorClear = isFootPositionClearOfObstacles(
-      leftDoor.x,
-      leftDoor.z,
-      sim.car.y,
-      boxColliders,
-      cylinderColliders,
-      0.4,
-    );
-    const exitPt = doorClear
-      ? leftDoor
-      : carLocalToWorld(sim.car, -1.38, 0, 0.15);
+    sim.isInsideCar = false;
+    const exitPt =
+      sim.exitTarget ?? getBestCarDoorPoint(sim.car, boxColliders, cylinderColliders, trees);
+    const startPt = sim.exitStart ?? { x: sim.personX, z: sim.personZ };
 
-    if (sim.phaseTimer >= 0.42) {
-      sim.isInsideCar = false;
-      sim.personX = exitPt.x;
-      sim.personZ = exitPt.z;
-      sim.personY = surfaceHeightAt(sim.personX, sim.personZ, sim.car.y);
-      sim.personYaw = Math.atan2(
-        -(sim.targetAimPoint.x - sim.personX),
-        -(sim.targetAimPoint.z - sim.personZ),
-      );
+    const exitDuration = 0.45;
+    const alpha = clamp(sim.phaseTimer / exitDuration, 0, 1);
+    const prevX = sim.personX;
+    const prevZ = sim.personZ;
+    const candX = startPt.x + (exitPt.x - startPt.x) * alpha;
+    const candZ = startPt.z + (exitPt.z - startPt.z) * alpha;
+    const stepMoved = Math.hypot(candX - prevX, candZ - prevZ);
+    sim.personX = candX;
+    sim.personZ = candZ;
+    sim.personY = surfaceHeightAt(sim.personX, sim.personZ, sim.car.y);
+    const faceTargetYaw = Math.atan2(
+      -(sim.targetAimPoint.x - sim.personX),
+      -(sim.targetAimPoint.z - sim.personZ),
+    );
+    const doorOutYaw = Math.atan2(-(exitPt.x - startPt.x), -(exitPt.z - startPt.z));
+    sim.personYaw = lerpAngle(sim.personYaw, alpha < 0.7 ? doorOutYaw : faceTargetYaw, dt * 10);
+    sim.personSpeed = Math.max(1.8, stepMoved / Math.max(0.001, dt));
+    sim.walkDistance += stepMoved;
+
+    if (alpha >= 1) {
       sim.personSpeed = 0;
+      sim.exitStart = null;
+      sim.exitTarget = null;
       sim.phase = 'walking_to_target';
       sim.phaseTimer = 0;
       sim.routeWaypoints = findAlternateFootAccessPoint(
@@ -1512,6 +2228,7 @@ export function stepCollectorBotSimulation(
         surfaceHeightAt,
         boxColliders,
         cylinderColliders,
+        trees,
       );
       sim.routeCursor = 0;
       sim.lastProgressDist = Math.hypot(
@@ -1531,7 +2248,6 @@ export function stepCollectorBotSimulation(
   if (sim.phase === 'walking_to_target' && targetCand) {
     sim.isInsideCar = false;
     const k = targetCand.cutState;
-    const distToKite = Math.hypot(k.x - sim.personX, k.z - sim.personZ);
     const distToAim = Math.hypot(
       sim.targetAimPoint.x - sim.personX,
       sim.targetAimPoint.z - sim.personZ,
@@ -1542,28 +2258,52 @@ export function stepCollectorBotSimulation(
       sim.targetAimPoint.z - handOrigin.z,
     );
 
-    // Direct close-range recovery if already walked right up to a landed pipão
-    if (distToKite <= 2.1 && Math.abs(k.y - sim.personY) <= 2.3 && !k.treeSnagged) {
-      onCutKiteCollected?.(k.cutId);
-      sim.collectedCount += 1;
-      sim.stowedKiteInfo = {
-        modelId: k.modelId,
-        customization: k.customization ? cloneCustomization(k.customization) : createDefaultCustomizationForModel(k.modelId),
-        hasRabiola: kiteHasRabiola(k.modelId),
-        rabiolaPalette: k.rabiolaPalette ? [...k.rabiolaPalette] : undefined,
-      };
-      sim.targetCutId = null;
-      const doorPos = carLocalToWorld(sim.car, 1.35, 0, 0.15);
-      sim.phase = 'returning_to_car';
-      sim.phaseTimer = 0;
-      sim.routeWaypoints = computeGraphPath(sim.personX, sim.personZ, doorPos.x, doorPos.z, false);
-      sim.routeCursor = 0;
+    const minThrowDist = 2.6;
+    const throwEngageDist = Math.max(4.8, sim.marimbaSpec.maxRangeMeters * 0.78);
+
+    // If too close to aim point (<2.6m), step back to a clear throwing standoff rather than auto-collecting
+    if (distToAim < minThrowDist) {
+      const awayDx = sim.personX - sim.targetAimPoint.x;
+      const awayDz = sim.personZ - sim.targetAimPoint.z;
+      const awayLen = Math.hypot(awayDx, awayDz) || 1;
+      const standoffX = sim.targetAimPoint.x + (awayDx / awayLen) * 4.2;
+      const standoffZ = sim.targetAimPoint.z + (awayDz / awayLen) * 4.2;
+      stepFootNavigationTowards(
+        sim,
+        standoffX,
+        standoffZ,
+        COLLECTOR_WALK_SPEED,
+        dt,
+        surfaceHeightAt,
+        boxColliders,
+        cylinderColliders,
+        trees,
+      );
       return null;
     }
 
-    // Enter marimba throwing distance once comfortably inside maxRangeMeters
-    const throwEngageDist = Math.max(4.5, sim.marimbaSpec.maxRangeMeters * 0.78);
-    if (dist3DAim <= throwEngageDist && distToAim >= 2.1) {
+    const clearThrow = hasClearThrowSight(
+      sim.personX,
+      sim.personZ,
+      sim.targetAimPoint.x,
+      sim.targetAimPoint.z,
+      boxColliders,
+      cylinderColliders,
+      trees,
+    );
+    const atEndOfRoute =
+      sim.routeWaypoints.length === 0 ||
+      (sim.routeCursor >= sim.routeWaypoints.length - 1 &&
+        Math.hypot(
+          sim.routeWaypoints[sim.routeWaypoints.length - 1].x - sim.personX,
+          sim.routeWaypoints[sim.routeWaypoints.length - 1].z - sim.personZ,
+        ) <= 1.6);
+
+    // Enter real marimba throwing stance once in valid throwing range with clear line (or at best reachable vantage)
+    if (
+      (dist3DAim <= throwEngageDist && clearThrow) ||
+      (atEndOfRoute && dist3DAim <= sim.marimbaSpec.maxRangeMeters * 0.92)
+    ) {
       sim.personSpeed = 0;
       sim.personYaw = Math.atan2(
         -(sim.targetAimPoint.x - sim.personX),
@@ -1587,14 +2327,30 @@ export function stepCollectorBotSimulation(
       surfaceHeightAt,
       boxColliders,
       cylinderColliders,
+      trees,
     );
 
-    // Monitor progress; search an alternate accessible path if blocked by cane/obstacles
     if (distToAim < sim.lastProgressDist - 0.35) {
       sim.lastProgressDist = distToAim;
       sim.stuckTimer = 0;
     } else {
       sim.stuckTimer += dt;
+      // If stopped at cane/obstacle edge already within max marimba throw reach, throw from here!
+      if (sim.stuckTimer >= 0.85 && dist3DAim <= sim.marimbaSpec.maxRangeMeters * 0.92) {
+        sim.personSpeed = 0;
+        sim.personYaw = Math.atan2(
+          -(sim.targetAimPoint.x - sim.personX),
+          -(sim.targetAimPoint.z - sim.personZ),
+        );
+        sim.phase = 'aiming_marimba';
+        sim.phaseTimer = 0;
+        sim.throwAttempts = 0;
+        sim.stuckTimer = 0;
+        resetMarimbaPhysicsState(sim.marimba, handOrigin);
+        startMarimbaCharge(sim.marimba);
+        return null;
+      }
+
       if (sim.stuckTimer >= 1.55) {
         sim.stuckTimer = 0;
         sim.alternateRouteAttempts += 1;
@@ -1607,16 +2363,23 @@ export function stepCollectorBotSimulation(
             surfaceHeightAt,
             boxColliders,
             cylinderColliders,
+            trees,
           );
           sim.routeCursor = 0;
         } else {
-          // Completely unreachable from available paths -> cool down and return to car / find another
           sim.unreachableCooldowns.set(k.cutId, elapsedTime + 12);
           sim.targetCutId = null;
-          const doorPos = carLocalToWorld(sim.car, 1.35, 0, 0.15);
+          const doorPos = getBestCarDoorPoint(sim.car, boxColliders, cylinderColliders, trees);
           sim.phase = 'returning_to_car';
           sim.phaseTimer = 0;
-          sim.routeWaypoints = computeGraphPath(sim.personX, sim.personZ, doorPos.x, doorPos.z, false);
+          sim.routeWaypoints = computeGraphPath(
+            sim.personX,
+            sim.personZ,
+            doorPos.x,
+            doorPos.z,
+            false,
+            pathObs,
+          );
           sim.routeCursor = 0;
         }
       }
@@ -1636,13 +2399,11 @@ export function stepCollectorBotSimulation(
     sim.isInsideCar = false;
     sim.personSpeed = 0;
 
-    // Face target point smoothly
     const dx = sim.targetAimPoint.x - sim.personX;
     const dz = sim.targetAimPoint.z - sim.personZ;
     const horizAimDist = Math.hypot(dx, dz);
     sim.personYaw = lerpAngle(sim.personYaw, Math.atan2(-dx, -dz), dt * 9);
 
-    // If target drifted far beyond marimba reach before we threw or hooked, walk closer first
     if (
       sim.phase === 'aiming_marimba' &&
       horizAimDist > sim.marimbaSpec.maxRangeMeters * 0.94 &&
@@ -1659,16 +2420,30 @@ export function stepCollectorBotSimulation(
         surfaceHeightAt,
         boxColliders,
         cylinderColliders,
+        trees,
       );
       sim.routeCursor = 0;
       return null;
     }
 
-    // Aim vector toward target with mild gravity arc elevation
+    // Ballistic aim compensating gravity vs built-in ergonomic +0.19 lift in releaseMarimbaThrow
+    const desiredCharge = clamp(
+      horizAimDist / Math.max(8, sim.marimbaSpec.maxRangeMeters * 0.88) +
+        (sim.throwAttempts > 0 ? (sim.throwAttempts % 2 === 1 ? 0.08 : -0.05) : 0),
+      0.28,
+      0.97,
+    );
+    const estSpeed = sim.marimbaSpec.throwSpeedMps * (0.48 + 0.52 * desiredCharge);
+    const estFlightT = horizAimDist / Math.max(6, estSpeed * 0.9);
+    const gravDrop = 0.5 * 9.81 * estFlightT * estFlightT;
+    const builtInLift = 0.18 * horizAimDist;
+    const retryLiftAdj =
+      sim.throwAttempts > 0 ? ((sim.throwAttempts % 3) - 1) * 0.055 * horizAimDist : 0;
+
     const dy = sim.targetAimPoint.y - handOrigin.y;
-    const arcLift = clamp(horizAimDist * 0.024, 0.04, 0.36);
     const rawAimX = sim.targetAimPoint.x - handOrigin.x;
-    const rawAimY = dy + arcLift * horizAimDist * 0.25;
+    const rawAimY =
+      dy + clamp(gravDrop - builtInLift + retryLiftAdj, -0.1 * horizAimDist, 0.45 * horizAimDist);
     const rawAimZ = sim.targetAimPoint.z - handOrigin.z;
     const aimLen = Math.hypot(rawAimX, rawAimY, rawAimZ) || 1;
     const aimDir: Vec3 = {
@@ -1679,13 +2454,30 @@ export function stepCollectorBotSimulation(
 
     if (sim.phase === 'aiming_marimba') {
       if (sim.retryDelayTimer > 0) {
-        // Gentle lateral reposition if retrying after a miss
-        if (sim.retryDelayTimer > 0.15) {
+        if (sim.retryDelayTimer > 0.1) {
           const perpX = -dz / Math.max(1, horizAimDist);
           const perpZ = dx / Math.max(1, horizAimDist);
-          const candX = sim.personX + perpX * sim.aimJitterSign * 1.8 * dt;
-          const candZ = sim.personZ + perpZ * sim.aimJitterSign * 1.8 * dt;
-          const candY = surfaceHeightAt(candX, candZ, sim.personY);
+          const stepM = 2.65 * dt;
+          let candX = sim.personX + perpX * sim.aimJitterSign * stepM;
+          let candZ = sim.personZ + perpZ * sim.aimJitterSign * stepM;
+          let candY = surfaceHeightAt(candX, candZ, sim.personY);
+          if (
+            !isFootPositionClearOfObstacles(
+              candX,
+              candZ,
+              candY,
+              boxColliders,
+              cylinderColliders,
+              0.42,
+              trees,
+            )
+          ) {
+            // Flip flank side only if current direction hits obstacle/cane
+            sim.aimJitterSign = sim.aimJitterSign > 0 ? -1 : 1;
+            candX = sim.personX + perpX * sim.aimJitterSign * stepM;
+            candZ = sim.personZ + perpZ * sim.aimJitterSign * stepM;
+            candY = surfaceHeightAt(candX, candZ, sim.personY);
+          }
           if (
             isFootPositionClearOfObstacles(
               candX,
@@ -1694,12 +2486,15 @@ export function stepCollectorBotSimulation(
               boxColliders,
               cylinderColliders,
               0.42,
+              trees,
             )
           ) {
+            const moved = Math.hypot(candX - sim.personX, candZ - sim.personZ);
             sim.personX = candX;
             sim.personY = candY;
             sim.personZ = candZ;
-            sim.walkDistance += 1.8 * dt;
+            sim.personSpeed = moved / Math.max(0.001, dt);
+            sim.walkDistance += moved;
           }
         }
         stepMarimbaPhysics(sim.marimba, {
@@ -1724,7 +2519,6 @@ export function stepCollectorBotSimulation(
         startMarimbaCharge(sim.marimba);
       }
 
-      const desiredCharge = clamp(horizAimDist / Math.max(8, sim.marimbaSpec.maxRangeMeters), 0.35, 0.96);
       const stillCharging = sim.marimba.chargeAlpha < desiredCharge && sim.phaseTimer < 0.72;
       stepMarimbaPhysics(sim.marimba, {
         spec: sim.marimbaSpec,
@@ -1771,7 +2565,8 @@ export function stepCollectorBotSimulation(
       aimDir,
       isChargingHeld: false,
       isReelingHeld: shouldHoldReel,
-      reelPulseTriggered: isSnagged && Math.floor(sim.phaseTimer * 3) !== Math.floor((sim.phaseTimer - dt) * 3),
+      reelPulseTriggered:
+        isSnagged && Math.floor(sim.phaseTimer * 3) !== Math.floor((sim.phaseTimer - dt) * 3),
       trees,
       boxColliders,
       cylinderColliders,
@@ -1795,10 +2590,17 @@ export function stepCollectorBotSimulation(
       };
       sim.targetCutId = null;
       resetMarimbaPhysicsState(sim.marimba, handOrigin);
-      const doorPos = carLocalToWorld(sim.car, 1.35, 0, 0.15);
+      const doorPos = getBestCarDoorPoint(sim.car, boxColliders, cylinderColliders, trees);
       sim.phase = 'returning_to_car';
       sim.phaseTimer = 0;
-      sim.routeWaypoints = computeGraphPath(sim.personX, sim.personZ, doorPos.x, doorPos.z, false);
+      sim.routeWaypoints = computeGraphPath(
+        sim.personX,
+        sim.personZ,
+        doorPos.x,
+        doorPos.z,
+        false,
+        pathObs,
+      );
       sim.routeCursor = 0;
       return null;
     }
@@ -1821,7 +2623,7 @@ export function stepCollectorBotSimulation(
       return null;
     }
 
-    // Handle miss or slipped-off: reel back cleanly and retry naturally
+    // Handle miss or obstacle block or slipped-off: reel back cleanly and retry naturally
     const tipSpeed = Math.hypot(sim.marimba.tipVel.x, sim.marimba.tipVel.y, sim.marimba.tipVel.z);
     const tipGroundY = surfaceHeightAt(sim.marimba.tipPos.x, sim.marimba.tipPos.z);
     const missedOnGround =
@@ -1829,16 +2631,43 @@ export function stepCollectorBotSimulation(
       sim.throwFlightTimer > 0.35 &&
       tipSpeed < 0.85 &&
       sim.marimba.tipPos.y <= tipGroundY + 0.18;
+    const hitObstacle = mRes.justHitObstacle && sim.throwFlightTimer > 0.12;
     const missedTimedOut = sim.marimba.phase === 'flying' && sim.throwFlightTimer > 1.7;
 
-    if (missedOnGround || missedTimedOut || mRes.slippedOff) {
+    if (missedOnGround || hitObstacle || missedTimedOut || mRes.slippedOff) {
       startMarimbaReel(sim.marimba);
       sim.phase = 'reeling_marimba';
     }
 
     if (sim.marimba.phase === 'idle') {
-      // Finished reeling after a miss -> retry naturally (or walk closer if >3 misses)
-      if (sim.throwAttempts >= 4) {
+      const clearLineNow = hasClearThrowSight(
+        sim.personX,
+        sim.personZ,
+        sim.targetAimPoint.x,
+        sim.targetAimPoint.z,
+        boxColliders,
+        cylinderColliders,
+        trees,
+      );
+      if (sim.throwAttempts >= 4 || (!clearLineNow && sim.throwAttempts >= 2)) {
+        sim.alternateRouteAttempts += 1;
+        if (sim.alternateRouteAttempts > 3) {
+          sim.unreachableCooldowns.set(targetCand.cutState.cutId, elapsedTime + 15);
+          sim.targetCutId = null;
+          const doorPos = getBestCarDoorPoint(sim.car, boxColliders, cylinderColliders, trees);
+          sim.phase = 'returning_to_car';
+          sim.phaseTimer = 0;
+          sim.routeWaypoints = computeGraphPath(
+            sim.personX,
+            sim.personZ,
+            doorPos.x,
+            doorPos.z,
+            false,
+            pathObs,
+          );
+          sim.routeCursor = 0;
+          return null;
+        }
         sim.phase = 'walking_to_target';
         sim.phaseTimer = 0;
         sim.throwAttempts = 0;
@@ -1850,13 +2679,13 @@ export function stepCollectorBotSimulation(
           surfaceHeightAt,
           boxColliders,
           cylinderColliders,
+          trees,
         );
         sim.routeCursor = 0;
       } else {
         sim.phase = 'aiming_marimba';
         sim.phaseTimer = 0;
-        sim.retryDelayTimer = 0.35;
-        sim.aimJitterSign = sim.aimJitterSign > 0 ? -1 : 1;
+        sim.retryDelayTimer = 0.65;
       }
     }
     return null;
@@ -1869,10 +2698,12 @@ export function stepCollectorBotSimulation(
     sim.isInsideCar = false;
     resetMarimbaPhysicsState(sim.marimba, handOrigin);
 
-    // Opportunistically notice another close voada if not carrying a kite yet
     if (!sim.stowedKiteInfo) {
       const nextMatch = selectTargetVoada(sim, cutKites, elapsedTime, claimedCutIds);
-      if (nextMatch && Math.hypot(nextMatch.aimPoint.x - sim.personX, nextMatch.aimPoint.z - sim.personZ) < 42) {
+      if (
+        nextMatch &&
+        Math.hypot(nextMatch.aimPoint.x - sim.personX, nextMatch.aimPoint.z - sim.personZ) < 42
+      ) {
         sim.targetCutId = nextMatch.candidate.cutState.cutId;
         sim.targetAimPoint = nextMatch.aimPoint;
         sim.targetAimKind = nextMatch.aimKind;
@@ -1887,13 +2718,14 @@ export function stepCollectorBotSimulation(
           surfaceHeightAt,
           boxColliders,
           cylinderColliders,
+          trees,
         );
         sim.routeCursor = 0;
         return null;
       }
     }
 
-    const doorPos = carLocalToWorld(sim.car, 1.35, 0, 0.15);
+    const doorPos = getBestCarDoorPoint(sim.car, boxColliders, cylinderColliders, trees);
     const step = stepFootNavigationTowards(
       sim,
       doorPos.x,
@@ -1903,9 +2735,19 @@ export function stepCollectorBotSimulation(
       surfaceHeightAt,
       boxColliders,
       cylinderColliders,
+      trees,
     );
     if (step.distToGoal <= 1.45 || sim.phaseTimer > 35) {
       sim.personSpeed = 0;
+      const driverSeatY = 0.05 + (CAR_SEATS[0].seatY - 0.42);
+      const seatWorld = carLocalToWorld(
+        sim.car,
+        CAR_SEATS[0].localX,
+        driverSeatY,
+        CAR_SEATS[0].localZ,
+      );
+      sim.exitStart = { x: sim.personX, z: sim.personZ };
+      sim.exitTarget = { x: seatWorld.x, z: seatWorld.z };
       sim.phase = 'entering_car';
       sim.phaseTimer = 0;
     }
@@ -1913,24 +2755,42 @@ export function stepCollectorBotSimulation(
   }
 
   // ----------------------------------------------------------------
-  // PHASE 9: ENTERING CAR & RESUMING CANAVIAL PATROL
+  // PHASE 9: ENTERING CAR SMOOTHLY & RESUMING CANAVIAL PATROL
   // ----------------------------------------------------------------
   if (sim.phase === 'entering_car') {
     sim.car.speed = 0;
-    if (sim.phaseTimer >= 0.42) {
+    const driverSeatY = 0.05 + (CAR_SEATS[0].seatY - 0.42);
+    const seatWorld = carLocalToWorld(
+      sim.car,
+      CAR_SEATS[0].localX,
+      driverSeatY,
+      CAR_SEATS[0].localZ,
+    );
+    const startPt = sim.exitStart ?? { x: sim.personX, z: sim.personZ };
+    const enterDuration = 0.42;
+    const alpha = clamp(sim.phaseTimer / enterDuration, 0, 1);
+    const prevX = sim.personX;
+    const prevZ = sim.personZ;
+    sim.personX = startPt.x + (seatWorld.x - startPt.x) * alpha;
+    sim.personZ = startPt.z + (seatWorld.z - startPt.z) * alpha;
+    sim.personY = surfaceHeightAt(sim.personX, sim.personZ, sim.car.y);
+    sim.personYaw = lerpAngle(sim.personYaw, sim.car.yaw, dt * 10);
+    const moved = Math.hypot(sim.personX - prevX, sim.personZ - prevZ);
+    sim.personSpeed = moved / Math.max(0.001, dt);
+    sim.walkDistance += moved;
+
+    if (alpha >= 1) {
       sim.isInsideCar = true;
       sim.stowedKiteInfo = null;
+      sim.exitStart = null;
+      sim.exitTarget = null;
+      sim.personSpeed = 0;
       sim.phase = 'driving_patrol';
       sim.phaseTimer = 0;
       sim.parkTarget = null;
-      sim.routeWaypoints = buildPatrolRouteForCollector(sim);
+      sim.parkTargetAimRef = null;
+      sim.routeWaypoints = buildPatrolRouteForCollector(sim, pathObs);
       sim.routeCursor = 0;
-      const seatWorld = carLocalToWorld(
-        sim.car,
-        CAR_SEATS[0].localX,
-        CAR_SEATS[0].seatY,
-        CAR_SEATS[0].localZ,
-      );
       sim.personX = seatWorld.x;
       sim.personY = sim.car.y;
       sim.personZ = seatWorld.z;
@@ -1948,6 +2808,7 @@ export function stepCollectorBotSimulation(
 
 export interface CollectorCarVisual {
   group: THREE.Group;
+  chassisPivot: THREE.Group;
   wheelSpinPivots: THREE.Object3D[];
   wheelSteerPivots: THREE.Object3D[];
   steeringWheelPivot: THREE.Object3D | null;
@@ -1961,10 +2822,23 @@ export function buildCollectorVehicleMesh(
   if (vehicleKind === 'gol_g2') {
     const gol = buildGolG2CarMesh(colorHex);
     const disposables: THREE.Texture[] = gol.textures;
+    const chassisPivot = new THREE.Group();
+    chassisPivot.name = 'collector-chassis-pivot';
+    const wheelSet = new Set<THREE.Object3D>(gol.wheelSteerPivots);
+    const existingChildren = [...gol.group.children];
+    for (let i = 0; i < existingChildren.length; i++) {
+      const child = existingChildren[i];
+      if (!wheelSet.has(child)) {
+        chassisPivot.add(child);
+      }
+    }
+    gol.group.add(chassisPivot);
+
     return {
       group: gol.group,
+      chassisPivot,
       wheelSpinPivots: gol.wheelSpinPivots,
-      wheelSteerPivots: gol.wheelSteerPivots,
+      wheelSteerPivots: gol.wheelSteerPivots.slice(0, 2),
       steeringWheelPivot: gol.steeringWheelPivot,
       dispose: () => {
         disposables.forEach((t) => t.dispose());
@@ -1980,10 +2854,35 @@ export function buildCollectorVehicleMesh(
   }
 
   const built = buildCompositeCarMesh(colorHex, vehicleKind);
+  const chassisPivot = new THREE.Group();
+  chassisPivot.name = 'collector-chassis-pivot';
+  const wheelMeshSet = new Set<THREE.Object3D>(built.wheels);
+  const existingChildren = [...built.group.children];
+  for (let i = 0; i < existingChildren.length; i++) {
+    const child = existingChildren[i];
+    if (!wheelMeshSet.has(child)) {
+      chassisPivot.add(child);
+    }
+  }
+  built.group.add(chassisPivot);
+
+  // Wrap front wheels [0, 1] in steer pivots so front wheels turn visually on hatch/sedan/van too
+  const frontSteerPivots: THREE.Group[] = [];
+  for (let w = 0; w < 2 && w < built.wheels.length; w++) {
+    const wheel = built.wheels[w];
+    const steerPivot = new THREE.Group();
+    steerPivot.position.copy(wheel.position);
+    wheel.position.set(0, 0, 0);
+    steerPivot.add(wheel);
+    built.group.add(steerPivot);
+    frontSteerPivots.push(steerPivot);
+  }
+
   return {
     group: built.group,
+    chassisPivot,
     wheelSpinPivots: built.wheels,
-    wheelSteerPivots: [],
+    wheelSteerPivots: frontSteerPivots,
     steeringWheelPivot: null,
     dispose: () => {
       built.group.traverse((obj) => {
@@ -2027,8 +2926,12 @@ export function buildManualCollectorBotPreview(
   });
   rig.carretilha.group.visible = false;
   rig.setBackKiteVisible(false);
-  rig.group.position.set(CAR_SEATS[0].localX, CAR_SEATS[0].seatY, CAR_SEATS[0].localZ);
-  rig.group.rotation.y = Math.PI; // car faces +Z, rig faces -Z
+  rig.group.position.set(
+    CAR_SEATS[0].localX,
+    0.05 + (CAR_SEATS[0].seatY - 0.42),
+    CAR_SEATS[0].localZ,
+  );
+  rig.group.rotation.y = Math.PI; // preview car faces +Z, rig local forward is -Z
   applyHumanCharacterAnimation(rig, {
     mode: 'car',
     elapsedTime: 0,
@@ -2088,7 +2991,13 @@ export class CanavialCollectorBotManager {
   public readonly root = new THREE.Group();
   public readonly slots: CollectorSlot[] = [];
   private readonly _claimedCutIds = new Set<string>();
-  private readonly _otherVehiclesScratch: Array<{ id: string; x: number; z: number }> = [];
+  private readonly _otherVehiclesScratch: Array<{
+    id: string;
+    x: number;
+    z: number;
+    yaw?: number;
+    speed?: number;
+  }> = [];
   private readonly _hooksScratch: CollectorMarimbaHookRef[] = [];
   private readonly _tmpOrigin = new THREE.Vector3();
 
@@ -2107,7 +3016,7 @@ export class CanavialCollectorBotManager {
       const sim = createCollectorBotSimState(spec, surfaceHeightAt);
       const carVis = buildCollectorVehicleMesh(spec.vehicleKind, spec.vehicleColorHex);
       carVis.group.position.set(sim.car.x, sim.car.y, sim.car.z);
-      carVis.group.rotation.y = sim.car.yaw;
+      carVis.group.rotation.y = sim.car.yaw + Math.PI;
       this.root.add(carVis.group);
 
       const appearance = generateBotAppearanceFromSeed(`${spec.id}:${spec.name}:${spec.presetKey}`, {
@@ -2176,11 +3085,21 @@ export class CanavialCollectorBotManager {
     this._hooksScratch.length = 0;
     if (this.slots.length === 0) return this._hooksScratch;
 
+    // Pre-populate claimed targets across all bots BEFORE stepping so no two bots claim the same kite
     this._claimedCutIds.clear();
     this._otherVehiclesScratch.length = 0;
     for (let i = 0; i < this.slots.length; i++) {
       const s = this.slots[i].sim;
-      this._otherVehiclesScratch.push({ id: s.id, x: s.car.x, z: s.car.z });
+      if (s.targetCutId) {
+        this._claimedCutIds.add(s.targetCutId);
+      }
+      this._otherVehiclesScratch.push({
+        id: s.id,
+        x: s.car.x,
+        z: s.car.z,
+        yaw: s.car.yaw,
+        speed: s.car.speed,
+      });
     }
     if (params.playerCar) {
       this._otherVehiclesScratch.push({
@@ -2211,11 +3130,11 @@ export class CanavialCollectorBotManager {
         this._hooksScratch.push(hook);
       }
 
-      // Sync vehicle list coordinates for subsequent collectors in same frame
       this._otherVehiclesScratch[i].x = sim.car.x;
       this._otherVehiclesScratch[i].z = sim.car.z;
+      this._otherVehiclesScratch[i].yaw = sim.car.yaw;
+      this._otherVehiclesScratch[i].speed = sim.car.speed;
 
-      // Distance LOD for rendering smoothness on multi-collector placements
       const dxCam = sim.car.x - params.playerX;
       const dzCam = sim.car.z - params.playerZ;
       const distSq = dxCam * dxCam + dzCam * dzCam;
@@ -2230,30 +3149,33 @@ export class CanavialCollectorBotManager {
         continue;
       }
 
-      // Update vehicle visual transform & wheel rotation
+      // Mesh forward is +Z while physics yaw=0 faces -Z -> rotate by yaw + Math.PI (same as PlayerCarVisual)
       slot.carVis.group.position.set(sim.car.x, sim.car.y, sim.car.z);
-      slot.carVis.group.rotation.y = sim.car.yaw;
+      slot.carVis.group.rotation.y = sim.car.yaw + Math.PI;
+      slot.carVis.chassisPivot.rotation.x = sim.car.bodyPitch;
+      slot.carVis.chassisPivot.rotation.z = sim.car.bodyRoll;
+
       for (let w = 0; w < slot.carVis.wheelSpinPivots.length; w++) {
         slot.carVis.wheelSpinPivots[w].rotation.x = sim.car.wheelSpin;
       }
-      for (let w = 0; w < slot.carVis.wheelSteerPivots.length; w++) {
+      for (let w = 0; w < 2 && w < slot.carVis.wheelSteerPivots.length; w++) {
         slot.carVis.wheelSteerPivots[w].rotation.y = sim.car.steerAngle;
       }
       if (slot.carVis.steeringWheelPivot) {
         slot.carVis.steeringWheelPivot.rotation.z = -sim.car.steerAngle * 2.2;
       }
 
-      // Update human character pose (inside car vs walking / using marimba)
+      // Update human character pose (inside car vs exiting/walking/using marimba)
       if (sim.isInsideCar) {
         const seatWorld = carLocalToWorld(
           sim.car,
           CAR_SEATS[0].localX,
-          CAR_SEATS[0].seatY,
+          0.05 + (CAR_SEATS[0].seatY - 0.42),
           CAR_SEATS[0].localZ,
           this._tmpOrigin,
         );
         slot.rig.group.position.copy(seatWorld);
-        slot.rig.group.rotation.y = sim.car.yaw + Math.PI; // rig forward is -Z, car forward is +Z
+        slot.rig.group.rotation.set(0, sim.car.yaw, 0, 'YXZ'); // rig forward is -Z, car physics yaw=0 is -Z
         slot.rig.setMarimbaAppearance(null);
         slot.rig.setBackKiteVisible(false);
         applyHumanCharacterAnimation(slot.rig, {
@@ -2322,7 +3244,6 @@ export class CanavialCollectorBotManager {
 
         slot.rig.updateAnchorMatrices(false);
 
-        // Render flying / snagged / reeling marimba nylon rope & rubber weight
         const showDeployed =
           usingMarimba &&
           (sim.marimba.phase === 'flying' ||
