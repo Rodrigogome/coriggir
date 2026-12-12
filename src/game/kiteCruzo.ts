@@ -144,7 +144,7 @@ export function isSameLineContact(
 ): boolean {
   const dU = Math.abs(sLineA - sLineB);
   const dist3D = Math.hypot(ptA.x - ptB.x, ptA.y - ptB.y, ptA.z - ptB.z);
-  return dU < 0.14 || dist3D < 2.6;
+  return (dU < 0.14 && dist3D < 8.5) || dist3D < 2.6;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -1234,25 +1234,25 @@ export function stepCruzoSystem(
   }
 
   // Lower-tension line shows deeper hook wrap around the taut cutting line
-  const playerHookOffset = clamp((1 - weightPlayer) * 0.22 + 0.04, 0.03, 0.22);
-  const botHookOffset = clamp(weightPlayer * 0.22 + 0.04, 0.03, 0.22);
-  const pinStrengthScale = cruzo.contactPhase === 'sliding' ? 0.88 : 1.0;
+  const playerHookOffset = clamp((1 - weightPlayer) * 0.28 + 0.05, 0.04, 0.30);
+  const botHookOffset = clamp(weightPlayer * 0.28 + 0.05, 0.04, 0.30);
+  const pinStrengthScale = cruzo.contactPhase === 'sliding' ? 0.92 : 1.0;
 
   const playerPin: LineCruzoPin = {
     paramU: cruzo.sPlayer,
     contactPoint: { ...cruzo.contactPoint },
     hookNormal: { ...cruzo.hookNormalPlayer },
     hookOffset: playerHookOffset,
-    strength: 0.72 * pinStrengthScale,
-    softBend: true,
+    strength: 0.86 * pinStrengthScale,
+    softBend: false,
   };
   const botPin: LineCruzoPin = {
     paramU: cruzo.sBot,
     contactPoint: { ...cruzo.contactPoint },
     hookNormal: { ...cruzo.hookNormalBot },
     hookOffset: botHookOffset,
-    strength: 0.78 * pinStrengthScale,
-    softBend: true,
+    strength: 0.90 * pinStrengthScale,
+    softBend: false,
   };
 
   const playerPins: LineCruzoPin[] = [playerPin];
@@ -1263,7 +1263,7 @@ export function stepCruzoSystem(
       contactPoint: { ...cruzo.contactPoint2 },
       hookNormal: { ...(cruzo.hookNormalPlayer2 ?? cruzo.hookNormalPlayer) },
       hookOffset: playerHookOffset * 0.85,
-      strength: 0.64,
+      strength: 0.74,
       softBend: true,
     });
     botPins.push({
@@ -1271,7 +1271,7 @@ export function stepCruzoSystem(
       contactPoint: { ...cruzo.contactPoint2 },
       hookNormal: { ...(cruzo.hookNormalBot2 ?? cruzo.hookNormalBot) },
       hookOffset: botHookOffset * 0.85,
-      strength: 0.68,
+      strength: 0.78,
       softBend: true,
     });
   }
@@ -1325,11 +1325,11 @@ export function stepCruzoSystem(
       playerKite.tension >= 0.22 &&
       matched.botKite.tension >= 0.22);
   const strongPullPlayer =
-    (playerKite.isPulling && playerKite.letOutSlack <= 0.08 && playerKite.tension >= 0.36) ||
-    (cruzo.relativeSlideSpeed >= 2.2 && playerKite.letOutSlack <= 0.05 && playerKite.tension >= 0.56);
+    (playerKite.isPulling && playerKite.letOutSlack <= 0.14 && playerKite.tension >= 0.36) ||
+    (cruzo.relativeSlideSpeed >= 2.2 && playerKite.letOutSlack <= 0.06 && playerKite.tension >= 0.56);
   const strongPullBot =
-    (matched.botKite.isPulling && matched.botKite.letOutSlack <= 0.08 && matched.botKite.tension >= 0.36) ||
-    (cruzo.relativeSlideSpeed >= 2.2 && matched.botKite.letOutSlack <= 0.05 && matched.botKite.tension >= 0.56);
+    (matched.botKite.isPulling && matched.botKite.letOutSlack <= 0.14 && matched.botKite.tension >= 0.36) ||
+    (cruzo.relativeSlideSpeed >= 2.2 && matched.botKite.letOutSlack <= 0.06 && matched.botKite.tension >= 0.56);
   const passiveWearCap = 0.84;
 
   if (hasValidContact && hasValidContest) {
@@ -5311,11 +5311,11 @@ export function stepRabiolaPicotadaPair(
     pair.contactPhase = 'caught_two_points';
   } else if (
     fitinhaU !== null &&
-    pair.caughtLoopParam !== null &&
+    pair.caughtLoopParam != null &&
     Math.abs(pair.caughtLoopParam - fitinhaU) < 0.025
   ) {
     pair.contactPhase = 'caught_fitinha';
-  } else if (pair.caughtLoopParam !== null) {
+  } else if (pair.caughtLoopParam != null) {
     pair.contactPhase = 'caught_volta';
   } else {
     pair.contactPhase = 'sliding';
@@ -5328,7 +5328,7 @@ export function stepRabiolaPicotadaPair(
         ? 0.62
         : 0.45;
   const caughtTargetU =
-    pair.caughtLoopParam !== null
+    pair.caughtLoopParam != null
       ? m.paramB + (pair.caughtLoopParam - m.paramB) * catchPull
       : m.paramB;
   pair.sTargetRab += (caughtTargetU - pair.sTargetRab) * (1 - Math.exp(-8.5 * dt));
@@ -5493,7 +5493,7 @@ export function stepRabiolaPicotadaPair(
 
 // === MULTI-CRUZO & MULTI-APARADA (SIMULTANEOUS LINE CROSSINGS & HOOKED KITES) ===
 
-export const MAX_SIMULTANEOUS_CRUZO_SLOTS = 6;
+export const MAX_SIMULTANEOUS_CRUZO_SLOTS = 8;
 export const MAX_SIMULTANEOUS_APARO_SLOTS = 6;
 
 export interface MultiCruzoState {
@@ -6121,6 +6121,7 @@ export interface DetachedRabiolaPieceInteractable {
   id: string;
   totalLengthMeters: number;
   positions: Float32Array;
+  prevPositions?: Float32Array;
   nodeCount: number;
   hasLanded: boolean;
   collected: boolean;
@@ -6355,7 +6356,7 @@ export function stepDetachedPiecesCollisionAndAparo(
           c.startNode,
           c.nodeCount,
           rp.positions,
-          undefined,
+          rp.prevPositions,
           0,
           rp.nodeCount,
           0.05,

@@ -45,6 +45,8 @@ export interface GraphicsQualityProfile {
   shadowOrthoRadius: number;
   gtaoEnabled: boolean;
   smaaEnabled: boolean;
+  bloomEnabled: boolean;
+  foliageWindDetail: 0 | 1 | 2;
   anisotropyCap: number;
   desktopPixelRatioCap: number;
   mobilePixelRatioCap: number;
@@ -73,6 +75,8 @@ export const GRAPHICS_QUALITY_PROFILES: Record<GraphicsQuality, GraphicsQualityP
     shadowOrthoRadius: 0,
     gtaoEnabled: false,
     smaaEnabled: false,
+    bloomEnabled: false,
+    foliageWindDetail: 0,
     anisotropyCap: 1,
     desktopPixelRatioCap: 0.78,
     mobilePixelRatioCap: 0.74,
@@ -99,6 +103,8 @@ export const GRAPHICS_QUALITY_PROFILES: Record<GraphicsQuality, GraphicsQualityP
     shadowOrthoRadius: 56,
     gtaoEnabled: false,
     smaaEnabled: false,
+    bloomEnabled: false,
+    foliageWindDetail: 1,
     anisotropyCap: 2,
     desktopPixelRatioCap: 0.88,
     mobilePixelRatioCap: 0.9,
@@ -125,6 +131,8 @@ export const GRAPHICS_QUALITY_PROFILES: Record<GraphicsQuality, GraphicsQualityP
     shadowOrthoRadius: 78,
     gtaoEnabled: false,
     smaaEnabled: true,
+    bloomEnabled: false,
+    foliageWindDetail: 1,
     anisotropyCap: 4,
     desktopPixelRatioCap: 1.15,
     mobilePixelRatioCap: 1.15,
@@ -151,6 +159,8 @@ export const GRAPHICS_QUALITY_PROFILES: Record<GraphicsQuality, GraphicsQualityP
     shadowOrthoRadius: 96,
     gtaoEnabled: true,
     smaaEnabled: true,
+    bloomEnabled: true,
+    foliageWindDetail: 2,
     anisotropyCap: 8,
     desktopPixelRatioCap: 2.0,
     mobilePixelRatioCap: 1.35,
@@ -177,6 +187,8 @@ export const GRAPHICS_QUALITY_PROFILES: Record<GraphicsQuality, GraphicsQualityP
     shadowOrthoRadius: 115,
     gtaoEnabled: true,
     smaaEnabled: true,
+    bloomEnabled: true,
+    foliageWindDetail: 2,
     anisotropyCap: 16,
     desktopPixelRatioCap: 2.0,
     mobilePixelRatioCap: 1.55,
@@ -192,10 +204,11 @@ export function getGraphicsQualityProfile(
 ): GraphicsQualityProfile {
   const base = GRAPHICS_QUALITY_PROFILES[quality] ?? GRAPHICS_QUALITY_PROFILES.alta;
   if (!isMobile) return base;
-  // On mobile GPUs even high/ultra manual overrides avoid heavy full-screen GTAO passes unless Ultra is explicitly chosen
+  // On mobile GPUs even high/ultra manual overrides avoid heavy full-screen GTAO/Bloom passes unless Ultra is explicitly chosen
   return {
     ...base,
     gtaoEnabled: quality === 'ultra',
+    bloomEnabled: false,
     caneReceiveShadow: quality === 'ultra',
     foliageShadowEnabled: quality === 'ultra',
   };

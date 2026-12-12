@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
@@ -178,6 +179,7 @@ import {
 } from './canavialCollectorBots';
 import {
   isCutKiteSnagged,
+  releaseCutKiteObstacleSnag,
   type CruzoStepResult,
   type CutKiteEntityState,
   type RabiolaSnagResult,
@@ -299,6 +301,7 @@ import { buildWireKiteDecorationsLayer } from './wireDecorations';
 import {
   applyTerrainTriplanarRockDetail,
   createOutdoorEnvironmentTexture,
+  sharedFoliageWindUniforms,
 } from './materialShaders';
 import { createSculptedRockGeo } from './organicMeshes';
 import {
@@ -442,7 +445,9 @@ export class ThreeEngine {
   private renderer: THREE.WebGLRenderer;
   private composer: EffectComposer | null = null;
   private gtaoPass: GTAOPass | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
   private smaaPass: SMAAPass | null = null;
+  private lastAppliedAnisotropy = 0;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private audio: ProceduralAudio;
@@ -885,7 +890,7 @@ export class ThreeEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.03;
     this.renderer.setPixelRatio(
       this.isSoftwareGl
         ? 1
@@ -962,9 +967,9 @@ export class ThreeEngine {
 
       const gtaoPass = new GTAOPass(this.scene, this.camera, width, height);
       gtaoPass.output = GTAOPass.OUTPUT.Default;
-      gtaoPass.blendIntensity = 0.54;
+      gtaoPass.blendIntensity = 0.48;
       gtaoPass.updateGtaoMaterial({
-        radius: 0.90,
+        radius: 0.85,
         distanceExponent: 1.5,
         thickness: 1.35,
         scale: 1.0,
@@ -982,6 +987,15 @@ export class ThreeEngine {
       });
       composer.addPass(gtaoPass);
       this.gtaoPass = gtaoPass;
+
+      const bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(width, height),
+        0.11,
+        0.28,
+        0.94,
+      );
+      composer.addPass(bloomPass);
+      this.bloomPass = bloomPass;
 
       const smaaPass = new SMAAPass();
       composer.addPass(smaaPass);
@@ -1083,7 +1097,7 @@ export class ThreeEngine {
     this.syncSkyDomeScale();
 
     // Warm Crisp Sun Key Light with player-following shadow frustum
-    const sunLight = new THREE.DirectionalLight(0xfff5e4, 2.52);
+    const sunLight = new THREE.DirectionalLight(0xfff3de, 2.58);
     sunLight.position.copy(this.sunDir).multiplyScalar(155);
     sunLight.castShadow = !this.isSoftwareGl;
     sunLight.shadow.mapSize.width = this.isSoftwareGl ? 1024 : 2048;
@@ -1103,13 +1117,13 @@ export class ThreeEngine {
     this.sunLight = sunLight;
 
     // Opposite sky-fill rim light so shadowed facades retain crisp architectural volume
-    const skyFillLight = new THREE.DirectionalLight(0xa8d0ff, 0.44);
+    const skyFillLight = new THREE.DirectionalLight(0x9ecbff, 0.48);
     skyFillLight.position.set(-this.sunDir.x * 80, 58, -this.sunDir.z * 80);
     this.scene.add(skyFillLight);
     this.skyFillLight = skyFillLight;
 
     // Rich Sky Blue / Earth Bounce Hemisphere Fill
-    const hemi = new THREE.HemisphereLight(0x7cbcf5, 0x6f5a44, 0.88);
+    const hemi = new THREE.HemisphereLight(0x7fbcf4, 0x7a6049, 0.94);
     this.scene.add(hemi);
     this.hemiLight = hemi;
   }
@@ -1153,6 +1167,7 @@ export class ThreeEngine {
         vertexColors: true,
         roughness: 0.94,
         metalness: 0.0,
+        envMapIntensity: 0.28,
       }),
       textures.rockMap,
       textures.rockNormal,
@@ -1195,7 +1210,11 @@ export class ThreeEngine {
     this.updateTerrainGeometryVerticesAndColors();
 
     // Zebra Crosswalk at Largo da Entrada exit onto Avenida da Comunidade (seated on terrain + asphalt lift)
-    const stripeMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.75 });
+    const stripeMat = new THREE.MeshStandardMaterial({
+      color: 0xe6e4dc,
+      roughness: 0.84,
+      envMapIntensity: 0.30,
+    });
     const stripeGeo = new THREE.PlaneGeometry(0.62, 2.6);
     stripeGeo.rotateX(-Math.PI / 2);
     for (let s = 0; s < 5; s++) {
@@ -1218,6 +1237,7 @@ export class ThreeEngine {
       normalScale: new THREE.Vector2(0.85, 0.85),
       roughness: 0.96,
       metalness: 0.0,
+      envMapIntensity: 0.26,
     });
     const campMesh = new THREE.Mesh(campGeo, campMat);
     campMesh.position.set(
@@ -1368,9 +1388,10 @@ export class ThreeEngine {
       map: textures.rockMap,
       normalMap: textures.rockNormal,
       normalScale: new THREE.Vector2(1.0, 1.0),
-      roughness: 0.92,
+      roughness: 0.93,
       roughnessMap: textures.rockRoughness,
-      metalness: 0.02,
+      metalness: 0.01,
+      envMapIntensity: 0.34,
     });
     const cliffRockPlacements: Array<{ x: number; y: number; z: number; s: number; idx: number }> = [];
     const cliffRockTarget = this.isSoftwareGl ? 48 : 96;
@@ -1405,27 +1426,44 @@ export class ThreeEngine {
       cliffRockMat.dispose();
     }
 
-    // 11. Subtle Floating Afternoon Dust / Breeze Particles
-    const moteCount = 120;
+    // 11. Subtle Floating Afternoon Dust / Breeze Particles (world-wrapped around player/focus)
+    const moteCount = 128;
     const positions = new Float32Array(moteCount * 3);
     for (let i = 0; i < moteCount; i++) {
-      positions[i * 3] = (Math.random() - 0.5) * 240;
-      positions[i * 3 + 1] = 2.0 + Math.random() * 28;
-      positions[i * 3 + 2] = -320 + Math.random() * 440;
+      positions[i * 3] = (Math.random() - 0.5) * 116;
+      positions[i * 3 + 1] = 1.5 + Math.random() * 24;
+      positions[i * 3 + 2] = (Math.random() - 0.5) * 116;
     }
     const dustGeo = new THREE.BufferGeometry();
     dustGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const dustCanvas = document.createElement('canvas');
+    dustCanvas.width = 32;
+    dustCanvas.height = 32;
+    const dCtx = dustCanvas.getContext('2d');
+    if (dCtx) {
+      const grad = dCtx.createRadialGradient(16, 16, 1, 16, 16, 15);
+      grad.addColorStop(0, 'rgba(255, 248, 224, 1.0)');
+      grad.addColorStop(0.45, 'rgba(255, 244, 210, 0.55)');
+      grad.addColorStop(1, 'rgba(255, 244, 210, 0.0)');
+      dCtx.fillStyle = grad;
+      dCtx.fillRect(0, 0, 32, 32);
+    }
+    const dustTex = new THREE.CanvasTexture(dustCanvas);
+    dustTex.colorSpace = THREE.SRGBColorSpace;
     const dustMat = new THREE.PointsMaterial({
-      color: 0xfff5d6,
-      size: 0.16,
+      color: 0xfff5d8,
+      map: dustTex,
+      size: 0.24,
       transparent: true,
-      opacity: 0.45,
+      opacity: 0.36,
       depthWrite: false,
+      alphaTest: 0.02,
     });
     this.dustPositions = positions;
     this.dustPoints = new THREE.Points(dustGeo, dustMat);
+    this.dustPoints.frustumCulled = false;
     this.scene.add(this.dustPoints);
-    disposables.push(dustGeo, dustMat);
+    disposables.push(dustGeo, dustMat, dustTex);
 
     const equippedAtInit = getEquippedKite(this.inventoryState);
     this.kiteCustomization = equippedAtInit
@@ -1484,9 +1522,9 @@ export class ThreeEngine {
     );
     const cabrestoMat = createDelicateThreadMaterial({
       color: 0xe8eff7,
-      nearAlpha: 0.44,
-      farAlpha: 0.28,
-      attenRate: 0.032,
+      nearAlpha: 0.34,
+      farAlpha: 0.18,
+      attenRate: 0.042,
     });
     this.cabrestoMesh = new THREE.Line(this.cabrestoGeo, cabrestoMat);
     this.cabrestoMesh.frustumCulled = false;
@@ -2980,6 +3018,7 @@ export class ThreeEngine {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height, false);
     this.composer?.setSize(width, height);
+    this.bloomPass?.setSize(width, height);
     this.syncCameraForPhase();
     this.renderFrame();
   }
@@ -3172,7 +3211,6 @@ export class ThreeEngine {
         2.4,
       );
       this.pushHudSnapshot(true);
-      }
     }
   }
 
@@ -3556,7 +3594,11 @@ export class ThreeEngine {
     }
   }
 
-  private detachPlayerKiteToVoada(cutParamPlayer: number, hintMessage: string): void {
+  private detachPlayerKiteToVoada(
+    cutParamPlayer: number,
+    hintMessage: string,
+    options?: { releaseSnagIntoVoada?: boolean },
+  ): void {
     if (this.kitePhysics.mode !== 'flying') return;
 
     const equipped = getEquippedKite(this.inventoryState);
@@ -3583,6 +3625,18 @@ export class ThreeEngine {
             kiteScale: this.kiteVisualScale,
           })
         : null;
+
+    if (options?.releaseSnagIntoVoada && cutState && isCutKiteSnagged(cutState)) {
+      releaseCutKiteObstacleSnag(
+        cutState,
+        {
+          x: this.kitePhysics.windX * 0.55 + (Math.random() - 0.5) * 0.8,
+          y: -1.15,
+          z: this.kitePhysics.windZ * 0.55 + (Math.random() - 0.5) * 0.8,
+        },
+        2.6,
+      );
+    }
 
     const lineLenBeforeCut = Math.max(0, this.kitePhysics.lineLength);
     const lineSpecBeforeCut = getLineTypeSpec(this.inventoryState.equippedLinhaId);
@@ -3685,8 +3739,9 @@ export class ThreeEngine {
     this.detachPlayerKiteToVoada(
       reason === 'wire' ? 0.65 : 0.08,
       reason === 'wire'
-        ? 'Linha cortada na fiação! Recolhendo linha...'
+        ? 'Linha arrebentou no fio! A pipa virou voada. Recolhendo linha...'
         : 'Pipa solta! Recolhendo linha restante...',
+      reason === 'wire' ? { releaseSnagIntoVoada: true } : undefined,
     );
   }
 
@@ -4314,6 +4369,7 @@ export class ThreeEngine {
           this.hemiLight.intensity = 0.42;
         }
         this.scene.environmentIntensity = 0.25;
+        this.renderer.toneMappingExposure = 1.07;
       } else {
         // Restore gameplay sky & sun constants untouched
         this.skyDomeMat.uniforms.uNightMix.value = 0;
@@ -4340,20 +4396,21 @@ export class ThreeEngine {
   }
 
   private applyDaylightRig(): void {
+    this.renderer.toneMappingExposure = 1.03;
     if (this.sunLight) {
-      this.sunLight.color.setHex(0xfff5e4);
-      this.sunLight.intensity = 2.52;
+      this.sunLight.color.setHex(0xfff3de);
+      this.sunLight.intensity = 2.58;
     }
     if (this.skyFillLight) {
-      this.skyFillLight.color.setHex(0xa8d0ff);
-      this.skyFillLight.intensity = 0.44;
+      this.skyFillLight.color.setHex(0x9ecbff);
+      this.skyFillLight.intensity = 0.48;
     }
     if (this.hemiLight) {
-      this.hemiLight.color.setHex(0x7cbcf5);
-      this.hemiLight.groundColor.setHex(0x6f5a44);
-      this.hemiLight.intensity = 0.88;
+      this.hemiLight.color.setHex(0x7fbcf4);
+      this.hemiLight.groundColor.setHex(0x7a6049);
+      this.hemiLight.intensity = 0.94;
     }
-    this.scene.environmentIntensity = 0.82;
+    this.scene.environmentIntensity = 0.78;
   }
 
   public unlockAudio(): void {
@@ -4927,6 +4984,20 @@ export class ThreeEngine {
         if (this.composer) {
           this.composer.setPixelRatio(targetPr);
           this.composer.setSize(width, height);
+          this.bloomPass?.setSize(width, height);
+        }
+      }
+    }
+
+    const wantAniso = Math.max(1, Math.min(this.maxAnisotropy, profile.anisotropyCap));
+    if (this.sharedRes && wantAniso !== this.lastAppliedAnisotropy) {
+      this.lastAppliedAnisotropy = wantAniso;
+      const texVals = Object.values(this.sharedRes.textures) as unknown[];
+      for (let i = 0; i < texVals.length; i++) {
+        const tex = texVals[i] as THREE.Texture | undefined;
+        if (tex && 'isTexture' in tex && tex.anisotropy !== wantAniso) {
+          tex.anisotropy = wantAniso;
+          tex.needsUpdate = true;
         }
       }
     }
@@ -4973,9 +5044,14 @@ export class ThreeEngine {
     if (this.gtaoPass) {
       this.gtaoPass.enabled = profile.gtaoEnabled;
     }
+    if (this.bloomPass) {
+      this.bloomPass.enabled = !this.isSoftwareGl && profile.bloomEnabled;
+    }
     if (this.smaaPass) {
       this.smaaPass.enabled = profile.smaaEnabled;
     }
+    sharedFoliageWindUniforms.uWindDetail.value =
+      profile.foliageWindDetail === 2 ? 1.0 : profile.foliageWindDetail === 1 ? 0.45 : 0.0;
     if (this.dustPoints) {
       this.dustPoints.visible = !next.reducedParticles;
     }
@@ -7303,7 +7379,9 @@ export class ThreeEngine {
           this.camera.position,
         );
       }
-      if (botRes.justCutBotName) {
+    }
+
+    if (botRes.justCutBotName) {
       this.audio.playLineCut();
       const reward = processValidCutReward(
         this.cutRewardLedger,
@@ -7507,12 +7585,50 @@ export class ThreeEngine {
         xp.headGroup.rotation.y = Math.sin(xp.animPhase * 0.95) * 0.34;
         xp.headGroup.rotation.x = Math.sin(xp.animPhase * 1.2) * 0.08;
       }
+      const activeFocusX =
+        this.phase === 'editor'
+          ? this.editorCam.x
+          : this.phase === 'map_loading' && this.activeMapId === 'pipao_rabioludo'
+            ? ARENA_PIPAO_BOUNDS.centerX
+            : this.player.x;
+      const activeFocusY =
+        this.phase === 'editor' ? this.editorCam.y : this.player.y;
+      const activeFocusZ =
+        this.phase === 'editor'
+          ? this.editorCam.z
+          : this.phase === 'map_loading' && this.activeMapId === 'pipao_rabioludo'
+            ? ARENA_PIPAO_BOUNDS.centerZ
+            : this.player.z;
+
+      const worldWind = evaluateWindFieldAt(activeFocusX, activeFocusZ, this.tourTime);
+      const windMag = Math.hypot(worldWind.windX, worldWind.windZ) || 1;
+      sharedFoliageWindUniforms.uWindTime.value = this.tourTime;
+      sharedFoliageWindUniforms.uWindDirXZ.value.set(
+        worldWind.windX / windMag,
+        worldWind.windZ / windMag,
+      );
+      sharedFoliageWindUniforms.uWindStrength.value = Math.max(
+        0.25,
+        Math.min(1.55, windMag / 8.0),
+      );
+
       if (this.dustPoints && this.dustPositions && !this.settings.reducedParticles) {
+        const spanXZ = 116;
+        const halfXZ = 58;
+        const spanY = 24;
+        const baseY = activeFocusY - 2;
+        const dvx = worldWind.windX * 0.42;
+        const dvz = worldWind.windZ * 0.42;
         for (let i = 0; i < this.dustPositions.length; i += 3) {
-          this.dustPositions[i] += dt * 0.65;
-          this.dustPositions[i + 2] += dt * 3.8;
-          if (this.dustPositions[i] > 120) this.dustPositions[i] = -120;
-          if (this.dustPositions[i + 2] > 160) this.dustPositions[i + 2] = -340;
+          let px = this.dustPositions[i] + dvx * dt;
+          let py = this.dustPositions[i + 1] + Math.sin(this.tourTime * 1.4 + i * 0.37) * 0.14 * dt;
+          let pz = this.dustPositions[i + 2] + dvz * dt;
+          px = activeFocusX + ((((px - activeFocusX + halfXZ) % spanXZ) + spanXZ) % spanXZ) - halfXZ;
+          pz = activeFocusZ + ((((pz - activeFocusZ + halfXZ) % spanXZ) + spanXZ) % spanXZ) - halfXZ;
+          py = baseY + ((((py - baseY) % spanY) + spanY) % spanY);
+          this.dustPositions[i] = px;
+          this.dustPositions[i + 1] = py;
+          this.dustPositions[i + 2] = pz;
         }
         this.dustPoints.geometry.attributes.position.needsUpdate = true;
       }
@@ -7520,18 +7636,6 @@ export class ThreeEngine {
       if (this.isLobbyShowcasePhase(this.phase)) {
         this.lobbyShowcase?.update(this.tourTime, dt);
       } else {
-        const activeFocusX =
-          this.phase === 'editor'
-            ? this.editorCam.x
-            : this.phase === 'map_loading' && this.activeMapId === 'pipao_rabioludo'
-              ? ARENA_PIPAO_BOUNDS.centerX
-              : this.player.x;
-        const activeFocusZ =
-          this.phase === 'editor'
-            ? this.editorCam.z
-            : this.phase === 'map_loading' && this.activeMapId === 'pipao_rabioludo'
-              ? ARENA_PIPAO_BOUNDS.centerZ
-              : this.player.z;
         this.trafficManager?.update(dt, activeFocusX, activeFocusZ);
         this.forestKiteManager?.update(dt, this.tourTime, activeFocusZ);
       }
@@ -7594,6 +7698,9 @@ export class ThreeEngine {
               farDistM: this.activeProfile.botLodFarDistM,
               farStride: this.activeProfile.botVisualStrideFar,
             },
+            undefined,
+            undefined,
+            this.hunterManager?.getExternalFlyingBots(),
           );
         }
         this.hunterManager?.update(
@@ -8068,14 +8175,11 @@ export class ThreeEngine {
             });
             if (snagHit) {
               applyObstacleSnagToFlyingKite(this.kitePhysics, snagHit, surfaceHeightAt);
-              const extraWireHint =
+              const snagMsg =
                 snagHit.snagKind === 'power_wire'
-                  ? ' (puxão forte arrebenta a linha!)'
-                  : '';
-              this.setKiteHint(
-                `Pipa presa em ${snagHit.partLabel}${extraWireHint}! Manobre ou solte linha para tentar desprender.`,
-                3.2,
-              );
+                  ? `Pipa presa em ${snagHit.partLabel}! Dê toques rápidos para tentar soltar (segurar puxão forte arrebenta a linha!).`
+                  : `Pipa presa em ${snagHit.partLabel}! Manobre ou solte linha para tentar desprender.`;
+              this.setKiteHint(snagMsg, 3.4);
             }
           }
         } else {
@@ -8099,6 +8203,7 @@ export class ThreeEngine {
         }
       }
 
+      const prevZoom = this.cameraZoom.currentZoom;
       stepCameraZoom(
         this.cameraZoom,
         {
@@ -8141,6 +8246,7 @@ export class ThreeEngine {
           },
           playerModelForBotCombat,
           playerScaleForBotCombat,
+          this.hunterManager?.getExternalFlyingBots(),
         );
         this.processBotManagerStepResult(botRes);
 
@@ -8218,6 +8324,7 @@ export class ThreeEngine {
             },
             playerModelForBotCombat,
             playerScaleForBotCombat,
+            this.hunterManager?.getExternalFlyingBots(),
           );
           this.processBotManagerStepResult(subRes);
           if (isLastSub) {
@@ -8750,6 +8857,7 @@ export class ThreeEngine {
     this.audio.dispose();
     this.disposeSceneAssets?.();
     this.gtaoPass?.dispose();
+    this.bloomPass?.dispose();
     this.smaaPass?.dispose();
     this.composer?.dispose();
     this.renderer.dispose();

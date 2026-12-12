@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   applyBoxWorldUvAndWeathering,
+  applyFoliageWindShader,
   naturalizeArchitecturalColor,
   naturalizeFabricColor,
 } from './materialShaders';
@@ -122,6 +123,7 @@ export function createSharedResources(textures: ProceduralTextureSet): SharedBui
       roughness: 0.92,
       roughnessMap: textures.concreteRoughness,
       metalness: 0.02,
+      envMapIntensity: 0.34,
     }),
     { metersPerTile: 3.4, weatheringStrength: 0.22, worldVariation: 0.08, cacheKey: 'box-concrete-v1' },
   );
@@ -130,18 +132,21 @@ export function createSharedResources(textures: ProceduralTextureSet): SharedBui
     color: 0x333a42,
     roughness: 0.44,
     metalness: 0.72,
+    envMapIntensity: 0.95,
   });
 
   const whiteSteelMat = new THREE.MeshStandardMaterial({
     color: 0xdfe4ea,
-    roughness: 0.38,
-    metalness: 0.58,
+    roughness: 0.42,
+    metalness: 0.52,
+    envMapIntensity: 0.85,
   });
 
   const ceramicMat = new THREE.MeshStandardMaterial({
     color: 0xe3dcd0,
-    roughness: 0.26,
+    roughness: 0.28,
     metalness: 0.04,
+    envMapIntensity: 0.65,
   });
 
   const lampBulbMat = new THREE.MeshStandardMaterial({
@@ -153,9 +158,12 @@ export function createSharedResources(textures: ProceduralTextureSet): SharedBui
   });
 
   const waterTankBlueMat = new THREE.MeshStandardMaterial({
-    color: 0x1d6598,
-    roughness: 0.44,
-    metalness: 0.04,
+    color: 0x1b5e94,
+    normalMap: textures.brasilitNormal,
+    normalScale: new THREE.Vector2(0.18, 0.18),
+    roughness: 0.56,
+    metalness: 0.03,
+    envMapIntensity: 0.50,
   });
 
   const clayTileMat = applyBoxWorldUvAndWeathering(
@@ -164,11 +172,12 @@ export function createSharedResources(textures: ProceduralTextureSet): SharedBui
       map: textures.clayTileMap,
       normalMap: textures.clayTileNormal,
       normalScale: new THREE.Vector2(1.15, 1.15),
-      roughness: 0.82,
+      roughness: 0.84,
       roughnessMap: textures.clayTileRoughness,
       metalness: 0.02,
+      envMapIntensity: 0.34,
     }),
-    { metersPerTile: 2.6, weatheringStrength: 0.14, worldVariation: 0.10, cacheKey: 'box-claytile-v1' },
+    { metersPerTile: 2.6, weatheringStrength: 0.16, worldVariation: 0.10, cacheKey: 'box-claytile-v1' },
   );
 
   const brasilitMat = applyBoxWorldUvAndWeathering(
@@ -177,11 +186,12 @@ export function createSharedResources(textures: ProceduralTextureSet): SharedBui
       map: textures.brasilitMap,
       normalMap: textures.brasilitNormal,
       normalScale: new THREE.Vector2(1.25, 1.25),
-      roughness: 0.78,
+      roughness: 0.82,
       roughnessMap: textures.brasilitRoughness,
-      metalness: 0.06,
+      metalness: 0.05,
+      envMapIntensity: 0.36,
     }),
-    { metersPerTile: 2.2, weatheringStrength: 0.18, worldVariation: 0.09, cacheKey: 'box-brasilit-v1' },
+    { metersPerTile: 2.2, weatheringStrength: 0.20, worldVariation: 0.09, cacheKey: 'box-brasilit-v1' },
   );
 
   const brickWallMat = applyBoxWorldUvAndWeathering(
@@ -190,9 +200,10 @@ export function createSharedResources(textures: ProceduralTextureSet): SharedBui
       map: textures.brickMap,
       normalMap: textures.brickNormal,
       normalScale: new THREE.Vector2(1.1, 1.1),
-      roughness: 0.90,
+      roughness: 0.91,
       roughnessMap: textures.brickRoughness,
       metalness: 0.01,
+      envMapIntensity: 0.30,
     }),
     { metersPerTile: 2.5, weatheringStrength: 0.28, worldVariation: 0.11, cacheKey: 'box-brick-v1' },
   );
@@ -211,8 +222,9 @@ export function createSharedResources(textures: ProceduralTextureSet): SharedBui
     map: textures.woodMap,
     normalMap: textures.woodNormal,
     normalScale: new THREE.Vector2(0.85, 0.85),
-    roughness: 0.82,
+    roughness: 0.84,
     metalness: 0.02,
+    envMapIntensity: 0.34,
   });
 
   const ladderWoodMat = new THREE.MeshStandardMaterial({
@@ -220,8 +232,9 @@ export function createSharedResources(textures: ProceduralTextureSet): SharedBui
     map: textures.woodMap,
     normalMap: textures.woodNormal,
     normalScale: new THREE.Vector2(0.9, 0.9),
-    roughness: 0.84,
+    roughness: 0.86,
     metalness: 0.02,
+    envMapIntensity: 0.32,
   });
 
   const barkMat = new THREE.MeshStandardMaterial({
@@ -231,6 +244,7 @@ export function createSharedResources(textures: ProceduralTextureSet): SharedBui
     normalScale: new THREE.Vector2(1.1, 1.1),
     roughness: 0.94,
     metalness: 0.0,
+    envMapIntensity: 0.28,
   });
 
   const palmTrunkMat = new THREE.MeshStandardMaterial({
@@ -238,8 +252,9 @@ export function createSharedResources(textures: ProceduralTextureSet): SharedBui
     map: textures.barkMap,
     normalMap: textures.barkNormal,
     normalScale: new THREE.Vector2(1.0, 1.0),
-    roughness: 0.90,
+    roughness: 0.92,
     metalness: 0.0,
+    envMapIntensity: 0.30,
   });
 
   const contactShadowGeo = new THREE.PlaneGeometry(1, 1);
@@ -335,9 +350,10 @@ function getWallMat(res: SharedBuilderResources, hex: string): THREE.MeshStandar
         map: res.textures.plasterMap,
         normalMap: res.textures.plasterNormal,
         normalScale: new THREE.Vector2(0.85, 0.85),
-        roughness: 0.88,
+        roughness: 0.90,
         roughnessMap: res.textures.plasterRoughness,
-        metalness: 0.02,
+        metalness: 0.01,
+        envMapIntensity: 0.34,
       }),
       { metersPerTile: 3.6, weatheringStrength: 0.24, worldVariation: 0.08, cacheKey: 'box-plaster-v1' },
     );
@@ -358,6 +374,7 @@ function getAccentMat(res: SharedBuilderResources, hex: string): THREE.MeshStand
       roughness: 0.78,
       roughnessMap: res.textures.metalDoorRoughness,
       metalness: 0.16,
+      envMapIntensity: 0.45,
     });
     res.accentMats.set(natHex, mat);
   }
@@ -1533,29 +1550,48 @@ export function buildInstancedTrees(
   const palmTrunkGeo = new THREE.CylinderGeometry(0.18, 0.25, 1.15, 7);
   const palmBladeGeo = createCurvedPalmFrondGeo(2.65, 1.44);
 
-  const foliageMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: res.textures.foliageMap,
-    normalMap: res.textures.foliageNormal,
-    normalScale: new THREE.Vector2(0.85, 0.85),
-    alphaTest: 0.36,
-    side: THREE.DoubleSide,
-    roughness: 0.82,
-    metalness: 0.0,
-    envMapIntensity: 0.42,
-  });
+  const foliageMat = applyFoliageWindShader(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: res.textures.foliageMap,
+      normalMap: res.textures.foliageNormal,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      alphaTest: 0.36,
+      side: THREE.DoubleSide,
+      roughness: 0.84,
+      metalness: 0.0,
+      envMapIntensity: 0.32,
+    }),
+    {
+      mode: 'vertical',
+      pivotY: -1.05,
+      invHeight: 0.48,
+      swayAmp: 0.16,
+      flutterAmp: 0.032,
+      cacheKey: 'foliage-canopy-wind-v1',
+    },
+  );
 
-  const palmFrondMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: res.textures.palmFrondMap,
-    normalMap: res.textures.palmFrondNormal,
-    normalScale: new THREE.Vector2(0.9, 0.9),
-    alphaTest: 0.34,
-    side: THREE.DoubleSide,
-    roughness: 0.76,
-    metalness: 0.01,
-    envMapIntensity: 0.48,
-  });
+  const palmFrondMat = applyFoliageWindShader(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: res.textures.palmFrondMap,
+      normalMap: res.textures.palmFrondNormal,
+      normalScale: new THREE.Vector2(0.9, 0.9),
+      alphaTest: 0.34,
+      side: THREE.DoubleSide,
+      roughness: 0.78,
+      metalness: 0.01,
+      envMapIntensity: 0.38,
+    }),
+    {
+      mode: 'radial',
+      invHeight: 0.38,
+      swayAmp: 0.22,
+      flutterAmp: 0.045,
+      cacheKey: 'palm-frond-wind-v1',
+    },
+  );
 
   const barkItems: InstanceTransformItem[] = [];
   const palmTrunkItems: InstanceTransformItem[] = [];
@@ -2114,7 +2150,8 @@ export function buildRoadSegmentsLayer(
     normalScale: new THREE.Vector2(0.95, 0.95),
     roughness: 0.96,
     roughnessMap: res.textures.asphaltRoughness,
-    metalness: 0.03,
+    metalness: 0.02,
+    envMapIntensity: 0.28,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
@@ -2124,9 +2161,10 @@ export function buildRoadSegmentsLayer(
     map: res.textures.dirtRoadMap,
     normalMap: res.textures.dirtRoadNormal,
     normalScale: new THREE.Vector2(1.05, 1.05),
-    roughness: 0.96,
+    roughness: 0.97,
     roughnessMap: res.textures.dirtRoadRoughness,
     metalness: 0.0,
+    envMapIntensity: 0.24,
     polygonOffset: true,
     polygonOffsetFactor: -3,
     polygonOffsetUnits: -3,
@@ -2135,17 +2173,19 @@ export function buildRoadSegmentsLayer(
     color: 0xffffff,
     map: res.textures.sidewalkMap,
     normalMap: res.textures.sidewalkNormal,
-    normalScale: new THREE.Vector2(0.85, 0.85),
-    roughness: 0.92,
+    normalScale: new THREE.Vector2(0.88, 0.88),
+    roughness: 0.93,
     roughnessMap: res.textures.sidewalkRoughness,
-    metalness: 0.02,
+    metalness: 0.01,
+    envMapIntensity: 0.32,
     polygonOffset: true,
     polygonOffsetFactor: -4,
     polygonOffsetUnits: -4,
   });
   const dashMat = new THREE.MeshStandardMaterial({
-    color: 0xd9b348,
-    roughness: 0.80,
+    color: 0xd4b04c,
+    roughness: 0.86,
+    envMapIntensity: 0.26,
     polygonOffset: true,
     polygonOffsetFactor: -5,
     polygonOffsetUnits: -5,

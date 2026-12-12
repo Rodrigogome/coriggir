@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { sharedFoliageWindUniforms } from './materialShaders';
 import {
   ARENA_PIPAO_BOUNDS,
   CANAVIAL_BOUNDS,
@@ -409,20 +410,44 @@ export class PipaoRabioludoWorldManager {
     const applyWindShader = (mat: THREE.Material) => {
       mat.onBeforeCompile = (shader) => {
         shader.uniforms.uWindTime = this.windUniform;
+        shader.uniforms.uWindDirXZ = sharedFoliageWindUniforms.uWindDirXZ;
+        shader.uniforms.uWindStrength = sharedFoliageWindUniforms.uWindStrength;
+        shader.uniforms.uWindDetail = sharedFoliageWindUniforms.uWindDetail;
         shader.vertexShader = shader.vertexShader
-          .replace('#include <common>', '#include <common>\nuniform float uWindTime;')
+          .replace(
+            '#include <common>',
+            '#include <common>\nuniform float uWindTime;\nuniform vec2 uWindDirXZ;\nuniform float uWindStrength;\nuniform float uWindDetail;',
+          )
           .replace(
             '#include <begin_vertex>',
             `#include <begin_vertex>
             float caneHeightFactor = max(0.0, position.y);
-            float worldSeed = 0.0;
+            vec2 instWorldXZ = vec2(0.0);
+            vec2 localWind = uWindDirXZ;
             #ifdef USE_INSTANCING
-              worldSeed = instanceMatrix[3][0] * 0.09 + instanceMatrix[3][2] * 0.07;
+              instWorldXZ = vec2(instanceMatrix[3][0], instanceMatrix[3][2]);
+              float c0 = max(length(instanceMatrix[0].xyz), 0.001);
+              float c2 = max(length(instanceMatrix[2].xyz), 0.001);
+              vec2 rawLw = vec2(
+                dot(uWindDirXZ, instanceMatrix[0].xz) / (c0 * c0),
+                dot(uWindDirXZ, instanceMatrix[2].xz) / (c2 * c2)
+              );
+              float lwL = length(rawLw);
+              if (lwL > 0.0001) localWind = rawLw / lwL;
             #endif
-            float sway = (0.045 + sin(uWindTime * 1.9 + worldSeed) * 0.085) * caneHeightFactor * caneHeightFactor;
-            float crossSway = cos(uWindTime * 1.35 + worldSeed * 1.2) * 0.028 * caneHeightFactor * caneHeightFactor;
-            transformed.x += sway;
-            transformed.z += sway * 0.12 + crossSway;`,
+            float gustProj = dot(instWorldXZ, uWindDirXZ);
+            float worldSeed = instWorldXZ.x * 0.09 + instWorldXZ.y * 0.07;
+            float wave = sin(uWindTime * 1.75 - gustProj * 0.095) * 0.62
+              + cos(uWindTime * 1.12 + worldSeed) * 0.38;
+            float swayMag = (0.036 + 0.078 * wave) * uWindStrength * caneHeightFactor * caneHeightFactor;
+            vec2 perpWind = vec2(-localWind.y, localWind.x);
+            float crossSway = cos(uWindTime * 1.45 + worldSeed * 1.35) * 0.024 * uWindStrength * caneHeightFactor * caneHeightFactor;
+            transformed.x += localWind.x * swayMag + perpWind.x * crossSway;
+            transformed.z += localWind.y * swayMag + perpWind.y * crossSway;
+            if (uWindDetail > 0.05) {
+              float bladeRipple = sin(uWindTime * 3.8 + worldSeed * 2.1 + position.x * 2.4) * 0.016 * uWindStrength * uWindDetail * caneHeightFactor;
+              transformed.y += bladeRipple;
+            }`,
           );
       };
     };
@@ -430,8 +455,9 @@ export class PipaoRabioludoWorldManager {
     this.caneMatLod0 = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
-      roughness: 0.88,
+      roughness: 0.90,
       metalness: 0.0,
+      envMapIntensity: 0.28,
       side: THREE.DoubleSide,
     });
     applyWindShader(this.caneMatLod0);
@@ -449,18 +475,35 @@ export class PipaoRabioludoWorldManager {
       side: THREE.DoubleSide,
     });
     this.caneMatLod2.onBeforeCompile = (shader) => {
+      shader.uniforms.uWindTime = this.windUniform;
+      shader.uniforms.uWindDirXZ = sharedFoliageWindUniforms.uWindDirXZ;
+      shader.uniforms.uWindStrength = sharedFoliageWindUniforms.uWindStrength;
       shader.uniforms.uFocusXZ = this.focusXZUniform;
       shader.uniforms.uFadeRange = this.fadeRangeUniform;
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
-          '#include <common>\nuniform vec2 uFocusXZ;\nuniform vec2 uFadeRange;',
+          '#include <common>\nuniform float uWindTime;\nuniform vec2 uWindDirXZ;\nuniform float uWindStrength;\nuniform vec2 uFocusXZ;\nuniform vec2 uFadeRange;',
         )
         .replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
           #ifdef USE_INSTANCING
             vec2 instXZ = vec2(instanceMatrix[3][0], instanceMatrix[3][2]);
+            float caneH = max(0.0, position.y);
+            float gustProj = dot(instXZ, uWindDirXZ);
+            float wave = sin(uWindTime * 1.75 - gustProj * 0.095) * 0.62;
+            float swayMag = (0.030 + 0.055 * wave) * uWindStrength * caneH * caneH;
+            float c0 = max(length(instanceMatrix[0].xyz), 0.001);
+            float c2 = max(length(instanceMatrix[2].xyz), 0.001);
+            vec2 rawLw = vec2(
+              dot(uWindDirXZ, instanceMatrix[0].xz) / (c0 * c0),
+              dot(uWindDirXZ, instanceMatrix[2].xz) / (c2 * c2)
+            );
+            float lwL = length(rawLw);
+            vec2 localWind = lwL > 0.0001 ? rawLw / lwL : uWindDirXZ;
+            transformed.x += localWind.x * swayMag;
+            transformed.z += localWind.y * swayMag;
             float distHoriz = length(instXZ - uFocusXZ);
             float farFade = 1.0 - smoothstep(uFadeRange.x, uFadeRange.y, distHoriz);
             transformed.y *= mix(0.05, 1.0, farFade);

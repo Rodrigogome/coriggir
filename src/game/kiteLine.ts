@@ -2352,10 +2352,10 @@ export type KiteThreadVisualOptions = Pick<
 >;
 
 export const BOT_LINE_THREAD_VISUAL_OPTS: Readonly<Omit<KiteThreadVisualOptions, 'color'>> = {
-  opacity: 0.96,
-  nearAlpha: 0.56,
-  farAlpha: 0.36,
-  attenRate: 0.028,
+  opacity: 0.92,
+  nearAlpha: 0.40,
+  farAlpha: 0.23,
+  attenRate: 0.038,
 };
 
 export type DelicateThreadMaterial = THREE.ShaderMaterial & {
@@ -2475,20 +2475,20 @@ export function createDelicateThreadMaterial(
         float activeFiber = ${enableSegs ? 'mix(uBaseFiberScale, vSegFiberScale, uUseSegments)' : 'uBaseFiberScale'};
 
         float distFactor = 1.0 / (1.0 + vViewDist * uAttenRate);
-        float thickAlphaBoost = clamp(0.92 + (activeThick - 1.0) * 0.28, 0.84, 1.28);
+        float thickAlphaBoost = clamp(0.88 + (activeThick - 1.0) * 0.18, 0.80, 1.14);
         float baseAlpha = mix(uFarAlpha, uNearAlpha * thickAlphaBoost, distFactor);
-        float farLod = smoothstep(55.0, 230.0, vViewDist);
-        baseAlpha = mix(baseAlpha, uFarAlpha, farLod * 0.45);
+        float farLod = smoothstep(70.0, 260.0, vViewDist);
+        baseAlpha = mix(baseAlpha, uFarAlpha, farLod * 0.48);
 
         // Close-range twisted cotton/nylon/cerol thread micro-sheen preserving true segment hue
         float closeMask = smoothstep(14.0, 1.2, vViewDist);
         float twistPhase = sin((vThreadWorldPos.x * 185.0 + vThreadWorldPos.y * 235.0 + vThreadWorldPos.z * 185.0) * activeFiber);
-        vec3 fiberColor = activeColor * (0.94 + 0.12 * twistPhase * closeMask + clamp(uTension, 0.0, 1.0) * 0.04);
+        vec3 fiberColor = activeColor * (0.94 + 0.10 * twistPhase * closeMask + clamp(uTension, 0.0, 1.0) * 0.02);
         fiberColor = mix(fiberColor, fiberColor * vec3(0.92, 0.94, 0.98), farLod * 0.16);
 
         float fogMix = 1.0 - exp(-pow(uFogDensity * vViewDist, 2.0));
         vec3 finalColor = mix(fiberColor, uFogColor, clamp(fogMix * 0.16, 0.0, 0.14));
-        float finalAlpha = clamp(baseAlpha * (0.94 + 0.08 * twistPhase * closeMask) * uOpacity, 0.0, 1.0);
+        float finalAlpha = clamp(baseAlpha * (0.94 + 0.06 * twistPhase * closeMask) * uOpacity, 0.0, 1.0);
         if (finalAlpha < 0.01) discard;
         gl_FragColor = vec4(finalColor, finalAlpha);
       }
@@ -2597,9 +2597,9 @@ export class KitePhysicalLine {
     this.material = createDelicateThreadMaterial({
       color: visualOpts.color ?? 0xffffff,
       opacity: visualOpts.opacity ?? 1.0,
-      nearAlpha: visualOpts.nearAlpha ?? 0.62,
-      farAlpha: visualOpts.farAlpha ?? 0.40,
-      attenRate: visualOpts.attenRate ?? 0.024,
+      nearAlpha: visualOpts.nearAlpha ?? 0.44,
+      farAlpha: visualOpts.farAlpha ?? 0.25,
+      attenRate: visualOpts.attenRate ?? 0.036,
       enableVibration: true,
       enableSegments: true,
       thickness: visualOpts.thickness ?? 1.0,
@@ -2678,13 +2678,13 @@ export class KitePhysicalLine {
         varying float vDist;
         varying vec3 vWorldPos;
         void main() {
-          float centerMask = 1.0 - smoothstep(0.16, 0.96, abs(vUv.x * 2.0 - 1.0));
-          float closeMask = smoothstep(14.0, 1.2, vDist);
-          float twist = 0.90 + 0.14 * closeMask * sin((vWorldPos.x * 210.0 + vWorldPos.y * 260.0 + vWorldPos.z * 210.0) * vFiber + vUv.x * 3.14159);
-          float nearToMidAlpha = mix(0.84, 0.50, smoothstep(8.0, 140.0, vDist));
-          float farFade = 1.0 - smoothstep(240.0, 420.0, vDist);
-          float alpha = centerMask * nearToMidAlpha * farFade * (0.86 + clamp(uTension, 0.0, 1.0) * 0.14) * uOpacity;
-          if (alpha < 0.02) discard;
+          float centerMask = 1.0 - smoothstep(0.14, 0.92, abs(vUv.x * 2.0 - 1.0));
+          float closeMask = smoothstep(14.0, 0.9, vDist);
+          float twist = 0.90 + 0.10 * closeMask * sin((vWorldPos.x * 210.0 + vWorldPos.y * 260.0 + vWorldPos.z * 210.0) * vFiber + vUv.x * 3.14159);
+          float nearToMidAlpha = mix(0.38, 0.14, smoothstep(2.0, 95.0, vDist));
+          float farFade = 1.0 - smoothstep(140.0, 390.0, vDist);
+          float alpha = centerMask * nearToMidAlpha * farFade * (0.92 + clamp(uTension, 0.0, 1.0) * 0.06) * uOpacity;
+          if (alpha < 0.015) discard;
           gl_FragColor = vec4(vColor * twist, alpha);
         }
       `,
@@ -2920,7 +2920,7 @@ export class KitePhysicalLine {
         const pin = cruzoPins[p];
         if (!pin || pin.strength <= 0.01) continue;
         const pinNodeF = handNode + Math.max(0.03, Math.min(0.97, pin.paramU)) * (spanCount - 1);
-        const effectiveRadius = pin.softBend ? 4.4 : 3.0;
+        const effectiveRadius = pin.softBend ? 4.4 : 3.6;
         const minI = Math.max(handNode + 1, Math.floor(pinNodeF - effectiveRadius));
         const maxI = Math.min(N - 2, Math.ceil(pinNodeF + effectiveRadius));
         for (let i = minI; i <= maxI; i++) {
@@ -2928,9 +2928,9 @@ export class KitePhysicalLine {
           const dNode = Math.abs(relNode);
           if (dNode <= effectiveRadius) {
             const w = Math.max(0, 1 - dNode / effectiveRadius);
-            const maxPull = pin.softBend ? 0.22 : 0.48;
+            const maxPull = pin.softBend ? 0.34 : 0.74;
             const pullWeight = Math.min(maxPull, w * pin.strength * maxPull);
-            const hookMag = pin.hookOffset * Math.pow(w, 1.35);
+            const hookMag = pin.hookOffset * Math.pow(w, 1.18);
             const axial = relNode * segLen * 0.92;
             const targetX = pin.contactPoint.x + ltx * axial + pin.hookNormal.x * hookMag;
             const targetY = pin.contactPoint.y + lty * axial + pin.hookNormal.y * hookMag;
@@ -2944,7 +2944,7 @@ export class KitePhysicalLine {
       }
 
       const segLenSq = segLen * segLen;
-      for (let pass = 0; pass < 2; pass++) {
+      for (let pass = 0; pass < 3; pass++) {
         for (let i = handNode; i < N - 1; i++) {
           const i0 = i * 3;
           const i1 = (i + 1) * 3;
@@ -3068,7 +3068,7 @@ export class KitePhysicalLine {
       const my = (ay + by) * 0.5;
       const mz = (az + bz) * 0.5;
       const distCam = Math.hypot(mx - _tmpCam.x, my - _tmpCam.y, mz - _tmpCam.z);
-      if (distCam >= 400 || distCam < 0.02) return;
+      if (distCam >= 380.0 || distCam < 0.02) return;
       _tmpDirA.set(bx - ax, by - ay, bz - az);
       const segLen = _tmpDirA.length();
       if (segLen <= 1e-4) return;
@@ -3080,7 +3080,7 @@ export class KitePhysicalLine {
       } else {
         _tmpPos.normalize();
       }
-      const halfW = Math.max(0.0020, Math.min(0.20, 0.00105 * distCam)) * segThick;
+      const halfW = Math.max(0.0012, Math.min(0.016, 0.00058 * distCam + 0.0008)) * (0.70 + 0.30 * segThick);
       const ox = _tmpPos.x * halfW;
       const oy = _tmpPos.y * halfW;
       const oz = _tmpPos.z * halfW;
@@ -3907,13 +3907,13 @@ function createFineThreadRibbonVisual(
       varying float vDist;
       varying vec3 vWorldPos;
       void main() {
-        float centerMask = 1.0 - smoothstep(0.16, 0.96, abs(vUv.x * 2.0 - 1.0));
-        float closeMask = smoothstep(14.0, 1.2, vDist);
-        float twist = 0.90 + 0.14 * closeMask * sin((vWorldPos.x * 210.0 + vWorldPos.y * 260.0 + vWorldPos.z * 210.0) * uFiber + vUv.x * 3.14159);
-        float nearToMidAlpha = mix(0.80, 0.46, smoothstep(8.0, 140.0, vDist));
-        float farFade = 1.0 - smoothstep(240.0, 420.0, vDist);
+        float centerMask = 1.0 - smoothstep(0.14, 0.92, abs(vUv.x * 2.0 - 1.0));
+        float closeMask = smoothstep(14.0, 0.9, vDist);
+        float twist = 0.90 + 0.10 * closeMask * sin((vWorldPos.x * 210.0 + vWorldPos.y * 260.0 + vWorldPos.z * 210.0) * uFiber + vUv.x * 3.14159);
+        float nearToMidAlpha = mix(0.36, 0.13, smoothstep(2.0, 95.0, vDist));
+        float farFade = 1.0 - smoothstep(140.0, 390.0, vDist);
         float alpha = centerMask * nearToMidAlpha * farFade * uOpacity;
-        if (alpha < 0.02) discard;
+        if (alpha < 0.015) discard;
         gl_FragColor = vec4(uColor * twist, alpha);
       }
     `,
@@ -3954,7 +3954,7 @@ function updateFineThreadRibbonFromPolyline(
     const my = (ay + by) * 0.5;
     const mz = (az + bz) * 0.5;
     const distCam = Math.hypot(mx - cameraPos.x, my - cameraPos.y, mz - cameraPos.z);
-    if (distCam >= 400 || distCam < 0.02) continue;
+    if (distCam >= 380.0 || distCam < 0.02) continue;
     _tmpDirA.set(bx - ax, by - ay, bz - az);
     const segLen = _tmpDirA.length();
     if (segLen <= 1e-4) continue;
@@ -3966,7 +3966,7 @@ function updateFineThreadRibbonFromPolyline(
     } else {
       _tmpPos.normalize();
     }
-    const halfW = Math.max(0.0020, Math.min(0.20, 0.00105 * distCam)) * ribbon.thickness;
+    const halfW = Math.max(0.0012, Math.min(0.016, 0.00058 * distCam + 0.0008)) * (0.70 + 0.30 * ribbon.thickness);
     const ox = _tmpPos.x * halfW;
     const oy = _tmpPos.y * halfW;
     const oz = _tmpPos.z * halfW;
@@ -4034,9 +4034,9 @@ export class KiteTrailingLine {
     this.material = createDelicateThreadMaterial({
       color: colorHex,
       opacity,
-      nearAlpha: visualOpts.nearAlpha ?? 0.58,
-      farAlpha: visualOpts.farAlpha ?? 0.38,
-      attenRate: visualOpts.attenRate ?? 0.026,
+      nearAlpha: visualOpts.nearAlpha ?? 0.38,
+      farAlpha: visualOpts.farAlpha ?? 0.22,
+      attenRate: visualOpts.attenRate ?? 0.038,
       thickness,
       fiberScale,
     });
@@ -4210,9 +4210,9 @@ export class DetachedLinePieceEntity {
     this.material = createDelicateThreadMaterial({
       color: this.colorHex,
       opacity,
-      nearAlpha: visualOpts.nearAlpha ?? 0.58,
-      farAlpha: visualOpts.farAlpha ?? 0.38,
-      attenRate: visualOpts.attenRate ?? 0.026,
+      nearAlpha: visualOpts.nearAlpha ?? 0.38,
+      farAlpha: visualOpts.farAlpha ?? 0.22,
+      attenRate: visualOpts.attenRate ?? 0.038,
       thickness,
       fiberScale,
     });

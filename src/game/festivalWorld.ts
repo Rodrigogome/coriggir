@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import {
+  applyFoliageWindShader,
+  naturalizeFabricColor,
+} from './materialShaders';
 import { buildCompositeCarMesh } from './trafficCars';
 import {
   BAMBOO_SHOP_ANCHOR,
@@ -209,7 +213,7 @@ export class FestivalWorldManager {
         inst.setMatrixAt(i, matrices[i]);
         col.setHSL(
           tintBaseH + (rand() - 0.5) * 0.04,
-          tintS,
+          tintS * 0.78,
           tintL + (rand() - 0.5) * 0.06,
         );
         inst.setColorAt(i, col);
@@ -225,46 +229,55 @@ export class FestivalWorldManager {
 
     pushInstanced(
       new THREE.BoxGeometry(1, 1, 1),
-      new THREE.MeshStandardMaterial({ color: '#6b4226', roughness: 0.96 }),
+      new THREE.MeshStandardMaterial({ color: '#6b472b', roughness: 0.96, envMapIntensity: 0.25 }),
       soilMatrices,
       0.07,
-      0.48,
+      0.44,
       0.27,
       false,
     );
     pushInstanced(
       new THREE.CylinderGeometry(0.18, 0.34, 1, 5),
-      new THREE.MeshStandardMaterial({ color: '#4d7c0f', roughness: 0.86, flatShading: true }),
+      applyFoliageWindShader(
+        new THREE.MeshStandardMaterial({ color: '#567827', roughness: 0.88, flatShading: true, envMapIntensity: 0.28 }),
+        { mode: 'vertical', pivotY: -0.5, invHeight: 1.0, swayAmp: 0.18, flutterAmp: 0.032, cacheKey: 'fest-corn-wind-v1' },
+      ),
       cornMatrices,
       0.25,
-      0.62,
+      0.56,
       0.34,
       true,
     );
     pushInstanced(
       new THREE.DodecahedronGeometry(0.65, 0),
-      new THREE.MeshStandardMaterial({ color: '#22c55e', roughness: 0.88, flatShading: true }),
+      applyFoliageWindShader(
+        new THREE.MeshStandardMaterial({ color: '#4c8e3c', roughness: 0.90, flatShading: true, envMapIntensity: 0.28 }),
+        { mode: 'vertical', pivotY: -0.65, invHeight: 0.77, swayAmp: 0.06, flutterAmp: 0.024, cacheKey: 'fest-horta-wind-v1' },
+      ),
       hortaMatrices,
-      0.31,
-      0.58,
-      0.35,
+      0.30,
+      0.52,
+      0.34,
       true,
     );
     pushInstanced(
       new THREE.CylinderGeometry(0.42, 0.62, 1, 6),
-      new THREE.MeshStandardMaterial({ color: '#65a30d', roughness: 0.88 }),
+      new THREE.MeshStandardMaterial({ color: '#6c8b36', roughness: 0.90, envMapIntensity: 0.28 }),
       bananaTrunkMatrices,
       0.22,
-      0.42,
-      0.3,
+      0.40,
+      0.30,
       false,
     );
     pushInstanced(
       new THREE.DodecahedronGeometry(0.85, 0),
-      new THREE.MeshStandardMaterial({ color: '#16a34a', roughness: 0.84, flatShading: true }),
+      applyFoliageWindShader(
+        new THREE.MeshStandardMaterial({ color: '#3b823c', roughness: 0.86, flatShading: true, envMapIntensity: 0.30 }),
+        { mode: 'vertical', pivotY: -0.85, invHeight: 0.59, swayAmp: 0.14, flutterAmp: 0.034, cacheKey: 'fest-banana-wind-v1' },
+      ),
       bananaCrownMatrices,
-      0.29,
-      0.6,
+      0.28,
+      0.54,
       0.32,
       false,
     );
@@ -358,8 +371,9 @@ export class FestivalWorldManager {
       let mat = canopyMatCache.get(color);
       if (!mat) {
         mat = new THREE.MeshStandardMaterial({
-          color,
-          roughness: 0.72,
+          color: naturalizeFabricColor(color),
+          roughness: 0.78,
+          envMapIntensity: 0.36,
           side: THREE.DoubleSide,
         });
         canopyMatCache.set(color, mat);
@@ -406,12 +420,20 @@ export class FestivalWorldManager {
       { ax: -38, az: FESTIVAL_Z_START + 102, bx: 38, bz: FESTIVAL_Z_START + 102 },
       { ax: -38, az: BAMBOO_SHOP_ANCHOR.z - 28, bx: 24, bz: BAMBOO_SHOP_ANCHOR.z - 22 },
     ];
-    const flagColors = ['#ef4444', '#facc15', '#22c55e', '#38bdf8', '#f97316', '#a855f7'];
+    const flagColors = ['#d14b4b', '#d9b53b', '#3b9b5e', '#4697c9', '#d67432', '#955ac9'];
     const postGeo = new THREE.CylinderGeometry(0.07, 0.08, 4.6, 8);
     const wireMat = new THREE.LineBasicMaterial({ color: '#1e293b' });
     const triGeo = new THREE.ConeGeometry(0.24, 0.45, 3);
     triGeo.rotateX(Math.PI);
-    const flagMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    const flagMat = applyFoliageWindShader(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.78,
+        envMapIntensity: 0.34,
+        side: THREE.DoubleSide,
+      }),
+      { mode: 'pendant', pivotY: 0.23, invHeight: 2.2, swayAmp: 0.18, flutterAmp: 0.045, cacheKey: 'fest-flag-wind-v1' },
+    );
     const steps = 26;
     const maxFlags = bannerSpan.length * (steps - 1);
     const flagInst = new THREE.InstancedMesh(triGeo, flagMat, maxFlags);
@@ -529,11 +551,15 @@ export class FestivalWorldManager {
     // 1. Dense undergrowth bushes across the Mata floor (slope-filtered & rooted)
     const bushCount = 1400;
     const bushGeo = new THREE.DodecahedronGeometry(0.85, 0);
-    const bushMat = new THREE.MeshStandardMaterial({
-      color: '#2d5a27',
-      roughness: 0.92,
-      flatShading: true,
-    });
+    const bushMat = applyFoliageWindShader(
+      new THREE.MeshStandardMaterial({
+        color: '#345e2e',
+        roughness: 0.93,
+        flatShading: true,
+        envMapIntensity: 0.28,
+      }),
+      { mode: 'vertical', pivotY: -0.85, invHeight: 0.59, swayAmp: 0.09, flutterAmp: 0.028, cacheKey: 'mata-bush-wind-v1' },
+    );
     const bushInst = new THREE.InstancedMesh(bushGeo, bushMat, bushCount);
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
@@ -566,7 +592,7 @@ export class FestivalWorldManager {
       dummy.updateMatrix();
       bushInst.setMatrixAt(placedBushes, dummy.matrix);
 
-      color.setHSL(0.28 + (rand() - 0.5) * 0.07, 0.45, 0.2 + rand() * 0.14);
+      color.setHSL(0.27 + (rand() - 0.5) * 0.07, 0.38, 0.21 + rand() * 0.13);
       bushInst.setColorAt(placedBushes, color);
       placedBushes += 1;
     }
@@ -610,12 +636,16 @@ export class FestivalWorldManager {
     const fernGeo = new THREE.BufferGeometry();
     fernGeo.setAttribute('position', new THREE.Float32BufferAttribute(fernVerts, 3));
     fernGeo.computeVertexNormals();
-    const fernMat = new THREE.MeshStandardMaterial({
-      color: '#3f7d20',
-      roughness: 0.9,
-      side: THREE.DoubleSide,
-      flatShading: true,
-    });
+    const fernMat = applyFoliageWindShader(
+      new THREE.MeshStandardMaterial({
+        color: '#467d2a',
+        roughness: 0.90,
+        side: THREE.DoubleSide,
+        flatShading: true,
+        envMapIntensity: 0.28,
+      }),
+      { mode: 'radial', invHeight: 1.05, swayAmp: 0.11, flutterAmp: 0.032, cacheKey: 'mata-fern-wind-v1' },
+    );
     const fernInst = new THREE.InstancedMesh(fernGeo, fernMat, fernCount);
     let placedFerns = 0;
     for (let i = 0; i < fernCount * 2 && placedFerns < fernCount; i++) {

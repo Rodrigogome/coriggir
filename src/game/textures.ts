@@ -217,12 +217,26 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   applyFastGrain(aspC, 22, 2, 101);
   applyFastGrain(aspBC, 36, 2, 102);
+  applyFastGrain(aspC, 12, 1, 103);
+  applyFastGrain(aspRC, 18, 2, 104);
+
+  // Subtle shoulder curb-dust fade along street edges & worn rubber wheel tracks
+  const aspEdgeL = aspCtx.createLinearGradient(0, 0, 32, 0);
+  aspEdgeL.addColorStop(0, 'rgba(138, 124, 106, 0.22)');
+  aspEdgeL.addColorStop(1, 'rgba(138, 124, 106, 0)');
+  aspCtx.fillStyle = aspEdgeL;
+  aspCtx.fillRect(0, 0, 32, 512);
+  const aspEdgeR = aspCtx.createLinearGradient(480, 0, 512, 0);
+  aspEdgeR.addColorStop(0, 'rgba(138, 124, 106, 0)');
+  aspEdgeR.addColorStop(1, 'rgba(138, 124, 106, 0.22)');
+  aspCtx.fillStyle = aspEdgeR;
+  aspCtx.fillRect(480, 0, 32, 512);
 
   // Wheel track polish (slightly smoother & darker rubber wear)
-  aspCtx.fillStyle = 'rgba(22, 25, 30, 0.14)';
+  aspCtx.fillStyle = 'rgba(22, 25, 30, 0.16)';
   aspCtx.fillRect(72, 0, 96, 512);
   aspCtx.fillRect(344, 0, 96, 512);
-  aspRCtx.fillStyle = 'rgba(165, 165, 165, 0.50)';
+  aspRCtx.fillStyle = 'rgba(176, 176, 176, 0.48)';
   aspRCtx.fillRect(72, 0, 96, 512);
   aspRCtx.fillRect(344, 0, 96, 512);
 
@@ -257,13 +271,14 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const [swC, swCtx] = makeCanvas(512, 512);
   const [swBC, swBCtx] = makeCanvas(512, 512);
   const [swRC, swRCtx] = makeCanvas(512, 512);
-  swCtx.fillStyle = '#bab4a7';
+  swCtx.fillStyle = '#b9b2a4';
   swCtx.fillRect(0, 0, 512, 512);
   swBCtx.fillStyle = '#9a9a9a';
   swBCtx.fillRect(0, 0, 512, 512);
-  swRCtx.fillStyle = '#e0e0e0';
+  swRCtx.fillStyle = '#e4e4e4';
   swRCtx.fillRect(0, 0, 512, 512);
-  applyFastGrain(swC, 18, 2, 201);
+  applyFastGrain(swC, 16, 2, 201);
+  applyFastGrain(swC, 10, 1, 203);
   applyFastGrain(swBC, 24, 2, 202);
   // Subtle damp/moss stains & pedestrian scuffs
   for (let i = 0; i < 48; i++) {

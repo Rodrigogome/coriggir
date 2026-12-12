@@ -11,14 +11,17 @@ import { createBotSimsFromPlacements, stepBotSim, type BotSimState } from './kit
 import type { CutKiteEntityState } from './kiteCruzo';
 import type { KiteCustomizationConfig, KiteModelId } from './kiteCustomization';
 import { KITE_CATALOG, kiteHasRabiola } from './kiteInventory';
+import { getLineTypeSpec } from './kiteLineTypes';
 import {
+  BOT_LINE_THREAD_VISUAL_OPTS,
   computeLocalBridleKnot,
   createDelicateThreadMaterial,
   KitePhysicalLine,
+  type LineCruzoPin,
 } from './kiteLine';
 import { buildBrazilianKite, type BrazilianKiteInstance } from './kiteModel';
 import type { KitePhysicsState } from './kitePhysics';
-import { KiteRabiola } from './kiteRabiola';
+import { KiteRabiola, type RabiolaSnagPin } from './kiteRabiola';
 import { buildManualXepeiroActor, type ManualXepeiroActor } from './manualNpcVisuals';
 import type { MarimbaCharacterObstacle } from './marimbaPhysics';
 import { resolvePlayerCollision } from './physics';
@@ -1068,6 +1071,9 @@ interface ManualXepeiroVisualSlot {
   kite: BrazilianKiteInstance | null;
   rabiola: KiteRabiola | null;
   line: KitePhysicalLine | null;
+  lineStartNode: number;
+  lastCruzoPin: LineCruzoPin | LineCruzoPin[] | null;
+  lastRabiolaPin: RabiolaSnagPin | RabiolaSnagPin[] | null;
   cabrestoGeo: THREE.BufferGeometry | null;
   cabrestoPos: Float32Array | null;
   cabrestoMat: THREE.ShaderMaterial | null;
@@ -1101,10 +1107,10 @@ export class KiteHunterWorldManager {
 
     const reelLineMat = createDelicateThreadMaterial({
       color: 0xf1f5fa,
-      opacity: 1.0,
-      nearAlpha: 0.56,
-      farAlpha: 0.36,
-      attenRate: 0.028,
+      opacity: 0.94,
+      nearAlpha: 0.38,
+      farAlpha: 0.22,
+      attenRate: 0.038,
     });
     this.reelLineMat = reelLineMat;
 
@@ -1146,12 +1152,18 @@ export class KiteHunterWorldManager {
             rabiola = new KiteRabiola({
               totalLengthMeters: sim.kiteSim.rabiolaMeters,
               randomSeed: 7109 + this.manualVisuals.length * 193,
+              colorPalette: sim.kiteSim.rabiolaPalette,
+              performanceProfile: 'bot',
             });
             rabiola.setVisible(false);
             this.scene.add(rabiola.group);
           }
 
-          line = new KitePhysicalLine(24);
+          const lineNodes = sim.kiteSim.maxLineLength > 240 ? 34 : 30;
+          line = new KitePhysicalLine(lineNodes, {
+            color: getLineTypeSpec(sim.kiteSim.lineId).colorHex,
+            ...BOT_LINE_THREAD_VISUAL_OPTS,
+          });
           line.setVisible(false);
           this.scene.add(line.lineMesh);
 
@@ -1160,9 +1172,9 @@ export class KiteHunterWorldManager {
           cabrestoGeo.setAttribute('position', new THREE.BufferAttribute(cabrestoPos, 3));
           cabrestoMat = createDelicateThreadMaterial({
             color: 0xe8eff7,
-            nearAlpha: 0.44,
-            farAlpha: 0.28,
-            attenRate: 0.032,
+            nearAlpha: 0.34,
+            farAlpha: 0.18,
+            attenRate: 0.042,
           });
           cabrestoMesh = new THREE.Line(cabrestoGeo, cabrestoMat);
           cabrestoMesh.frustumCulled = false;
@@ -1179,6 +1191,9 @@ export class KiteHunterWorldManager {
           kite,
           rabiola,
           line,
+          lineStartNode: 2,
+          lastCruzoPin: null,
+          lastRabiolaPin: null,
           cabrestoGeo,
           cabrestoPos,
           cabrestoMat,
@@ -1547,15 +1562,18 @@ export class KiteHunterWorldManager {
         { x: a.spoolWorld.x, y: a.spoolWorld.y, z: a.spoolWorld.z },
         { x: a.cupLipWorld.x, y: a.cupLipWorld.y, z: a.cupLipWorld.z },
       ];
+      v.lineStartNode = guides.length;
 
       if (v.kite && v.line && v.cabrestoMesh && v.cabrestoPos && v.cabrestoGeo) {
         v.kite.group.visible = isFlyingKite || isLaunchingKite;
         v.cabrestoMesh.visible = isFlyingKite;
         v.rabiola?.setVisible(isFlyingKite);
-        v.line.setVisible(isFlyingKite || isLaunchingKite);
+        v.line.setVisible(isFlyingKite || isLaunchingKite || kp.mode === 'lost');
 
         if (isLaunchingKite) {
           v.wasFlyingKite = false;
+          v.lastCruzoPin = null;
+          v.lastRabiolaPin = null;
           const p = kiteSim.launchProgress ?? 0;
           const liftOut = Math.max(0, (p - 0.45) / 0.55);
           v.kite.group.position.set(
@@ -1618,6 +1636,17 @@ export class KiteHunterWorldManager {
               const faceNx = Math.sin(kp.yaw) * Math.cos(kp.pitch);
               const faceNy = -Math.sin(kp.pitch);
               const faceNz = Math.cos(kp.yaw) * Math.cos(kp.pitch);
+              const primaryRabPin = Array.isArray(v.lastRabiolaPin)
+                ? (v.lastRabiolaPin[0] ?? null)
+                : v.lastRabiolaPin;
+              const extraRabPin =
+                Array.isArray(v.lastRabiolaPin) && v.lastRabiolaPin.length > 1
+                  ? v.lastRabiolaPin[1]
+                  : null;
+              const effectiveRabPin =
+                primaryRabPin && extraRabPin
+                  ? [primaryRabPin, extraRabPin]
+                  : primaryRabPin;
               v.rabiola.update(
                 _xpTmp1,
                 {
@@ -1628,7 +1657,7 @@ export class KiteHunterWorldManager {
                   kiteVy: kp.vy,
                   kiteVz: kp.vz,
                   desbiquePulse: kp.desbiquePulse,
-                  isPulling: kp.isPulling,
+                  isPulling: kp.isPulling || Boolean(effectiveRabPin),
                   desbiqueActive: kp.desbiqueActive,
                   kiteBicoAngVel: kp.bicoAngVel,
                   tension: kp.tension,
@@ -1636,10 +1665,12 @@ export class KiteHunterWorldManager {
                   kiteTopWorld: { x: _xpTmp3.x, y: _xpTmp3.y, z: _xpTmp3.z },
                   kiteFaceNormal: { x: faceNx, y: faceNy, z: faceNz },
                   kiteClearanceRadius: 0.58,
+                  cameraPos,
                 },
                 elapsedTime,
                 dt,
                 surfaceHeightAt,
+                effectiveRabPin,
               );
             }
           }
@@ -1667,6 +1698,14 @@ export class KiteHunterWorldManager {
           if (justEnteredFlight) {
             v.line.resetAt(a.handLineWorld, _xpTmp3, guides);
           } else {
+            const primaryCruzoPin = Array.isArray(v.lastCruzoPin)
+              ? (v.lastCruzoPin[0] ?? null)
+              : v.lastCruzoPin;
+            const cruzoPinsList = Array.isArray(v.lastCruzoPin)
+              ? v.lastCruzoPin
+              : v.lastCruzoPin
+                ? [v.lastCruzoPin]
+                : undefined;
             v.line.update({
               reelExit: a.handLineWorld,
               guidePoints: guides,
@@ -1692,13 +1731,53 @@ export class KiteHunterWorldManager {
               boxColliders,
               cylinderColliders,
               colliderQuery,
+              cruzoPin: primaryCruzoPin,
+              cruzoPins: cruzoPinsList,
               cameraPos,
             });
           }
           return;
         }
+
+        if (kp.mode === 'lost') {
+          v.wasFlyingKite = false;
+          v.lastCruzoPin = null;
+          v.lastRabiolaPin = null;
+          v.line.update({
+            reelExit: a.handLineWorld,
+            guidePoints: guides,
+            kiteAttach: a.handLineWorld,
+            connectedToKite: false,
+            lineLength: kp.lineLength,
+            tension: 0,
+            desbiqueActive: false,
+            desbiqueSlack: 0,
+            desbiquePulse: 0,
+            isPulling: false,
+            letOutSlack: 0,
+            reelVelocity: 0,
+            windX: kp.windX,
+            windY: kp.windY,
+            windZ: kp.windZ,
+            kiteVx: 0,
+            kiteVy: 0,
+            kiteVz: 0,
+            elapsedTime,
+            dt,
+            groundHeightFn: surfaceHeightAt,
+            boxColliders,
+            cylinderColliders,
+            colliderQuery,
+            slowRetract: true,
+            retractSpeedMax: 3.4,
+            cameraPos,
+          });
+          return;
+        }
       }
       v.wasFlyingKite = false;
+      v.lastCruzoPin = null;
+      v.lastRabiolaPin = null;
       this.hideSlotKiteVisuals(v);
       return;
     }
@@ -1771,6 +1850,69 @@ export class KiteHunterWorldManager {
         s.kiteSim.kite.mode === 'flying'
       ) {
         out.push(s.kiteSim.kite);
+      }
+    }
+    return out;
+  }
+
+  public getExternalFlyingBots(): Array<{
+    botId: string;
+    name: string;
+    sim: BotSimState;
+    line: KitePhysicalLine;
+    rabiola: KiteRabiola | null;
+    kite: BrazilianKiteInstance;
+    lineStartNode: number;
+    onCut: () => void;
+    onApplyPins: (
+      cruzoPin: LineCruzoPin | LineCruzoPin[] | null,
+      rabiolaPin: RabiolaSnagPin | RabiolaSnagPin[] | null,
+    ) => void;
+  }> {
+    const out: Array<{
+      botId: string;
+      name: string;
+      sim: BotSimState;
+      line: KitePhysicalLine;
+      rabiola: KiteRabiola | null;
+      kite: BrazilianKiteInstance;
+      lineStartNode: number;
+      onCut: () => void;
+      onApplyPins: (
+        cruzoPin: LineCruzoPin | LineCruzoPin[] | null,
+        rabiolaPin: RabiolaSnagPin | RabiolaSnagPin[] | null,
+      ) => void;
+    }> = [];
+    for (const v of this.manualVisuals) {
+      const ks = v.sim.kiteSim;
+      if (
+        ks &&
+        ks.kite.mode === 'flying' &&
+        v.line &&
+        v.line.sim.initialized &&
+        v.kite
+      ) {
+        out.push({
+          botId: v.sim.id,
+          name: ks.name,
+          sim: ks,
+          line: v.line,
+          rabiola: v.rabiola,
+          kite: v.kite,
+          lineStartNode: v.lineStartNode,
+          onCut: () => {
+            v.wasFlyingKite = false;
+            v.lastCruzoPin = null;
+            v.lastRabiolaPin = null;
+            if (v.kite) v.kite.group.visible = false;
+            if (v.cabrestoMesh) v.cabrestoMesh.visible = false;
+            v.rabiola?.setVisible(false);
+          },
+          onApplyPins: (cruzoPin, rabiolaPin) => {
+            v.lastCruzoPin = cruzoPin;
+            v.lastRabiolaPin = rabiolaPin;
+          },
+        });
       }
     }
     return out;
