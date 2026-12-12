@@ -173,8 +173,9 @@ test('50-80m rabiolão physics steps cleanly within vertex/segment budgets with 
   const playerLine = new KitePhysicalLine();
   const botLine = new KitePhysicalLine(26, { color: 0x22c55e, ...BOT_LINE_THREAD_VISUAL_OPTS });
   assert.ok(
-    botLine.material.uniforms.uFarAlpha.value < playerLine.material.uniforms.uFarAlpha.value * 0.5,
-    'Expected distant bot line alpha to be significantly thinner than player line',
+    botLine.material.uniforms.uFarAlpha.value <= playerLine.material.uniforms.uFarAlpha.value &&
+      botLine.material.uniforms.uFarAlpha.value >= 0.30,
+    'Expected distant bot line alpha to stay coherent with player line and clearly visible at distance',
   );
   playerLine.dispose();
   botLine.dispose();

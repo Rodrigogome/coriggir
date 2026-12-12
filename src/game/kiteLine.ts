@@ -2340,10 +2340,10 @@ export type KiteThreadVisualOptions = Pick<
 >;
 
 export const BOT_LINE_THREAD_VISUAL_OPTS: Readonly<Omit<KiteThreadVisualOptions, 'color'>> = {
-  opacity: 0.92,
-  nearAlpha: 0.21,
-  farAlpha: 0.068,
-  attenRate: 0.105,
+  opacity: 0.96,
+  nearAlpha: 0.56,
+  farAlpha: 0.36,
+  attenRate: 0.028,
 };
 
 export type DelicateThreadMaterial = THREE.ShaderMaterial & {
@@ -2463,20 +2463,20 @@ export function createDelicateThreadMaterial(
         float activeFiber = ${enableSegs ? 'mix(uBaseFiberScale, vSegFiberScale, uUseSegments)' : 'uBaseFiberScale'};
 
         float distFactor = 1.0 / (1.0 + vViewDist * uAttenRate);
-        float thickAlphaBoost = clamp(0.86 + (activeThick - 1.0) * 0.28, 0.78, 1.25);
+        float thickAlphaBoost = clamp(0.92 + (activeThick - 1.0) * 0.28, 0.84, 1.28);
         float baseAlpha = mix(uFarAlpha, uNearAlpha * thickAlphaBoost, distFactor);
-        float farLod = smoothstep(38.0, 150.0, vViewDist);
-        baseAlpha = mix(baseAlpha, uFarAlpha, farLod * 0.65);
+        float farLod = smoothstep(55.0, 230.0, vViewDist);
+        baseAlpha = mix(baseAlpha, uFarAlpha, farLod * 0.45);
 
         // Close-range twisted cotton/nylon/cerol thread micro-sheen preserving true segment hue
         float closeMask = smoothstep(14.0, 1.2, vViewDist);
         float twistPhase = sin((vThreadWorldPos.x * 185.0 + vThreadWorldPos.y * 235.0 + vThreadWorldPos.z * 185.0) * activeFiber);
         vec3 fiberColor = activeColor * (0.94 + 0.12 * twistPhase * closeMask + clamp(uTension, 0.0, 1.0) * 0.04);
-        fiberColor = mix(fiberColor, fiberColor * vec3(0.90, 0.92, 0.96), farLod * 0.22);
+        fiberColor = mix(fiberColor, fiberColor * vec3(0.92, 0.94, 0.98), farLod * 0.16);
 
         float fogMix = 1.0 - exp(-pow(uFogDensity * vViewDist, 2.0));
-        vec3 finalColor = mix(fiberColor, uFogColor, clamp(fogMix * 0.24, 0.0, 0.20));
-        float finalAlpha = clamp(baseAlpha * (0.92 + 0.10 * twistPhase * closeMask) * uOpacity, 0.0, 1.0);
+        vec3 finalColor = mix(fiberColor, uFogColor, clamp(fogMix * 0.16, 0.0, 0.14));
+        float finalAlpha = clamp(baseAlpha * (0.94 + 0.08 * twistPhase * closeMask) * uOpacity, 0.0, 1.0);
         if (finalAlpha < 0.01) discard;
         gl_FragColor = vec4(finalColor, finalAlpha);
       }
@@ -2532,7 +2532,7 @@ export class KitePhysicalLine {
   private readonly renderSegThick: Float32Array;
   private readonly renderSegFiber: Float32Array;
 
-  private readonly nearRibbonMaxSegs = 22;
+  private readonly nearRibbonMaxSegs = 44;
   private readonly nearRibbonPositions: Float32Array;
   private readonly nearRibbonColors: Float32Array;
   private readonly nearRibbonFiber: Float32Array;
@@ -2555,6 +2555,7 @@ export class KitePhysicalLine {
   private lastReelExit = { x: 0, y: 1.32, z: 0 };
   private lastForwardDir = { x: 0, y: 0.4, z: -1 };
   private lastCameraPos = { x: 0, y: 1.6, z: 1 };
+  private hasCameraPos = false;
   private lastTension = 0.2;
   private lastLineLength = 15.5;
   private staticAttrsDirty = true;
@@ -2579,13 +2580,13 @@ export class KitePhysicalLine {
     this.geometry.setAttribute('aSegThickness', new THREE.BufferAttribute(this.renderSegThick, 1));
     this.geometry.setAttribute('aSegFiberScale', new THREE.BufferAttribute(this.renderSegFiber, 1));
 
-    // Fine cotton/cerol hairline thread that stays crisp near and delicately thin at distance
+    // Fine cotton/cerol hairline thread that stays crisp near and clearly readable at distance
     this.material = createDelicateThreadMaterial({
       color: visualOpts.color ?? 0xffffff,
       opacity: visualOpts.opacity ?? 1.0,
-      nearAlpha: visualOpts.nearAlpha ?? 0.25,
-      farAlpha: visualOpts.farAlpha ?? 0.18,
-      attenRate: visualOpts.attenRate ?? 0.072,
+      nearAlpha: visualOpts.nearAlpha ?? 0.62,
+      farAlpha: visualOpts.farAlpha ?? 0.40,
+      attenRate: visualOpts.attenRate ?? 0.024,
       enableVibration: true,
       enableSegments: true,
       thickness: visualOpts.thickness ?? 1.0,
@@ -2664,10 +2665,12 @@ export class KitePhysicalLine {
         varying float vDist;
         varying vec3 vWorldPos;
         void main() {
-          float centerMask = 1.0 - smoothstep(0.18, 0.96, abs(vUv.x * 2.0 - 1.0));
-          float twist = 0.86 + 0.18 * sin((vWorldPos.x * 210.0 + vWorldPos.y * 260.0 + vWorldPos.z * 210.0) * vFiber + vUv.x * 3.14159);
-          float fadeOut = 1.0 - smoothstep(4.2, 8.2, vDist);
-          float alpha = centerMask * fadeOut * (0.72 + clamp(uTension, 0.0, 1.0) * 0.16) * uOpacity;
+          float centerMask = 1.0 - smoothstep(0.16, 0.96, abs(vUv.x * 2.0 - 1.0));
+          float closeMask = smoothstep(14.0, 1.2, vDist);
+          float twist = 0.90 + 0.14 * closeMask * sin((vWorldPos.x * 210.0 + vWorldPos.y * 260.0 + vWorldPos.z * 210.0) * vFiber + vUv.x * 3.14159);
+          float nearToMidAlpha = mix(0.84, 0.50, smoothstep(8.0, 140.0, vDist));
+          float farFade = 1.0 - smoothstep(240.0, 420.0, vDist);
+          float alpha = centerMask * nearToMidAlpha * farFade * (0.86 + clamp(uTension, 0.0, 1.0) * 0.14) * uOpacity;
           if (alpha < 0.02) discard;
           gl_FragColor = vec4(vColor * twist, alpha);
         }
@@ -2842,6 +2845,7 @@ export class KitePhysicalLine {
     this.lastTension = params.tension;
     this.lastLineLength = params.lineLength;
     if (params.cameraPos) {
+      this.hasCameraPos = true;
       this.lastCameraPos.x = params.cameraPos.x;
       this.lastCameraPos.y = params.cameraPos.y;
       this.lastCameraPos.z = params.cameraPos.z;
@@ -2928,12 +2932,83 @@ export class KitePhysicalLine {
     let ribCount = 0;
     _tmpCam.set(this.lastCameraPos.x, this.lastCameraPos.y, this.lastCameraPos.z);
 
+    const pushRibbonSegment = (
+      ax: number,
+      ay: number,
+      az: number,
+      bx: number,
+      by: number,
+      bz: number,
+      r: number,
+      g: number,
+      b: number,
+      segThick: number,
+      segFiber: number,
+    ): void => {
+      if (ribCount >= this.nearRibbonMaxSegs) return;
+      const mx = (ax + bx) * 0.5;
+      const my = (ay + by) * 0.5;
+      const mz = (az + bz) * 0.5;
+      const distCam = Math.hypot(mx - _tmpCam.x, my - _tmpCam.y, mz - _tmpCam.z);
+      if (distCam >= 400 || distCam < 0.02) return;
+      _tmpDirA.set(bx - ax, by - ay, bz - az);
+      const segLen = _tmpDirA.length();
+      if (segLen <= 1e-4) return;
+      _tmpDirA.divideScalar(segLen);
+      _tmpDirB.set(_tmpCam.x - mx, _tmpCam.y - my, _tmpCam.z - mz).divideScalar(distCam);
+      _tmpPos.crossVectors(_tmpDirA, _tmpDirB);
+      if (_tmpPos.lengthSq() < 1e-6) {
+        _tmpPos.set(1, 0, 0);
+      } else {
+        _tmpPos.normalize();
+      }
+      const halfW = Math.max(0.0020, Math.min(0.20, 0.00105 * distCam)) * segThick;
+      const ox = _tmpPos.x * halfW;
+      const oy = _tmpPos.y * halfW;
+      const oz = _tmpPos.z * halfW;
+
+      const vBase = ribCount * 4;
+      const pBase = vBase * 3;
+      const uvBase = vBase * 2;
+      this.nearRibbonPositions[pBase] = ax - ox;
+      this.nearRibbonPositions[pBase + 1] = ay - oy;
+      this.nearRibbonPositions[pBase + 2] = az - oz;
+      this.nearRibbonPositions[pBase + 3] = ax + ox;
+      this.nearRibbonPositions[pBase + 4] = ay + oy;
+      this.nearRibbonPositions[pBase + 5] = az + oz;
+      this.nearRibbonPositions[pBase + 6] = bx - ox;
+      this.nearRibbonPositions[pBase + 7] = by - oy;
+      this.nearRibbonPositions[pBase + 8] = bz - oz;
+      this.nearRibbonPositions[pBase + 9] = bx + ox;
+      this.nearRibbonPositions[pBase + 10] = by + oy;
+      this.nearRibbonPositions[pBase + 11] = bz + oz;
+
+      for (let k = 0; k < 4; k++) {
+        const cp = (vBase + k) * 3;
+        this.nearRibbonColors[cp] = r;
+        this.nearRibbonColors[cp + 1] = g;
+        this.nearRibbonColors[cp + 2] = b;
+        this.nearRibbonFiber[vBase + k] = segFiber;
+      }
+      this.nearRibbonUv[uvBase] = 0;
+      this.nearRibbonUv[uvBase + 1] = 0;
+      this.nearRibbonUv[uvBase + 2] = 1;
+      this.nearRibbonUv[uvBase + 3] = 0;
+      this.nearRibbonUv[uvBase + 4] = 0;
+      this.nearRibbonUv[uvBase + 5] = 1;
+      this.nearRibbonUv[uvBase + 6] = 1;
+      this.nearRibbonUv[uvBase + 7] = 1;
+      ribCount++;
+    };
+
     let staticDirty = this.staticAttrsDirty;
     if (spans.length === 0) {
       _tmpSegColor.copy(this.material.color);
       const r = _tmpSegColor.r;
       const g = _tmpSegColor.g;
       const b = _tmpSegColor.b;
+      const baseThick = (this.material.uniforms.uBaseThickness?.value as number) ?? 1.0;
+      const baseFiber = (this.material.uniforms.uBaseFiberScale?.value as number) ?? 1.0;
       if (r !== this.lastSolidR || g !== this.lastSolidG || b !== this.lastSolidB) {
         staticDirty = true;
         this.lastSolidR = r;
@@ -2957,12 +3032,27 @@ export class KitePhysicalLine {
             r,
             g,
             b,
-            1.0,
-            1.0,
+            baseThick,
+            baseFiber,
           );
+          if (this.hasCameraPos) {
+            pushRibbonSegment(
+              pos[i0],
+              pos[i0 + 1],
+              pos[i0 + 2],
+              pos[i1],
+              pos[i1 + 1],
+              pos[i1 + 2],
+              r,
+              g,
+              b,
+              baseThick,
+              baseFiber,
+            );
+          }
         }
       } else {
-        // Hot path for single-color lines (all bots): update position buffer only
+        // Hot path for single-color lines (all bots): update position buffer & fine ribbon
         const rp = this.renderPositions;
         for (let i = 0; i < N - 1 && segCount < this.maxRenderSegs; i++) {
           const i0 = i * 3;
@@ -2975,9 +3065,23 @@ export class KitePhysicalLine {
           rp[p0 + 4] = pos[i1 + 1];
           rp[p0 + 5] = pos[i1 + 2];
           segCount++;
+          if (this.hasCameraPos) {
+            pushRibbonSegment(
+              pos[i0],
+              pos[i0 + 1],
+              pos[i0 + 2],
+              pos[i1],
+              pos[i1 + 1],
+              pos[i1 + 2],
+              r,
+              g,
+              b,
+              baseThick,
+              baseFiber,
+            );
+          }
         }
       }
-      this.nearRibbonGeo.setDrawRange(0, 0);
     } else {
       staticDirty = true;
       for (let i = 0; i < N - 1 && segCount < this.maxRenderSegs; i++) {
@@ -3029,77 +3133,33 @@ export class KitePhysicalLine {
             sp.segment.fiberScale,
           );
 
-          // Add close-range camera-facing micro-ribbon quad for exact thickness & texture readability
-          if (ribCount < this.nearRibbonMaxSegs && ov0 > 0.002) {
-            const mx = (ax + bx) * 0.5;
-            const my = (ay + by) * 0.5;
-            const mz = (az + bz) * 0.5;
-            const distCam = Math.hypot(mx - _tmpCam.x, my - _tmpCam.y, mz - _tmpCam.z);
-            if (distCam < 8.4) {
-              _tmpDirA.set(bx - ax, by - ay, bz - az);
-              const segLen = _tmpDirA.length();
-              if (segLen > 1e-4) {
-                _tmpDirA.divideScalar(segLen);
-                _tmpDirB.set(_tmpCam.x - mx, _tmpCam.y - my, _tmpCam.z - mz).normalize();
-                _tmpPos.crossVectors(_tmpDirA, _tmpDirB);
-                if (_tmpPos.lengthSq() < 1e-6) {
-                  _tmpPos.set(1, 0, 0);
-                } else {
-                  _tmpPos.normalize();
-                }
-                const halfW = 0.00145 * sp.segment.thickness * Math.max(1.0, Math.min(2.2, 0.8 + distCam * 0.16));
-                const ox = _tmpPos.x * halfW;
-                const oy = _tmpPos.y * halfW;
-                const oz = _tmpPos.z * halfW;
-
-                const vBase = ribCount * 4;
-                const pBase = vBase * 3;
-                const uvBase = vBase * 2;
-                // v0 = A - side, v1 = A + side, v2 = B - side, v3 = B + side
-                this.nearRibbonPositions[pBase] = ax - ox;
-                this.nearRibbonPositions[pBase + 1] = ay - oy;
-                this.nearRibbonPositions[pBase + 2] = az - oz;
-                this.nearRibbonPositions[pBase + 3] = ax + ox;
-                this.nearRibbonPositions[pBase + 4] = ay + oy;
-                this.nearRibbonPositions[pBase + 5] = az + oz;
-                this.nearRibbonPositions[pBase + 6] = bx - ox;
-                this.nearRibbonPositions[pBase + 7] = by - oy;
-                this.nearRibbonPositions[pBase + 8] = bz - oz;
-                this.nearRibbonPositions[pBase + 9] = bx + ox;
-                this.nearRibbonPositions[pBase + 10] = by + oy;
-                this.nearRibbonPositions[pBase + 11] = bz + oz;
-
-                for (let k = 0; k < 4; k++) {
-                  const cp = (vBase + k) * 3;
-                  this.nearRibbonColors[cp] = r;
-                  this.nearRibbonColors[cp + 1] = g;
-                  this.nearRibbonColors[cp + 2] = b;
-                  this.nearRibbonFiber[vBase + k] = sp.segment.fiberScale;
-                }
-                this.nearRibbonUv[uvBase] = 0;
-                this.nearRibbonUv[uvBase + 1] = 0;
-                this.nearRibbonUv[uvBase + 2] = 1;
-                this.nearRibbonUv[uvBase + 3] = 0;
-                this.nearRibbonUv[uvBase + 4] = 0;
-                this.nearRibbonUv[uvBase + 5] = 1;
-                this.nearRibbonUv[uvBase + 6] = 1;
-                this.nearRibbonUv[uvBase + 7] = 1;
-                ribCount++;
-              }
-            }
+          if (this.hasCameraPos && ov0 > 0.002) {
+            pushRibbonSegment(
+              ax,
+              ay,
+              az,
+              bx,
+              by,
+              bz,
+              r,
+              g,
+              b,
+              sp.segment.thickness,
+              sp.segment.fiberScale,
+            );
           }
         }
       }
+    }
 
-      if (ribCount > 0) {
-        this.nearRibbonGeo.setDrawRange(0, ribCount * 6);
-        (this.nearRibbonGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-        (this.nearRibbonGeo.attributes.aRibColor as THREE.BufferAttribute).needsUpdate = true;
-        (this.nearRibbonGeo.attributes.aRibFiber as THREE.BufferAttribute).needsUpdate = true;
-        (this.nearRibbonGeo.attributes.aRibUv as THREE.BufferAttribute).needsUpdate = true;
-      } else {
-        this.nearRibbonGeo.setDrawRange(0, 0);
-      }
+    if (ribCount > 0) {
+      this.nearRibbonGeo.setDrawRange(0, ribCount * 6);
+      (this.nearRibbonGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      (this.nearRibbonGeo.attributes.aRibColor as THREE.BufferAttribute).needsUpdate = true;
+      (this.nearRibbonGeo.attributes.aRibFiber as THREE.BufferAttribute).needsUpdate = true;
+      (this.nearRibbonGeo.attributes.aRibUv as THREE.BufferAttribute).needsUpdate = true;
+    } else {
+      this.nearRibbonGeo.setDrawRange(0, 0);
     }
 
     this.geometry.setDrawRange(0, segCount * 2);
@@ -3671,6 +3731,170 @@ export class CutTrailingLineSim {
   }
 }
 
+function createFineThreadRibbonVisual(
+  maxSegs: number,
+  colorHex: number,
+  opacity: number,
+  thickness: number,
+  fiberScale: number,
+): {
+  positions: Float32Array;
+  uvs: Float32Array;
+  geo: THREE.BufferGeometry;
+  mat: THREE.ShaderMaterial;
+  mesh: THREE.Mesh;
+  maxSegs: number;
+  thickness: number;
+} {
+  const maxVerts = maxSegs * 4;
+  const indices = new Uint16Array(maxSegs * 6);
+  for (let s = 0; s < maxSegs; s++) {
+    const v0 = s * 4;
+    const i0 = s * 6;
+    indices[i0] = v0;
+    indices[i0 + 1] = v0 + 1;
+    indices[i0 + 2] = v0 + 2;
+    indices[i0 + 3] = v0 + 1;
+    indices[i0 + 4] = v0 + 3;
+    indices[i0 + 5] = v0 + 2;
+  }
+  const positions = new Float32Array(maxVerts * 3);
+  const uvs = new Float32Array(maxVerts * 2);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('aRibUv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  geo.setDrawRange(0, 0);
+
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(colorHex) },
+      uOpacity: { value: opacity },
+      uFiber: { value: fiberScale },
+    },
+    vertexShader: `
+      attribute vec2 aRibUv;
+      varying vec2 vUv;
+      varying float vDist;
+      varying vec3 vWorldPos;
+      void main() {
+        vUv = aRibUv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vec4 mv = viewMatrix * wp;
+        vDist = length(mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      uniform float uFiber;
+      varying vec2 vUv;
+      varying float vDist;
+      varying vec3 vWorldPos;
+      void main() {
+        float centerMask = 1.0 - smoothstep(0.16, 0.96, abs(vUv.x * 2.0 - 1.0));
+        float closeMask = smoothstep(14.0, 1.2, vDist);
+        float twist = 0.90 + 0.14 * closeMask * sin((vWorldPos.x * 210.0 + vWorldPos.y * 260.0 + vWorldPos.z * 210.0) * uFiber + vUv.x * 3.14159);
+        float nearToMidAlpha = mix(0.80, 0.46, smoothstep(8.0, 140.0, vDist));
+        float farFade = 1.0 - smoothstep(240.0, 420.0, vDist);
+        float alpha = centerMask * nearToMidAlpha * farFade * uOpacity;
+        if (alpha < 0.02) discard;
+        gl_FragColor = vec4(uColor * twist, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: true,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.frustumCulled = false;
+  mesh.visible = false;
+  return { positions, uvs, geo, mat, mesh, maxSegs, thickness };
+}
+
+function updateFineThreadRibbonFromPolyline(
+  ribbon: ReturnType<typeof createFineThreadRibbonVisual>,
+  polyline: Float32Array,
+  nodeCount: number,
+  cameraPos?: { x: number; y: number; z: number } | null,
+): void {
+  if (!cameraPos || nodeCount < 2) {
+    ribbon.geo.setDrawRange(0, 0);
+    ribbon.mesh.visible = false;
+    return;
+  }
+  const segTotal = Math.min(ribbon.maxSegs, nodeCount - 1);
+  let ribCount = 0;
+  for (let i = 0; i < segTotal; i++) {
+    const i0 = i * 3;
+    const i1 = (i + 1) * 3;
+    const ax = polyline[i0];
+    const ay = polyline[i0 + 1];
+    const az = polyline[i0 + 2];
+    const bx = polyline[i1];
+    const by = polyline[i1 + 1];
+    const bz = polyline[i1 + 2];
+    const mx = (ax + bx) * 0.5;
+    const my = (ay + by) * 0.5;
+    const mz = (az + bz) * 0.5;
+    const distCam = Math.hypot(mx - cameraPos.x, my - cameraPos.y, mz - cameraPos.z);
+    if (distCam >= 400 || distCam < 0.02) continue;
+    _tmpDirA.set(bx - ax, by - ay, bz - az);
+    const segLen = _tmpDirA.length();
+    if (segLen <= 1e-4) continue;
+    _tmpDirA.divideScalar(segLen);
+    _tmpDirB.set(cameraPos.x - mx, cameraPos.y - my, cameraPos.z - mz).divideScalar(distCam);
+    _tmpPos.crossVectors(_tmpDirA, _tmpDirB);
+    if (_tmpPos.lengthSq() < 1e-6) {
+      _tmpPos.set(1, 0, 0);
+    } else {
+      _tmpPos.normalize();
+    }
+    const halfW = Math.max(0.0020, Math.min(0.20, 0.00105 * distCam)) * ribbon.thickness;
+    const ox = _tmpPos.x * halfW;
+    const oy = _tmpPos.y * halfW;
+    const oz = _tmpPos.z * halfW;
+
+    const vBase = ribCount * 4;
+    const pBase = vBase * 3;
+    const uvBase = vBase * 2;
+    ribbon.positions[pBase] = ax - ox;
+    ribbon.positions[pBase + 1] = ay - oy;
+    ribbon.positions[pBase + 2] = az - oz;
+    ribbon.positions[pBase + 3] = ax + ox;
+    ribbon.positions[pBase + 4] = ay + oy;
+    ribbon.positions[pBase + 5] = az + oz;
+    ribbon.positions[pBase + 6] = bx - ox;
+    ribbon.positions[pBase + 7] = by - oy;
+    ribbon.positions[pBase + 8] = bz - oz;
+    ribbon.positions[pBase + 9] = bx + ox;
+    ribbon.positions[pBase + 10] = by + oy;
+    ribbon.positions[pBase + 11] = bz + oz;
+
+    ribbon.uvs[uvBase] = 0;
+    ribbon.uvs[uvBase + 1] = 0;
+    ribbon.uvs[uvBase + 2] = 1;
+    ribbon.uvs[uvBase + 3] = 0;
+    ribbon.uvs[uvBase + 4] = 0;
+    ribbon.uvs[uvBase + 5] = 1;
+    ribbon.uvs[uvBase + 6] = 1;
+    ribbon.uvs[uvBase + 7] = 1;
+    ribCount++;
+  }
+  if (ribCount > 0) {
+    ribbon.mesh.visible = true;
+    ribbon.geo.setDrawRange(0, ribCount * 6);
+    (ribbon.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (ribbon.geo.attributes.aRibUv as THREE.BufferAttribute).needsUpdate = true;
+  } else {
+    ribbon.mesh.visible = false;
+    ribbon.geo.setDrawRange(0, 0);
+  }
+}
+
 /**
  * Three.js visual controller for the severed line segment carried by a cut kite.
  */
@@ -3680,6 +3904,7 @@ export class KiteTrailingLine {
   public readonly material: DelicateThreadMaterial;
   public readonly lineMesh: THREE.Line;
   private readonly visualOpts: KiteThreadVisualOptions;
+  private readonly ribbonVisual: ReturnType<typeof createFineThreadRibbonVisual>;
 
   constructor(nodeCount = 18, phaseOffset = 0, visualOpts: KiteThreadVisualOptions = {}) {
     this.visualOpts = { ...visualOpts };
@@ -3689,18 +3914,32 @@ export class KiteTrailingLine {
       'position',
       new THREE.BufferAttribute(this.sim.positions, 3),
     );
+    const colorHex = visualOpts.color ?? 0xf1f5fa;
+    const opacity = visualOpts.opacity ?? 1.0;
+    const thickness = visualOpts.thickness ?? 1.0;
+    const fiberScale = visualOpts.fiberScale ?? 1.0;
     this.material = createDelicateThreadMaterial({
-      color: visualOpts.color ?? 0xf1f5fa,
-      opacity: visualOpts.opacity ?? 1.0,
-      nearAlpha: visualOpts.nearAlpha ?? 0.21,
-      farAlpha: visualOpts.farAlpha ?? 0.08,
-      attenRate: visualOpts.attenRate ?? 0.095,
-      thickness: visualOpts.thickness ?? 1.0,
-      fiberScale: visualOpts.fiberScale ?? 1.0,
+      color: colorHex,
+      opacity,
+      nearAlpha: visualOpts.nearAlpha ?? 0.58,
+      farAlpha: visualOpts.farAlpha ?? 0.38,
+      attenRate: visualOpts.attenRate ?? 0.026,
+      thickness,
+      fiberScale,
     });
     this.lineMesh = new THREE.Line(this.geometry, this.material);
     this.lineMesh.name = 'cut_kite_trailing_line';
     this.lineMesh.frustumCulled = false;
+
+    this.ribbonVisual = createFineThreadRibbonVisual(
+      Math.max(12, this.sim.nodeCount - 1),
+      colorHex,
+      opacity,
+      thickness,
+      fiberScale,
+    );
+    this.ribbonVisual.mesh.name = 'cut_kite_trailing_ribbon';
+    this.lineMesh.add(this.ribbonVisual.mesh);
   }
 
   public resetFromLineSlice(
@@ -3742,6 +3981,7 @@ export class KiteTrailingLine {
     if (!res) return null;
     if (res.keptMeters <= 0.05 || !this.sim.initialized) {
       this.lineMesh.visible = false;
+      this.ribbonVisual.mesh.visible = false;
     } else {
       this.lineMesh.visible = true;
       (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
@@ -3766,9 +4006,11 @@ export class KiteTrailingLine {
     branchPin: { x: number; y: number; z: number } | null = null,
     skipVisualUpload = false,
     marimbaHookPin: MarimbaTrailingLinePin | null = null,
+    cameraPos: { x: number; y: number; z: number } | null = null,
   ): void {
     if (!this.sim.initialized && this.sim.totalLengthMeters <= 0.05) {
       this.lineMesh.visible = false;
+      this.ribbonVisual.mesh.visible = false;
       return;
     }
     this.sim.step(
@@ -3783,12 +4025,20 @@ export class KiteTrailingLine {
     );
     if (!skipVisualUpload && this.lineMesh.visible) {
       (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      updateFineThreadRibbonFromPolyline(
+        this.ribbonVisual,
+        this.sim.positions,
+        this.sim.nodeCount,
+        cameraPos,
+      );
     }
   }
 
   public dispose(): void {
     this.geometry.dispose();
     this.material.dispose();
+    this.ribbonVisual.geo.dispose();
+    this.ribbonVisual.mat.dispose();
   }
 }
 
@@ -3820,6 +4070,7 @@ export class DetachedLinePieceEntity {
   public sliceStress = 0;
   public ageAfterLanding = 0;
   private readonly visualOpts: KiteThreadVisualOptions;
+  private readonly ribbonVisual: ReturnType<typeof createFineThreadRibbonVisual>;
 
   constructor(
     piece: DetachedLinePieceData,
@@ -3837,20 +4088,34 @@ export class DetachedLinePieceEntity {
     this.prevPositions = new Float32Array(piece.prevPositions);
     this.phaseOffset = piece.phaseOffset;
 
+    const opacity = visualOpts.opacity ?? 1.0;
+    const thickness = visualOpts.thickness ?? 1.0;
+    const fiberScale = visualOpts.fiberScale ?? 1.0;
+
     this.geometry = new THREE.BufferGeometry();
     this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
     this.material = createDelicateThreadMaterial({
       color: this.colorHex,
-      opacity: visualOpts.opacity ?? 1.0,
-      nearAlpha: visualOpts.nearAlpha ?? 0.21,
-      farAlpha: visualOpts.farAlpha ?? 0.08,
-      attenRate: visualOpts.attenRate ?? 0.095,
-      thickness: visualOpts.thickness ?? 1.0,
-      fiberScale: visualOpts.fiberScale ?? 1.0,
+      opacity,
+      nearAlpha: visualOpts.nearAlpha ?? 0.58,
+      farAlpha: visualOpts.farAlpha ?? 0.38,
+      attenRate: visualOpts.attenRate ?? 0.026,
+      thickness,
+      fiberScale,
     });
     this.lineMesh = new THREE.Line(this.geometry, this.material);
     this.lineMesh.name = 'detached_line_piece';
     this.lineMesh.frustumCulled = false;
+
+    this.ribbonVisual = createFineThreadRibbonVisual(
+      Math.max(6, this.nodeCount - 1),
+      this.colorHex,
+      opacity,
+      thickness,
+      fiberScale,
+    );
+    this.ribbonVisual.mesh.name = 'detached_line_piece_ribbon';
+    this.lineMesh.add(this.ribbonVisual.mesh);
   }
 
   public getHeadPosition(): { x: number; y: number; z: number } {
@@ -3973,6 +4238,7 @@ export class DetachedLinePieceEntity {
     groundHeightFn: (x: number, z: number) => number,
     skipVisualUpload = false,
     hookPin: { point: { x: number; y: number; z: number }; paramU: number } | null = null,
+    cameraPos: { x: number; y: number; z: number } | null = null,
   ): void {
     const dt = Math.min(Math.max(rawDt, 0), 0.05);
     if (dt <= 0) return;
@@ -4102,11 +4368,19 @@ export class DetachedLinePieceEntity {
 
     if (!skipVisualUpload) {
       (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      updateFineThreadRibbonFromPolyline(
+        this.ribbonVisual,
+        this.positions,
+        this.nodeCount,
+        cameraPos,
+      );
     }
   }
 
   public dispose(): void {
     this.geometry.dispose();
     this.material.dispose();
+    this.ribbonVisual.geo.dispose();
+    this.ribbonVisual.mat.dispose();
   }
 }

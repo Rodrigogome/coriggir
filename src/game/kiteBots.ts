@@ -4196,9 +4196,9 @@ export class KiteBotWorldManager {
       cabrestoGeo.setAttribute('position', new THREE.BufferAttribute(cabrestoPos, 3));
       const cabrestoMat = createDelicateThreadMaterial({
         color: 0xe8eff7,
-        nearAlpha: 0.14,
-        farAlpha: 0.055,
-        attenRate: 0.105,
+        nearAlpha: 0.44,
+        farAlpha: 0.28,
+        attenRate: 0.032,
       });
       const cabrestoMesh = new THREE.Line(cabrestoGeo, cabrestoMat);
       cabrestoMesh.frustumCulled = false;
@@ -5406,6 +5406,14 @@ export class KiteBotWorldManager {
     const botRabiolaAparoPins = this._botRabiolaAparoPinsScratch;
     botRabiolaAparoPins.clear();
 
+    let obsPos: { x: number; y: number; z: number } | undefined;
+    if (playerPos) {
+      this._obsPosScratch.x = playerPos.x;
+      this._obsPosScratch.y = playerPos.y + 1.6;
+      this._obsPosScratch.z = playerPos.z;
+      obsPos = this._obsPosScratch;
+    }
+
     for (let i = this.cutKites.length - 1; i >= 0; i--) {
       const c = this.cutKites[i];
       if (c.state.collected || (!c.state.fromPlayer && c.state.ageAfterLanding > 65)) {
@@ -5635,6 +5643,7 @@ export class KiteBotWorldManager {
         branchPin,
         skipVisualUploads,
         hookedLinePin,
+        obsPos ?? null,
       );
 
       if (c.rabiola) {
@@ -5836,13 +5845,6 @@ export class KiteBotWorldManager {
     }
 
     // Step independent falling severed rabiola pieces
-    let obsPos: { x: number; y: number; z: number } | undefined;
-    if (playerPos) {
-      this._obsPosScratch.x = playerPos.x;
-      this._obsPosScratch.y = playerPos.y + 1.6;
-      this._obsPosScratch.z = playerPos.z;
-      obsPos = this._obsPosScratch;
-    }
     for (let i = this.detachedRabiolas.length - 1; i >= 0; i--) {
       const dr = this.detachedRabiolas[i];
       if (dr.collected) {
@@ -5893,6 +5895,7 @@ export class KiteBotWorldManager {
         surfaceHeightAt,
         skipVisualUploads,
         dlHookPin,
+        obsPos ?? null,
       );
       if (dl.ageAfterLanding > 35) {
         this.scene.remove(dl.lineMesh);
@@ -6084,9 +6087,9 @@ export class KiteBotWorldManager {
     cabrestoGeo.setAttribute('position', new THREE.BufferAttribute(cabrestoPos, 3));
     const cabrestoMat = createDelicateThreadMaterial({
       color: 0xe8eff7,
-      nearAlpha: 0.14,
-      farAlpha: 0.055,
-      attenRate: 0.105,
+      nearAlpha: 0.44,
+      farAlpha: 0.28,
+      attenRate: 0.032,
     });
     const cabrestoMesh = new THREE.Line(cabrestoGeo, cabrestoMat);
     cabrestoMesh.frustumCulled = false;
@@ -6101,7 +6104,7 @@ export class KiteBotWorldManager {
       thickness: lineProfile.thickness,
       fiberScale: lineProfile.fiberScale,
       ...(cutState.fromPlayer
-        ? { opacity: 1.0, nearAlpha: 0.21, farAlpha: 0.08, attenRate: 0.095 }
+        ? { opacity: 1.0, nearAlpha: 0.58, farAlpha: 0.38, attenRate: 0.026 }
         : BOT_LINE_THREAD_VISUAL_OPTS),
     });
     const knotWorld = { x: _tmpV3.x, y: _tmpV3.y, z: _tmpV3.z };
@@ -6887,6 +6890,7 @@ export class KiteBotWorldManager {
             trees: this.worldTrees,
             powerWireSpans: this.worldPowerWireSpans,
             colliderQuery,
+            cameraPos: observerPos,
           },
           skipVisualUploads,
         );
@@ -6928,6 +6932,7 @@ export class KiteBotWorldManager {
           colliderQuery,
           slowRetract: true,
           retractSpeedMax: 3.4,
+          cameraPos: observerPos,
         },
         skipVisualUploads,
       );
@@ -7070,6 +7075,7 @@ export class KiteBotWorldManager {
           powerWireSpans: this.worldPowerWireSpans,
           colliderQuery,
           cruzoPin,
+          cameraPos: observerPos,
         },
         skipVisualUploads,
       );

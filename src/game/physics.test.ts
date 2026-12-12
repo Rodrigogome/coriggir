@@ -20,7 +20,7 @@ import {
   WORLD_BOUNDS,
 } from './worldLayout';
 import { BIKE_SHOP_BOUNDS } from './bikeShopWorld';
-import { FAVELA_SHOP_BOUNDS, isNearShopCounter, KITE_SHOP_BOUNDS } from './kiteShopWorld';
+import { isNearShopCounter, KITE_SHOP_BOUNDS } from './kiteShopWorld';
 
 const EMPTY_INPUT = {
   forward: 0,
@@ -175,21 +175,25 @@ test('zone detection identifies Largo da Entrada, Avenida da Comunidade, Mirante
   assert.equal(getZoneName(22, -168), 'Campinho do Alto · Favela');
   assert.equal(getZoneName(-21.5, 68, KITE_SHOP_BOUNDS.floorY), 'Loja de Pipas do Seu Zé');
   assert.equal(getZoneName(23.0, 68.0, BIKE_SHOP_BOUNDS.floorY), 'Bicicletaria do Morro');
-  assert.equal(getZoneName(-19, -75, FAVELA_SHOP_BOUNDS.floorY), 'Loja Pipas da Laje');
+  assert.notEqual(getZoneName(-19, -75, 20.18), 'Loja Pipas da Laje');
   assert.equal(getZoneName(0, -320), 'Paredão da Pedra Grande');
 });
 
-test('Favela shop counter prompt works and leaning wooden ladders climb up and down walkable lajes smoothly', () => {
+test('Removed favela shop leaves natural terrain and leaning wooden ladders climb up and down walkable lajes smoothly', () => {
   const world = buildNeighborhoodData();
   assert.ok(world.houses.length >= 250, `Expected >= 250 favela houses, got ${world.houses.length}`);
   assert.ok(WOODEN_LADDERS.length >= 12, `Expected >= 12 wooden ladders, got ${WOODEN_LADDERS.length}`);
 
-  // Mirante Favela shop proximity
+  // Removed Favela shop has zero colliders, zero counter trigger, and smooth natural hillside ground
   assert.equal(
-    isNearShopCounter({ x: -19.2, y: FAVELA_SHOP_BOUNDS.floorY, z: -75.0 }),
-    true,
+    world.boxColliders.some((c) => c.id.startsWith('favela-shop-')),
+    false,
   );
+  assert.equal(isNearShopCounter({ x: -19.2, y: 20.18, z: -75.0 }), false);
   assert.equal(isNearShopCounter({ x: 2.0, y: 20.0, z: -74.0 }), false);
+  assert.ok(isNearShopCounter({ x: -21.8, y: KITE_SHOP_BOUNDS.floorY, z: 68.0 }));
+  const oldShopGround = surfaceHeightAt(-19.0, -75.0);
+  assert.ok(oldShopGround >= 19.5 && oldShopGround <= 22.5);
 
   // Player climbs wooden construction ladder onto walkable laje rooftop and climbs back down
   const ladder0 = WOODEN_LADDERS[0];

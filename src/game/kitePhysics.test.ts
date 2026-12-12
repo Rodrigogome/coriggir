@@ -466,8 +466,11 @@ test('silk shader flight visuals update safely on all kite models and rabiola ri
   rabiola.dispose();
 
   const line = new KitePhysicalLine();
-  assert.ok(line.material.uniforms.uNearAlpha.value <= 0.26, `Expected ultra-thin near alpha <= 0.26, got ${line.material.uniforms.uNearAlpha.value}`);
-  assert.ok(line.material.uniforms.uFarAlpha.value >= 0.18, `Expected distance LOD far alpha >= 0.18, got ${line.material.uniforms.uFarAlpha.value}`);
+  assert.ok(
+    line.material.uniforms.uNearAlpha.value >= 0.48 && line.material.uniforms.uNearAlpha.value <= 0.75,
+    `Expected fine readable near alpha 0.48..0.75, got ${line.material.uniforms.uNearAlpha.value}`,
+  );
+  assert.ok(line.material.uniforms.uFarAlpha.value >= 0.30, `Expected distance LOD far alpha >= 0.30, got ${line.material.uniforms.uFarAlpha.value}`);
   line.dispose();
 });
 

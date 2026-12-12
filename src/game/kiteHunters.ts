@@ -1102,9 +1102,9 @@ export class KiteHunterWorldManager {
     const reelLineMat = createDelicateThreadMaterial({
       color: 0xf1f5fa,
       opacity: 1.0,
-      nearAlpha: 0.23,
-      farAlpha: 0.17,
-      attenRate: 0.058,
+      nearAlpha: 0.56,
+      farAlpha: 0.36,
+      attenRate: 0.028,
     });
     this.reelLineMat = reelLineMat;
 
@@ -1160,9 +1160,9 @@ export class KiteHunterWorldManager {
           cabrestoGeo.setAttribute('position', new THREE.BufferAttribute(cabrestoPos, 3));
           cabrestoMat = createDelicateThreadMaterial({
             color: 0xe8eff7,
-            nearAlpha: 0.21,
-            farAlpha: 0.15,
-            attenRate: 0.06,
+            nearAlpha: 0.44,
+            farAlpha: 0.28,
+            attenRate: 0.032,
           });
           cabrestoMesh = new THREE.Line(cabrestoGeo, cabrestoMat);
           cabrestoMesh.frustumCulled = false;
@@ -1264,6 +1264,7 @@ export class KiteHunterWorldManager {
       boxColliders?: BoxCollider[];
       cylinderColliders?: CylinderCollider[];
       colliderQuery?: ColliderQueryFn;
+      cameraPos?: { x: number; y: number; z: number };
       onCutKiteCollected?: (cutId: string, hunter: HunterBotSim | ManualXepeiroSim) => void;
     },
   ): string[] {
@@ -1327,6 +1328,7 @@ export class KiteHunterWorldManager {
           opts.boxColliders,
           opts.cylinderColliders,
           opts.colliderQuery,
+          opts.cameraPos,
         );
       }
       return collected;
@@ -1433,6 +1435,7 @@ export class KiteHunterWorldManager {
     boxColliders?: BoxCollider[],
     cylinderColliders?: CylinderCollider[],
     colliderQuery?: ColliderQueryFn,
+    cameraPos?: { x: number; y: number; z: number },
   ): void {
     const s = v.sim;
     const a = v.actor;
@@ -1590,6 +1593,7 @@ export class KiteHunterWorldManager {
             boxColliders,
             cylinderColliders,
             colliderQuery,
+            cameraPos,
           });
           return;
         }
@@ -1688,6 +1692,7 @@ export class KiteHunterWorldManager {
               boxColliders,
               cylinderColliders,
               colliderQuery,
+              cameraPos,
             });
           }
           return;

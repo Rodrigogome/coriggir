@@ -1738,8 +1738,8 @@ const VOADA_PROFILES: Record<VoadaArchetypeId, VoadaModelProfile> = {
   tradicional: {
     archetype: 'tradicional',
     massInertia: 1.0,
-    windCoupling: 0.78,
-    baseLift: 0.89,
+    windCoupling: 0.72,
+    baseLift: 0.70,
     lateralAgility: 1.0,
     baseSwayFreq: 1.55,
     rollAuthority: 0.56,
@@ -1748,13 +1748,13 @@ const VOADA_PROFILES: Record<VoadaArchetypeId, VoadaModelProfile> = {
     spinRateScale: 1.35,
     idealRabiolaMeters: 16,
     baseClearanceRadius: 0.40,
-    stallSinkRate: 1.58,
+    stallSinkRate: 1.50,
   },
   pipao_latao: {
     archetype: 'pipao_latao',
     massInertia: 1.48,
-    windCoupling: 0.68,
-    baseLift: 0.90,
+    windCoupling: 0.58,
+    baseLift: 0.65,
     lateralAgility: 0.72,
     baseSwayFreq: 1.05,
     rollAuthority: 0.42,
@@ -1763,13 +1763,13 @@ const VOADA_PROFILES: Record<VoadaArchetypeId, VoadaModelProfile> = {
     spinRateScale: 0.88,
     idealRabiolaMeters: 48,
     baseClearanceRadius: 0.62,
-    stallSinkRate: 1.48,
+    stallSinkRate: 1.78,
   },
   raia: {
     archetype: 'raia',
     massInertia: 0.88,
-    windCoupling: 0.92,
-    baseLift: 0.89,
+    windCoupling: 0.80,
+    baseLift: 0.68,
     lateralAgility: 1.42,
     baseSwayFreq: 2.05,
     rollAuthority: 0.78,
@@ -1778,13 +1778,13 @@ const VOADA_PROFILES: Record<VoadaArchetypeId, VoadaModelProfile> = {
     spinRateScale: 1.65,
     idealRabiolaMeters: 0,
     baseClearanceRadius: 0.44,
-    stallSinkRate: 1.70,
+    stallSinkRate: 1.60,
   },
   raia_azul: {
     archetype: 'raia_azul',
     massInertia: 0.86,
-    windCoupling: 0.93,
-    baseLift: 0.90,
+    windCoupling: 0.81,
+    baseLift: 0.69,
     lateralAgility: 1.46,
     baseSwayFreq: 2.08,
     rollAuthority: 0.80,
@@ -1793,13 +1793,13 @@ const VOADA_PROFILES: Record<VoadaArchetypeId, VoadaModelProfile> = {
     spinRateScale: 1.68,
     idealRabiolaMeters: 0,
     baseClearanceRadius: 0.44,
-    stallSinkRate: 1.68,
+    stallSinkRate: 1.59,
   },
   raia_veloster: {
     archetype: 'raia_veloster',
     massInertia: 0.80,
-    windCoupling: 0.96,
-    baseLift: 0.88,
+    windCoupling: 0.84,
+    baseLift: 0.67,
     lateralAgility: 1.56,
     baseSwayFreq: 2.22,
     rollAuthority: 0.86,
@@ -1808,13 +1808,13 @@ const VOADA_PROFILES: Record<VoadaArchetypeId, VoadaModelProfile> = {
     spinRateScale: 1.78,
     idealRabiolaMeters: 0,
     baseClearanceRadius: 0.46,
-    stallSinkRate: 1.74,
+    stallSinkRate: 1.64,
   },
   peixinho: {
     archetype: 'peixinho',
     massInertia: 0.78,
-    windCoupling: 0.86,
-    baseLift: 0.87,
+    windCoupling: 0.76,
+    baseLift: 0.67,
     lateralAgility: 1.26,
     baseSwayFreq: 2.15,
     rollAuthority: 0.68,
@@ -1823,13 +1823,13 @@ const VOADA_PROFILES: Record<VoadaArchetypeId, VoadaModelProfile> = {
     spinRateScale: 1.55,
     idealRabiolaMeters: 10,
     baseClearanceRadius: 0.34,
-    stallSinkRate: 1.62,
+    stallSinkRate: 1.48,
   },
   flechinha: {
     archetype: 'flechinha',
     massInertia: 0.84,
-    windCoupling: 0.84,
-    baseLift: 0.86,
+    windCoupling: 0.74,
+    baseLift: 0.66,
     lateralAgility: 1.18,
     baseSwayFreq: 1.92,
     rollAuthority: 0.64,
@@ -1838,7 +1838,7 @@ const VOADA_PROFILES: Record<VoadaArchetypeId, VoadaModelProfile> = {
     spinRateScale: 1.75,
     idealRabiolaMeters: 12,
     baseClearanceRadius: 0.36,
-    stallSinkRate: 1.68,
+    stallSinkRate: 1.52,
   },
 };
 
@@ -2251,7 +2251,9 @@ export function stepCutKiteGlideFall(
   cut.voadaOscPhase = oscPhase;
 
   const decayStart = isMovingCut ? embaloDuration + dartsDuration * 0.72 : 0.15;
-  const liftDecayT = clamp((cut.cutElapsed - decayStart) / (2.35 * Math.sqrt(profile.massInertia)), 0, 1);
+  const sqrtMass = Math.sqrt(profile.massInertia);
+  const liftDecayT = clamp((cut.cutElapsed - decayStart) / (3.2 * sqrtMass), 0, 1);
+  const lateGlideFade = clamp((cut.cutElapsed - (decayStart + 9.0)) / (7.0 * sqrtMass), 0, 1);
 
   // Kite frame orientation & true relative airflow for angle-of-attack lift & pressure torque
   const faceNormal = rotateLocalToWorld({ x: 0, y: 0, z: 1 }, cut.yaw, cut.pitch, cut.roll);
@@ -2271,15 +2273,25 @@ export function stepCutKiteGlideFall(
     faceNormal.x * relDirX + faceNormal.y * relDirY + faceNormal.z * relDirZ,
   );
   const sailCatch = 0.55 + 0.45 * Math.sin(faceDotAir * Math.PI * 0.5);
-  const aoaLiftMod = 0.88 + 0.18 * sailCatch;
+  const aoaLiftMod = 0.78 + 0.26 * sailCatch;
 
-  // Residual lift: gentle long-line glide vs progressive lift loss with stall slip in unstable tumble
-  const stableLift = profile.baseLift * (0.98 - liftDecayT * 0.24 + 0.04 * lineRatio);
-  const effectiveLift = clamp(stableLift * aoaLiftMod - unstableFactor * 0.21, 0.44, 0.98);
+  // Weight, size, airspeed & progressive glide fade govern how quickly lift falls away
+  const sizeWeightFactor = clamp(
+    0.94 + (profile.massInertia - 1.0) * 0.20 + Math.max(0, (cut.kiteScale ?? 2.2) - 2.35) * 0.08,
+    0.88,
+    1.24,
+  );
+  const curAirflowSpeed = Math.hypot(cut.vx - wind.x * 0.4, cut.vy, cut.vz - wind.z * 0.4);
+  const airspeedLiftScale = clamp(0.84 + curAirflowSpeed * 0.032, 0.82, 1.12);
+  const stableLift =
+    (profile.baseLift / sizeWeightFactor) *
+    (0.98 - liftDecayT * 0.28 - lateGlideFade * 0.28 + 0.05 * lineRatio) *
+    airspeedLiftScale;
+  const effectiveLift = clamp(stableLift * aoaLiftMod - unstableFactor * 0.22, 0.18, 0.86);
   const residualLiftRatio = justKnockedFree
-    ? 0.22
+    ? 0.20
     : effectiveLift * (1 - forwardNoseControl * 0.08) + forwardNoseControl * 0.08;
-  const gravity = 5.4;
+  const gravity = 6.2;
 
   // Continuous crosswind lateral weave (gentle wide arcs on long line, lively left-right darts on short line)
   const windDriveScale = 0.65 + Math.min(1.15, windHoriz * 0.22);
@@ -2339,11 +2351,13 @@ export function stepCutKiteGlideFall(
 
   const windCoupling =
     profile.windCoupling *
-    (0.85 + 0.22 * lineRatio) *
+    (0.86 + 0.18 * lineRatio) *
+    (1 - lateGlideFade * 0.26) *
     (1 - embaloWeight * 0.78 - dartEnvelope * 0.25);
   const linDrag =
-    ((0.52 + 0.26 * lineRatio) / Math.sqrt(profile.massInertia)) *
-    (1 - embaloWeight * 0.62 - dartEnvelope * 0.32);
+    ((0.40 + 0.18 * lineRatio + liftDecayT * 0.24 + lateGlideFade * 0.28 + unstableFactor * 0.24) /
+      sqrtMass) *
+    (1 - embaloWeight * 0.68 - dartEnvelope * 0.34);
   const ax = relVx * windCoupling + swayForceX - cut.vx * linDrag + dartX;
   const az = relVz * windCoupling + swayForceZ - cut.vz * linDrag + dartZ;
 
@@ -2352,16 +2366,17 @@ export function stepCutKiteGlideFall(
     (0.42 + 0.68 * lineRatio) *
     (0.55 + Math.min(1.0, windHoriz * 0.18)) *
     (1 - embaloWeight * 0.7) *
-    (1 - unstableFactor * 0.45);
+    (1 - unstableFactor * 0.45) *
+    (1 - lateGlideFade * 0.45);
   const heaveAccel = Math.sin(oscPhase * 0.78 + 0.65) * heaveAmp;
 
   const sinkDragMag =
-    (cut.vy < 0 ? 1.32 - unstableFactor * 0.14 : 1.08) *
+    (cut.vy < 0 ? 1.28 - unstableFactor * 0.14 : 1.08) *
     (1 - embaloWeight * 0.72 - dartEnvelope * 0.35);
   const sinkDrag = -cut.vy * sinkDragMag;
   const ay =
     -gravity * (1 - residualLiftRatio) * (1 - embaloWeight * 0.58 - dartEnvelope * 0.24) +
-    wind.y * (0.28 + 0.14 * lineRatio) * (1 - embaloWeight * 0.55) +
+    wind.y * (0.10 + 0.05 * lineRatio) * (1 - embaloWeight * 0.55) * (1 - lateGlideFade * 0.75) +
     heaveAccel +
     sinkDrag +
     dartY;
@@ -2371,8 +2386,8 @@ export function stepCutKiteGlideFall(
   cut.vz += az * dt;
 
   const maxHorizSpeed =
-    (6.2 + 1.8 * shortLineFactor + Math.min(2.2, windHoriz * 0.35)) +
-    Math.max(embaloWeight, dartEnvelope * 0.75) * Math.max(0, initSpd - 6.2);
+    (5.6 + 1.4 * shortLineFactor + Math.min(1.8, windHoriz * 0.28)) * (1 - lateGlideFade * 0.24) +
+    Math.max(embaloWeight, dartEnvelope * 0.75) * Math.max(0, initSpd - 5.6);
   const horizSpeed = Math.hypot(cut.vx, cut.vz);
   if (horizSpeed > maxHorizSpeed) {
     const s = maxHorizSpeed / horizSpeed;
@@ -2380,9 +2395,9 @@ export function stepCutKiteGlideFall(
     cut.vz *= s;
   }
 
-  const maxModelSink = Math.max(-1.84, -profile.stallSinkRate - unstableFactor * 0.18);
+  const maxModelSink = Math.max(-2.25, -profile.stallSinkRate - unstableFactor * 0.12 - lateGlideFade * 0.42);
   const minVy = (justKnockedFree ? -3.8 : maxModelSink) - Math.max(embaloWeight, dartEnvelope * 0.55) * 8.0;
-  const maxVy = 3.2 + Math.max(embaloWeight, dartEnvelope * 0.55) * 7.0;
+  const maxVy = 3.0 + Math.max(embaloWeight, dartEnvelope * 0.55) * 7.0;
   if (cut.vy < minVy) {
     cut.vy = minVy;
   } else if (cut.vy > maxVy) {

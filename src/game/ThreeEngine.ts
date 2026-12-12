@@ -184,7 +184,6 @@ import {
 } from './kiteCruzo';
 import { WorldObstacleSnagIndex } from './obstacleSnag';
 import {
-  buildFavelaKiteShopBuilding,
   buildKiteShopBuilding,
   isNearShopCounter,
 } from './kiteShopWorld';
@@ -301,10 +300,7 @@ import {
   applyTerrainTriplanarRockDetail,
   createOutdoorEnvironmentTexture,
 } from './materialShaders';
-import {
-  createLeafClusterGeo,
-  createSculptedRockGeo,
-} from './organicMeshes';
+import { createSculptedRockGeo } from './organicMeshes';
 import {
   applyLookDelta,
   createInitialPlayerState,
@@ -496,8 +492,6 @@ export class ThreeEngine {
   }> = [];
   private editableFoliageMeshes: THREE.Mesh[] = [];
   private editableMicroDetailMeshes: THREE.Mesh[] = [];
-  private hillTreesMesh: THREE.InstancedMesh | null = null;
-  private hillTreesTotalCount = 0;
   private baseFogDensity: number = SUN_SKY_CONSTANTS.fogDensity;
   private bikeShopGroup: THREE.Group | null = null;
   private bambooShopGroup: THREE.Group | null = null;
@@ -776,10 +770,10 @@ export class ThreeEngine {
         this.player.pitch = 0.08;
         this.player.y = surfaceHeightAt(fx, -56.0);
       } else if (atParam === 'favelashop') {
-        this.player.x = -10.5;
-        this.player.z = -75.0;
+        this.player.x = -1.5;
+        this.player.z = -74.0;
         this.player.yaw = Math.PI / 2;
-        this.player.y = surfaceHeightAt(-10.5, -75.0);
+        this.player.y = surfaceHeightAt(-1.5, -74.0);
       } else if (atParam === 'laje') {
         this.player.x = -12.5;
         this.player.z = 51.0;
@@ -1073,6 +1067,12 @@ export class ThreeEngine {
     }
   }
 
+  private syncSkyDomeScale(): void {
+    if (!this.skyDomeMesh) return;
+    const safeRadius = Math.max(850, this.camera.far * 0.84);
+    this.skyDomeMesh.scale.setScalar(safeRadius / 2800);
+  }
+
   private setupSkyAndLights(applyInlineOutput: boolean): void {
     // Sunny blue sky dome with dual-layer volumetric cumulus & cirrus clouds
     const skyDome = createSunnyBlueSkyDome(this.sunDir, applyInlineOutput);
@@ -1080,6 +1080,7 @@ export class ThreeEngine {
     this.skyDomeMesh = skyDome.mesh;
     this.skyDomeMat = skyDome.material;
     this.skyDomeDispose = skyDome.dispose;
+    this.syncSkyDomeScale();
 
     // Warm Crisp Sun Key Light with player-following shadow frustum
     const sunLight = new THREE.DirectionalLight(0xfff5e4, 2.52);
@@ -1228,16 +1229,11 @@ export class ThreeEngine {
     this.scene.add(campMesh);
     disposables.push(campGeo, campMat);
 
-    // 8. Fixed Shops (Bairro Kite Shop, Favela Kite Shop, Bike Shop)
+    // 8. Fixed Shops (Bairro Kite Shop, Bike Shop, Barraca de Bambu)
     const bairroShop = buildKiteShopBuilding(res, castShadows);
     this.scene.add(bairroShop.group);
     this.vendorHeadRefs.push(...bairroShop.vendorHeads);
     disposables.push(bairroShop);
-
-    const favelaShop = buildFavelaKiteShopBuilding(res, castShadows);
-    this.scene.add(favelaShop.group);
-    this.vendorHeadRefs.push(...favelaShop.vendorHeads);
-    disposables.push(favelaShop);
 
     const bikeShopGroup = buildBikeShopBuilding(castShadows, res);
     this.bikeShopGroup = bikeShopGroup;
@@ -1358,96 +1354,12 @@ export class ThreeEngine {
     this.editorPreviewGroup.visible = false;
     this.scene.add(this.editorPreviewGroup);
 
-    // 10b. Organic Tropical Forest Skirt Below Pedra Grande + Atlantic Forest Flanks + Granite Cliff Boulders
+    // 10b. Granite Cliff Boulders (trunked hillside trees come from world-map doc.trees; trunkless bush blobs removed)
     const terrainNormalY = (tx: number, tz: number): number => {
       const dx = (terrainHeightAt(tx + 2, tz) - terrainHeightAt(tx - 2, tz)) / 4;
       const dz = (terrainHeightAt(tx, tz + 2) - terrainHeightAt(tx, tz - 2)) / 4;
       return 1 / Math.hypot(dx, 1, dz);
     };
-
-    const hillTreePoints: Array<{ x: number; z: number; scale: number; hue: number }> = [];
-    const hillTreeTarget = this.isSoftwareGl ? 220 : 420;
-    const hillBaseSplit = Math.round(hillTreeTarget * 0.62);
-    for (let i = 0; i < hillTreeTarget * 2 && hillTreePoints.length < hillTreeTarget; i++) {
-      let hx: number;
-      let hz: number;
-      let sc = 2.0 + ((i * 37) % 10) * 0.14;
-      if (i < hillBaseSplit * 1.6) {
-        const jitterX = Math.sin(i * 1.73) * 14;
-        hx = (((i * 73) % 440) - 220) + jitterX;
-        hz = -182 - ((i * 29) % 38) - Math.cos(hx * 0.04) * 5;
-        sc = 2.1 + ((i * 17) % 8) * 0.18;
-      } else {
-        const side = i % 2 === 0 ? -1 : 1;
-        hx = side * (98 + ((i * 41) % 175));
-        hz = 86 - ((i * 31) % 290);
-        sc = 1.95 + ((i * 19) % 7) * 0.16;
-      }
-      const ny = terrainNormalY(hx, hz);
-      const hy = terrainHeightAt(hx, hz);
-      if (ny < 0.66 || hy > 74) continue;
-      hillTreePoints.push({
-        x: hx,
-        z: hz,
-        scale: sc,
-        hue: 0.27 + ((i % 7) - 3) * 0.01,
-      });
-    }
-
-    if (hillTreePoints.length > 0) {
-      // Deterministic shuffle so profile.hillTreesScale thins the hillside uniformly
-      for (let i = hillTreePoints.length - 1; i > 0; i--) {
-        const j = (i * 7919 + 104729) % (i + 1);
-        const tmp = hillTreePoints[i];
-        hillTreePoints[i] = hillTreePoints[j];
-        hillTreePoints[j] = tmp;
-      }
-      const hillCanopyGeo = createLeafClusterGeo(1.85);
-      const hillCanopyMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: textures.foliageMap,
-        normalMap: textures.foliageNormal,
-        normalScale: new THREE.Vector2(0.85, 0.85),
-        alphaTest: 0.36,
-        side: THREE.DoubleSide,
-        roughness: 0.86,
-        metalness: 0.0,
-        envMapIntensity: 0.22,
-      });
-      const hillTrees = new THREE.InstancedMesh(hillCanopyGeo, hillCanopyMat, hillTreePoints.length);
-      const dummy = new THREE.Object3D();
-      const treeColor = new THREE.Color();
-      for (let i = 0; i < hillTreePoints.length; i++) {
-        const pt = hillTreePoints[i];
-        const hy = terrainHeightAt(pt.x, pt.z) + pt.scale * 0.32;
-        dummy.position.set(pt.x, hy, pt.z);
-        dummy.scale.set(
-          pt.scale * (1.16 + ((i * 13) % 5) * 0.05),
-          pt.scale * (0.86 + ((i * 7) % 5) * 0.04),
-          pt.scale * (1.14 + ((i * 11) % 5) * 0.05),
-        );
-        dummy.rotation.set(
-          Math.sin(i * 1.9) * 0.12,
-          i * 1.17,
-          Math.cos(i * 2.3) * 0.12,
-        );
-        dummy.updateMatrix();
-        hillTrees.setMatrixAt(i, dummy.matrix);
-        treeColor.setHSL(pt.hue, 0.38 + (i % 3) * 0.05, 0.15 + (i % 5) * 0.02);
-        hillTrees.setColorAt(i, treeColor);
-      }
-      hillTrees.castShadow = this.castShadows && this.activeProfile.foliageShadowEnabled;
-      hillTrees.receiveShadow = this.castShadows && this.activeProfile.foliageShadowEnabled;
-      hillTrees.count = Math.max(
-        1,
-        Math.round(hillTreePoints.length * this.activeProfile.hillTreesScale),
-      );
-      hillTrees.computeBoundingSphere();
-      this.hillTreesMesh = hillTrees;
-      this.hillTreesTotalCount = hillTreePoints.length;
-      this.scene.add(hillTrees);
-      disposables.push(hillCanopyGeo, hillCanopyMat);
-    }
 
     // Granite cliff boulders grounded firmly along Pedra Grande rocky base talus & ledges
     const cliffRockGeo = createSculptedRockGeo(1.85, 37);
@@ -1572,9 +1484,9 @@ export class ThreeEngine {
     );
     const cabrestoMat = createDelicateThreadMaterial({
       color: 0xe8eff7,
-      nearAlpha: 0.15,
-      farAlpha: 0.06,
-      attenRate: 0.10,
+      nearAlpha: 0.44,
+      farAlpha: 0.28,
+      attenRate: 0.032,
     });
     this.cabrestoMesh = new THREE.Line(this.cabrestoGeo, cabrestoMat);
     this.cabrestoMesh.frustumCulled = false;
@@ -1635,8 +1547,6 @@ export class ThreeEngine {
       this.terrainChunkMeshes = [];
       this.editableFoliageMeshes = [];
       this.editableMicroDetailMeshes = [];
-      this.hillTreesMesh = null;
-      this.hillTreesTotalCount = 0;
       this.bikeShopGroup = null;
       this.bambooShopGroup = null;
       this.disposeLiveNpcManagers();
@@ -4996,6 +4906,7 @@ export class ThreeEngine {
       this.camera.far = targetFar;
       this.camera.updateProjectionMatrix();
     }
+    this.syncSkyDomeScale();
 
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
@@ -5053,14 +4964,6 @@ export class ThreeEngine {
       const m = this.editableFoliageMeshes[i];
       m.castShadow = allowFoliageShadow;
       m.receiveShadow = allowFoliageShadow;
-    }
-    if (this.hillTreesMesh) {
-      this.hillTreesMesh.castShadow = allowFoliageShadow;
-      this.hillTreesMesh.receiveShadow = allowFoliageShadow;
-      this.hillTreesMesh.count = Math.max(
-        1,
-        Math.round(this.hillTreesTotalCount * profile.hillTreesScale),
-      );
     }
     for (let i = 0; i < this.editableMicroDetailMeshes.length; i++) {
       this.editableMicroDetailMeshes[i].visible = profile.houseMicroDetails;
@@ -8228,6 +8131,7 @@ export class ThreeEngine {
           boxColliders: this.worldData.boxColliders,
           cylinderColliders: this.worldData.cylinderColliders,
           colliderQuery: this.colliderQuery,
+          cameraPos: this.camera.position,
           onCutKiteCollected: (cutId) => {
             this.botManager?.markCutKiteCollected(cutId);
           },

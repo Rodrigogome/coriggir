@@ -16,10 +16,8 @@ import type {
   WorldPropSpec,
 } from './types';
 import {
-  FAVELA_SHOP_BOUNDS,
   getShopColliders,
   isInsideBairroShop,
-  isInsideFavelaShop,
   isInsideKiteShop,
   KITE_SHOP_BOUNDS,
 } from './kiteShopWorld';
@@ -797,9 +795,9 @@ function morroBaseTerrainHeightAt(x: number, z: number): number {
     }
   }
 
-  // 4. Level Praça do Mirante + Pipas da Laje Favela Shop Pad at exact y = 20.0m (applied after road carving so terrain never pokes the plaza)
-  if (z >= -98 && z <= -50 && x >= -38 && x <= 28) {
-    const dxPad = x < -25 ? -25 - x : x > 12 ? x - 12 : 0;
+  // 4. Level Praça do Mirante Pad at exact y = 20.0m (applied after road carving so terrain never pokes the plaza)
+  if (z >= -98 && z <= -50 && x >= -32 && x <= 28) {
+    const dxPad = x < -15.5 ? -15.5 - x : x > 12 ? x - 12 : 0;
     const dzPad = z < -85 ? -85 - z : z > -63 ? z + 63 : 0;
     const edgeDist = Math.hypot(dxPad, dzPad);
     if (edgeDist < 12.0) {
@@ -869,19 +867,6 @@ export function surfaceHeightAt(x: number, z: number, hintY?: number): number {
     return KITE_SHOP_BOUNDS.baseY + 0.14;
   }
 
-  // Mirante Favela Shop ("Pipas da Laje") interior + threshold ramp
-  if (isInsideFavelaShop(x, z)) {
-    return FAVELA_SHOP_BOUNDS.floorY;
-  }
-  if (
-    x >= FAVELA_SHOP_BOUNDS.maxX &&
-    x <= FAVELA_SHOP_BOUNDS.maxX + 1.6 &&
-    z >= FAVELA_SHOP_BOUNDS.doorMinZ - 0.2 &&
-    z <= FAVELA_SHOP_BOUNDS.doorMaxZ + 0.2
-  ) {
-    return FAVELA_SHOP_BOUNDS.baseY + 0.14;
-  }
-
   // Bike Shop ("Bicicletaria") interior + threshold ramp
   if (isInsideBikeShop(x, z)) {
     return BIKE_SHOP_BOUNDS.floorY;
@@ -936,9 +921,6 @@ export function getZoneName(x: number, z: number, y?: number): string {
   }
   if (isInsideBairroShop(x, z, y)) {
     return 'Loja de Pipas do Seu Zé';
-  }
-  if (isInsideFavelaShop(x, z, y)) {
-    return 'Loja Pipas da Laje';
   }
   if (isInsideKiteShop(x, z, y)) {
     return 'Loja de Pipas';
@@ -1188,9 +1170,9 @@ export function buildDefaultWorldMap(): WorldMapDocument {
         return false;
       }
 
-      // Clear of Praça do Mirante + Pipas da Laje shop
+      // Clear of Praça do Mirante
       if (
-        hx + hw > FAVELA_SHOP_BOUNDS.minX - 3.5 &&
+        hx + hw > FAVELA_PLAZA_BOUNDS.minX - 4.0 &&
         hx - hw < FAVELA_PLAZA_BOUNDS.maxX + 3.5 &&
         hz + hd + extraFrontZ > FAVELA_PLAZA_BOUNDS.minZ - 3.0 &&
         hz - hd < FAVELA_PLAZA_BOUNDS.maxZ + 3.0
