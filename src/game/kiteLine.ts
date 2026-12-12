@@ -1545,7 +1545,7 @@ export class KiteLineSimulation {
     isConnectedSpan: boolean,
     colliderQuery?: ColliderQueryFn,
     trees?: readonly TreeSpec[],
-    powerWireSpans?: readonly PowerWireSpan[],
+    _powerWireSpans?: readonly PowerWireSpan[],
     recordContact = false,
   ): void {
     const margin = 0.06;
@@ -1564,17 +1564,11 @@ export class KiteLineSimulation {
       this.nodeSnaggedMask.fill(0);
     }
 
-    let nMinY = Infinity;
-    let nMaxY = -Infinity;
     let lowMinX = Infinity;
     let lowMaxX = -Infinity;
     let lowMinZ = Infinity;
     let lowMaxZ = -Infinity;
     let hasLowNodes = false;
-    let wireMinX = Infinity;
-    let wireMaxX = -Infinity;
-    let wireMinZ = Infinity;
-    let wireMaxZ = -Infinity;
 
     if (this._nodeGroundYScratch.length < endSpanExclusive) {
       this._nodeGroundYScratch = new Float32Array(endSpanExclusive);
@@ -1616,12 +1610,6 @@ export class KiteLineSimulation {
         gCacheZ[i] = nz;
         gValid[i] = 1;
       }
-      if (ny < nMinY) nMinY = ny;
-      if (ny > nMaxY) nMaxY = ny;
-      if (nx < wireMinX) wireMinX = nx;
-      if (nx > wireMaxX) wireMaxX = nx;
-      if (nz < wireMinZ) wireMinZ = nz;
-      if (nz > wireMaxZ) wireMaxZ = nz;
       // Skip spatial grid/tree lookups for sky segments high above terrain/buildings
       if (ny < gy + 24.0) {
         hasLowNodes = true;
@@ -2047,26 +2035,8 @@ export class KiteLineSimulation {
     const boxes = hasLowNodes ? (localCols ? localCols.boxes : boxColliders) : undefined;
     const cylinders = hasLowNodes ? (localCols ? localCols.cylinders : cylinderColliders) : undefined;
 
-    let wireIndex: PowerWireSpatialIndex | null = null;
-    let nearbyWireCount = 0;
-    if (powerWireSpans && powerWireSpans.length > 0 && endSpanExclusive > boundStart) {
-      const wIdx = getPowerWireSpatialIndex(powerWireSpans);
-      const wPad = 0.25;
-      if (nMaxY >= wIdx.globalMinY - wPad && nMinY <= wIdx.globalMaxY + wPad) {
-        queryPowerWiresInBounds(
-          wIdx,
-          wireMinX - wPad,
-          wireMaxX + wPad,
-          wireMinZ - wPad,
-          wireMaxZ + wPad,
-          _nearbyWireIdxScratch,
-        );
-        wireIndex = wIdx;
-        nearbyWireCount = _nearbyWireIdxScratch.length;
-      }
-    }
-
-    // 2. Continuous segment-level clearance against trees (trunks, branches, palms, canopies), cylinders, and power wires
+    // 2. Continuous segment-level clearance against trees (trunks, branches, palms, canopies) and cylinders.
+    // Overhead power wires are intentionally NOT trapped here so active & voada lines glide past wires smoothly.
     for (let s = segStart; s < segEnd; s++) {
       // Trees & Coconut Palms
       for (let t = 0; t < nearbyTreesCount; t++) {
@@ -2114,50 +2084,6 @@ export class KiteLineSimulation {
             cyl.radius,
             'obstacle',
             0.46,
-            true,
-          );
-        }
-      }
-
-      // Overhead Power Wires (catenary spans A->M and M->B)
-      if (wireIndex && nearbyWireCount > 0 && powerWireSpans) {
-        const s0 = s * 3;
-        const s1 = (s + 1) * 3;
-        const sMinX = Math.min(pos[s0], pos[s1]) - 0.25;
-        const sMaxX = Math.max(pos[s0], pos[s1]) + 0.25;
-        const sMinY = Math.min(pos[s0 + 1], pos[s1 + 1]) - 0.25;
-        const sMaxY = Math.max(pos[s0 + 1], pos[s1 + 1]) + 0.25;
-        const sMinZ = Math.min(pos[s0 + 2], pos[s1 + 2]) - 0.25;
-        const sMaxZ = Math.max(pos[s0 + 2], pos[s1 + 2]) + 0.25;
-        for (let w = 0; w < nearbyWireCount; w++) {
-          const wi = _nearbyWireIdxScratch[w];
-          if (
-            sMaxX < wireIndex.minX[wi] ||
-            sMinX > wireIndex.maxX[wi] ||
-            sMaxY < wireIndex.minY[wi] ||
-            sMinY > wireIndex.maxY[wi] ||
-            sMaxZ < wireIndex.minZ[wi] ||
-            sMinZ > wireIndex.maxZ[wi]
-          ) {
-            continue;
-          }
-          const span = powerWireSpans[wi];
-          resolveSegmentVsCapsule(
-            s, s + 1,
-            span.ax, span.ay, span.az,
-            span.mx, span.my, span.mz,
-            0.045,
-            'power_wire',
-            0.52,
-            true,
-          );
-          resolveSegmentVsCapsule(
-            s, s + 1,
-            span.mx, span.my, span.mz,
-            span.bx, span.by, span.bz,
-            0.045,
-            'power_wire',
-            0.52,
             true,
           );
         }
@@ -2228,7 +2154,7 @@ export class KiteLineSimulation {
         const boxPad = margin + touchPad;
         for (let b = 0; b < boxes.length; b++) {
           const box = boxes[b];
-          if (nMaxY <= box.minY || nMinY >= box.maxY + boxPad) continue;
+          if (y <= box.minY || y >= box.maxY + boxPad) continue;
           if (box.id.endsWith('shop-counter')) continue;
           const insideStrict =
             x > box.minX - margin &&
@@ -4181,6 +4107,8 @@ export class DetachedLinePieceEntity {
   public hookParamLine = 0.5;
   public hookElapsed = 0;
   public sliceStress = 0;
+  public unhookableById: string | null = null;
+  public unhookableRemainingSec = 0;
   public ageAfterLanding = 0;
   private readonly visualOpts: KiteThreadVisualOptions;
   private readonly ribbonVisual: ReturnType<typeof createFineThreadRibbonVisual>;
@@ -4344,6 +4272,13 @@ export class DetachedLinePieceEntity {
   ): void {
     const dt = Math.min(Math.max(rawDt, 0), 0.05);
     if (dt <= 0) return;
+
+    if (this.unhookableRemainingSec > 0) {
+      this.unhookableRemainingSec = Math.max(0, this.unhookableRemainingSec - dt);
+      if (this.unhookableRemainingSec <= 0) {
+        this.unhookableById = null;
+      }
+    }
 
     if (hookPin) {
       this.hasLanded = false;

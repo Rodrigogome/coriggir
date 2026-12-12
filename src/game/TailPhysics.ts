@@ -1591,28 +1591,25 @@ export class TailPhysics {
         }
       }
 
-      // Colisão com o terreno e estruturas sólidas na última iteração
-      if (iter === cfg.constraintIterations - 1) {
-        const solidResolver = kiteState.solidObstacleResolver;
-        for (let i = startSpineIdx; i < this.spineNodeCount; i++) {
-          const idx = i * 3;
-          let sx = this.spinePos[idx];
-          let sy = this.spinePos[idx + 1];
-          let sz = this.spinePos[idx + 2];
-          if (sy <= this.spineGroundCache[i] + 3.0) {
-            const gy = this.sampleSpineGround(i, sx, sz, sy, groundHeightFn) + 0.035;
-            if (sy < gy) {
-              sy = gy;
-              this.spinePos[idx + 1] = gy;
-            }
+      // Colisão com o terreno e deslizamento tangencial em estruturas sólidas em cada iteração PBD
+      const solidResolver = kiteState.solidObstacleResolver;
+      const checkGroundThisIter = iter === cfg.constraintIterations - 1;
+      for (let i = startSpineIdx; i < this.spineNodeCount; i++) {
+        const idx = i * 3;
+        let sx = this.spinePos[idx];
+        let sy = this.spinePos[idx + 1];
+        let sz = this.spinePos[idx + 2];
+        if (checkGroundThisIter && sy <= this.spineGroundCache[i] + 3.0) {
+          const gy = this.sampleSpineGround(i, sx, sz, sy, groundHeightFn) + 0.035;
+          if (sy < gy) {
+            sy = gy;
+            this.spinePos[idx + 1] = gy;
           }
-          if (solidResolver) {
-            const pushed = solidResolver(sx, sy, sz);
-            if (pushed) {
-              this.spinePos[idx] = pushed.x;
-              this.spinePos[idx + 1] = pushed.y;
-              this.spinePos[idx + 2] = pushed.z;
-            }
+        }
+        if (solidResolver) {
+          const pushed = solidResolver(sx, sy, sz);
+          if (pushed) {
+            this.applySolidSliding(this.spinePos, this.spinePrev, idx, pushed);
           }
         }
       }
@@ -1620,6 +1617,7 @@ export class TailPhysics {
 
     // Passe final raiz->ponta evitando estiramento elástico excessivo em puxões bruscos
     if (!this.freeFallMode && centerSnagIdx < 0) {
+      const solidResolverPost = kiteState.solidObstacleResolver;
       const maxSegLen = this.cordSegmentLength * 1.06;
       const maxSegLenSq = maxSegLen * maxSegLen;
       for (let i = 0; i < this.spineNodeCount - 1; i++) {
@@ -1647,8 +1645,20 @@ export class TailPhysics {
             if (this.spinePos[i1 + 1] < gy) this.spinePos[i1 + 1] = gy;
           }
         }
+        if (solidResolverPost && i + 1 >= startSpineIdx) {
+          const pushed = solidResolverPost(
+            this.spinePos[i1],
+            this.spinePos[i1 + 1],
+            this.spinePos[i1 + 2],
+          );
+          if (pushed) {
+            this.applySolidSliding(this.spinePos, this.spinePrev, i1, pushed);
+          }
+        }
       }
     }
+
+    const ribbonSolidResolver = kiteState.solidObstacleResolver;
 
     // 3. Simulação física Verlet independente para cada fitinha (4..8 nós)
     const rbIterations = Math.max(2, Math.min(4, Math.ceil(cfg.constraintIterations * 0.5)));
@@ -1877,6 +1887,15 @@ export class TailPhysics {
             }
           }
         }
+        if (ribbonSolidResolver) {
+          for (let k = 1; k < this.ribbonNodeCount; k++) {
+            const kIdx = k * 3;
+            const pushed = ribbonSolidResolver(rb.pos[kIdx], rb.pos[kIdx + 1], rb.pos[kIdx + 2]);
+            if (pushed) {
+              this.applySolidSliding(rb.pos, rb.prev, kIdx, pushed);
+            }
+          }
+        }
       }
 
       // Anticolisão com a pipa apenas para fitinhas próximas do bico (expandida quando embolando)
@@ -1910,6 +1929,12 @@ export class TailPhysics {
           rb.pos[k1] = rb.pos[k0] + dx * sc;
           rb.pos[k1 + 1] = rb.pos[k0 + 1] + dy * sc;
           rb.pos[k1 + 2] = rb.pos[k0 + 2] + dz * sc;
+        }
+        if (ribbonSolidResolver) {
+          const pushed = ribbonSolidResolver(rb.pos[k1], rb.pos[k1 + 1], rb.pos[k1 + 2]);
+          if (pushed) {
+            this.applySolidSliding(rb.pos, rb.prev, k1, pushed);
+          }
         }
       }
     }
@@ -2017,5 +2042,49 @@ export class TailPhysics {
     arr[idx] += dx * radialPush * 0.55;
     arr[idx + 1] += dy * radialPush * 0.55;
     arr[idx + 2] += dz * radialPush * 0.55;
+  }
+
+  /**
+   * Resolves a Verlet particle against a solid building/roof/wall push-out by cancelling only
+   * the inward normal velocity and preserving tangential sliding without bouncing or pinning.
+   */
+  private applySolidSliding(
+    pos: Float32Array,
+    prev: Float32Array,
+    idx: number,
+    pushed: Vec3Like,
+  ): void {
+    const ox = pos[idx];
+    const oy = pos[idx + 1];
+    const oz = pos[idx + 2];
+    const px = pushed.x - ox;
+    const py = pushed.y - oy;
+    const pz = pushed.z - oz;
+    const vx = ox - prev[idx];
+    const vy = oy - prev[idx + 1];
+    const vz = oz - prev[idx + 2];
+
+    pos[idx] = pushed.x;
+    pos[idx + 1] = pushed.y;
+    pos[idx + 2] = pushed.z;
+
+    const pLen = Math.sqrt(px * px + py * py + pz * pz);
+    if (pLen > 1e-5) {
+      const invP = 1 / pLen;
+      const nx = px * invP;
+      const ny = py * invP;
+      const nz = pz * invP;
+      const vn = vx * nx + vy * ny + vz * nz;
+      if (vn < 0) {
+        const slideDamp = 0.96;
+        prev[idx] = pushed.x - (vx - nx * vn) * slideDamp;
+        prev[idx + 1] = pushed.y - (vy - ny * vn) * slideDamp;
+        prev[idx + 2] = pushed.z - (vz - nz * vn) * slideDamp;
+        return;
+      }
+    }
+    prev[idx] = pushed.x - vx * 0.98;
+    prev[idx + 1] = pushed.y - vy * 0.98;
+    prev[idx + 2] = pushed.z - vz * 0.98;
   }
 }

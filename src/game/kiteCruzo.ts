@@ -1382,7 +1382,8 @@ export function stepCruzoSystem(
       botKiteScale: matched.kiteScale,
     });
 
-    const lockWearMult = cruzo.contactPhase === 'sliding' ? 0.85 : 1.0;
+    const lockWearMult =
+      cruzo.contactPhase === 'locked_two' ? 1.16 : cruzo.contactPhase === 'sliding' ? 0.88 : 1.02;
     const maxBotPt = strongPullPlayer ? 1.0 : passiveWearCap;
     const maxPlayerPt = strongPullBot ? 1.0 : passiveWearCap;
 
@@ -3618,6 +3619,7 @@ export interface RabiolaSnagResult {
   rabiolaPicotadaTargetId?: string | null;
   rabiolaPicotadaParamU?: number | null;
   rabiolaPicotadaPoint?: Vec3 | null;
+  rabiolaPicotadaShearDir?: Vec3 | null;
   justReleased: boolean;
   durabilityOverrideBotId: string | null;
   durabilityOverrideMult: number;
@@ -4545,6 +4547,12 @@ export function stepRabiolaSnagSystem(
     if (canPicotar) {
       const picotadaParam = clamp(snag.caughtLoopParam ?? snag.sRabiola, 0.14, 0.88);
       const picotadaPt = { ...snag.contactPoint };
+      const sLen = Math.hypot(-lineDir.z, lineDir.x) || 1;
+      const picotadaShearDir: Vec3 = {
+        x: (-lineDir.z / sLen) || 0.7,
+        y: 0.16,
+        z: (lineDir.x / sLen) || 0.7,
+      };
       const tId = matched.targetId;
       const tName = matched.targetName;
       snag.lastReleasedTargetId = tId;
@@ -4565,6 +4573,7 @@ export function stepRabiolaSnagSystem(
         rabiolaPicotadaTargetId: tId,
         rabiolaPicotadaParamU: picotadaParam,
         rabiolaPicotadaPoint: picotadaPt,
+        rabiolaPicotadaShearDir: picotadaShearDir,
         justReleased: true,
         durabilityOverrideBotId: null,
         durabilityOverrideMult: 1.0,
@@ -5197,6 +5206,7 @@ export function stepRabiolaPicotadaPair(
   cutterPin?: LineCruzoPin | null;
   cutterPins?: LineCruzoPin[];
   contactPhase?: RabiolaContactPhase;
+  shearDir?: Vec3;
 } {
   if (pair.cooldownTimer > 0) {
     pair.cooldownTimer = Math.max(0, pair.cooldownTimer - dt);
@@ -5460,6 +5470,12 @@ export function stepRabiolaPicotadaPair(
 
   if (picotada) {
     const outParam = clamp(pair.caughtLoopParam ?? pair.sTargetRab, 0.14, 0.88);
+    const sLen = Math.hypot(-m.dirA.z, m.dirA.x) || 1;
+    const shearDir: Vec3 = {
+      x: (-m.dirA.z / sLen) || 0.7,
+      y: 0.16,
+      z: (m.dirA.x / sLen) || 0.7,
+    };
     pair.active = false;
     pair.friction = 0;
     pair.elapsedSec = 0;
@@ -5475,6 +5491,7 @@ export function stepRabiolaPicotadaPair(
       contactPoint: pt,
       rabiolaPin: null,
       contactPhase: 'caught_fitinha',
+      shearDir,
     };
   }
 
@@ -5752,7 +5769,7 @@ export interface MultiRabiolaSnagResult {
   slicedFreeCutIds: string[];
   cutVoadaSliceEvents: CutVoadaSliceEvent[];
   snagBotCutEvents: Array<{ botId: string; cutParam: number; slotIndex: number }>;
-  rabiolaPicotadaEvents: Array<{ targetId: string; paramU: number; point: Vec3 | null }>;
+  rabiolaPicotadaEvents: Array<{ targetId: string; paramU: number; point: Vec3 | null; shearDir?: Vec3 | null }>;
   durabilityOverrideByBotId: Record<string, number>;
   maxSliceProgress: number;
 }
@@ -5854,7 +5871,7 @@ export function stepMultiRabiolaSnagSystem(
   const slicedFreeCutIds: string[] = [];
   const cutVoadaSliceEvents: CutVoadaSliceEvent[] = [];
   const snagBotCutEvents: Array<{ botId: string; cutParam: number; slotIndex: number }> = [];
-  const rabiolaPicotadaEvents: Array<{ targetId: string; paramU: number; point: Vec3 | null }> = [];
+  const rabiolaPicotadaEvents: Array<{ targetId: string; paramU: number; point: Vec3 | null; shearDir?: Vec3 | null }> = [];
   const durabilityOverrideByBotId: Record<string, number> = {};
   let maxSliceProgress = 0;
 
@@ -5967,6 +5984,7 @@ export function stepMultiRabiolaSnagSystem(
         targetId: res.rabiolaPicotadaTargetId,
         paramU: res.rabiolaPicotadaParamU ?? 0.5,
         point: res.rabiolaPicotadaPoint ?? null,
+        shearDir: res.rabiolaPicotadaShearDir ?? null,
       });
     } else if (res.justReleased && cand.targetId) {
       multi.cooldowns.set(cand.targetId, RABIOLA_SNAG_CONSTANTS.reSnagCooldownSec);
@@ -6115,6 +6133,8 @@ export interface DetachedLinePieceInteractable {
   hookParamLine?: number;
   hookElapsed?: number;
   sliceStress?: number;
+  unhookableById?: string | null;
+  unhookableRemainingSec?: number;
 }
 
 export interface DetachedRabiolaPieceInteractable {
@@ -6130,6 +6150,8 @@ export interface DetachedRabiolaPieceInteractable {
   hookParamLine?: number;
   hookElapsed?: number;
   sliceStress?: number;
+  unhookableById?: string | null;
+  unhookableRemainingSec?: number;
 }
 
 export interface CapturedDetachedLinePieceEvent {
@@ -6221,6 +6243,7 @@ export function stepDetachedPiecesCollisionAndAparo(
       for (let cIdx = 0; cIdx < carriers.length; cIdx++) {
         const c = carriers[cIdx];
         if (c.kite.mode !== 'flying' || c.nodeCount < 4) continue;
+        if (lp.unhookableById === c.id && (lp.unhookableRemainingSec ?? 0) > 0) continue;
         const m = findSweptPolylineCrossing(
           c.linePositions,
           c.prevLinePositions,
@@ -6350,6 +6373,7 @@ export function stepDetachedPiecesCollisionAndAparo(
       for (let cIdx = 0; cIdx < carriers.length; cIdx++) {
         const c = carriers[cIdx];
         if (c.kite.mode !== 'flying' || c.nodeCount < 4) continue;
+        if (rp.unhookableById === c.id && (rp.unhookableRemainingSec ?? 0) > 0) continue;
         const m = findSweptPolylineCrossing(
           c.linePositions,
           c.prevLinePositions,
@@ -6388,8 +6412,13 @@ export function stepDetachedPiecesCollisionAndAparo(
       Boolean(carrier.isReelingIn) ||
       carrier.kite.reelVelocity > 0.15;
     const strongPull = carrier.kite.isPulling && carrier.kite.tension >= 0.65;
-    const slideSpeed = pullOrReel ? 0.30 : 0.13;
-    rp.hookParamLine = Math.max(0.06, (rp.hookParamLine ?? 0.5) - slideSpeed * dt);
+    // Only slide toward the player when actively reeling/pulling; otherwise stay hooked at contact point
+    const slideSpeed = pullOrReel
+      ? Math.max(0.24, Math.min(0.45, (carrier.kite.reelVelocity || 4.0) * 0.05))
+      : carrier.kite.isPulling
+        ? 0.12
+        : 0.008;
+    rp.hookParamLine = Math.max(0.02, (rp.hookParamLine ?? 0.5) - slideSpeed * dt);
 
     const lineSample = samplePolylineAtParam(
       carrier.linePositions,
@@ -6444,16 +6473,15 @@ export function stepDetachedPiecesCollisionAndAparo(
       rp.sliceStress = Math.max(0, (rp.sliceStress ?? 0) - 0.65 * dt);
     }
 
+    // Collect ONLY when reeled/brought within physical reach of the carrier (never midair on a timer)
     const distToAnchor = Math.hypot(
       knotPt.x - carrier.anchorPos.x,
       knotPt.y - (carrier.anchorPos.y + 1.1),
       knotPt.z - carrier.anchorPos.z,
     );
     if (
-      rp.hookParamLine <= 0.12 ||
-      distToAnchor <= 3.8 ||
-      (rp.hookElapsed >= 1.65 && (pullOrReel || carrier.kite.isPulling)) ||
-      rp.hookElapsed >= 3.2
+      distToAnchor <= 3.6 ||
+      (rp.hookParamLine <= 0.07 && distToAnchor <= 5.5)
     ) {
       rp.collected = true;
       rp.hookedById = null;

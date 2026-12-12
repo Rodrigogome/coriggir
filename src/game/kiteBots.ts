@@ -227,6 +227,27 @@ export interface BotCombatStats {
 export interface BotCruzoHint {
   contactPoint: Vec3;
   oppLineDir: Vec3;
+  selfCutDamage?: number;
+  oppCutDamage?: number;
+}
+
+export type BotCombatStyle =
+  | 'agressivo_cacador'
+  | 'defensivo_esquivo'
+  | 'tatico_misto';
+
+export const BOT_COMBAT_STYLES: readonly BotCombatStyle[] = [
+  'agressivo_cacador',
+  'defensivo_esquivo',
+  'tatico_misto',
+];
+
+export function resolveBotCombatStyle(sim: Pick<BotSimState, 'combatStyle' | 'aiSeed'>): BotCombatStyle {
+  if (sim.combatStyle) return sim.combatStyle;
+  const idx = Math.abs(Math.floor(sim.aiSeed * 10)) % BOT_COMBAT_STYLES.length;
+  const resolved = BOT_COMBAT_STYLES[idx];
+  (sim as BotSimState).combatStyle = resolved;
+  return resolved;
 }
 
 export interface BotAiEnvironment {
@@ -367,6 +388,7 @@ export interface BotSimState {
   rabiolaPalette: string[];
   customization: KiteCustomizationConfig;
   personality: BotPersonality;
+  combatStyle?: BotCombatStyle;
   combatIntensity?: BotCombatIntensity;
   aiMode: BotAiMode;
   aiTargetId: string | null;
@@ -1193,6 +1215,7 @@ export function createBotSimsFromPlacements(
       customization: bundle.customization,
       aiPhase: idx % 2 === 0 ? 'puxao_sweep' : 'desbique_calm',
       personality: normalizeBotPersonality(spec.personality),
+      combatStyle: BOT_COMBAT_STYLES[(idx + (hash % 3)) % BOT_COMBAT_STYLES.length],
       combatIntensity: normalizeBotCombatIntensity(spec.combatIntensity),
       aiMode: 'patrol',
       aiTargetId: null,
@@ -1306,6 +1329,7 @@ export function createInitialBotSims(rng: () => number = Math.random): BotSimSta
       customization: bundle.customization,
       aiPhase: idx % 2 === 0 ? 'desbique_calm' : 'desbique_aim',
       personality: UNIFIED_BOT_PERSONALITY,
+      combatStyle: BOT_COMBAT_STYLES[idx % BOT_COMBAT_STYLES.length],
       combatIntensity: 'normal',
       aiMode: 'patrol',
       aiTargetId: null,
@@ -1734,14 +1758,35 @@ function stepPipaoLataoStrategy(p: PipaoLataoStepParams): BotCombatSubMode {
 
   // === FASES 2, 3 & 4 — RELÓGIO + PUXÕES + TENTEIOS + COMBATE CONTÍNUO ===
 
-  // Defense against stronger line / active danger
-  if (isThreatened && activeTarget) {
+  const cruzoHint = env?.cruzoHintsByBotId?.get(sim.id);
+  const inCruzoNow = Boolean(cruzoOpponent || cruzoHint);
+  const selfCruzoDmg = cruzoHint?.selfCutDamage ?? 0;
+  const oppCruzoDmg = cruzoHint?.oppCutDamage ?? 0;
+
+  // Defense against stronger line / active danger / rising cruzo wear
+  const lataoThreatened = Boolean(
+    isThreatened ||
+      (inCruzoNow &&
+        ((selfCruzoDmg > 0.46 && selfCruzoDmg > oppCruzoDmg + 0.12) ||
+          (cruzoOpponent?.isPulling &&
+            cruzoOpponent.tension > 0.6 &&
+            sim.kite.tension < 0.32))),
+  );
+  if (lataoThreatened && activeTarget) {
     sim.aiMode = 'defending_evade';
     sim.aiTargetId = activeTarget.id;
 
-    let evX = sim.kite.x - activeTarget.kiteX;
+    const oppDirVec = cruzoHint ? cruzoHint.oppLineDir : chosenOppLineDir;
+    const oppPerpX = -oppDirVec.z;
+    const oppPerpZ = oppDirVec.x;
+    const oppPerpLen = Math.hypot(oppPerpX, oppPerpZ) || 1;
+    const awayFromKiteX = sim.kite.x - activeTarget.kiteX;
+    const awayFromKiteZ = sim.kite.z - activeTarget.kiteZ;
+    const perpSign = awayFromKiteX * oppPerpX + awayFromKiteZ * oppPerpZ >= 0 ? 1 : -1;
+
+    let evX = awayFromKiteX * 0.55 + (oppPerpX / oppPerpLen) * perpSign * 10;
     let evY = 1.6 + Math.max(0, sim.kite.y - activeTarget.kiteY) * 0.25;
-    let evZ = sim.kite.z - activeTarget.kiteZ;
+    let evZ = awayFromKiteZ * 0.55 + (oppPerpZ / oppPerpLen) * perpSign * 10;
     const evLen = Math.hypot(evX, evY, evZ) || 1;
     evX /= evLen;
     evY /= evLen;
@@ -1754,16 +1799,35 @@ function stepPipaoLataoStrategy(p: PipaoLataoStepParams): BotCombatSubMode {
     );
     const evadePulse = Math.sin(elapsedTime * 3.8 + sim.aiSeed);
     const evLat = evX * myRightX + evZ * myRightZ;
-    const evSide: -1 | 1 = evLat >= 0 ? 1 : -1;
+    const evSide: -1 | 1 =
+      Math.abs(evLat) > 0.16 ? (evLat >= 0 ? 1 : -1) : (evadePulse >= 0 ? 1 : -1);
     sim.lataoSide = evSide;
     sim.combatTargetSide = evSide;
 
-    if (oppCuttingHard && evadePulse < 0.35) {
+    if (!oppCuttingHard && align > 0.35 && elevDeg < 42 && absBicoAngle < 1.55) {
+      // Counter-pull escape when opponent pauses pull
+      sim.aiPhase = 'puxao_sweep';
+      actions.puxar();
+      sim.combatSubMode = 'puxao_corte';
+      return 'puxao_corte';
+    } else if (
+      oppCuttingHard &&
+      sim.kite.lineLength > activeTarget.lineLength + 16 &&
+      clearanceAboveGround > 16 &&
+      evadePulse > 0.1
+    ) {
+      sim.aiPhase = 'reeling';
+      actions.soltarTenteio();
+      applyTilt(evSide * 1.1);
+      actions.recolherLinha(dt * (inCanavialZone ? 1.1 : 2.1));
+      sim.combatSubMode = 'recolher_ajuste';
+      return 'recolher_ajuste';
+    } else if (oppCuttingHard && evadePulse < 0.35) {
       sim.aiPhase = 'desbique_aim';
       actions.soltarTenteio();
-      applyTilt(evSide * 1.15);
+      applyTilt(evSide * (1.12 + 0.22 * Math.abs(evadePulse)));
       if (sim.kite.lineLength < sim.maxLineLength - 4) {
-        actions.soltarLinha(dt * (inCanavialZone ? 1.15 : 2.8));
+        actions.soltarLinha(dt * (inCanavialZone ? 1.25 : 2.9));
       }
       sim.combatSubMode = 'soltar_linha';
       return 'soltar_linha';
@@ -1777,7 +1841,7 @@ function stepPipaoLataoStrategy(p: PipaoLataoStepParams): BotCombatSubMode {
       actions.soltarTenteio();
       applyTilt(evSide * 1.15);
       if (sim.kite.lineLength < sim.maxLineLength - 4) {
-        actions.soltarLinha(dt * (inCanavialZone ? 0.9 : 2.2));
+        actions.soltarLinha(dt * (inCanavialZone ? 0.95 : 2.2));
       }
       sim.combatSubMode = 'tenteio_lateral';
       return 'tenteio_lateral';
@@ -1785,8 +1849,6 @@ function stepPipaoLataoStrategy(p: PipaoLataoStepParams): BotCombatSubMode {
   }
 
   // Evaluate target geometry & crossing opportunity (Phase 3)
-  const cruzoHint = env?.cruzoHintsByBotId?.get(sim.id);
-  const inCruzoNow = Boolean(cruzoOpponent || cruzoHint);
   const inActiveDuel = Boolean(
     activeTarget && (inCruzoNow || chosenSegDist < 13.5 || chosenDist < 19.0),
   );
@@ -1806,14 +1868,22 @@ function stepPipaoLataoStrategy(p: PipaoLataoStepParams): BotCombatSubMode {
   let sideToOpp: -1 | 1 = sim.lataoSide ?? 1;
 
   if (activeTarget) {
+    const leadT = inActiveDuel ? 0.2 : 0.4;
     const oppSpanFrac = inActiveDuel ? 0.78 : 0.85;
-    const fallbackCrossX = chosenOppBase.x + (activeTarget.kiteX - chosenOppBase.x) * oppSpanFrac;
-    const fallbackCrossY = chosenOppBase.y + (activeTarget.kiteY - chosenOppBase.y) * oppSpanFrac;
-    const fallbackCrossZ = chosenOppBase.z + (activeTarget.kiteZ - chosenOppBase.z) * oppSpanFrac;
+    const predKiteX = activeTarget.kiteX + activeTarget.kiteVx * leadT;
+    const predKiteY = activeTarget.kiteY + activeTarget.kiteVy * leadT;
+    const predKiteZ = activeTarget.kiteZ + activeTarget.kiteVz * leadT;
+    const fallbackCrossX = chosenOppBase.x + (predKiteX - chosenOppBase.x) * oppSpanFrac;
+    const fallbackCrossY = chosenOppBase.y + (predKiteY - chosenOppBase.y) * oppSpanFrac;
+    const fallbackCrossZ = chosenOppBase.z + (predKiteZ - chosenOppBase.z) * oppSpanFrac;
     const anchorPt = cruzoHint
       ? cruzoHint.contactPoint
       : chosenSegDist < chosenDist * 0.85
-        ? chosenOppLinePt
+        ? {
+            x: chosenOppLinePt.x + activeTarget.kiteVx * leadT * 0.65,
+            y: chosenOppLinePt.y + activeTarget.kiteVy * leadT * 0.65,
+            z: chosenOppLinePt.z + activeTarget.kiteVz * leadT * 0.65,
+          }
         : { x: fallbackCrossX, y: fallbackCrossY, z: fallbackCrossZ };
 
     rawOppLat = (anchorPt.x - sim.kite.x) * myRightX + (anchorPt.z - sim.kite.z) * myRightZ;
@@ -1826,8 +1896,7 @@ function stepPipaoLataoStrategy(p: PipaoLataoStepParams): BotCombatSubMode {
     const sawSideAlign = (sawPerpX / sawPerpLen) * myRightX + (sawPerpZ / sawPerpLen) * myRightZ;
     crossDirSign = sawSideAlign >= 0 ? 1 : -1;
 
-    const leadT = inActiveDuel ? 0.22 : 0.42;
-    const predOppY = anchorPt.y + activeTarget.kiteVy * leadT;
+    const predOppY = anchorPt.y;
     deltaY = predOppY - sim.kite.y;
 
     const oppRefLen = Math.max(46, activeTarget.lineLength);
@@ -2456,10 +2525,45 @@ export function stepBotSim(
   myRightX /= myRightLen;
   myRightZ /= myRightLen;
 
+  const combatStyle = resolveBotCombatStyle(sim);
+  const styleProfile =
+    combatStyle === 'agressivo_cacador'
+      ? {
+          pullMult: 1.24,
+          tenteioMult: 0.80,
+          largadaMult: 0.78,
+          huntRadiusMult: 1.15,
+          proactiveThreatDist: 0,
+          cruzoEvadeDmgThresh: 0.62,
+          cruzoEvadeDmgLead: 0.16,
+          cruzoSlackEvade: 0.28,
+        }
+      : combatStyle === 'defensivo_esquivo'
+        ? {
+            pullMult: 0.88,
+            tenteioMult: 1.16,
+            largadaMult: 1.15,
+            huntRadiusMult: 0.95,
+            proactiveThreatDist: 4.5,
+            cruzoEvadeDmgThresh: 0.34,
+            cruzoEvadeDmgLead: 0.06,
+            cruzoSlackEvade: 0.36,
+          }
+        : {
+            pullMult: 1.04,
+            tenteioMult: 1.0,
+            largadaMult: 1.0,
+            huntRadiusMult: 1.05,
+            proactiveThreatDist: 2.8,
+            cruzoEvadeDmgThresh: 0.46,
+            cruzoEvadeDmgLead: 0.12,
+            cruzoSlackEvade: 0.32,
+          };
+
   const myLineSpec = getLineTypeSpec(sim.lineId);
   const engageRadius = lataoCanavialFlight
     ? Math.max(intensityProfile.engageRadius, 380)
-    : intensityProfile.engageRadius;
+    : intensityProfile.engageRadius * styleProfile.huntRadiusMult;
 
   let chosenOpponent: BotAiOpponentInfo | null = null;
   let chosenScore = -Infinity;
@@ -2470,6 +2574,9 @@ export function stepBotSim(
   let chosenOppLinePt: Vec3 = { x: sim.kite.x, y: sim.kite.y, z: sim.kite.z };
   let chosenOppLineDir: Vec3 = { x: 0, y: 0, z: 1 };
   let cruzoOpponent: BotAiOpponentInfo | null = null;
+  let nearestThreatOpp: BotAiOpponentInfo | null = null;
+  let nearestThreatSegDist = Infinity;
+  let nearestThreatLineDir: Vec3 = { x: 0, y: 0, z: 1 };
 
   if (env && env.opponents.length > 0) {
     for (let i = 0; i < env.opponents.length; i++) {
@@ -2509,8 +2616,6 @@ export function stepBotSim(
       const segDist = Math.sqrt(Math.max(0, segPair.distSq));
       const effectiveDist = Math.min(d, segDist * 1.12);
 
-      if (!isCruzoOpp && effectiveDist > engageRadius) continue;
-
       const oVx = opp.kiteX - oppBaseX;
       const oVy = opp.kiteY - oppBaseY;
       const oVz = opp.kiteZ - oppBaseZ;
@@ -2518,6 +2623,15 @@ export function stepBotSim(
       const oDx = oVx / oLen;
       const oDy = oVy / oLen;
       const oDz = oVz / oLen;
+
+      if (opp.isPulling && opp.tension > 0.5 && segDist < nearestThreatSegDist) {
+        nearestThreatSegDist = segDist;
+        nearestThreatOpp = opp;
+        nearestThreatLineDir = { x: oDx, y: oDy, z: oDz };
+      }
+
+      if (!isCruzoOpp && effectiveDist > engageRadius) continue;
+
       const cX = myLineDirY * oDz - myLineDirZ * oDy;
       const cY = myLineDirZ * oDx - myLineDirX * oDz;
       const cZ = myLineDirX * oDy - myLineDirY * oDx;
@@ -2525,17 +2639,20 @@ export function stepBotSim(
 
       const oppSpec = getLineTypeSpec(opp.lineId);
       const powerAdvantage = (myLineSpec.cutPower - oppSpec.cutPower) * 18;
-      const slackBonus = !opp.isPulling && opp.tension < 0.42 ? 22 : opp.isPulling ? -2 : 6;
+      const isOppVulnerable = (!opp.isPulling && opp.tension < 0.42) || opp.kiteVy < -2.2;
+      const slackBonus = isOppVulnerable ? 28 : opp.isPulling ? -2 : 6;
       const depthDelta = Math.abs(sim.kite.lineLength - opp.lineLength);
       const crossAngleBonus = sinCross * 16;
       const lineCrossBonus = Math.max(0, 48 - segDist * 1.5);
       const cruzoPriority = isCruzoOpp ? 180 : 0;
+      const styleHunterBonus = combatStyle === 'agressivo_cacador' && isOppVulnerable ? 12 : 0;
       const score =
         cruzoPriority +
         lineCrossBonus +
         (engageRadius - effectiveDist) +
         powerAdvantage +
         slackBonus +
+        styleHunterBonus +
         crossAngleBonus -
         depthDelta * 0.12;
 
@@ -2613,15 +2730,39 @@ export function stepBotSim(
           (!activeTarget || chosenDist > 26 || chosenAparoUrgency > chosenScore * 0.72))),
   );
 
-  // Brief tactical defense only when snagged or severely outmatched under heavy high-tension opponent saw
+  // Proactive & reactive tactical threat perception:
+  // - Rabiola snag / picotada shock
+  // - Losing cruzo wear trade (selfCutDamage rising ahead of oppCutDamage)
+  // - Outmatched or slack under heavy opponent pull inside cruzo
+  // - Proactive evasion when an opponent's pulling line sweeps dangerously close (for defensivo / tatico styles)
+  const cruzoHintForThreat = env?.cruzoHintsByBotId?.get(sim.id);
+  const selfCruzoDmg = cruzoHintForThreat?.selfCutDamage ?? 0;
+  const oppCruzoDmg = cruzoHintForThreat?.oppCutDamage ?? 0;
+  const proactiveApproachThreat = Boolean(
+    !cruzoOpponent &&
+      styleProfile.proactiveThreatDist > 0 &&
+      nearestThreatOpp &&
+      nearestThreatSegDist < styleProfile.proactiveThreatDist &&
+      nearestThreatOpp.isPulling &&
+      nearestThreatOpp.tension > (combatStyle === 'defensivo_esquivo' ? 0.52 : 0.62) &&
+      (sim.kite.tension < (combatStyle === 'defensivo_esquivo' ? 0.44 : 0.32) ||
+        getLineTypeSpec(nearestThreatOpp.lineId).cutPower >= myLineSpec.cutPower),
+  );
+  const threatTarget = cruzoOpponent ?? (proactiveApproachThreat ? nearestThreatOpp : activeTarget);
   const isThreatened = Boolean(
     env?.rabiolaSnagged ||
       sim.picotadaReactionTimer > 0.25 ||
+      proactiveApproachThreat ||
       (cruzoOpponent &&
-        outmatched &&
-        cruzoOpponent.isPulling &&
-        cruzoOpponent.tension > 0.6 &&
-        sim.kite.tension < 0.28),
+        ((outmatched &&
+          cruzoOpponent.isPulling &&
+          cruzoOpponent.tension > 0.6 &&
+          sim.kite.tension < 0.28) ||
+          (selfCruzoDmg > styleProfile.cruzoEvadeDmgThresh &&
+            selfCruzoDmg > oppCruzoDmg + styleProfile.cruzoEvadeDmgLead) ||
+          (cruzoOpponent.isPulling &&
+            cruzoOpponent.tension > 0.58 &&
+            (outmatched || sim.kite.tension < styleProfile.cruzoSlackEvade)))),
   );
 
   const wrapBicoErr = (targetAngle: number): number => {
@@ -2781,14 +2922,34 @@ export function stepBotSim(
       isThreatened,
       env,
     });
-  } else if (isThreatened && activeTarget) {
-    // 3. Brief tactical evasion / largada when snagged or losing high-tension trade against stronger line
+  } else if (isThreatened && threatTarget) {
+    // 3. Multi-vector tactical defense & evasion:
+    //    Lateral dodge perpendicular to opponent line + altitude climb/dive shift + defensive tenteios + timed counter-puxões
     sim.aiMode = 'defending_evade';
-    sim.aiTargetId = activeTarget.id;
+    sim.aiTargetId = threatTarget.id;
 
-    let evX = sim.kite.x - activeTarget.kiteX;
-    let evY = 1.9 + Math.max(0, sim.kite.y - activeTarget.kiteY) * 0.25;
-    let evZ = sim.kite.z - activeTarget.kiteZ;
+    const threatLineVec =
+      cruzoHintForThreat?.oppLineDir ??
+      (proactiveApproachThreat ? nearestThreatLineDir : chosenOppLineDir);
+    const threatPerpX = -threatLineVec.z;
+    const threatPerpZ = threatLineVec.x;
+    const threatPerpLen = Math.hypot(threatPerpX, threatPerpZ) || 1;
+    const awayKiteX = sim.kite.x - threatTarget.kiteX;
+    const awayKiteZ = sim.kite.z - threatTarget.kiteZ;
+    const perpAwaySign = awayKiteX * threatPerpX + awayKiteZ * threatPerpZ >= 0 ? 1 : -1;
+
+    // Vary vertical escape direction depending on height & whether opponent is above/below
+    const oppAboveMe = threatTarget.kiteY > sim.kite.y + 1.8;
+    const escapeClimbBias =
+      clearanceAboveGround < 14.5
+        ? 3.2
+        : oppAboveMe && clearanceAboveGround > 16.5
+          ? -1.4
+          : 1.8 + Math.max(0, sim.kite.y - threatTarget.kiteY) * 0.22;
+
+    let evX = awayKiteX * 0.52 + (threatPerpX / threatPerpLen) * perpAwaySign * 9.5;
+    let evY = escapeClimbBias;
+    let evZ = awayKiteZ * 0.52 + (threatPerpZ / threatPerpLen) * perpAwaySign * 9.5;
     const evLen = Math.hypot(evX, evY, evZ) || 1;
     evX /= evLen;
     evY /= evLen;
@@ -2796,49 +2957,108 @@ export function stepBotSim(
 
     const align =
       sim.kite.bicoDirX * evX + sim.kite.bicoDirY * evY + sim.kite.bicoDirZ * evZ;
-    const oppCuttingHard = Boolean(cruzoOpponent && activeTarget.isPulling && activeTarget.tension > 0.55);
-    const evadePulse = Math.sin(elapsedTime * 4.0 + sim.aiSeed);
+    const oppCuttingHard = Boolean(
+      threatTarget.isPulling && threatTarget.tension > 0.55,
+    );
+    const evadeBeat = Math.sin(
+      elapsedTime * (combatStyle === 'defensivo_esquivo' ? 4.4 : 3.6) +
+        sim.aiSeed +
+        (sim.combatCycleCount ?? 0) * 0.6,
+    );
     const evLat = evX * myRightX + evZ * myRightZ;
-    const evTilt = (evLat >= 0 ? 1 : -1) * 0.78;
+    // Flip evade weave dynamically if aligned nearly straight so bot never repeats one static vector
+    const evSide: -1 | 1 =
+      Math.abs(evLat) > 0.14
+        ? (evLat >= 0 ? 1 : -1)
+        : evadeBeat >= 0
+          ? 1
+          : -1;
+    sim.combatTargetSide = evSide;
+    const evTiltMag =
+      oppAboveMe && clearanceAboveGround > 16
+        ? 1.08 + Math.abs(evadeBeat) * 0.28
+        : 0.74 + Math.abs(evadeBeat) * 0.34;
+    const evTilt = evSide * evTiltMag;
     const evErr = wrapBicoErr(evTilt);
 
-    if (oppCuttingHard && evadePulse < 0.35) {
-      actions.soltarTenteio();
-      if (Math.abs(evErr) > 0.16 && absBicoAngle < 1.05) {
-        actions.girarBico(evErr >= 0 ? 1 : -1);
-      }
-      actions.soltarLinha(dt * 3.8);
-    } else if ((align > 0.44 || evadePulse > 0.35) && !tooOverhead && absBicoAngle < 1.15) {
+    if (
+      !oppCuttingHard &&
+      !tooOverhead &&
+      (align > 0.36 || combatStyle === 'tatico_misto') &&
+      absBicoAngle > 0.2 &&
+      absBicoAngle < 1.32
+    ) {
+      // Timed defensive counter-puxão when opponent momentarily pauses pulling
       actions.puxar();
-    } else {
+      nextCombatSubMode = 'puxao_corte';
+    } else if (
+      oppCuttingHard &&
+      sim.kite.lineLength > threatTarget.lineLength + 16 &&
+      clearanceAboveGround > 14.0 &&
+      evadeBeat > 0.15
+    ) {
+      // Tactical reel-in pulls the crossing point inward off the opponent's line
       actions.soltarTenteio();
-      if (Math.abs(evErr) > 0.14 && absBicoAngle < 1.05) {
+      if (Math.abs(evErr) > 0.14 && absBicoAngle < 1.15) {
         actions.girarBico(evErr >= 0 ? 1 : -1);
       }
+      actions.recolherLinha(dt * 2.1);
+      nextCombatSubMode = 'recolher_ajuste';
+    } else if (oppCuttingHard && evadeBeat < 0.32) {
+      // Lateral dive + largada to slip out past breakDistanceM
+      actions.soltarTenteio();
+      if (Math.abs(evErr) > 0.14 && absBicoAngle < 1.24) {
+        actions.girarBico(evErr >= 0 ? 1 : -1);
+      }
+      if (sim.kite.lineLength < sim.maxLineLength - 2) {
+        actions.soltarLinha(dt * (strongGust ? 3.8 : 3.2));
+      }
+      nextCombatSubMode = 'soltar_linha';
+    } else if ((align > 0.44 || evadeBeat > 0.35) && !tooOverhead && absBicoAngle < 1.15) {
+      actions.puxar();
+      nextCombatSubMode = 'puxao_corte';
+    } else {
+      // Defensive lateral tenteios to change height/direction
+      actions.soltarTenteio();
+      if (Math.abs(evErr) > 0.12 && absBicoAngle < 1.22) {
+        actions.girarBico(evErr >= 0 ? 1 : -1);
+      }
+      if (sim.kite.lineLength < sim.maxLineLength - 2 && sim.kite.tension > 0.62) {
+        actions.soltarLinha(dt * 2.4);
+      }
+      nextCombatSubMode = 'tenteio_lateral';
     }
-
-    if (sim.kite.lineLength < sim.maxLineLength - 2) {
-      actions.soltarLinha(dt * (strongGust ? 3.2 : 2.6));
-    }
+    sim.combatSubMode = nextCombatSubMode;
   } else if (activeTarget) {
     // 4. Real Rhythmic Combat Intelligence:
-    //    Tenteios laterais + Puxoes repetidos + Soltar linha tatico + Cruzamento real de linha
+    //    3D lead prediction + immediate cruzo counter-tension + varied style strategies + perpendicular sawing
     sim.aiTargetId = activeTarget.id;
     const cruzoHint = env?.cruzoHintsByBotId?.get(sim.id);
     const inCruzoNow = Boolean(cruzoOpponent || cruzoHint);
     const inActiveDuel = inCruzoNow || chosenSegDist < 10.5 || chosenDist < 15.5;
     sim.aiMode = inActiveDuel ? 'attacking_cruzo' : 'hunting_cruzo';
 
-    // Determine exact crossing anchor along opponent's 3D line span
+    const oppVulnerable =
+      (!activeTarget.isPulling && activeTarget.tension < 0.44) || activeTarget.kiteVy < -2.2;
+
+    // Predict opponent kite & crossing span point in 3D
+    const leadT = inActiveDuel ? 0.18 : 0.38;
     const oppSpanFrac = inActiveDuel ? 0.78 : 0.84;
-    const fallbackCrossX = chosenOppBase.x + (activeTarget.kiteX - chosenOppBase.x) * oppSpanFrac;
-    const fallbackCrossY = chosenOppBase.y + (activeTarget.kiteY - chosenOppBase.y) * oppSpanFrac;
-    const fallbackCrossZ = chosenOppBase.z + (activeTarget.kiteZ - chosenOppBase.z) * oppSpanFrac;
+    const predKiteX = activeTarget.kiteX + activeTarget.kiteVx * leadT;
+    const predKiteY = activeTarget.kiteY + activeTarget.kiteVy * leadT;
+    const predKiteZ = activeTarget.kiteZ + activeTarget.kiteVz * leadT;
+    const fallbackCrossX = chosenOppBase.x + (predKiteX - chosenOppBase.x) * oppSpanFrac;
+    const fallbackCrossY = chosenOppBase.y + (predKiteY - chosenOppBase.y) * oppSpanFrac;
+    const fallbackCrossZ = chosenOppBase.z + (predKiteZ - chosenOppBase.z) * oppSpanFrac;
 
     const anchorPt = cruzoHint
       ? cruzoHint.contactPoint
       : chosenSegDist < chosenDist * 0.85
-        ? chosenOppLinePt
+        ? {
+            x: chosenOppLinePt.x + activeTarget.kiteVx * leadT * 0.65,
+            y: chosenOppLinePt.y + activeTarget.kiteVy * leadT * 0.65,
+            z: chosenOppLinePt.z + activeTarget.kiteVz * leadT * 0.65,
+          }
         : { x: fallbackCrossX, y: fallbackCrossY, z: fallbackCrossZ };
 
     // Lateral offset across opponent's line plane so kite drives THROUGH the crossing instead of stalling short
@@ -2857,8 +3077,7 @@ export function stepBotSim(
     const crossDirSign: -1 | 1 = sawSideAlign >= 0 ? 1 : -1;
 
     // Height & radial depth matching: keep line tight to opponent's span without ratcheting to maxLineLength
-    const leadT = inActiveDuel ? 0.22 : 0.45;
-    const predOppY = anchorPt.y + activeTarget.kiteVy * leadT;
+    const predOppY = anchorPt.y;
     const deltaY = predOppY - sim.kite.y;
     const aimHandDist = Math.hypot(
       anchorPt.x - myHand.x,
@@ -2870,11 +3089,15 @@ export function stepBotSim(
       sim.maxLineLength,
       Math.max(58, Math.min(sim.desiredLineLength, Math.max(oppRefLen + 14, 86))),
     );
+    const angleShift =
+      !inCruzoNow && chosenSinCross < 0.28 && chosenSegDist < 22
+        ? ((sim.combatCycleCount ?? 0) % 2 === 0 ? 5.5 : -5.5)
+        : 0;
     const desiredDepth = Math.min(
       sim.maxLineLength,
       Math.max(
         naturalCombatDepth,
-        Math.min(oppRefLen + 6.0, Math.max(oppRefLen * 0.96, aimHandDist * 0.99)),
+        Math.min(oppRefLen + 8.0, Math.max(oppRefLen * 0.96, aimHandDist * 0.99 + angleShift)),
       ),
     );
     const depthDiff = desiredDepth - sim.kite.lineLength;
@@ -2883,10 +3106,6 @@ export function stepBotSim(
       Math.max(sim.desiredLineLength + 16, oppRefLen + 14),
     );
 
-    // Compute tactical target tilt magnitude based on vertical separation + crossing needs:
-    //   deltaY < -2.0m or overhead => aggressive diagonal/dive tilt (1.05..1.52 rad)
-    //   deltaY > +2.2m => climb-cut tilt (0.48..0.82 rad)
-    //   matched altitude => crisp horizontal-diagonal slice (0.78..1.22 rad)
     const computeSliceTiltMag = (cycleIdx: number): number => {
       if (combatTooOverhead) {
         return Math.min(1.48, 1.04 + (cycleIdx % 2) * 0.18);
@@ -2898,13 +3117,16 @@ export function stepBotSim(
       if (deltaY > 2.2) {
         return Math.max(0.48, 0.78 - Math.min(0.26, (deltaY - 2.2) * 0.04));
       }
-      return inCruzoNow ? 0.9 + (cycleIdx % 3) * 0.14 : 0.78 + (cycleIdx % 3) * 0.14;
+      if (!inCruzoNow && chosenSinCross < 0.28 && chosenSegDist < 22) {
+        return 1.08 + (cycleIdx % 2) * 0.16;
+      }
+      return inCruzoNow ? 0.92 + (cycleIdx % 3) * 0.14 : 0.8 + (cycleIdx % 3) * 0.14;
     };
 
     if (!sim.combatSubMode || !sim.combatDuration) {
       sim.combatSubMode = 'tenteio_lateral';
       sim.combatTimer = 0;
-      sim.combatDuration = Math.max(0.22, intensityProfile.tenteioBurstMin);
+      sim.combatDuration = Math.max(0.18, intensityProfile.tenteioBurstMin * styleProfile.tenteioMult);
       sim.combatTargetSide = sideToOpp;
       sim.combatTargetTilt = sideToOpp * computeSliceTiltMag(sim.combatCycleCount ?? 0);
     }
@@ -2939,46 +3161,57 @@ export function stepBotSim(
     };
 
     if (subMode === 'tenteio_lateral') {
-      // Transition into puxao_corte once bico reaches slice side (or timer completes)
       const sameSide = Math.sign(sim.kite.bicoAngle || 0.001) === targetSide;
       const angleReady =
-        sameSide && absBicoAngle >= 0.36 && Math.abs(bicoErr) < 0.38;
-      const minAimTime = Math.max(0.14, intensityProfile.tenteioBurstMin * 0.85);
-      const maxAimTime = Math.max(subDur, sameSide ? 0.24 : 0.38);
+        sameSide && absBicoAngle >= 0.34 && Math.abs(bicoErr) < 0.42;
+      // Immediate cruzo readiness: never linger slack in active cruzo or against a vulnerable opponent
+      const urgentCruzoStrike =
+        (inCruzoNow && absBicoAngle >= 0.24 && (sim.kite.tension < 0.48 || activeTarget.isPulling || oppVulnerable)) ||
+        (oppVulnerable && chosenSegDist < 12 && absBicoAngle >= 0.28);
+      const minAimTime = urgentCruzoStrike
+        ? 0.06
+        : Math.max(0.11, intensityProfile.tenteioBurstMin * styleProfile.tenteioMult * 0.85);
+      const maxAimTime = urgentCruzoStrike
+        ? 0.12
+        : Math.max(subDur, sameSide ? 0.24 : 0.36);
 
       if (sim.combatTimer >= maxAimTime || (angleReady && sim.combatTimer >= minAimTime)) {
         const cycle = (sim.combatCycleCount ?? 0) + 1;
         if (
           !inCruzoNow &&
           !combatTooOverhead &&
-          (depthDiff > 5.0 || (chosenSinCross < 0.22 && cycle % 3 === 0)) &&
+          !oppVulnerable &&
+          (depthDiff > 5.0 || (chosenSinCross < 0.24 && cycle % 3 === 0)) &&
           sim.kite.lineLength < combatLineCap - 2.0
         ) {
-          const nextSide = inCruzoNow ? ((targetSide * -1) as -1 | 1) : sideToOpp;
+          const nextSide = sideToOpp;
           const dur =
-            intensityProfile.largadaBurstMin +
-            rand01(0.4) * (intensityProfile.largadaBurstMax - intensityProfile.largadaBurstMin);
+            (intensityProfile.largadaBurstMin +
+              rand01(0.4) * (intensityProfile.largadaBurstMax - intensityProfile.largadaBurstMin)) *
+            styleProfile.largadaMult;
           switchCombatSubMode('soltar_linha', nextSide, dur);
-        } else if (depthDiff < -4.2 && !inCruzoNow && sim.kite.lineLength > 34) {
+        } else if (depthDiff < -4.2 && !inCruzoNow && !oppVulnerable && sim.kite.lineLength > 34) {
           const dur = 0.2 + rand01(0.7) * 0.16;
           switchCombatSubMode('recolher_ajuste', sideToOpp, dur);
         } else {
           const dur =
-            (inCruzoNow ? 0.12 : 0) +
-            intensityProfile.pullBurstMin +
-            rand01(0.2) * (intensityProfile.pullBurstMax - intensityProfile.pullBurstMin);
+            ((inCruzoNow ? 0.12 : 0) +
+              (oppVulnerable ? 0.14 : 0) +
+              intensityProfile.pullBurstMin +
+              rand01(0.2) * (intensityProfile.pullBurstMax - intensityProfile.pullBurstMin)) *
+            styleProfile.pullMult;
           switchCombatSubMode('puxao_corte', targetSide, dur);
         }
       }
     } else if (subMode === 'puxao_corte') {
       if (sim.combatTimer >= subDur) {
         const cycle = (sim.combatCycleCount ?? 0) + 1;
-        // Alternate strategy: brief largada (soltar linha) periodically or reverse tenteio to saw back & forth!
         const shouldLargada =
           !combatTooOverhead &&
           sim.kite.lineLength < combatLineCap - 2.5 &&
-          (depthDiff > 4.2 || (inActiveDuel && cycle % 4 === 0) || (chosenSinCross < 0.24 && cycle % 3 === 1));
-        // Only reverse across opponent's line once engaged/close; while hunting from afar, commit toward opponent!
+          (inCruzoNow
+            ? sim.kite.tension > 0.88 && cycle % 5 === 0
+            : depthDiff > 4.2 || (inActiveDuel && cycle % 4 === 0) || (chosenSinCross < 0.24 && cycle % 3 === 1));
         const shouldFlipSide = inCruzoNow || Math.abs(rawOppLat) < 2.6;
         const nextSide: -1 | 1 = shouldFlipSide
           ? ((targetSide * -1) as -1 | 1)
@@ -2986,15 +3219,21 @@ export function stepBotSim(
 
         if (shouldLargada) {
           const dur =
-            intensityProfile.largadaBurstMin +
-            rand01(1.1) * (intensityProfile.largadaBurstMax - intensityProfile.largadaBurstMin);
+            (inCruzoNow ? 0.16 : intensityProfile.largadaBurstMin) +
+            rand01(1.1) *
+              (inCruzoNow ? 0.14 : intensityProfile.largadaBurstMax - intensityProfile.largadaBurstMin) *
+              styleProfile.largadaMult;
           switchCombatSubMode('soltar_linha', nextSide, dur);
         } else if (depthDiff < -4.2 && !inCruzoNow && sim.kite.lineLength > 34) {
           switchCombatSubMode('recolher_ajuste', nextSide, 0.2 + rand01(1.3) * 0.16);
         } else {
+          const baseTenteioMin =
+            Math.max(0.14, intensityProfile.tenteioBurstMin) * styleProfile.tenteioMult;
+          const baseTenteioMax =
+            Math.max(0.22, intensityProfile.tenteioBurstMax) * styleProfile.tenteioMult;
           const dur =
-            Math.max(0.2, intensityProfile.tenteioBurstMin) +
-            rand01(0.8) * Math.max(0.12, intensityProfile.tenteioBurstMax - intensityProfile.tenteioBurstMin);
+            (inCruzoNow ? 0.72 : 1.0) *
+            (baseTenteioMin + rand01(0.8) * Math.max(0.08, baseTenteioMax - baseTenteioMin));
           switchCombatSubMode('tenteio_lateral', nextSide, dur);
         }
       }
@@ -3004,16 +3243,18 @@ export function stepBotSim(
           ? ((crossDirSign * ((sim.combatCycleCount ?? 0) % 2 === 0 ? 1 : -1)) as -1 | 1)
           : sideToOpp;
         const dur =
-          Math.max(0.18, intensityProfile.tenteioBurstMin) +
-          rand01(1.7) * Math.max(0.1, intensityProfile.tenteioBurstMax - intensityProfile.tenteioBurstMin);
+          (Math.max(0.14, intensityProfile.tenteioBurstMin) +
+            rand01(1.7) * Math.max(0.08, intensityProfile.tenteioBurstMax - intensityProfile.tenteioBurstMin)) *
+          styleProfile.tenteioMult;
         switchCombatSubMode('tenteio_lateral', nextSide, dur);
       }
     } else {
       // recolher_ajuste
       if (sim.combatTimer >= subDur || depthDiff > -1.5) {
         const dur =
-          Math.max(0.18, intensityProfile.tenteioBurstMin) +
-          rand01(2.1) * Math.max(0.1, intensityProfile.tenteioBurstMax - intensityProfile.tenteioBurstMin);
+          (Math.max(0.14, intensityProfile.tenteioBurstMin) +
+            rand01(2.1) * Math.max(0.08, intensityProfile.tenteioBurstMax - intensityProfile.tenteioBurstMin)) *
+          styleProfile.tenteioMult;
         switchCombatSubMode('tenteio_lateral', sideToOpp, dur);
       }
     }
@@ -3026,7 +3267,6 @@ export function stepBotSim(
 
     if (subMode === 'puxao_corte') {
       if (absBicoAngle < 0.24) {
-        // Snap angle off 0° before locking puxao so puxao drives diagonally across opponent line
         actions.soltarTenteio();
         actions.girarBico(activeBicoErr >= 0 ? 1 : -1);
       } else {
@@ -3739,7 +3979,8 @@ export function stepBotVsBotCruzoPair(
       botModelId: botB.modelId,
       botKiteScale: botB.kiteScale,
     });
-    const lockWearMult = pair.contactPhase === 'sliding' ? 0.85 : 1.0;
+    const lockWearMult =
+      pair.contactPhase === 'locked_two' ? 1.16 : pair.contactPhase === 'sliding' ? 0.88 : 1.02;
     const maxWearOnB = strongPullA ? 1.0 : passiveWearCap;
     const maxWearOnA = strongPullB ? 1.0 : passiveWearCap;
     pair.damageToB = Math.min(maxWearOnB, pair.damageToB + rates.botDamagePerSec * lockWearMult * dt);
@@ -4523,6 +4764,8 @@ export class KiteBotWorldManager {
   private spawnDetachedRabiolaPieces(
     pieces: ReadonlyArray<DetachedTailPieceData>,
     colorPalette?: readonly string[],
+    cutterId?: string | null,
+    graceSec = 0.85,
   ): void {
     const paletteCopy = colorPalette ? [...colorPalette] : undefined;
     for (let i = 0; i < pieces.length; i++) {
@@ -4531,6 +4774,10 @@ export class KiteBotWorldManager {
         4100 + (this.detachedRabiolas.length + i) * 131,
         paletteCopy,
       );
+      if (cutterId) {
+        entity.unhookableById = cutterId;
+        entity.unhookableRemainingSec = graceSec;
+      }
       this.scene.add(entity.rabiola.group);
       this.detachedRabiolas.push(entity);
     }
@@ -4768,6 +5015,8 @@ export class KiteBotWorldManager {
       dx: number,
       dy: number,
       dz: number,
+      selfCutDamage = 0,
+      oppCutDamage = 0,
     ) => {
       const len = Math.hypot(dx, dy, dz) || 1;
       let hint = this._cruzoHintsPool[cruzoHintPoolIdx];
@@ -4775,6 +5024,8 @@ export class KiteBotWorldManager {
         hint = {
           contactPoint: { x: cx, y: cy, z: cz },
           oppLineDir: { x: dx / len, y: dy / len, z: dz / len },
+          selfCutDamage,
+          oppCutDamage,
         };
         this._cruzoHintsPool[cruzoHintPoolIdx] = hint;
       } else {
@@ -4784,6 +5035,8 @@ export class KiteBotWorldManager {
         hint.oppLineDir.x = dx / len;
         hint.oppLineDir.y = dy / len;
         hint.oppLineDir.z = dz / len;
+        hint.selfCutDamage = selfCutDamage;
+        hint.oppCutDamage = oppCutDamage;
       }
       cruzoHintPoolIdx += 1;
       cruzoHints.set(botId, hint);
@@ -4800,6 +5053,8 @@ export class KiteBotWorldManager {
           playerKite.x - (playerPos?.x ?? playerKite.x),
           playerKite.y - ((playerPos?.y ?? 0) + 1.4),
           playerKite.z - (playerPos?.z ?? playerKite.z),
+          Math.max(slot.botCutDamage, slot.botCutDamage2 ?? 0),
+          Math.max(slot.playerCutDamage, slot.playerCutDamage2 ?? 0),
         );
       }
     }
@@ -4808,6 +5063,8 @@ export class KiteBotWorldManager {
       const bAEntry = this.botById.get(pair.botAId);
       const bBEntry = this.botById.get(pair.botBId);
       if (!bAEntry || !bBEntry) continue;
+      const dmgA = Math.max(pair.damageToA, pair.damageToA2 ?? 0);
+      const dmgB = Math.max(pair.damageToB, pair.damageToB2 ?? 0);
       setPooledCruzoHint(
         pair.botAId,
         pair.contactPoint.x,
@@ -4816,6 +5073,8 @@ export class KiteBotWorldManager {
         bBEntry.sim.kite.x - bBEntry.sim.player.x,
         bBEntry.sim.kite.y - (bBEntry.sim.player.y + 1.4),
         bBEntry.sim.kite.z - bBEntry.sim.player.z,
+        dmgA,
+        dmgB,
       );
       setPooledCruzoHint(
         pair.botBId,
@@ -4825,6 +5084,8 @@ export class KiteBotWorldManager {
         bAEntry.sim.kite.x - bAEntry.sim.player.x,
         bAEntry.sim.kite.y - (bAEntry.sim.player.y + 1.4),
         bAEntry.sim.kite.z - bAEntry.sim.player.z,
+        dmgB,
+        dmgA,
       );
     }
 
@@ -5311,7 +5572,12 @@ export class KiteBotWorldManager {
               cutEntry.rabiola.dispose();
               cutEntry.rabiola = null;
             }
-            this.spawnDetachedRabiolaPieces(splitRes.pieces, cutEntry.state.rabiolaPalette);
+            this.spawnDetachedRabiolaPieces(
+              splitRes.pieces,
+              cutEntry.state.rabiolaPalette,
+              'player',
+              0.75,
+            );
           }
         } else if (
           ev.attachMode === 'trailing_line' &&
@@ -5437,14 +5703,22 @@ export class KiteBotWorldManager {
         if (targetSim && targetRab && targetRab.isInitialized()) {
           const splitRes = targetRab.splitAtParamIntoPieces(
             picEv.paramU,
-            undefined,
+            picEv.shearDir ?? null,
             this.detachedRabiolas.length,
           );
           if (splitRes) {
-            targetSim.rabiolaMeters = splitRes.keptMeters;
+            targetSim.rabiolaMeters =
+              splitRes.keptMeters <= 0.05 || !targetRab.isInitialized()
+                ? 0
+                : splitRes.keptMeters;
             targetSim.picotadaReactionTimer = 1.4;
             justPicotadaBotName = targetEntry?.sim.name ?? extTarget?.name ?? targetSim.name;
-            this.spawnDetachedRabiolaPieces(splitRes.pieces, targetSim.rabiolaPalette);
+            this.spawnDetachedRabiolaPieces(
+              splitRes.pieces,
+              targetSim.rabiolaPalette,
+              'player',
+              0.85,
+            );
           }
         }
       }
@@ -5713,15 +5987,20 @@ export class KiteBotWorldManager {
           if (resLine.picotada) {
             const splitRes = playerRabiola.splitAtParamIntoPieces(
               resLine.paramU,
-              undefined,
+              resLine.shearDir ?? null,
               this.detachedRabiolas.length,
             );
             if (splitRes) {
-              playerKite.rabiolaMeters = splitRes.keptMeters;
+              playerKite.rabiolaMeters =
+                splitRes.keptMeters <= 0.05 || !playerRabiola.isInitialized()
+                  ? 0
+                  : splitRes.keptMeters;
               playerRabiolaPicotadaByBotName = bName;
               this.spawnDetachedRabiolaPieces(
                 splitRes.pieces,
                 playerRabiola.tail.config.colorPalette,
+                bId,
+                0.85,
               );
               break;
             }
@@ -5760,14 +6039,22 @@ export class KiteBotWorldManager {
             if (resRab.picotada) {
               const splitRes = bRab.splitAtParamIntoPieces(
                 resRab.paramU,
-                undefined,
+                resRab.shearDir ?? null,
                 this.detachedRabiolas.length,
               );
               if (splitRes) {
-                bSim.rabiolaMeters = splitRes.keptMeters;
+                bSim.rabiolaMeters =
+                  splitRes.keptMeters <= 0.05 || !bRab.isInitialized()
+                    ? 0
+                    : splitRes.keptMeters;
                 bSim.picotadaReactionTimer = 1.4;
                 justPicotadaBotName = bName;
-                this.spawnDetachedRabiolaPieces(splitRes.pieces, bSim.rabiolaPalette);
+                this.spawnDetachedRabiolaPieces(
+                  splitRes.pieces,
+                  bSim.rabiolaPalette,
+                  'player',
+                  0.85,
+                );
               }
             }
           }
@@ -6407,6 +6694,8 @@ export class KiteBotWorldManager {
         hookParamLine: dr.hookParamLine,
         hookElapsed: dr.hookElapsed,
         sliceStress: dr.sliceStress,
+        unhookableById: dr.unhookableById,
+        unhookableRemainingSec: dr.unhookableRemainingSec,
       });
     }
 
@@ -6447,6 +6736,8 @@ export class KiteBotWorldManager {
         this.spawnDetachedRabiolaPieces(
           splitRes.pieces,
           dr.rabiola.tail.config.colorPalette,
+          sp.carrierId,
+          0.65,
         );
       }
     }
@@ -6464,6 +6755,8 @@ export class KiteBotWorldManager {
       if (subPieces && subPieces.length > 0) {
         dl.collected = true;
         for (let p = 0; p < subPieces.length; p++) {
+          subPieces[p].unhookableById = sp.carrierId;
+          subPieces[p].unhookableRemainingSec = 0.55;
           this.scene.add(subPieces[p].lineMesh);
           this.detachedLinePieces.push(subPieces[p]);
         }
@@ -6479,6 +6772,13 @@ export class KiteBotWorldManager {
     }
 
     // Step independent falling severed rabiola pieces
+    const drObsIndex = this.getEffectiveObstacleIndex();
+    const drSolidResolver = drObsIndex
+      ? (rx: number, ry: number, rz: number) => {
+          const res = drObsIndex.resolvePointSolidClearance(rx, ry, rz, 0.06);
+          return res.collided ? res : null;
+        }
+      : null;
     for (let i = this.detachedRabiolas.length - 1; i >= 0; i--) {
       const dr = this.detachedRabiolas[i];
       if (dr.collected) {
@@ -6502,6 +6802,7 @@ export class KiteBotWorldManager {
         obsPos,
         skipVisualUploads,
         drSnagPin,
+        drSolidResolver,
       );
       if (dr.ageAfterLanding > 45) {
         this.scene.remove(dr.rabiola.group);
@@ -6663,13 +6964,21 @@ export class KiteBotWorldManager {
     if (rRes.picotada) {
       const splitRes = victim.rabiola.splitAtParamIntoPieces(
         rRes.paramU,
-        undefined,
+        rRes.shearDir ?? null,
         this.detachedRabiolas.length,
       );
       if (splitRes) {
-        victim.sim.rabiolaMeters = splitRes.keptMeters;
+        victim.sim.rabiolaMeters =
+          splitRes.keptMeters <= 0.05 || !victim.rabiola.isInitialized()
+            ? 0
+            : splitRes.keptMeters;
         victim.sim.picotadaReactionTimer = 1.4;
-        this.spawnDetachedRabiolaPieces(splitRes.pieces, victim.sim.rabiolaPalette);
+        this.spawnDetachedRabiolaPieces(
+          splitRes.pieces,
+          victim.sim.rabiolaPalette,
+          cutter.id,
+          0.85,
+        );
       }
     }
   }
@@ -7051,6 +7360,51 @@ export class KiteBotWorldManager {
       this.cutKites[idx].state.collected = true;
       this.removeCutKiteVisual(idx);
     }
+  }
+
+  public findNearestCollectibleDetachedRabiola(
+    player: PlayerState,
+  ): { id: string; meters: number; x: number; y: number; z: number } | null {
+    if (this.detachedRabiolas.length === 0) return null;
+    let best: { id: string; meters: number; x: number; y: number; z: number } | null = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < this.detachedRabiolas.length; i++) {
+      const dr = this.detachedRabiolas[i];
+      if (dr.collected || dr.hookedById) continue;
+      if (!dr.rabiola.isInitialized()) continue;
+      const pos = dr.rabiola.getSpinePositions();
+      const count = dr.rabiola.getSpineCount();
+      if (count < 2) continue;
+      const midIdx = Math.floor(count * 0.5) * 3;
+      const rx = pos[midIdx] ?? pos[0] ?? 0;
+      const ry = pos[midIdx + 1] ?? pos[1] ?? 0;
+      const rz = pos[midIdx + 2] ?? pos[2] ?? 0;
+      const d = Math.hypot(rx - player.x, rz - player.z);
+      if (d > 2.65 || ry > player.y + 2.35 || ry < player.y - 2.0) continue;
+      if (d < bestDist) {
+        bestDist = d;
+        best = {
+          id: dr.id,
+          meters: dr.rabiola.getTotalLengthMeters(),
+          x: rx,
+          y: ry,
+          z: rz,
+        };
+      }
+    }
+    return best;
+  }
+
+  public markDetachedRabiolaCollected(id: string): boolean {
+    const idx = this.detachedRabiolas.findIndex((d) => d.id === id);
+    if (idx < 0) return false;
+    const dr = this.detachedRabiolas[idx];
+    if (dr.collected) return false;
+    dr.collected = true;
+    this.scene.remove(dr.rabiola.group);
+    dr.dispose();
+    this.detachedRabiolas.splice(idx, 1);
+    return true;
   }
 
   public findNearestGrabbableTrailingLine(

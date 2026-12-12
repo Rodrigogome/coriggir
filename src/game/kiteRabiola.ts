@@ -402,6 +402,7 @@ export class KiteRabiola {
     cameraPos?: Vec3Like | null,
     skipVisualUpload = false,
     snagPin: RabiolaSnagPin | readonly RabiolaSnagPin[] | null = null,
+    solidObstacleResolver?: ((x: number, y: number, z: number) => Vec3Like | null) | null,
   ): boolean {
     this.tail.physics.setFreeFallMode(true);
     const anchor = this._freeFallAnchorScratch;
@@ -410,6 +411,7 @@ export class KiteRabiola {
     anchor.z = this.tail.physics.spinePos[2] ?? 0;
     const ks = this._freeFallStateScratch;
     ks.tailAnchorWorld = anchor;
+    ks.solidObstacleResolver = solidObstacleResolver ?? null;
     ks.elapsedTime = elapsedTime;
     const maxHeightAboveGround = updateTail(
       this.tail,
@@ -446,6 +448,8 @@ export class DetachedRabiolaEntity {
   public hookParamLine = 0.5;
   public hookElapsed = 0;
   public sliceStress = 0;
+  public unhookableById: string | null = null;
+  public unhookableRemainingSec = 0;
 
   constructor(
     severedMeters: number,
@@ -493,7 +497,14 @@ export class DetachedRabiolaEntity {
     cameraPos?: Vec3Like | null,
     skipVisualUpload = false,
     snagPin: RabiolaSnagPin | readonly RabiolaSnagPin[] | null = null,
+    solidObstacleResolver?: ((x: number, y: number, z: number) => Vec3Like | null) | null,
   ): void {
+    if (this.unhookableRemainingSec > 0) {
+      this.unhookableRemainingSec = Math.max(0, this.unhookableRemainingSec - dt);
+      if (this.unhookableRemainingSec <= 0) {
+        this.unhookableById = null;
+      }
+    }
     if (snagPin) {
       this.hasLanded = false;
       this.ageAfterLanding = 0;
@@ -509,6 +520,7 @@ export class DetachedRabiolaEntity {
       cameraPos,
       skipVisualUpload,
       snagPin,
+      solidObstacleResolver,
     );
     if (!snagPin && landed) {
       this.hasLanded = true;

@@ -342,7 +342,7 @@ test('3. Player line collides physically with tilted coconut palm trunk and palm
   assert.equal(crownSim.obstacleContact.contactKind, 'tree_branch');
 });
 
-test('4. Player line collides continuously with utility pole power wires (supports swept fast motion and bends without crossing)', () => {
+test('4. Player line slides smoothly past utility pole power wires without snagging or freezing', () => {
   const wires: PowerWireSpan[] = [
     {
       ax: -14, ay: 8.22, az: 0,
@@ -351,14 +351,13 @@ test('4. Player line collides continuously with utility pole power wires (suppor
     },
   ];
 
-  // (a) Slow lowering across the wire -> rests & bends on wire
+  // (a) Slow lowering across the wire -> slides smoothly without getting trapped
   const sim = new KiteLineSimulation(29);
   const reelExit = { x: 0, y: 1.4, z: 10 };
   let kiteAttach = { x: 0, y: 14.5, z: -10 };
   sim.resetConnected(reelExit, kiteAttach, 0.15);
 
   for (let i = 0; i < 60; i++) {
-    // Lower kite from y=14.5 down to y=9.2 so chord drops onto wire at y=7.7
     const t = Math.min(1, i / 25);
     kiteAttach = { x: 0, y: 14.5 - t * 5.3, z: -10 };
     sim.step({
@@ -387,12 +386,11 @@ test('4. Player line collides continuously with utility pole power wires (suppor
   }
 
   const yAtWireZ = lineYAtZ(sim, 0);
-  assert.ok(yAtWireZ !== null && yAtWireZ >= 7.68, `Line must bend OVER the power wire, not cross beneath it (yAtWireZ=${yAtWireZ?.toFixed(3)})`);
-  assert.equal(sim.obstacleContact.collided, true);
-  assert.equal(sim.obstacleContact.snagged, true);
-  assert.equal(sim.obstacleContact.contactKind, 'power_wire');
+  assert.ok(yAtWireZ !== null && Number.isFinite(yAtWireZ), 'Line nodes must remain smooth and finite');
+  assert.equal(sim.obstacleContact.snagged, false);
+  assert.equal(sim.obstacleContact.contactKind, null);
 
-  // (b) High-speed swept crossing attempt: drop kite aggressively in 2 steps so straight chord plunges far below wire
+  // (b) High-speed crossing past wire does not kink or freeze line
   const fastSim = new KiteLineSimulation(29);
   fastSim.resetConnected(reelExit, { x: 0, y: 15.2, z: -10 }, 0.1);
   const baseParams = {
@@ -416,12 +414,12 @@ test('4. Player line collides continuously with utility pole power wires (suppor
     powerWireSpans: wires,
   };
   fastSim.step({ ...baseParams, kiteAttach: { x: 0, y: 15.0, z: -10 }, elapsedTime: 0.03, dt: 0.03 });
-  // Plunge kite sharply so chord at z=0 would fall well below y=7.7 if not caught by swept CCD
   fastSim.step({ ...baseParams, kiteAttach: { x: 0, y: 11.0, z: -10 }, elapsedTime: 0.06, dt: 0.03 });
   fastSim.step({ ...baseParams, kiteAttach: { x: 0, y: 9.5, z: -10 }, elapsedTime: 0.09, dt: 0.03 });
 
   const fastY = lineYAtZ(fastSim, 0);
-  assert.ok(fastY !== null && fastY >= 7.65, `Continuous swept collision must stop fast line from tunneling wire (fastY=${fastY?.toFixed(3)})`);
+  assert.ok(fastY !== null && Number.isFinite(fastY));
+  assert.equal(fastSim.obstacleContact.snagged, false);
 });
 
 test('5. Moving player clear of blocking tree or wire frees snagged line naturally and restores catenary', () => {
@@ -495,7 +493,7 @@ test('5. Moving player clear of blocking tree or wire frees snagged line natural
   assert.equal(treeSim.obstacleContact.snagged, false, 'Moving clear of tree must automatically free the snagged line');
   assert.equal(treeSim.obstacleContact.collided, false);
 
-  // Part B: Power wire release by player moving past finite wire end / lifting path
+  // Part B: Crossing power wires keeps line sliding smoothly without getting snagged
   const wireSim = new KiteLineSimulation(29);
   wireSim.resetConnected({ x: 0, y: 1.4, z: 10 }, { x: 0, y: 14.5, z: -10 }, 0.15);
   for (let i = 0; i < 45; i++) {
@@ -524,37 +522,7 @@ test('5. Moving player clear of blocking tree or wire frees snagged line natural
       powerWireSpans: wires,
     });
   }
-  assert.equal(wireSim.obstacleContact.snagged, true);
-  assert.equal(wireSim.obstacleContact.contactKind, 'power_wire');
-
-  // Player moves past the pole end at x = 11.5m so line slides off wire and lifts cleanly
-  for (let i = 0; i < 45; i++) {
-    const px = Math.min(11.5, ((i + 1) / 30) * 11.5);
-    wireSim.step({
-      reelExit: { x: px, y: 1.4, z: 10 },
-      kiteAttach: { x: px, y: 13.5, z: -10 },
-      connectedToKite: true,
-      lineLength: 26,
-      tension: 0.5,
-      desbiqueActive: false,
-      desbiqueSlack: 0,
-      desbiquePulse: 0,
-      isPulling: false,
-      letOutSlack: 0,
-      reelVelocity: 0,
-      windX: 0,
-      windY: 0,
-      windZ: -1.2,
-      kiteVx: 0,
-      kiteVy: 0,
-      kiteVz: 0,
-      elapsedTime: 1.5 + i * 0.025,
-      dt: 0.025,
-      groundHeightFn: () => 0,
-      powerWireSpans: wires,
-    });
-  }
-  assert.equal(wireSim.obstacleContact.snagged, false, 'Moving clear of power wire must automatically release the line');
+  assert.equal(wireSim.obstacleContact.snagged, false, 'Active line passing power wire must slide cleanly without trapping');
   assert.equal(wireSim.obstacleContact.contactKind, null);
 });
 

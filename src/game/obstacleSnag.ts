@@ -1812,7 +1812,9 @@ export class WorldObstacleSnagIndex {
       }
     }
 
-    // --- 2. RABIOLA SPINE CROSSING WIRES, POLES, BRANCHES, PALMS, ROOF EDGES ---
+    // --- 2. RABIOLA SPINE CROSSING TREE BRANCHES, PALMS, AND UTILITY POLE CROSSARMS ---
+    // Note: Rabiolas glide cleanly over electric wires and building roofs/walls/eaves/antennas
+    // without locking the kite body or freezing flight.
     if (rabPos && rabCount >= 4) {
       const limit = Math.min(rabCount, Math.floor(rabPos.length / 3));
       const span = Math.max(1, limit - 1);
@@ -1826,36 +1828,18 @@ export class WorldObstacleSnagIndex {
         const by = rabPos[i1 + 1];
         const bz = rabPos[i1 + 2];
 
-        // 2a. Power wires vs rabiola segment (realistic drape/wrap over wire)
-        for (let wIdx = 0; wIdx < this._qWires.length; wIdx++) {
-          const w = this._qWires[wIdx];
-          const pair = closestSegmentPair(ax, ay, az, bx, by, bz, w.ax, w.ay, w.az, w.bx, w.by, w.bz);
-          const catchR = 0.28;
-          if (pair.distSq <= catchR * catchR) {
-            const paramU = clamp((n + pair.tA) / span, 0.05, 0.96);
-            registerHit(
-              {
-                snagKind: 'power_wire',
-                snagBy: 'rabiola',
-                obstacleId: w.id,
-                partLabel: 'fio do poste (rabiola)',
-                contactPoint: pair.ptB,
-                normal: { x: 0, y: 1, z: 0 },
-                tangent: { x: w.tx, y: w.ty, z: w.tz },
-                resistance: 0.88,
-                rabiolaParamU: paramU,
-                lineParamU: 0,
-                solidPushOut: null,
-              },
-              Math.sqrt(pair.distSq),
-              0.08,
-            );
-          }
-        }
-
-        // 2b. Pole crossarms/lamps, tree branches, palm fronds, roof antennas vs rabiola segment
+        // 2b. Pole crossarms/lamps, tree branches, palm fronds vs rabiola segment (skip constructions)
         for (let cIdx = 0; cIdx < this._qCaps.length; cIdx++) {
           const c = this._qCaps[cIdx];
+          if (
+            c.kind === 'antenna' ||
+            c.kind === 'roof' ||
+            c.kind === 'wall' ||
+            c.kind === 'balcony_eave' ||
+            c.kind === 'prop'
+          ) {
+            continue;
+          }
           const pair = closestSegmentPair(ax, ay, az, bx, by, bz, c.ax, c.ay, c.az, c.bx, c.by, c.bz);
           const catchR = c.radius + 0.16;
           if (pair.distSq <= catchR * catchR) {
@@ -1884,75 +1868,6 @@ export class WorldObstacleSnagIndex {
               },
               Math.sqrt(pair.distSq),
               0.16,
-            );
-          }
-        }
-
-        // 2c. House antennas/parapets/eaves vs rabiola sample point
-        const midX = (ax + bx) * 0.5;
-        const midY = (ay + by) * 0.5;
-        const midZ = (az + bz) * 0.5;
-        for (let hIdx = 0; hIdx < this._qHouses.length; hIdx++) {
-          const hHit = this.evaluateHouseSurfaceAtPoint(this._qHouses[hIdx], midX, midY, midZ, 0.24);
-          if (hHit && (hHit.kind === 'roof' || hHit.kind === 'balcony_eave' || hHit.kind === 'antenna')) {
-            const paramU = clamp((n + 0.5) / span, 0.05, 0.96);
-            registerHit(
-              {
-                snagKind: hHit.kind,
-                snagBy: 'rabiola',
-                obstacleId: this._qHouses[hIdx].id,
-                partLabel: `${hHit.partLabel} (rabiola)`,
-                contactPoint: hHit.contactPoint,
-                normal: hHit.normal,
-                tangent: hHit.tangent,
-                resistance: Math.max(0.6, hHit.resistance * 0.82),
-                rabiolaParamU: paramU,
-                lineParamU: 0,
-                solidPushOut: null,
-              },
-              Math.sqrt(hHit.distSq),
-              0.22,
-            );
-          }
-        }
-      }
-    }
-
-    // --- 3. TRAILING LINE CATCHING ON HIGH WIRES / TREE BRANCHES / ANTENNAS ---
-    if (trailPos && trailCount >= 3) {
-      const limit = Math.min(trailCount, Math.floor(trailPos.length / 3));
-      const span = Math.max(1, limit - 1);
-      for (let n = 0; n < limit - 1; n++) {
-        const i0 = n * 3;
-        const i1 = (n + 1) * 3;
-        const ax = trailPos[i0];
-        const ay = trailPos[i0 + 1];
-        const az = trailPos[i0 + 2];
-        const bx = trailPos[i1];
-        const by = trailPos[i1 + 1];
-        const bz = trailPos[i1 + 2];
-
-        for (let wIdx = 0; wIdx < this._qWires.length; wIdx++) {
-          const w = this._qWires[wIdx];
-          const pair = closestSegmentPair(ax, ay, az, bx, by, bz, w.ax, w.ay, w.az, w.bx, w.by, w.bz);
-          if (pair.distSq <= 0.22 * 0.22) {
-            const paramU = clamp((n + pair.tA) / span, 0.06, 0.94);
-            registerHit(
-              {
-                snagKind: 'power_wire',
-                snagBy: 'line',
-                obstacleId: w.id,
-                partLabel: 'fio do poste (linha)',
-                contactPoint: pair.ptB,
-                normal: { x: 0, y: 1, z: 0 },
-                tangent: { x: w.tx, y: w.ty, z: w.tz },
-                resistance: 0.72,
-                rabiolaParamU: 0,
-                lineParamU: paramU,
-                solidPushOut: null,
-              },
-              Math.sqrt(pair.distSq),
-              0.25,
             );
           }
         }

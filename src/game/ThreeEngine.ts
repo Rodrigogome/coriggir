@@ -668,6 +668,7 @@ export class ThreeEngine {
     committed: boolean;
   } | null = null;
   private collectedCutIdsGuard = new Set<string>();
+  private collectedDetachedRabiolaIds = new Set<string>();
   private cameraCrouchOffsetY = 0;
 
   // Input state (separate held vs edge-triggered)
@@ -3190,6 +3191,9 @@ export class ThreeEngine {
     if (this.kitePhysics.mode !== 'flying' && this.handleCollectNearbyCutKite()) {
       return;
     }
+    if (this.kitePhysics.mode !== 'flying' && this.handleCollectNearbyDetachedRabiola()) {
+      return;
+    }
     if (this.kitePhysics.mode === 'stowed') {
       this.setKiteHint('Pipa já guardada · [E] Lançar', 2.0);
       this.pushHudSnapshot(true);
@@ -3247,6 +3251,28 @@ export class ThreeEngine {
     this.forestKiteHintText = `${fk.name} recuperada da mata! + R$ 8`;
     this.setKiteHint(this.forestKiteHintText, 3.2);
     this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+    this.pushHudSnapshot(true);
+    return true;
+  }
+
+  private handleCollectNearbyDetachedRabiola(): boolean {
+    if (!this.botManager || this.isDrivingCar) return false;
+    const rab = this.botManager.findNearestCollectibleDetachedRabiola(this.player);
+    if (!rab || this.collectedDetachedRabiolaIds.has(rab.id)) return false;
+    if (!this.botManager.markDetachedRabiolaCollected(rab.id)) return false;
+    this.collectedDetachedRabiolaIds.add(rab.id);
+    const addMeters = Math.max(1, Math.round(rab.meters));
+    this.inventoryState = {
+      ...this.inventoryState,
+      rabiolaStockMeters: Math.max(0, (this.inventoryState.rabiolaStockMeters ?? 0) + addMeters),
+    };
+    saveInventoryToStorage(this.inventoryState);
+    this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+    this.audio.playKiteCollect();
+    this.setKiteHint(
+      `Fita de rabiola recolhida (+${addMeters}m no estoque)!`,
+      2.6,
+    );
     this.pushHudSnapshot(true);
     return true;
   }
@@ -3489,6 +3515,9 @@ export class ThreeEngine {
       return;
     }
     if (this.kitePhysics.mode !== 'flying' && this.handleCollectNearbyForestKite()) {
+      return;
+    }
+    if (this.kitePhysics.mode !== 'flying' && this.handleCollectNearbyDetachedRabiola()) {
       return;
     }
     if (this.kitePhysics.mode === 'flying') {
@@ -4959,7 +4988,11 @@ export class ThreeEngine {
       this.lmbDown = false;
     }
 
-    const targetFar = Math.max(1250, profile.renderDistanceM + 650);
+    const targetFar = Math.max(
+      1250,
+      profile.renderDistanceM + 650,
+      this.kitePhysics.lineLength + 750,
+    );
     if (Math.abs(this.camera.far - targetFar) > 10) {
       this.camera.far = targetFar;
       this.camera.updateProjectionMatrix();
@@ -7482,11 +7515,12 @@ export class ThreeEngine {
     }
 
     const playerCapturedRabs = botRes.capturedRabiolaEvents.filter(
-      (ev) => ev.carrierKind === 'player',
+      (ev) => ev.carrierKind === 'player' && !this.collectedDetachedRabiolaIds.has(ev.pieceId),
     );
     if (playerCapturedRabs.length > 0) {
       let totalRabM = 0;
       for (let i = 0; i < playerCapturedRabs.length; i++) {
+        this.collectedDetachedRabiolaIds.add(playerCapturedRabs[i].pieceId);
         totalRabM += playerCapturedRabs[i].meters;
       }
       const addMeters = Math.max(1, Math.round(totalRabM));
@@ -8106,6 +8140,17 @@ export class ThreeEngine {
 
       this.reelInAccum = 0;
       this.letOutAccum = 0;
+
+      const neededFar = Math.max(
+        1250,
+        this.activeProfile.renderDistanceM + 650,
+        this.kitePhysics.lineLength + 750,
+      );
+      if (Math.abs(this.camera.far - neededFar) > 25) {
+        this.camera.far = neededFar;
+        this.camera.updateProjectionMatrix();
+        this.syncSkyDomeScale();
+      }
 
       // Kite pull/tenteio audio removed per user request
 

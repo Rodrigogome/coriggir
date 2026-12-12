@@ -1219,9 +1219,11 @@ export function stepKitePhysics(
   const reelSpeedMult = clamp(input.reelSpeedMultiplier ?? 1.0, 0.5, 2.5);
   const pullResponseMult = clamp(input.pullResponseMultiplier ?? 1.0, 0.5, 2.2);
 
-  // Scale wheel step smoothly as line reaches longer distances so 1000m feels responsive without losing short-range precision
+  // Scale wheel step smoothly as line reaches longer distances so 1000m-2000m+ feels responsive without losing short-range precision
   const longLineScale =
-    kite.lineLength > 380
+    kite.lineLength > 950
+      ? 10.5
+      : kite.lineLength > 380
       ? 6.5
       : kite.lineLength > 140
       ? 3.2
@@ -1282,10 +1284,14 @@ export function stepKitePhysics(
         ? KITE_PHYSICS_CONSTANTS.reelRateMetersPerSec
         : KITE_PHYSICS_CONSTANTS.letOutRateMetersPerSec) * reelSpeedMult;
     const boostThresh = KITE_PHYSICS_CONSTANTS.reelDistanceBoostThreshold;
+    const maxBoostCap =
+      lenDiff > 250
+        ? KITE_PHYSICS_CONSTANTS.reelMaxDistanceBoost * 1.65
+        : KITE_PHYSICS_CONSTANTS.reelMaxDistanceBoost;
     const distanceBoost =
       Math.abs(lenDiff) > boostThresh
         ? Math.min(
-            KITE_PHYSICS_CONSTANTS.reelMaxDistanceBoost * reelSpeedMult,
+            maxBoostCap * reelSpeedMult,
             (Math.abs(lenDiff) - boostThresh) * KITE_PHYSICS_CONSTANTS.reelDistanceBoostSlope * reelSpeedMult,
           )
         : 0;
@@ -1525,9 +1531,19 @@ export function stepKitePhysics(
     const rotBlend = 1 - Math.exp(-12.5 * dt);
     kite.yaw += yawDiff * rotBlend;
 
-    // During Desbique, gentle pitch drop while staying clearly visible in 3D
+    // Check discharged line availability so the kite trims up and rides the wind outward naturally
+    const preAvailableSlack = Math.max(0, kite.lineLength - dist);
+    const preWindHoriz = Math.hypot(kite.windX, kite.windZ);
+    const preSailAlpha =
+      !input.titleTour && preWindHoriz > 0.8 && (letOutDelta > 0 || kite.letOutSlack > 0.04 || preAvailableSlack > 1.5)
+        ? clamp(Math.max(0, preAvailableSlack - 0.5) / 8.0 + (letOutDelta > 0 ? 0.45 : 0), 0, 1)
+        : 0;
+
+    // During Desbique, gentle pitch drop while staying clearly visible in 3D; during line discharge, hold clean climbing trim
+    const baseDesbiquePitch = clamp((kite.isSpinning ? 0.18 : 0.24) + Math.sin(elapsedTime * 3.1) * 0.045, 0.12, 0.34);
+    const sailPitch = clamp(0.35 + Math.sin(elapsedTime * 2.2) * 0.03, 0.28, 0.40);
     const targetPitch = kite.desbiqueActive
-      ? clamp((kite.isSpinning ? 0.18 : 0.24) + Math.sin(elapsedTime * 3.1) * 0.045, 0.12, 0.34)
+      ? baseDesbiquePitch + (sailPitch - baseDesbiquePitch) * preSailAlpha
       : clamp(0.26 + Math.min(0.14, speedHoriz * 0.014), 0.16, 0.48);
     kite.pitch += (targetPitch - kite.pitch) * rotBlend;
 
@@ -1568,18 +1584,63 @@ export function stepKitePhysics(
       ? 1.0 - totalInstability * (kite.isPulling ? 0.14 : 0.28)
       : 1.0;
   const modelTuning = KITE_MODEL_FLIGHT_TUNING[input.modelId ?? 'tradicional'];
+
+  // Free-line discharge ("descarregar linha"): kite catches wind across its arched sail and climbs/travels outward
+  // without stalling near ground level or requiring manual tenteios.
+  const windHoriz = Math.hypot(kite.windX, kite.windZ);
+  const availableSlack = Math.max(0, kite.lineLength - dist);
+  const isDischargingLine =
+    !kite.isPulling &&
+    !input.titleTour &&
+    windHoriz > 0.8 &&
+    (letOutDelta > 0 || kite.letOutSlack > 0.04 || availableSlack > 1.5);
+  const sailAlpha = isDischargingLine
+    ? clamp(Math.max(0, availableSlack - 0.5) / 8.0 + (letOutDelta > 0 ? 0.45 : 0), 0, 1) *
+      (1 - totalInstability * 0.38)
+    : 0;
+
   const liftFactor =
     ((kite.desbiqueActive ? 0.92 : kite.isPulling ? 1.24 : 1.12) +
       (tensionInfluence - 0.25) * 0.16) *
     (0.9 + sailPressure * 0.18) *
     voadaLiftPenalty *
     modelTuning.liftMult;
-  const liftAccel = (3.65 + relSpeed * 1.28) * liftFactor + lowAltBuoyancy;
+  const rawLiftAccel = (3.65 + relSpeed * 1.28) * liftFactor + lowAltBuoyancy;
+  const targetSkyY =
+    hand.y + clamp(Math.max(dist, Math.min(kite.lineLength, dist + 35)) * 0.32, 8.5, 420);
+  const skyYDiff = targetSkyY - kite.y;
+  const steadyClimbLift =
+    (KITE_PHYSICS_CONSTANTS.gravity + clamp(skyYDiff * 0.32, -1.8, 3.6)) *
+    clamp(windHoriz / 7.5, 0.7, 1.35) *
+    modelTuning.liftMult;
+  const liftAccel =
+    sailAlpha > 0.01
+      ? rawLiftAccel * (1 - sailAlpha * 0.72) + steadyClimbLift * (sailAlpha * 0.72)
+      : rawLiftAccel;
   const windPushScale = (kite.desbiqueActive ? 1.16 : 1.38) * (0.92 + sailPressure * 0.16);
 
   let ax = relVx * windPushScale;
   let ay = -KITE_PHYSICS_CONSTANTS.gravity + liftAccel + relVy * 0.96;
   let az = relVz * windPushScale;
+
+  if (sailAlpha > 0.01) {
+    const wDirX = kite.windX / windHoriz;
+    const wDirZ = kite.windZ / windHoriz;
+    const steerRatio = clamp(Math.sin(kite.bicoAngle) * 0.32, -0.32, 0.32);
+    let sailDirX = wDirX + rightX * steerRatio;
+    let sailDirZ = wDirZ + rightZ * steerRatio;
+    const sailDirLen = Math.hypot(sailDirX, sailDirZ) || 1;
+    sailDirX /= sailDirLen;
+    sailDirZ /= sailDirLen;
+
+    const sailAeroFactor =
+      (0.84 + sailPressure * 0.22) *
+      (1 - totalInstability * 0.35) *
+      modelTuning.maxSpeedMult;
+    const sailForwardAccel = sailAlpha * (windHoriz * 3.5 + 21.5) * sailAeroFactor;
+    ax += sailDirX * sailForwardAccel;
+    az += sailDirZ * sailForwardAccel;
+  }
 
   // Unstable recovered voadas or heavily cut rabiolas experience lateral shear & erratic wander
   if (totalInstability > 0.05) {
@@ -1644,8 +1705,8 @@ export function stepKitePhysics(
     az -= dirZ * reelPull;
   }
 
-  // Line tension gently resists lateral drift when taut
-  if (tensionInfluence > 0.2 && dist > kite.lineLength * 0.92) {
+  // Line tension gently resists lateral drift when taut (skip while discharging excess line)
+  if (tensionInfluence > 0.2 && dist > kite.lineLength * 0.92 && sailAlpha <= 0.15 && letOutDelta <= 0) {
     const radialStiffness = tensionInfluence * 4.2;
     ax -= dirX * radialStiffness;
     ay -= dirY * (radialStiffness * 0.35);
@@ -1711,7 +1772,7 @@ export function stepKitePhysics(
       (0.75 + 0.25 * pullResponseMult) *
       (activeManivelaCrankPull ? 1.14 : activeCarretilhaCrankPull ? 1.05 : 1.0) *
       modelTuning.maxSpeedMult
-    : 19.0 * modelTuning.maxSpeedMult;
+    : (19.0 + sailAlpha * 11.0) * modelTuning.maxSpeedMult;
   if (speed > maxSpeed) {
     const inv = maxSpeed / speed;
     kite.vx *= inv;

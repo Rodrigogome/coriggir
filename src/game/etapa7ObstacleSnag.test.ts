@@ -167,9 +167,9 @@ test('1. Pipa cai ou toca em fio de poste e fica presa no ponto real de contato'
 });
 
 // ---------------------------------------------------------------------------
-// TEST 2: Pipa com rabiola atravessada em fio
+// TEST 2: Pipa com rabiola atravessada em fio escorrega livremente sem prender
 // ---------------------------------------------------------------------------
-test('2. Pipa com rabiola atravessada em fio fica pendurada abaixo do fio com rabiola presa', () => {
+test('2. Rabiola atravessada em fio elétrico escorrega sem prender o corpo da pipa', () => {
   const { poles, wire } = makePolePairAndWire();
   const index = new WorldObstacleSnagIndex({
     poles,
@@ -221,25 +221,9 @@ test('2. Pipa com rabiola atravessada em fio fica pendurada abaixo do fio com ra
     groundHeightFn: flatGround,
   });
 
-  assert.ok(hit, 'Deve detectar travessia da rabiola no fio');
-  assert.equal(hit!.snagKind, 'power_wire');
-  assert.equal(hit!.snagBy, 'rabiola');
-  assert.ok(hit!.rabiolaParamU > 0.05 && hit!.rabiolaParamU < 0.95);
+  assert.equal(hit, null, 'Rabiola passando por fio elétrico deve escorregar sem prender a pipa');
+  assert.equal(cut.obstacleSnagged ?? false, false);
 
-  applyObstacleSnagToCutKite(cut, hit!, flatGround);
-  assert.equal(cut.snagBy, 'rabiola');
-  assert.ok(cut.y < cut.snagAnchor!.y, 'Pipa deve ficar pendurada abaixo do fio onde a rabiola prendeu');
-
-  // Update real rabiola with wire pin and verify pinned node remains anchored while tail tip drapes below
-  const pin = {
-    paramU: cut.snagRabiolaParamU ?? 0.45,
-    contactPoint: cut.snagAnchor!,
-    hookNormal: cut.snagNormal!,
-    lineTangent: cut.snagTangent!,
-    hookOffset: 0.03,
-    strength: 0.94,
-    tangleTightness: 0.85,
-  };
   for (let s = 0; s < 45; s++) {
     rab.update(
       new THREE.Vector3(cut.x, cut.y - 0.65, cut.z),
@@ -248,7 +232,7 @@ test('2. Pipa com rabiola atravessada em fio fica pendurada abaixo do fio com ra
         windY: 0,
         windZ: 1.5,
         kiteVx: 0,
-        kiteVy: 0,
+        kiteVy: -1.8,
         kiteVz: 0,
         desbiquePulse: 0.2,
         isPulling: false,
@@ -257,19 +241,11 @@ test('2. Pipa com rabiola atravessada em fio fica pendurada abaixo do fio com ra
       s * 0.02,
       0.02,
       flatGround,
-      pin,
     );
   }
   const updatedSpine = rab.getSpinePositions();
-  const pinIdx = Math.round(pin.paramU * (count - 1)) * 3;
-  const pinDist = Math.hypot(
-    updatedSpine[pinIdx] - cut.snagAnchor!.x,
-    updatedSpine[pinIdx + 1] - cut.snagAnchor!.y,
-    updatedSpine[pinIdx + 2] - cut.snagAnchor!.z,
-  );
   const tipIdx = (count - 1) * 3;
-  assert.ok(pinDist < 0.55, `Nó da rabiola deve permanecer preso ao fio (dist=${pinDist})`);
-  assert.ok(updatedSpine[tipIdx + 1] < cut.snagAnchor!.y, 'Ponta da rabiola deve balançar abaixo do fio');
+  assert.ok(Number.isFinite(updatedSpine[tipIdx + 1]), 'Rabiola deve continuar simulando livremente no vento');
   rab.dispose();
 });
 
