@@ -196,20 +196,21 @@ test('Scenario 2: Slicing a cut kite rabiola splits at real contact point into m
     split.keptMeters >= 4.5 && split.keptMeters <= 7.2,
     `Kept inner rabiola must remain attached (~5.9m, got ${split.keptMeters.toFixed(2)})`,
   );
-  assert.ok(
-    split.pieces.length >= 2 && split.pieces.length <= 5,
-    `Severed 8m+ span should break into 2..5 natural pieces (got ${split.pieces.length})`,
+  assert.equal(
+    split.pieces.length,
+    1,
+    `Etapa 9: attached rabiola cut yields 1 whole severed piece + kept inner half (got ${split.pieces.length})`,
   );
   assert.equal(rab.isInitialized(), true);
 
-  // Spawn DetachedRabiolaEntity instances and verify color preservation & independent movement
+  // Spawn DetachedRabiolaEntity instance and verify color preservation & wind/gravity fall
   const detached = split.pieces.map((p, idx) =>
     DetachedRabiolaEntity.fromExtractedPiece(p, 500 + idx * 71, palette),
   );
   const totalPieceMeters = detached.reduce((sum, d) => sum + d.rabiola.getTotalLengthMeters(), 0);
   assert.ok(
     Math.abs(totalPieceMeters - split.severedMeters) < 0.8,
-    `Piece lengths (${totalPieceMeters.toFixed(2)}m) should sum to severed span (${split.severedMeters.toFixed(2)}m)`,
+    `Piece length (${totalPieceMeters.toFixed(2)}m) should match severed span (${split.severedMeters.toFixed(2)}m)`,
   );
 
   // Palette preservation on severed piece meshes
@@ -223,6 +224,11 @@ test('Scenario 2: Slicing a cut kite rabiola splits at real contact point into m
     y: d.rabiola.getSpinePositions()[1],
     z: d.rabiola.getSpinePositions()[2],
   }));
+  const keptStartHead = {
+    x: rab.getSpinePositions()[0],
+    y: rab.getSpinePositions()[1],
+    z: rab.getSpinePositions()[2],
+  };
 
   for (let i = 0; i < 60; i++) {
     for (const d of detached) {
@@ -230,16 +236,15 @@ test('Scenario 2: Slicing a cut kite rabiola splits at real contact point into m
     }
   }
 
-  // Pieces must fall/drift with wind and separate from one another
+  // Piece must fall/drift with wind independently from the attached inner rabiola
   for (let i = 0; i < detached.length; i++) {
     const pos = detached[i].rabiola.getSpinePositions();
     assert.ok(pos[1] < startHeads[i].y, `Piece ${i} must descend under gravity`);
     assert.ok(Number.isFinite(pos[0]) && Number.isFinite(pos[1]) && Number.isFinite(pos[2]));
   }
   const p0 = detached[0].rabiola.getSpinePositions();
-  const pLast = detached[detached.length - 1].rabiola.getSpinePositions();
-  const sep = Math.hypot(p0[0] - pLast[0], p0[1] - pLast[1], p0[2] - pLast[2]);
-  assert.ok(sep > 0.4, `Severed pieces must diverge independently (sep=${sep.toFixed(2)}m)`);
+  const sepFromKite = Math.hypot(p0[0] - keptStartHead.x, p0[1] - keptStartHead.y, p0[2] - keptStartHead.z);
+  assert.ok(sepFromKite > 0.4, `Severed rabiola half must fall & drift away from kite (sep=${sepFromKite.toFixed(2)}m)`);
 
   // Second slice near base completely detaches remaining inner rabiola cleanly
   const finalSplit = rab.splitAtParamIntoPieces(0.04, shearDir, 2);
@@ -268,9 +273,10 @@ test('Scenario 3: Slicing a cut kite trailing line divides it at real cut point 
     Math.abs(split.keptMeters - 16 * 0.4) < 0.5,
     `Kept inner line length must match real cut param (got ${split.keptMeters.toFixed(2)}m)`,
   );
-  assert.ok(
-    split.pieces.length >= 2 && split.pieces.length <= 5,
-    `Severed 9.6m line must break into 2..5 pieces (got ${split.pieces.length})`,
+  assert.equal(
+    split.pieces.length,
+    1,
+    `Etapa 9: severed line splits cleanly into 1 whole outer piece + kept inner span (got ${split.pieces.length})`,
   );
   assert.equal(trailing.lineMesh.visible, true);
 
@@ -292,10 +298,9 @@ test('Scenario 3: Slicing a cut kite trailing line divides it at real cut point 
     assert.ok(Number.isFinite(cur.x) && Number.isFinite(cur.y) && Number.isFinite(cur.z));
   }
   const h0 = pieces[0].getHeadPosition();
-  const h1 = pieces[pieces.length - 1].getHeadPosition();
   assert.ok(
-    Math.hypot(h0.x - h1.x, h0.y - h1.y, h0.z - h1.z) > 0.35,
-    'Severed line pieces must separate independently',
+    Math.hypot(h0.x - knot.x, h0.y - knot.y, h0.z - knot.z) > 0.35,
+    'Severed line piece must drift and fall independently from knot',
   );
 
   // Full slice near bridle hides lineMesh and sets totalLengthMeters to 0 cleanly
@@ -397,9 +402,9 @@ test('Scenario 6: Multi-kite isolation — slicing one cut kite rabiola or line 
   const origRabA = cutA.rabiolaMeters;
   const origLineA = cutA.trailingLineMeters!;
 
-  // Slice A's rabiola at u = 0.45 -> spawn detached rabiola pieces without affecting B at all
+  // Slice A's rabiola at u = 0.45 -> spawn whole detached rabiola half without affecting B at all
   const splitRabA = entryA.rabiola!.splitAtParamIntoPieces(0.45, { x: 0.9, y: 0.1, z: -0.3 }, 0)!;
-  assert.ok(splitRabA.pieces.length >= 2);
+  assert.equal(splitRabA.pieces.length, 1);
   cutA.rabiolaMeters = splitRabA.keptMeters;
   for (const p of splitRabA.pieces) {
     const dr = DetachedRabiolaEntity.fromExtractedPiece(p, 910, cutA.rabiolaPalette);
@@ -413,7 +418,7 @@ test('Scenario 6: Multi-kite isolation — slicing one cut kite rabiola or line 
 
   // Slice B's trailing line -> B's rabiola & A's line/rabiola remain isolated
   const splitLineB = entryB.trailingLine.splitIntoPieces(0.4, { x: -0.8, y: 0.2, z: 0.4 }, 1)!;
-  assert.ok(splitLineB.pieces.length >= 2);
+  assert.equal(splitLineB.pieces.length, 1);
   cutB.trailingLineMeters = splitLineB.keptMeters;
   for (const p of splitLineB.pieces) {
     const dl = entryB.trailingLine.createDetachedPiece(p);
@@ -446,8 +451,8 @@ test('Scenario 6: Multi-kite isolation — slicing one cut kite rabiola or line 
     );
     assert.ok(Array.isArray(res.cutVoadaSliceEvents));
   }
-  assert.ok(mgr.detachedRabiolas.length >= 2);
-  assert.ok(mgr.detachedLinePieces.length >= 2);
+  assert.ok(mgr.detachedRabiolas.length >= 1);
+  assert.ok(mgr.detachedLinePieces.length >= 1);
 
   mgr.dispose();
   assert.equal(mgr.cutKites.length, 0);

@@ -96,7 +96,7 @@ function makeTestCutKite(
   };
 }
 
-test('Etapa 5.1 & 5.3: Fatiar linha do bot divide em >= 3 pedaços físicos independentes com soma exata de metros (zero ganho de linha)', () => {
+test('Etapa 5.1 & 5.3: Fatiar linha do bot gera peça física inteira sem ganho de linha e fatiar pedaço em queda divide em 2 metades inteiras', () => {
   const trail = new KiteTrailingLine(28, 0.7, { color: 0x00ffff });
   trail.resetHanging({ x: 4, y: 26, z: 18 }, { x: 1.2, y: 0.1, z: 2.5 }, 12);
   const oldTotal = trail.sim.totalLengthMeters;
@@ -104,9 +104,10 @@ test('Etapa 5.1 & 5.3: Fatiar linha do bot divide em >= 3 pedaços físicos inde
 
   const splitRes = trail.splitIntoPieces(0.5, { x: 1, y: 0.1, z: -0.4 }, 3);
   assert.ok(splitRes, 'splitIntoPieces must succeed on 12m trailing line');
-  assert.ok(
-    splitRes.pieces.length >= 3,
-    `bot line must split into >= 3 pieces (not 2 halves), got ${splitRes.pieces.length}`,
+  assert.equal(
+    splitRes.pieces.length,
+    1,
+    `Etapa 9: attached trailing line cut drops 1 whole outer piece (got ${splitRes.pieces.length})`,
   );
 
   const pieceSum = splitRes.pieces.reduce((s, p) => s + p.meters, 0);
@@ -118,24 +119,27 @@ test('Etapa 5.1 & 5.3: Fatiar linha do bot divide em >= 3 pedaços físicos inde
   const detached = splitRes.pieces.map(
     (p) => new DetachedLinePieceEntity(p, { color: 0x00ffff }, { lineId: 'linha-zorvex' }),
   );
-  // Step each detached piece in wind & gravity and confirm independent drift + further slicing into >= 3 sub-pieces
+  // Step detached piece in wind & gravity and confirm natural fall + slicing into 2 whole halves
   for (let step = 0; step < 30; step++) {
     for (const dl of detached) {
       dl.update({ x: 2.4, y: 0.15, z: 1.8 }, step * 0.03, 0.03, flatGround);
     }
   }
-  const uniqueX = new Set(detached.map((d) => d.positions[0].toFixed(2)));
-  assert.ok(uniqueX.size >= 3, 'each severed line piece must separate and react independently in wind/gravity');
   assert.ok(detached.every((d) => !d.collected && d.positions[1] < 26), 'pieces fall naturally in gravity');
 
-  // Further slice a long detached piece into >= 3 sub-pieces preserving exact total length
-  const longPiece = detached.find((d) => d.totalLengthMeters >= 2.2) ?? detached[0];
+  // Further slice a falling detached piece into 2 whole halves preserving exact total length
+  const longPiece = detached[0];
   const parentMeters = longPiece.totalLengthMeters;
   const subPieces = longPiece.splitAtParamIntoPieces(0.5, { x: 0.8, y: 0.1, z: -0.6 }, 9);
-  assert.ok(subPieces && subPieces.length >= 2);
-  if (parentMeters >= 2.2) {
-    assert.ok(subPieces.length >= 3, `expected >= 3 sub-pieces for >=2.2m piece, got ${subPieces.length}`);
+  assert.ok(subPieces);
+  assert.equal(subPieces.length, 2, `falling piece >= 0.85m splits cleanly into 2 whole halves, got ${subPieces.length}`);
+  for (let step = 0; step < 25; step++) {
+    for (const sp of subPieces) {
+      sp.update({ x: 2.4, y: 0.15, z: 1.8 }, step * 0.03, 0.03, flatGround);
+    }
   }
+  const uniqueSubX = new Set(subPieces.map((d) => d.positions[0].toFixed(2)));
+  assert.equal(uniqueSubX.size, 2, 'the 2 severed halves must separate and react independently in wind/gravity');
   const subSum = subPieces.reduce((s, sp) => s + sp.totalLengthMeters, 0);
   assert.ok(
     Math.abs(subSum - parentMeters) < 0.01,
@@ -187,7 +191,7 @@ test('Etapa 5.1 & 5.3: Fatiar linha do bot divide em >= 3 pedaços físicos inde
   assert.ok(sawSplitEvent, 'strong pull on detached line piece must emit splitLinePieces');
 });
 
-test('Etapa 5.2: Fatiar rabiola de pipa de bot divide em >= 3 pedaços com fitas intactas, queda independente e toco preso', () => {
+test('Etapa 5.2: Picotar rabiola de pipa de bot divide em duas metades inteiras com fitas intactas, queda independente e toco preso', () => {
   const palette = ['#ff2222', '#ffee00', '#111111'];
   const rab = new KiteRabiola({
     totalLengthMeters: 16,
@@ -219,9 +223,10 @@ test('Etapa 5.2: Fatiar rabiola de pipa de bot divide em >= 3 pedaços com fitas
 
   const splitRes = rab.splitAtParamIntoPieces(0.38, { x: 1, y: 0, z: -0.5 }, 2);
   assert.ok(splitRes, 'splitAtParamIntoPieces must return pieces');
-  assert.ok(
-    splitRes.pieces.length >= 3,
-    `bot rabiola must split into >= 3 pieces (not 2 halves), got ${splitRes.pieces.length}`,
+  assert.equal(
+    splitRes.pieces.length,
+    1,
+    `Etapa 9: attached rabiola cut yields 1 whole outer falling piece + kept stump (2 halves total), got ${splitRes.pieces.length}`,
   );
   assert.ok(rab.isInitialized() && splitRes.keptMeters > 2, 'kept rabiola stump remains attached to kite');
 
@@ -231,9 +236,9 @@ test('Etapa 5.2: Fatiar rabiola de pipa de bot divide em >= 3 pedaços com fitas
     `kept (${splitRes.keptMeters}) + pieces (${pieceSum}) must match original (${totalBefore})`,
   );
 
-  // Each piece retains ribbon segments and separates independently under wind & gravity
+  // Detached rabiola half retains ribbon segments, drifts independently in wind & gravity, and splits into 2 halves if cut again
   const detached = splitRes.pieces.map((p, idx) => {
-    assert.ok(p.ribbons.length >= 1, 'each severed rabiola piece must keep physical ribbon segments');
+    assert.ok(p.ribbons.length >= 1, 'severed rabiola half must keep physical ribbon segments');
     return DetachedRabiolaEntity.fromExtractedPiece(p, 700 + idx * 53, palette);
   });
   for (let step = 0; step < 35; step++) {
@@ -241,9 +246,13 @@ test('Etapa 5.2: Fatiar rabiola de pipa de bot divide em >= 3 pedaços com fitas
       dr.update({ x: 2.2, y: 0.1, z: 1.6 }, step * 0.03, 0.03, flatGround);
     }
   }
-  const headPositions = detached.map((d) => `${d.rabiola.getSpinePositions()[0].toFixed(2)}`);
-  assert.ok(new Set(headPositions).size >= 3, 'severed rabiola pieces separate and drift independently');
-  assert.ok(detached.every((d) => !d.collected), 'pieces never all vanish simultaneously');
+  const detachedStartY = detached[0].rabiola.getSpinePositions()[1];
+  assert.ok(detachedStartY < 22, 'severed rabiola half must fall naturally');
+  assert.ok(detached.every((d) => !d.collected), 'pieces never vanish prematurely');
+
+  // Cutting the free-falling rabiola half again produces 2 whole falling halves (freeFallMode)
+  const subSplit = detached[0].rabiola.splitAtParamIntoPieces(0.5, { x: -0.7, y: 0.1, z: 0.7 }, 4);
+  assert.ok(subSplit && subSplit.pieces.length === 2 && subSplit.keptMeters === 0 && subSplit.severedMeters > 4);
 });
 
 test('Etapa 5.4: Estoque da carretilha (metros disponíveis e retração) NUNCA aumenta ao fatiar ou recuperar segmentos', () => {

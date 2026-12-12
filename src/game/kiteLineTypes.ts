@@ -449,6 +449,75 @@ export function getLineTypeSpec(lineId?: string | null): LineTypeSpec {
   return LINE_TYPE_CATALOG['linha-krypton-x'];
 }
 
+export interface KiteModelCombatProfile {
+  /** Relative sail/frame tension authority in cruzo & picotado (pipao > tradicional > raia/peixinho/flechinha). */
+  tensionAuthority: number;
+  /** Structural line-duel resistance multiplier from weight & frame stability. */
+  resistanceMult: number;
+  /** Maneuver/whip sawing agility multiplier when slicing across an opponent line. */
+  maneuverCutMult: number;
+  /** Whether the model carries a rabiola tail that can catch/picotar. */
+  hasRabiola: boolean;
+}
+
+export function getKiteModelCombatProfile(
+  modelId?: string | null,
+  kiteScale?: number,
+): KiteModelCombatProfile {
+  const isPipao =
+    (modelId === 'tradicional' || !modelId) &&
+    typeof kiteScale === 'number' &&
+    kiteScale >= 2.55;
+  if (isPipao) {
+    const scaleBoost = Math.max(1.0, Math.min(1.07, (kiteScale - 2.2) * 0.08 + 1.02));
+    return {
+      tensionAuthority: scaleBoost * 1.06,
+      resistanceMult: scaleBoost * 1.02,
+      maneuverCutMult: 1.0,
+      hasRabiola: true,
+    };
+  }
+  switch (modelId) {
+    case 'raia_veloster':
+      return {
+        tensionAuthority: 0.96,
+        resistanceMult: 0.91,
+        maneuverCutMult: 1.14,
+        hasRabiola: false,
+      };
+    case 'raia':
+    case 'raia_azul':
+      return {
+        tensionAuthority: 0.98,
+        resistanceMult: 0.94,
+        maneuverCutMult: 1.09,
+        hasRabiola: false,
+      };
+    case 'peixinho':
+      return {
+        tensionAuthority: 0.93,
+        resistanceMult: 0.92,
+        maneuverCutMult: 1.06,
+        hasRabiola: true,
+      };
+    case 'flechinha':
+      return {
+        tensionAuthority: 0.95,
+        resistanceMult: 0.93,
+        maneuverCutMult: 1.08,
+        hasRabiola: true,
+      };
+    case 'tradicional':
+    default:
+      return {
+        tensionAuthority: 1.0,
+        resistanceMult: 1.0,
+        maneuverCutMult: 1.0,
+        hasRabiola: true,
+      };
+  }
+}
+
 export interface LineDuelRateInput {
   playerLineId: string;
   botLineId: string;
@@ -461,6 +530,10 @@ export interface LineDuelRateInput {
   crossingAngleSin?: number; // |dirA x dirB| in 0..1 (higher = sharper orthogonal cut)
   playerPullDirectionDot?: number; // 0..1 directional sawing alignment across opponent line
   botPullDirectionDot?: number; // 0..1 directional sawing alignment across opponent line
+  playerModelId?: string;
+  playerKiteScale?: number;
+  botModelId?: string;
+  botKiteScale?: number;
 }
 
 export interface LineDuelRates {
@@ -470,12 +543,14 @@ export interface LineDuelRates {
 
 /**
  * Computes abrasion / cutting rates (damage per second, 1.0 = severed)
- * for both crossed lines based on line tier/thickness, crossing angle, tension, pull state, and sawing speed.
+ * for both crossed lines based on line tier/thickness, crossing angle, tension, pull state, sawing speed, and kite model.
  * Calibrated with soft diminishing returns so higher tiers grant clear advantage without making any line invincible.
  */
 export function computeLineDuelRates(input: LineDuelRateInput): LineDuelRates {
   const pSpec = getLineTypeSpec(input.playerLineId);
   const bSpec = getLineTypeSpec(input.botLineId);
+  const pModel = getKiteModelCombatProfile(input.playerModelId, input.playerKiteScale);
+  const bModel = getKiteModelCombatProfile(input.botModelId, input.botKiteScale);
 
   const slideFactor = 0.65 + Math.min(2.2, input.relativeSlideSpeed * 0.24);
   const tensionClampP = Math.max(0.1, Math.min(1, input.playerTension));
@@ -510,14 +585,18 @@ export function computeLineDuelRates(input: LineDuelRateInput): LineDuelRates {
     slideFactor *
     angleFactor *
     pDirGain *
-    pTensionAdv;
+    pTensionAdv *
+    pModel.maneuverCutMult *
+    (0.75 + pModel.tensionAuthority * 0.25);
   const botAttack =
     (input.botPulling ? 1.25 : 0.65) *
     (0.7 + tensionClampB * 0.48) *
     slideFactor *
     angleFactor *
     bDirGain *
-    bTensionAdv;
+    bTensionAdv *
+    bModel.maneuverCutMult *
+    (0.75 + bModel.tensionAuthority * 0.25);
 
   // Calibrated thickness & tier contributions with balanced diminishing returns:
   // Higher-tier & thicker lines clearly hold up better and cut faster on equal footing,
@@ -530,11 +609,11 @@ export function computeLineDuelRates(input: LineDuelRateInput): LineDuelRates {
   const baseRate = 0.36; // ~1.4s - 3.2s depending on line type & maneuvers
   const botDurability = Math.max(
     0.32,
-    Math.pow(bSpec.durability, 0.72) * bThickRes * (input.botDurabilityMult ?? 1.0),
+    Math.pow(bSpec.durability, 0.72) * bThickRes * bModel.resistanceMult * (input.botDurabilityMult ?? 1.0),
   );
   const playerDurability = Math.max(
     0.38,
-    Math.pow(pSpec.durability, 0.72) * pThickRes,
+    Math.pow(pSpec.durability, 0.72) * pThickRes * pModel.resistanceMult,
   );
 
   const botDamagePerSec = (baseRate * pOffense * playerAttack) / botDurability;
@@ -545,3 +624,4 @@ export function computeLineDuelRates(input: LineDuelRateInput): LineDuelRates {
     playerDamagePerSec,
   };
 }
+

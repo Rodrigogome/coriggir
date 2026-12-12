@@ -3172,6 +3172,7 @@ export class ThreeEngine {
         2.4,
       );
       this.pushHudSnapshot(true);
+      }
     }
   }
 
@@ -7291,7 +7292,18 @@ export class ThreeEngine {
         botRes.cruzoResult.cutParamPlayer ?? 0.5,
         'Linha cortada no cruzo! Recolhendo linha...',
       );
-    } else if (botRes.justCutBotName) {
+    } else {
+      if (
+        this.physicalLine &&
+        this.kitePhysics.mode === 'flying' &&
+        this.latestPlayerLinePins.length > 0
+      ) {
+        this.physicalLine.applyCruzoPinsAndSyncGeometry(
+          this.latestPlayerLinePins,
+          this.camera.position,
+        );
+      }
+      if (botRes.justCutBotName) {
       this.audio.playLineCut();
       const reward = processValidCutReward(
         this.cutRewardLedger,
@@ -8087,7 +8099,24 @@ export class ThreeEngine {
         }
       }
 
+      stepCameraZoom(
+        this.cameraZoom,
+        {
+          zoomInHeld: this.heldKeys.has(this.settings.keybinds.zoomIn),
+          zoomOutHeld: this.heldKeys.has(this.settings.keybinds.zoomOut),
+        },
+        Math.min(rawDt, 0.35) * this.settings.zoomSensitivity,
+      );
       setSharedTailCameraZoom(this.cameraZoom.currentZoom);
+
+      const playerModelForBotCombat: KiteModelId =
+        this.recoveredVoada?.modelId ?? equippedKite?.modelId ?? 'tradicional';
+      const playerScaleForBotCombat = this.kiteVisualScale;
+      const playerVisualsSyncedForFlight = this.kitePhysics.mode === 'flying';
+      if (playerVisualsSyncedForFlight) {
+        this.syncKiteVisuals(dt, false);
+      }
+
       const npcExtraSubsteps = this.isSoftwareGl ? 2 : 0;
 
       if (this.botManager) {
@@ -8110,6 +8139,8 @@ export class ThreeEngine {
             farDistM: this.activeProfile.botLodFarDistM,
             farStride: this.activeProfile.botVisualStrideFar,
           },
+          playerModelForBotCombat,
+          playerScaleForBotCombat,
         );
         this.processBotManagerStepResult(botRes);
 
@@ -8185,6 +8216,8 @@ export class ThreeEngine {
               farDistM: this.activeProfile.botLodFarDistM,
               farStride: this.activeProfile.botVisualStrideFar,
             },
+            playerModelForBotCombat,
+            playerScaleForBotCombat,
           );
           this.processBotManagerStepResult(subRes);
           if (isLastSub) {
@@ -8478,17 +8511,9 @@ export class ThreeEngine {
         }
       }
 
-      const prevZoom = this.cameraZoom.currentZoom;
-      stepCameraZoom(
-        this.cameraZoom,
-        {
-          zoomInHeld: this.heldKeys.has(this.settings.keybinds.zoomIn),
-          zoomOutHeld: this.heldKeys.has(this.settings.keybinds.zoomOut),
-        },
-        Math.min(rawDt, 0.35) * this.settings.zoomSensitivity,
-      );
-
-      this.syncKiteVisuals(dt, false);
+      if (!playerVisualsSyncedForFlight || this.kitePhysics.mode !== 'flying') {
+        this.syncKiteVisuals(playerVisualsSyncedForFlight ? 0 : dt, false);
+      }
 
       const curLineObstacle = this.physicalLine?.sim.obstacleContact;
       if (

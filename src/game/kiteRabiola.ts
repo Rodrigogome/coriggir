@@ -81,7 +81,7 @@ export function updateTail(
   kiteState: TailKiteState,
   wind: Vec3Like | TailWindInput,
   groundHeightFn: (x: number, z: number) => number = () => 0,
-  snagPin?: TailSnagPin | null,
+  snagPin?: TailSnagPin | readonly TailSnagPin[] | null,
   cameraPos?: Vec3Like | null,
   skipVisualUpload = false,
 ): number {
@@ -257,6 +257,14 @@ export class KiteRabiola {
     return this.tail.physics.spinePos;
   }
 
+  public getSpinePreStepPositions(): Float32Array {
+    return this.tail.physics.spinePreStepPos;
+  }
+
+  public getRibbonAnchorUs(): number[] {
+    return this.tail.physics.getRibbonAnchorUs();
+  }
+
   public copyStateFrom(source: KiteRabiola): void {
     if (!source.isInitialized()) return;
     this.tail.physics.copyStateFrom(source.tail.physics);
@@ -346,7 +354,7 @@ export class KiteRabiola {
     elapsedTime: number,
     rawDt: number,
     groundHeightFn: (x: number, z: number) => number,
-    snagPin?: RabiolaSnagPin | null,
+    snagPin?: RabiolaSnagPin | readonly RabiolaSnagPin[] | null,
     skipVisualUpload = false,
   ): void {
     this.tail.physics.setFreeFallMode(false);
@@ -393,7 +401,7 @@ export class KiteRabiola {
     groundHeightFn: (x: number, z: number) => number,
     cameraPos?: Vec3Like | null,
     skipVisualUpload = false,
-    snagPin: RabiolaSnagPin | null = null,
+    snagPin: RabiolaSnagPin | readonly RabiolaSnagPin[] | null = null,
   ): boolean {
     this.tail.physics.setFreeFallMode(true);
     const anchor = this._freeFallAnchorScratch;
@@ -484,7 +492,7 @@ export class DetachedRabiolaEntity {
     groundHeightFn: (x: number, z: number) => number,
     cameraPos?: Vec3Like | null,
     skipVisualUpload = false,
-    snagPin: RabiolaSnagPin | null = null,
+    snagPin: RabiolaSnagPin | readonly RabiolaSnagPin[] | null = null,
   ): void {
     if (snagPin) {
       this.hasLanded = false;

@@ -137,6 +137,7 @@ export class TailPhysics {
   public ribbonCount = 0;
 
   public spinePos!: Float32Array;
+  public spinePreStepPos!: Float32Array;
   public spinePrev!: Float32Array;
   public ribbons: RibbonParticleChain[] = [];
 
@@ -146,12 +147,18 @@ export class TailPhysics {
   private hasPrevAnchor = false;
   private prevAnchor = { x: 0, y: 0, z: 0 };
 
-  // Estado suavizado para enrosco/picotada na linha adversária (sem saltos bruscos)
+  // Estado suavizado para enrosco/picotada na linha adversária (1 ou 2 pontos de contato)
   private hasSmoothPin = false;
   private smoothContact = { x: 0, y: 0, z: 0 };
   private smoothTangent = { x: 0, y: 0.707, z: -0.707 };
   private smoothNormal = { x: 0, y: 1, z: 0 };
   private smoothParamU = 0.5;
+
+  private hasSmoothPin2 = false;
+  private smoothContact2 = { x: 0, y: 0, z: 0 };
+  private smoothTangent2 = { x: 0, y: 0.707, z: -0.707 };
+  private smoothNormal2 = { x: 0, y: 1, z: 0 };
+  private smoothParamU2 = 0.5;
 
   // Scratch pré-alocado para zero-GC no loop
   private readonly tmpWind = { x: 0, y: 0, z: 0 };
@@ -216,6 +223,7 @@ export class TailPhysics {
     this.ribbonCount = Math.max(2, config.ribbonCount);
 
     this.spinePos = new Float32Array(this.spineNodeCount * 3);
+    this.spinePreStepPos = new Float32Array(this.spineNodeCount * 3);
     this.spinePrev = new Float32Array(this.spineNodeCount * 3);
     this.spineGroundCache = new Float32Array(this.spineNodeCount);
     this.spineGroundX = new Float32Array(this.spineNodeCount);
@@ -273,7 +281,16 @@ export class TailPhysics {
     this.initialized = false;
     this.hasPrevAnchor = false;
     this.hasSmoothPin = false;
+    this.hasSmoothPin2 = false;
     this.accumulator = 0;
+  }
+
+  public getRibbonAnchorUs(): number[] {
+    const out: number[] = new Array(this.ribbons.length);
+    for (let i = 0; i < this.ribbons.length; i++) {
+      out[i] = this.ribbons[i].cordU;
+    }
+    return out;
   }
 
   public resetAt(anchorWorld: Vec3Like, initialDir: Vec3Like): void {
@@ -310,6 +327,8 @@ export class TailPhysics {
     this.prevAnchor.z = anchorWorld.z;
     this.hasPrevAnchor = true;
     this.hasSmoothPin = false;
+    this.hasSmoothPin2 = false;
+    this.spinePreStepPos.set(this.spinePos);
     this.spineGroundValid.fill(0);
     this.accumulator = 0;
     this.initialized = true;
@@ -342,6 +361,8 @@ export class TailPhysics {
     this.resetRibbonsAroundSpine(0, -1, 0);
     this.hasPrevAnchor = false;
     this.hasSmoothPin = false;
+    this.hasSmoothPin2 = false;
+    this.spinePreStepPos.set(this.spinePos);
     this.accumulator = 0;
     this.initialized = true;
   }
@@ -387,6 +408,7 @@ export class TailPhysics {
     this.prevAnchor.y = this.spinePos[1];
     this.prevAnchor.z = this.spinePos[2];
     this.hasPrevAnchor = true;
+    this.spinePreStepPos.set(this.spinePos);
     this.spineGroundValid.fill(0);
     this.initialized = true;
   }
@@ -402,6 +424,7 @@ export class TailPhysics {
     this.ribbonCount = Math.max(2, piece.ribbons.length);
 
     this.spinePos = new Float32Array(piece.spinePos);
+    this.spinePreStepPos = new Float32Array(piece.spinePos);
     this.spinePrev = new Float32Array(piece.spinePrev);
     this.spineGroundCache = new Float32Array(this.spineNodeCount);
     this.spineGroundX = new Float32Array(this.spineNodeCount);
@@ -425,6 +448,7 @@ export class TailPhysics {
     this.freeFallMode = true;
     this.hasPrevAnchor = false;
     this.hasSmoothPin = false;
+    this.hasSmoothPin2 = false;
     this.accumulator = 0;
     this.initialized = true;
   }
@@ -576,6 +600,7 @@ export class TailPhysics {
     this.ribbonNodeCount = Math.max(4, nextCfg.ribbonSegments + 1);
 
     this.spinePos = new Float32Array(this.spineNodeCount * 3);
+    this.spinePreStepPos = new Float32Array(this.spineNodeCount * 3);
     this.spinePrev = new Float32Array(this.spineNodeCount * 3);
     this.spineGroundCache = new Float32Array(this.spineNodeCount);
     this.spineGroundX = new Float32Array(this.spineNodeCount);
@@ -639,6 +664,8 @@ export class TailPhysics {
     this.prevAnchor.z = this.spinePos[2];
     this.hasPrevAnchor = true;
     this.hasSmoothPin = false;
+    this.hasSmoothPin2 = false;
+    this.spinePreStepPos.set(this.spinePos);
     this.spineGroundValid.fill(0);
     this.initialized = true;
   }
@@ -712,35 +739,7 @@ export class TailPhysics {
     const oldRibbons = this.ribbons;
     const oldRibbonNodeCount = this.ribbonNodeCount;
 
-    const rawCutU = clampFinite(paramU, 0.04, 0.92, 0.5);
-    const candidateKeptMeters = totalMeters * rawCutU;
-    const fullDetach = candidateKeptMeters < 0.55 || rawCutU <= 0.10 || totalMeters < 0.9;
-    const cutU = fullDetach ? 0.0 : Math.min(0.90, candidateKeptMeters / totalMeters);
-
-    const keptMeters = fullDetach
-      ? 0
-      : Math.min(totalMeters - 0.35, Math.max(0.55, totalMeters * cutU));
-    const severedMeters = Math.max(0, totalMeters - keptMeters);
-
-    // Divide severed span into multiple individual physical pieces (never just 2 halves on >=2.2m spans)
-    let pieceCount = 1;
-    if (severedMeters >= 2.2) {
-      pieceCount = Math.max(3, Math.min(5, Math.round(severedMeters / 1.6)));
-    } else if (severedMeters >= 1.25) {
-      pieceCount = Math.max(2, Math.min(3, Math.floor(severedMeters / 0.55)));
-    } else if (severedMeters >= 0.65) {
-      pieceCount = 2;
-    }
-
     const rng = createSeededRng((this.config.randomSeed ^ (seedOffset * 7919)) + 1337);
-    const weights: number[] = [];
-    let weightSum = 0;
-    for (let p = 0; p < pieceCount; p++) {
-      const w = 0.76 + rng() * 0.48;
-      weights.push(w);
-      weightSum += w;
-    }
-
     const sxRaw = shearDir?.x ?? 0.7;
     const szRaw = shearDir?.z ?? 0.7;
     const sLen = Math.hypot(sxRaw, szRaw) || 1;
@@ -749,37 +748,83 @@ export class TailPhysics {
     const perpX = -dirZ;
     const perpZ = dirX;
 
-    const pieces: DetachedTailPieceData[] = [];
-    let uCursor = cutU;
-    const uTotalSevered = 1.0 - cutU;
+    if (this.freeFallMode) {
+      if (totalMeters < 0.85) return null;
+      const cutU = clampFinite(paramU, 0.16, 0.84, 0.5);
+      const fracs = [cutU, 1.0 - cutU];
+      const pieces: DetachedTailPieceData[] = [];
+      let uCursor = 0;
 
-    for (let p = 0; p < pieceCount; p++) {
-      const frac = weights[p] / weightSum;
-      const uNext = p === pieceCount - 1 ? 1.0 : Math.min(1.0, uCursor + uTotalSevered * frac);
-      const exactPieceMeters = severedMeters * frac;
-      const sideSign = p % 2 === 0 ? 1 : -1;
-      const scatterScale = 0.85 + p * 0.42 + rng() * 0.45;
-      const sepVel: Vec3Like = {
-        x: dirX * (0.45 + p * 0.25) + perpX * sideSign * scatterScale,
-        y: -0.35 - p * 0.28 + (rng() - 0.5) * 0.45,
-        z: dirZ * (0.45 + p * 0.25) + perpZ * sideSign * scatterScale,
+      for (let p = 0; p < 2; p++) {
+        const frac = fracs[p];
+        const uNext = p === 0 ? cutU : 1.0;
+        const exactPieceMeters = totalMeters * frac;
+        const dirSign = p === 0 ? -1 : 1;
+        const sideSign = p % 2 === 0 ? 1 : -1;
+        const scatterScale = 0.85 + p * 0.35 + rng() * 0.35;
+        const sepVel: Vec3Like = {
+          x: dirX * (0.45 * dirSign) + perpX * sideSign * scatterScale,
+          y: -0.35 - p * 0.22 + (rng() - 0.5) * 0.35,
+          z: dirZ * (0.45 * dirSign) + perpZ * sideSign * scatterScale,
+        };
+        pieces.push(
+          this.extractSlicePiece(
+            oldPos,
+            oldPrev,
+            oldCount,
+            oldRibbons,
+            oldRibbonNodeCount,
+            totalMeters,
+            uCursor,
+            uNext,
+            sepVel,
+            exactPieceMeters,
+          ),
+        );
+        uCursor = uNext;
+      }
+
+      this.initialized = false;
+      this.ribbons = [];
+      this.ribbonCount = 0;
+
+      return {
+        keptMeters: 0,
+        severedMeters: totalMeters,
+        pieces,
       };
-      pieces.push(
-        this.extractSlicePiece(
-          oldPos,
-          oldPrev,
-          oldCount,
-          oldRibbons,
-          oldRibbonNodeCount,
-          totalMeters,
-          uCursor,
-          uNext,
-          sepVel,
-          exactPieceMeters,
-        ),
-      );
-      uCursor = uNext;
     }
+
+    const rawCutU = clampFinite(paramU, 0.04, 0.92, 0.5);
+    const candidateKeptMeters = totalMeters * rawCutU;
+    const fullDetach = candidateKeptMeters < 0.45 || rawCutU <= 0.08 || totalMeters < 0.85;
+    const cutU = fullDetach ? 0.0 : Math.min(0.92, candidateKeptMeters / totalMeters);
+
+    const keptMeters = fullDetach
+      ? 0
+      : Math.min(totalMeters - 0.25, Math.max(0.45, totalMeters * cutU));
+    const severedMeters = Math.max(0, totalMeters - keptMeters);
+
+    // Real picotado drops 1 whole outer segment while the remaining half stays attached to the kite
+    const sepVel: Vec3Like = {
+      x: dirX * 0.55 + perpX * (0.95 + rng() * 0.35),
+      y: -0.45 + (rng() - 0.5) * 0.25,
+      z: dirZ * 0.55 + perpZ * (0.95 + rng() * 0.35),
+    };
+    const pieces: DetachedTailPieceData[] = [
+      this.extractSlicePiece(
+        oldPos,
+        oldPrev,
+        oldCount,
+        oldRibbons,
+        oldRibbonNodeCount,
+        totalMeters,
+        cutU,
+        1.0,
+        sepVel,
+        severedMeters,
+      ),
+    ];
 
     if (fullDetach) {
       this.initialized = false;
@@ -967,7 +1012,7 @@ export class TailPhysics {
     kiteState: TailKiteState,
     wind: Vec3Like,
     groundHeightFn: (x: number, z: number) => number,
-    snagPin?: TailSnagPin | null,
+    snagPin?: TailSnagPin | readonly TailSnagPin[] | null,
   ): number {
     const dt = Math.max(0, Math.min(rawDt, this.config.maxFrameDt));
     if (dt <= 0) return 0;
@@ -986,6 +1031,11 @@ export class TailPhysics {
       this.prevAnchor.z = kiteState.tailAnchorWorld.z;
       this.hasPrevAnchor = true;
     }
+
+    if (!this.spinePreStepPos || this.spinePreStepPos.length !== this.spinePos.length) {
+      this.spinePreStepPos = new Float32Array(this.spinePos.length);
+    }
+    this.spinePreStepPos.set(this.spinePos);
 
     const fixedDt = this.config.fixedTimeStep;
     this.accumulator += dt;
@@ -1085,7 +1135,7 @@ export class TailPhysics {
     kiteState: TailKiteState,
     wind: Vec3Like,
     groundHeightFn: (x: number, z: number) => number,
-    snagPin?: TailSnagPin | null,
+    snagPin?: TailSnagPin | readonly TailSnagPin[] | null,
   ): number {
     const cfg = this.config;
     const invDt = 1 / dt;
@@ -1224,7 +1274,12 @@ export class TailPhysics {
       this.spinePos[idx + 2] = nz;
     }
 
-    // Suavização de enrosco (aparo/picotada em linha adversária)
+    // Suavização de enrosco (aparo/picotada em linha adversária — suporta 1 ou 2 pontos de trava)
+    const primaryPin = Array.isArray(snagPin) ? (snagPin[0] ?? null) : (snagPin as TailSnagPin | null);
+    const secondaryPin = Array.isArray(snagPin) && snagPin.length > 1 ? (snagPin[1] ?? null) : null;
+    const minPinIdx = this.freeFallMode ? 0 : 2;
+    const maxPinIdx = this.freeFallMode ? this.spineNodeCount - 1 : this.spineNodeCount - 2;
+
     let centerSnagIdx = -1;
     let wrapSpread = 3;
     let knotStrength = 0;
@@ -1235,32 +1290,32 @@ export class TailPhysics {
     let nyPin = 1;
     let nzPin = 0;
 
-    if (snagPin && snagPin.strength > 0.01 && !this.freeFallMode) {
-      const targetTan = snagPin.lineTangent ?? { x: 0, y: 0.707, z: -0.707 };
+    if (primaryPin && primaryPin.strength > 0.01) {
+      const targetTan = primaryPin.lineTangent ?? { x: 0, y: 0.707, z: -0.707 };
       const smoothAlpha = Math.min(1, 1 - Math.exp(-15 * dt));
       if (!this.hasSmoothPin) {
-        this.smoothContact.x = snagPin.contactPoint.x;
-        this.smoothContact.y = snagPin.contactPoint.y;
-        this.smoothContact.z = snagPin.contactPoint.z;
+        this.smoothContact.x = primaryPin.contactPoint.x;
+        this.smoothContact.y = primaryPin.contactPoint.y;
+        this.smoothContact.z = primaryPin.contactPoint.z;
         this.smoothTangent.x = targetTan.x;
         this.smoothTangent.y = targetTan.y;
         this.smoothTangent.z = targetTan.z;
-        this.smoothNormal.x = snagPin.hookNormal.x;
-        this.smoothNormal.y = snagPin.hookNormal.y;
-        this.smoothNormal.z = snagPin.hookNormal.z;
-        this.smoothParamU = snagPin.paramU;
+        this.smoothNormal.x = primaryPin.hookNormal.x;
+        this.smoothNormal.y = primaryPin.hookNormal.y;
+        this.smoothNormal.z = primaryPin.hookNormal.z;
+        this.smoothParamU = primaryPin.paramU;
         this.hasSmoothPin = true;
       } else {
-        this.smoothContact.x += (snagPin.contactPoint.x - this.smoothContact.x) * smoothAlpha;
-        this.smoothContact.y += (snagPin.contactPoint.y - this.smoothContact.y) * smoothAlpha;
-        this.smoothContact.z += (snagPin.contactPoint.z - this.smoothContact.z) * smoothAlpha;
+        this.smoothContact.x += (primaryPin.contactPoint.x - this.smoothContact.x) * smoothAlpha;
+        this.smoothContact.y += (primaryPin.contactPoint.y - this.smoothContact.y) * smoothAlpha;
+        this.smoothContact.z += (primaryPin.contactPoint.z - this.smoothContact.z) * smoothAlpha;
         this.smoothTangent.x += (targetTan.x - this.smoothTangent.x) * smoothAlpha;
         this.smoothTangent.y += (targetTan.y - this.smoothTangent.y) * smoothAlpha;
         this.smoothTangent.z += (targetTan.z - this.smoothTangent.z) * smoothAlpha;
-        this.smoothNormal.x += (snagPin.hookNormal.x - this.smoothNormal.x) * smoothAlpha;
-        this.smoothNormal.y += (snagPin.hookNormal.y - this.smoothNormal.y) * smoothAlpha;
-        this.smoothNormal.z += (snagPin.hookNormal.z - this.smoothNormal.z) * smoothAlpha;
-        this.smoothParamU += (snagPin.paramU - this.smoothParamU) * smoothAlpha;
+        this.smoothNormal.x += (primaryPin.hookNormal.x - this.smoothNormal.x) * smoothAlpha;
+        this.smoothNormal.y += (primaryPin.hookNormal.y - this.smoothNormal.y) * smoothAlpha;
+        this.smoothNormal.z += (primaryPin.hookNormal.z - this.smoothNormal.z) * smoothAlpha;
+        this.smoothParamU += (primaryPin.paramU - this.smoothParamU) * smoothAlpha;
       }
 
       const tLen =
@@ -1284,22 +1339,97 @@ export class TailPhysics {
       nzPin /= nLen;
 
       centerSnagIdx = Math.max(
-        2,
+        minPinIdx,
         Math.min(
-          this.spineNodeCount - 2,
+          maxPinIdx,
           Math.round(this.smoothParamU * (this.spineNodeCount - 1)),
         ),
       );
-      const tightness = Math.max(0, Math.min(1, snagPin.tangleTightness ?? 0.65));
+      const tightness = Math.max(0, Math.min(1, primaryPin.tangleTightness ?? 0.65));
       wrapSpread = Math.max(1, Math.min(3, Math.round(1.5 + tightness * 1.5)));
-      knotStrength = Math.min(0.68, snagPin.strength * (0.55 + tightness * 0.35));
+      knotStrength = Math.min(0.68, primaryPin.strength * (0.55 + tightness * 0.35));
     } else {
       this.hasSmoothPin = false;
+    }
+
+    let centerSnagIdx2 = -1;
+    let wrapSpread2 = 2;
+    let knotStrength2 = 0;
+    let tx2 = 0;
+    let ty2 = 0.707;
+    let tz2 = -0.707;
+    let nxPin2 = 0;
+    let nyPin2 = 1;
+    let nzPin2 = 0;
+
+    if (secondaryPin && secondaryPin.strength > 0.01) {
+      const targetTan2 = secondaryPin.lineTangent ?? { x: 0, y: 0.707, z: -0.707 };
+      const smoothAlpha = Math.min(1, 1 - Math.exp(-15 * dt));
+      if (!this.hasSmoothPin2) {
+        this.smoothContact2.x = secondaryPin.contactPoint.x;
+        this.smoothContact2.y = secondaryPin.contactPoint.y;
+        this.smoothContact2.z = secondaryPin.contactPoint.z;
+        this.smoothTangent2.x = targetTan2.x;
+        this.smoothTangent2.y = targetTan2.y;
+        this.smoothTangent2.z = targetTan2.z;
+        this.smoothNormal2.x = secondaryPin.hookNormal.x;
+        this.smoothNormal2.y = secondaryPin.hookNormal.y;
+        this.smoothNormal2.z = secondaryPin.hookNormal.z;
+        this.smoothParamU2 = secondaryPin.paramU;
+        this.hasSmoothPin2 = true;
+      } else {
+        this.smoothContact2.x += (secondaryPin.contactPoint.x - this.smoothContact2.x) * smoothAlpha;
+        this.smoothContact2.y += (secondaryPin.contactPoint.y - this.smoothContact2.y) * smoothAlpha;
+        this.smoothContact2.z += (secondaryPin.contactPoint.z - this.smoothContact2.z) * smoothAlpha;
+        this.smoothTangent2.x += (targetTan2.x - this.smoothTangent2.x) * smoothAlpha;
+        this.smoothTangent2.y += (targetTan2.y - this.smoothTangent2.y) * smoothAlpha;
+        this.smoothTangent2.z += (targetTan2.z - this.smoothTangent2.z) * smoothAlpha;
+        this.smoothNormal2.x += (secondaryPin.hookNormal.x - this.smoothNormal2.x) * smoothAlpha;
+        this.smoothNormal2.y += (secondaryPin.hookNormal.y - this.smoothNormal2.y) * smoothAlpha;
+        this.smoothNormal2.z += (secondaryPin.hookNormal.z - this.smoothNormal2.z) * smoothAlpha;
+        this.smoothParamU2 += (secondaryPin.paramU - this.smoothParamU2) * smoothAlpha;
+      }
+
+      const tLen2 =
+        Math.sqrt(
+          this.smoothTangent2.x * this.smoothTangent2.x +
+            this.smoothTangent2.y * this.smoothTangent2.y +
+            this.smoothTangent2.z * this.smoothTangent2.z,
+        ) || 1;
+      tx2 = this.smoothTangent2.x / tLen2;
+      ty2 = this.smoothTangent2.y / tLen2;
+      tz2 = this.smoothTangent2.z / tLen2;
+
+      const nDotT2 =
+        this.smoothNormal2.x * tx2 + this.smoothNormal2.y * ty2 + this.smoothNormal2.z * tz2;
+      nxPin2 = this.smoothNormal2.x - tx2 * nDotT2;
+      nyPin2 = this.smoothNormal2.y - ty2 * nDotT2;
+      nzPin2 = this.smoothNormal2.z - tz2 * nDotT2;
+      const nLen2 = Math.sqrt(nxPin2 * nxPin2 + nyPin2 * nyPin2 + nzPin2 * nzPin2) || 1;
+      nxPin2 /= nLen2;
+      nyPin2 /= nLen2;
+      nzPin2 /= nLen2;
+
+      centerSnagIdx2 = Math.max(
+        minPinIdx,
+        Math.min(
+          maxPinIdx,
+          Math.round(this.smoothParamU2 * (this.spineNodeCount - 1)),
+        ),
+      );
+      const tightness2 = Math.max(0, Math.min(1, secondaryPin.tangleTightness ?? 0.6));
+      wrapSpread2 = Math.max(1, Math.min(3, Math.round(1.4 + tightness2 * 1.4)));
+      knotStrength2 = Math.min(0.64, secondaryPin.strength * (0.5 + tightness2 * 0.35));
+    } else {
+      this.hasSmoothPin2 = false;
     }
 
     const bxPin = ty * nzPin - tz * nyPin;
     const byPin = tz * nxPin - tx * nzPin;
     const bzPin = tx * nyPin - ty * nxPin;
+    const bxPin2 = ty2 * nzPin2 - tz2 * nyPin2;
+    const byPin2 = tz2 * nxPin2 - tx2 * nzPin2;
+    const bzPin2 = tx2 * nyPin2 - ty2 * nxPin2;
 
     const hasKiteClearance = Boolean(kiteState.kiteCenterWorld && !this.freeFallMode);
     if (hasKiteClearance && kiteState.kiteCenterWorld) {
@@ -1327,8 +1457,8 @@ export class TailPhysics {
         this.spinePos[2] = anchorZ;
       }
 
-      if (centerSnagIdx >= 2) {
-        const minW = Math.max(2, centerSnagIdx - wrapSpread);
+      if (centerSnagIdx >= minPinIdx) {
+        const minW = Math.max(minPinIdx, centerSnagIdx - wrapSpread);
         const maxW = Math.min(this.spineNodeCount - 1, centerSnagIdx + wrapSpread);
         for (let wi = minW; wi <= maxW; wi++) {
           const offsetNodes = wi - centerSnagIdx;
@@ -1349,6 +1479,36 @@ export class TailPhysics {
             this.smoothContact.z +
             tz * axial +
             (nzPin * Math.cos(wrapAngle) + bzPin * Math.sin(wrapAngle)) * wrapRadius;
+
+          const pIdx = wi * 3;
+          this.spinePos[pIdx] += (targetX - this.spinePos[pIdx]) * localHold;
+          this.spinePos[pIdx + 1] += (targetY - this.spinePos[pIdx + 1]) * localHold;
+          this.spinePos[pIdx + 2] += (targetZ - this.spinePos[pIdx + 2]) * localHold;
+        }
+      }
+
+      if (centerSnagIdx2 >= minPinIdx) {
+        const minW2 = Math.max(minPinIdx, centerSnagIdx2 - wrapSpread2);
+        const maxW2 = Math.min(this.spineNodeCount - 1, centerSnagIdx2 + wrapSpread2);
+        for (let wi = minW2; wi <= maxW2; wi++) {
+          const offsetNodes = wi - centerSnagIdx2;
+          const distNorm = Math.abs(offsetNodes) / Math.max(1, wrapSpread2);
+          const localHold = knotStrength2 * Math.max(0.25, 1.0 - distNorm * 0.65);
+          const wrapAngle = offsetNodes * 2.15 + elapsedTime * 0.9;
+          const wrapRadius = 0.024 + distNorm * 0.028;
+          const axial = offsetNodes * 0.04;
+          const targetX =
+            this.smoothContact2.x +
+            tx2 * axial +
+            (nxPin2 * Math.cos(wrapAngle) + bxPin2 * Math.sin(wrapAngle)) * wrapRadius;
+          const targetY =
+            this.smoothContact2.y +
+            ty2 * axial +
+            (nyPin2 * Math.cos(wrapAngle) + byPin2 * Math.sin(wrapAngle)) * wrapRadius;
+          const targetZ =
+            this.smoothContact2.z +
+            tz2 * axial +
+            (nzPin2 * Math.cos(wrapAngle) + bzPin2 * Math.sin(wrapAngle)) * wrapRadius;
 
           const pIdx = wi * 3;
           this.spinePos[pIdx] += (targetX - this.spinePos[pIdx]) * localHold;

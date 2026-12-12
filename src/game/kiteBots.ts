@@ -36,6 +36,8 @@ import {
   findLineToKiteBodyCrossing,
   findLineToRabiolaCrossing,
   findNearestGrabbableTrailingLine,
+  findSecondaryPolylineCrossing,
+  findSweptPolylineCrossing,
   getCutKiteFaceNormal,
   getHookedKiteAttachWorld,
   getVoadaModelPhysicsProfile,
@@ -61,6 +63,7 @@ import {
   type CapturedDetachedLinePieceEvent,
   type CapturedDetachedRabiolaEvent,
   type ClosestLineMatch,
+  type CruzoContactPhase,
   type CruzoContactState,
   type CruzoStepCandidate,
   type CruzoStepResult,
@@ -3343,6 +3346,18 @@ export interface BotVsBotCruzoPairState {
   relativeSlideSpeed: number;
   hasPrevContact: boolean;
   prevContactPoint: Vec3;
+  contactPhase?: CruzoContactPhase;
+  hasSecondaryContact?: boolean;
+  sA2?: number;
+  sB2?: number;
+  contactPoint2?: Vec3;
+  hookNormalA2?: Vec3;
+  hookNormalB2?: Vec3;
+  damageToA2?: number;
+  damageToB2?: number;
+  breakGraceTimer?: number;
+  contactElapsedSec?: number;
+  lockGrip?: number;
 }
 
 export interface BotVsBotCruzoParticipant {
@@ -3350,14 +3365,19 @@ export interface BotVsBotCruzoParticipant {
   lineId: string;
   kite: KitePhysicsState;
   linePositions: Float32Array;
+  prevLinePositions?: Float32Array;
   startNode: number;
   nodeCount: number;
+  modelId?: KiteModelId;
+  kiteScale?: number;
 }
 
 export interface BotVsBotCruzoStepResult {
   active: boolean;
   pinA: LineCruzoPin | null;
   pinB: LineCruzoPin | null;
+  pinsA?: LineCruzoPin[];
+  pinsB?: LineCruzoPin[];
   loserBotId: string | null;
   winnerBotId: string | null;
   cutParamLoser: number;
@@ -3382,6 +3402,18 @@ export function createBotVsBotPairState(botAId: string, botBId: string): BotVsBo
     relativeSlideSpeed: 0,
     hasPrevContact: false,
     prevContactPoint: { x: 0, y: 0, z: 0 },
+    contactPhase: 'sliding',
+    hasSecondaryContact: false,
+    sA2: 0.5,
+    sB2: 0.5,
+    contactPoint2: { x: 0, y: 0, z: 0 },
+    hookNormalA2: { x: 0, y: 1, z: 0 },
+    hookNormalB2: { x: 0, y: -1, z: 0 },
+    damageToA2: 0,
+    damageToB2: 0,
+    breakGraceTimer: 0,
+    contactElapsedSec: 0,
+    lockGrip: 0,
   };
 }
 
@@ -3403,24 +3435,69 @@ export function stepBotVsBotCruzoPair(
   if (botA.kite.mode !== 'flying' || botB.kite.mode !== 'flying' || dt <= 0) {
     pair.damageToA = 0;
     pair.damageToB = 0;
+    pair.damageToA2 = 0;
+    pair.damageToB2 = 0;
     pair.hasPrevContact = false;
+    pair.hasSecondaryContact = false;
+    pair.breakGraceTimer = 0;
+    pair.contactElapsedSec = 0;
+    pair.lockGrip = 0;
+    pair.contactPhase = 'sliding';
     return inactive;
   }
 
-  const m = findClosestLineCrossing(
+  let m = findSweptPolylineCrossing(
     botA.linePositions,
+    botA.prevLinePositions,
     botA.startNode,
     botA.nodeCount,
     botB.linePositions,
+    botB.prevLinePositions,
     botB.startNode,
     botB.nodeCount,
+    CRUZO_CONSTANTS.minParamU,
+    CRUZO_CONSTANTS.maxParamU,
+    CRUZO_CONSTANTS.minParamU,
+    CRUZO_CONSTANTS.maxParamU,
     CRUZO_CONSTANTS.breakDistanceM,
   );
   if (!m || m.dist > CRUZO_CONSTANTS.breakDistanceM) {
-    pair.damageToA = 0;
-    pair.damageToB = 0;
-    pair.hasPrevContact = false;
-    return inactive;
+    if (pair.hasPrevContact && (pair.breakGraceTimer ?? 0) < 0.14) {
+      pair.breakGraceTimer = (pair.breakGraceTimer ?? 0) + dt;
+      const sampleA = samplePolylineAtParam(botA.linePositions, botA.startNode, botA.nodeCount, pair.sA);
+      const sampleB = samplePolylineAtParam(botB.linePositions, botB.startNode, botB.nodeCount, pair.sB);
+      const bridgeDist = Math.hypot(
+        sampleA.point.x - sampleB.point.x,
+        sampleA.point.y - sampleB.point.y,
+        sampleA.point.z - sampleB.point.z,
+      );
+      if (bridgeDist <= CRUZO_CONSTANTS.breakDistanceM * 1.45) {
+        m = {
+          dist: Math.min(bridgeDist, CRUZO_CONSTANTS.breakDistanceM * 0.96),
+          paramA: pair.sA,
+          paramB: pair.sB,
+          ptA: sampleA.point,
+          ptB: sampleB.point,
+          dirA: sampleA.tangent,
+          dirB: sampleB.tangent,
+        };
+      }
+    }
+    if (!m) {
+      pair.damageToA = 0;
+      pair.damageToB = 0;
+      pair.damageToA2 = 0;
+      pair.damageToB2 = 0;
+      pair.hasPrevContact = false;
+      pair.hasSecondaryContact = false;
+      pair.breakGraceTimer = 0;
+      pair.contactElapsedSec = 0;
+      pair.lockGrip = 0;
+      pair.contactPhase = 'sliding';
+      return inactive;
+    }
+  } else {
+    pair.breakGraceTimer = 0;
   }
 
   // Need initial tight engage distance before pair activates
@@ -3428,9 +3505,51 @@ export function stepBotVsBotCruzoPair(
     return inactive;
   }
 
-  const paramBlend = 1 - Math.exp(-14 * dt);
-  pair.sA += (m.paramA - pair.sA) * paramBlend;
-  pair.sB += (m.paramB - pair.sB) * paramBlend;
+  pair.contactElapsedSec = (pair.contactElapsedSec ?? 0) + dt;
+  const secondaryMatch = findSecondaryPolylineCrossing(
+    botA.linePositions,
+    botA.startNode,
+    botA.nodeCount,
+    botB.linePositions,
+    botB.startNode,
+    botB.nodeCount,
+    m.paramA,
+    m.paramB,
+    0.11,
+    1.15,
+    CRUZO_CONSTANTS.minParamU,
+    CRUZO_CONSTANTS.maxParamU,
+    CRUZO_CONSTANTS.minParamU,
+    CRUZO_CONSTANTS.maxParamU,
+    CRUZO_CONSTANTS.contactDistanceM * 1.15,
+  );
+
+  const shouldLock =
+    Boolean(secondaryMatch) ||
+    (pair.contactElapsedSec >= 0.08 &&
+      (botA.kite.isPulling ||
+        botB.kite.isPulling ||
+        botA.kite.tension >= 0.34 ||
+        botB.kite.tension >= 0.34));
+  pair.lockGrip = Math.max(
+    0,
+    Math.min(1, (pair.lockGrip ?? 0) + (shouldLock ? dt * 4.5 : -dt * 3.0)),
+  );
+  pair.contactPhase = secondaryMatch
+    ? 'locked_two'
+    : pair.lockGrip >= 0.32
+      ? 'locked_one'
+      : 'sliding';
+
+  const slideFreeze = 1 - (pair.lockGrip ?? 0) * 0.65;
+  const paramBlend = (1 - Math.exp(-14 * dt)) * slideFreeze;
+  if (!pair.hasPrevContact) {
+    pair.sA = m.paramA;
+    pair.sB = m.paramB;
+  } else {
+    pair.sA += (m.paramA - pair.sA) * paramBlend;
+    pair.sB += (m.paramB - pair.sB) * paramBlend;
+  }
 
   const tA = Math.max(0.1, Math.min(1.25, botA.kite.tension + (botA.kite.isPulling ? 0.25 : 0)));
   const tB = Math.max(0.1, Math.min(1.25, botB.kite.tension + (botB.kite.isPulling ? 0.25 : 0)));
@@ -3486,22 +3605,76 @@ export function stepBotVsBotCruzoPair(
     contactPoint: { ...pair.contactPoint },
     hookNormal: { ...pair.hookNormalA },
     hookOffset: Math.max(0.03, Math.min(0.22, (1 - weightA) * 0.22 + 0.04)),
-    strength: 0.9,
+    strength: pair.contactPhase === 'sliding' ? 0.68 : 0.92,
   };
   const pinB: LineCruzoPin = {
     paramU: pair.sB,
     contactPoint: { ...pair.contactPoint },
     hookNormal: { ...pair.hookNormalB },
     hookOffset: Math.max(0.03, Math.min(0.22, weightA * 0.22 + 0.04)),
-    strength: 0.9,
+    strength: pair.contactPhase === 'sliding' ? 0.68 : 0.92,
   };
+  const pinsA: LineCruzoPin[] = [pinA];
+  const pinsB: LineCruzoPin[] = [pinB];
+
+  if (secondaryMatch) {
+    const s2Blend = !pair.hasSecondaryContact ? 1 : Math.min(1, 12 * dt);
+    pair.sA2 = !pair.hasSecondaryContact
+      ? secondaryMatch.paramA
+      : (pair.sA2 ?? secondaryMatch.paramA) + (secondaryMatch.paramA - (pair.sA2 ?? secondaryMatch.paramA)) * s2Blend;
+    pair.sB2 = !pair.hasSecondaryContact
+      ? secondaryMatch.paramB
+      : (pair.sB2 ?? secondaryMatch.paramB) + (secondaryMatch.paramB - (pair.sB2 ?? secondaryMatch.paramB)) * s2Blend;
+    pair.contactPoint2 = {
+      x: secondaryMatch.ptB.x + (secondaryMatch.ptA.x - secondaryMatch.ptB.x) * weightA,
+      y: secondaryMatch.ptB.y + (secondaryMatch.ptA.y - secondaryMatch.ptB.y) * weightA,
+      z: secondaryMatch.ptB.z + (secondaryMatch.ptA.z - secondaryMatch.ptB.z) * weightA,
+    };
+    let n2x = secondaryMatch.dirA.y * secondaryMatch.dirB.z - secondaryMatch.dirA.z * secondaryMatch.dirB.y;
+    let n2y = secondaryMatch.dirA.z * secondaryMatch.dirB.x - secondaryMatch.dirA.x * secondaryMatch.dirB.z;
+    let n2z = secondaryMatch.dirA.x * secondaryMatch.dirB.y - secondaryMatch.dirA.y * secondaryMatch.dirB.x;
+    const n2Len = Math.hypot(n2x, n2y, n2z);
+    if (n2Len < 1e-4) {
+      n2x = nx;
+      n2y = ny;
+      n2z = nz;
+    } else {
+      n2x /= n2Len;
+      n2y /= n2Len;
+      n2z /= n2Len;
+    }
+    pair.hookNormalA2 = { x: n2x, y: n2y, z: n2z };
+    pair.hookNormalB2 = { x: -n2x, y: -n2y, z: -n2z };
+    pair.hasSecondaryContact = true;
+    pinsA.push({
+      paramU: pair.sA2,
+      contactPoint: { ...pair.contactPoint2 },
+      hookNormal: { ...pair.hookNormalA2 },
+      hookOffset: Math.max(0.03, Math.min(0.20, (1 - weightA) * 0.20 + 0.04)),
+      strength: 0.78,
+      softBend: true,
+    });
+    pinsB.push({
+      paramU: pair.sB2,
+      contactPoint: { ...pair.contactPoint2 },
+      hookNormal: { ...pair.hookNormalB2 },
+      hookOffset: Math.max(0.03, Math.min(0.20, weightA * 0.20 + 0.04)),
+      strength: 0.78,
+      softBend: true,
+    });
+  } else {
+    pair.hasSecondaryContact = false;
+    pair.damageToA2 = Math.max(0, (pair.damageToA2 ?? 0) - dt * 0.25);
+    pair.damageToB2 = Math.max(0, (pair.damageToB2 ?? 0) - dt * 0.25);
+  }
 
   // Physical snag coupling between both bots
   const snagFactor = Math.max(0.2, Math.min(1.0, 1 - m.dist / CRUZO_CONSTANTS.breakDistanceM));
-  botA.kite.vx *= Math.exp(-(1.5 + tB * 1.3) * snagFactor * dt);
-  botA.kite.vz *= Math.exp(-(1.5 + tB * 1.3) * snagFactor * dt);
-  botB.kite.vx *= Math.exp(-(1.5 + tA * 1.3) * snagFactor * dt);
-  botB.kite.vz *= Math.exp(-(1.5 + tA * 1.3) * snagFactor * dt);
+  const twoPtDrag = pair.hasSecondaryContact ? 1.28 : 1.0;
+  botA.kite.vx *= Math.exp(-(1.5 + tB * 1.3) * snagFactor * twoPtDrag * dt);
+  botA.kite.vz *= Math.exp(-(1.5 + tB * 1.3) * snagFactor * twoPtDrag * dt);
+  botB.kite.vx *= Math.exp(-(1.5 + tA * 1.3) * snagFactor * twoPtDrag * dt);
+  botB.kite.vz *= Math.exp(-(1.5 + tA * 1.3) * snagFactor * twoPtDrag * dt);
 
   const hasValidContact = m.dist <= CRUZO_CONSTANTS.contactDistanceM;
   const hasValidContest =
@@ -3510,6 +3683,13 @@ export function stepBotVsBotCruzoPair(
     (pair.relativeSlideSpeed >= 0.42 &&
       botA.kite.tension >= 0.2 &&
       botB.kite.tension >= 0.2);
+  const strongPullA =
+    (botA.kite.isPulling && botA.kite.letOutSlack <= 0.08 && botA.kite.tension >= 0.36) ||
+    (pair.relativeSlideSpeed >= 2.2 && botA.kite.letOutSlack <= 0.05 && botA.kite.tension >= 0.56);
+  const strongPullB =
+    (botB.kite.isPulling && botB.kite.letOutSlack <= 0.08 && botB.kite.tension >= 0.36) ||
+    (pair.relativeSlideSpeed >= 2.2 && botB.kite.letOutSlack <= 0.05 && botB.kite.tension >= 0.56);
+  const passiveWearCap = 0.84;
 
   if (hasValidContact && hasValidContest) {
     const aSpd = Math.hypot(botA.kite.vx, botA.kite.vy, botA.kite.vz) || 0.001;
@@ -3551,19 +3731,52 @@ export function stepBotVsBotCruzoPair(
       crossingAngleSin,
       playerPullDirectionDot: sawDotA,
       botPullDirectionDot: sawDotB,
+      playerModelId: botA.modelId,
+      playerKiteScale: botA.kiteScale,
+      botModelId: botB.modelId,
+      botKiteScale: botB.kiteScale,
     });
-    pair.damageToB = Math.min(1, pair.damageToB + rates.botDamagePerSec * dt);
-    pair.damageToA = Math.min(1, pair.damageToA + rates.playerDamagePerSec * dt);
+    const lockWearMult = pair.contactPhase === 'sliding' ? 0.85 : 1.0;
+    const maxWearOnB = strongPullA ? 1.0 : passiveWearCap;
+    const maxWearOnA = strongPullB ? 1.0 : passiveWearCap;
+    pair.damageToB = Math.min(maxWearOnB, pair.damageToB + rates.botDamagePerSec * lockWearMult * dt);
+    pair.damageToA = Math.min(maxWearOnA, pair.damageToA + rates.playerDamagePerSec * lockWearMult * dt);
+
+    if (pair.hasSecondaryContact && secondaryMatch) {
+      const secProximity = Math.max(0.45, 1 - secondaryMatch.dist / (CRUZO_CONSTANTS.contactDistanceM * 1.15));
+      pair.damageToB2 = Math.min(
+        maxWearOnB,
+        (pair.damageToB2 ?? 0) + rates.botDamagePerSec * 0.82 * secProximity * dt,
+      );
+      pair.damageToA2 = Math.min(
+        maxWearOnA,
+        (pair.damageToA2 ?? 0) + rates.playerDamagePerSec * 0.82 * secProximity * dt,
+      );
+    }
   } else {
     pair.damageToA = Math.max(0, pair.damageToA - dt * 0.25);
     pair.damageToB = Math.max(0, pair.damageToB - dt * 0.25);
+    pair.damageToA2 = Math.max(0, (pair.damageToA2 ?? 0) - dt * 0.25);
+    pair.damageToB2 = Math.max(0, (pair.damageToB2 ?? 0) - dt * 0.25);
   }
 
-  if (hasValidContact && hasValidContest && pair.damageToB >= 1.0) {
-    const cutParam = pair.sB;
+  const maxDmgB = Math.max(pair.damageToB, pair.damageToB2 ?? 0);
+  const maxDmgA = Math.max(pair.damageToA, pair.damageToA2 ?? 0);
+  const canRuptureB = strongPullA && (pair.contactElapsedSec ?? 0) >= 0.14;
+  const canRuptureA = strongPullB && (pair.contactElapsedSec ?? 0) >= 0.14;
+
+  if (hasValidContact && hasValidContest && canRuptureB && maxDmgB >= 1.0) {
+    const cutParam =
+      pair.hasSecondaryContact && (pair.damageToB2 ?? 0) > pair.damageToB
+        ? (pair.sB2 ?? pair.sB)
+        : pair.sB;
     pair.damageToA = 0;
     pair.damageToB = 0;
+    pair.damageToA2 = 0;
+    pair.damageToB2 = 0;
     pair.hasPrevContact = false;
+    pair.hasSecondaryContact = false;
+    pair.contactElapsedSec = 0;
     return {
       active: false,
       pinA: null,
@@ -3573,11 +3786,18 @@ export function stepBotVsBotCruzoPair(
       cutParamLoser: cutParam,
     };
   }
-  if (hasValidContact && hasValidContest && pair.damageToA >= 1.0) {
-    const cutParam = pair.sA;
+  if (hasValidContact && hasValidContest && canRuptureA && maxDmgA >= 1.0) {
+    const cutParam =
+      pair.hasSecondaryContact && (pair.damageToA2 ?? 0) > pair.damageToA
+        ? (pair.sA2 ?? pair.sA)
+        : pair.sA;
     pair.damageToA = 0;
     pair.damageToB = 0;
+    pair.damageToA2 = 0;
+    pair.damageToB2 = 0;
     pair.hasPrevContact = false;
+    pair.hasSecondaryContact = false;
+    pair.contactElapsedSec = 0;
     return {
       active: false,
       pinA: null,
@@ -3592,6 +3812,8 @@ export function stepBotVsBotCruzoPair(
     active: true,
     pinA,
     pinB,
+    pinsA,
+    pinsB,
     loserBotId: null,
     winnerBotId: null,
     cutParamLoser: 0.5,
@@ -3773,7 +3995,8 @@ export function stepBotVsCutKiteAparo(
   activeLink.elapsedSec += dt;
 
   // Move contact knot smoothly along bot's line as the bot reels in the hooked kite
-  activeLink.sLine = Math.max(0.08, activeLink.sLine - dt * 0.14);
+  const reelRate = Math.max(0.14, 4.5 / Math.max(12, holder.botKite.lineLength));
+  activeLink.sLine = Math.max(0.08, activeLink.sLine - dt * reelRate);
   const sample = samplePolylineAtParam(
     holder.linePositions,
     holder.startNode,
@@ -3811,7 +4034,11 @@ export function stepBotVsCutKiteAparo(
   cut.roll += dt * 1.4;
 
   const botDist = Math.hypot(cut.x - holder.botPos.x, cut.z - holder.botPos.z);
-  if (activeLink.elapsedSec >= 3.2 || (botDist < 4.5 && activeLink.elapsedSec >= 1.1)) {
+  const heightDiff = Math.abs(cut.y - (holder.botPos.y + 1.5));
+  if (
+    (botDist < 2.2 && heightDiff < 2.2 && activeLink.sLine <= 0.14 && activeLink.elapsedSec >= 1.8) ||
+    (botDist < 3.4 && heightDiff < 3.2 && activeLink.sLine <= 0.12 && activeLink.elapsedSec >= 22.0)
+  ) {
     cut.collected = true;
     cut.hookedToBotId = null;
     return {
@@ -3935,6 +4162,8 @@ interface BotVisualEntry {
   lineMaxY: number;
   lineMinZ: number;
   lineMaxZ: number;
+  lastCruzoPin: LineCruzoPin | readonly LineCruzoPin[] | null;
+  lastRabiolaPin: RabiolaSnagPin | readonly RabiolaSnagPin[] | null;
 }
 
 interface CutKiteVisualEntry {
@@ -3972,8 +4201,8 @@ export class KiteBotWorldManager {
   }
   private readonly _playerPinsScratch: LineCruzoPin[] = [];
   private readonly _emptySnagSlotByCutId = new Map<string, RabiolaSnagState>();
-  private readonly _emptyRabPinByTargetId = new Map<string, RabiolaSnagPin>();
-  private readonly _emptyEngagedBotPins = new Map<string, LineCruzoPin>();
+  private readonly _emptyRabPinByTargetId = new Map<string, RabiolaSnagPin | RabiolaSnagPin[]>();
+  private readonly _emptyEngagedBotPins = new Map<string, LineCruzoPin | LineCruzoPin[]>();
   private botCruzoPairs = new Map<string, BotVsBotCruzoPairState>();
   private botPairCooldowns = new Map<string, number>();
   private playerRabiolaPairs = new Map<string, RabiolaPicotadaPairState>();
@@ -3991,9 +4220,9 @@ export class KiteBotWorldManager {
   private readonly _cruzoCandidatesPool: CruzoStepCandidate[] = [];
   private readonly _botAparoCandidatesScratch: BotCutAparoCandidate[] = [];
   private readonly _botAparoCandidatesPool: BotCutAparoCandidate[] = [];
-  private readonly _botPinsByIdScratch = new Map<string, LineCruzoPin>();
-  private readonly _botPicotadaPinsByIdScratch = new Map<string, RabiolaSnagPin>();
-  private readonly _botRabiolaAparoPinsScratch = new Map<string, LineCruzoPin>();
+  private readonly _botPinsByIdScratch = new Map<string, LineCruzoPin | LineCruzoPin[]>();
+  private readonly _botPicotadaPinsByIdScratch = new Map<string, RabiolaSnagPin | RabiolaSnagPin[]>();
+  private readonly _botRabiolaAparoPinsScratch = new Map<string, LineCruzoPin | LineCruzoPin[]>();
   private readonly _cruzoExclusionsScratch = new Map<string, LineContactExclusion>();
   private readonly _snagExclusionsScratch = new Map<string, LineContactExclusion>();
   private readonly _botGuidesScratch: Array<{ x: number; y: number; z: number }> = [
@@ -4225,6 +4454,8 @@ export class KiteBotWorldManager {
         lineMaxY: 0,
         lineMinZ: 0,
         lineMaxZ: 0,
+        lastCruzoPin: null,
+        lastRabiolaPin: null,
       };
       this.bots.push(entry);
       this.botById.set(sim.id, entry);
@@ -4341,6 +4572,8 @@ export class KiteBotWorldManager {
     playerRabiola?: KiteRabiola | null,
     skipVisualUploads = false,
     visualLodOpts?: { farDistM?: number; farStride?: number },
+    playerModelId?: KiteModelId,
+    playerKiteScale?: number,
   ): {
     cruzoResult: CruzoStepResult;
     rabiolaSnagResult: RabiolaSnagResult;
@@ -4656,6 +4889,103 @@ export class KiteBotWorldManager {
       }
     }
 
+    let obsPos: { x: number; y: number; z: number } | undefined;
+    if (playerPos) {
+      this._obsPosScratch.x = playerPos.x;
+      this._obsPosScratch.y = playerPos.y + 1.6;
+      this._obsPosScratch.z = playerPos.z;
+      obsPos = this._obsPosScratch;
+    }
+
+    // 1b. Sync bot rigs, kites, rabiolas, and physical lines BEFORE combat/cruzo/picotada
+    // so all line & rabiola polylines (plus preStepPositions) match current-frame kinematics with zero 1-frame lag.
+    this._visualTick = (this._visualTick + 1) & 1023;
+    const allowDistThrottle = !skipVisualUploads && playerPos != null && getSharedTailCameraZoom() < 2.2;
+    const farDistM = Math.max(25, visualLodOpts?.farDistM ?? 90);
+    const farDistSq = farDistM * farDistM;
+    const farStride = Math.max(1, Math.round(visualLodOpts?.farStride ?? 2));
+    const obsX = playerPos ? playerPos.x : 0;
+    const obsY = playerPos ? playerPos.y : 0;
+    const obsZ = playerPos ? playerPos.z : 0;
+
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i];
+      const needsLaunchReset = Boolean(b.pendingLaunchReset);
+      b.pendingLaunchReset = false;
+
+      let stepDt = dt;
+      if (
+        allowDistThrottle &&
+        !needsLaunchReset &&
+        !b.lastCruzoPin &&
+        !b.lastRabiolaPin &&
+        !b.line.sim.obstacleContact.snagged &&
+        farStride > 1 &&
+        b.sim.kite.mode === 'flying'
+      ) {
+        // Never skip stepping when another flying bot/player is nearby enough for line/rabiola crossing
+        let hasNearbyFlyer = false;
+        if (isPlaying && playerKite.mode === 'flying' && playerPos) {
+          const pdSq = Math.min(
+            (b.sim.kite.x - playerKite.x) ** 2 + (b.sim.kite.z - playerKite.z) ** 2,
+            (b.sim.player.x - playerPos.x) ** 2 + (b.sim.player.z - playerPos.z) ** 2,
+          );
+          if (pdSq < 56 * 56) hasNearbyFlyer = true;
+        }
+        if (!hasNearbyFlyer) {
+          for (let j = 0; j < this.bots.length; j++) {
+            if (j === i) continue;
+            const ob = this.bots[j];
+            if (ob.sim.kite.mode !== 'flying') continue;
+            const bdSq = Math.min(
+              (b.sim.kite.x - ob.sim.kite.x) ** 2 + (b.sim.kite.z - ob.sim.kite.z) ** 2,
+              (b.sim.player.x - ob.sim.player.x) ** 2 + (b.sim.player.z - ob.sim.player.z) ** 2,
+            );
+            if (bdSq < 56 * 56) {
+              hasNearbyFlyer = true;
+              break;
+            }
+          }
+        }
+        const kdx = b.sim.kite.x - obsX;
+        const kdy = b.sim.kite.y - obsY;
+        const kdz = b.sim.kite.z - obsZ;
+        const bdx = b.sim.player.x - obsX;
+        const bdz = b.sim.player.z - obsZ;
+        const kiteDistSq = kdx * kdx + kdy * kdy + kdz * kdz;
+        const botPlayerDistSq = bdx * bdx + bdz * bdz;
+        if (!hasNearbyFlyer && Math.min(kiteDistSq, botPlayerDistSq) > farDistSq) {
+          b.accumVisualDt += dt;
+          if (((i + this._visualTick) % farStride) !== 0) {
+            b.kite.group.position.set(b.sim.kite.x, b.sim.kite.y, b.sim.kite.z);
+            b.kite.group.rotation.order = 'YXZ';
+            b.kite.group.rotation.set(b.sim.kite.pitch, b.sim.kite.yaw, b.sim.kite.roll, 'YXZ');
+            continue;
+          }
+          stepDt = Math.min(0.06, b.accumVisualDt);
+          b.accumVisualDt = 0;
+        } else {
+          b.accumVisualDt = 0;
+        }
+      } else {
+        b.accumVisualDt = 0;
+      }
+
+      this.syncBotVisuals(
+        b,
+        elapsedTime,
+        stepDt,
+        needsLaunchReset,
+        b.lastCruzoPin,
+        b.lastRabiolaPin,
+        boxColliders,
+        cylinderColliders,
+        colliderQuery,
+        obsPos,
+        skipVisualUploads && !needsLaunchReset,
+      );
+    }
+
     // 2. Evaluate Player Multi-Rabiola Snag / Multi-Aparo AND Player Multi-Line Cruzo interaction
     let cruzoResult: CruzoStepResult = {
       active: false,
@@ -4736,6 +5066,8 @@ export class KiteBotWorldManager {
               targetName: c.state.kiteName,
               cutKite: c.state,
               rabiolaPositions: hasRab ? c.rabiola!.getSpinePositions() : EMPTY_FLOAT32,
+              prevRabiolaPositions: hasRab ? c.rabiola!.getSpinePreStepPositions() : EMPTY_FLOAT32,
+              rabiolaAnchorUs: hasRab ? c.rabiola!.getRibbonAnchorUs() : undefined,
               rabiolaCount: hasRab ? c.rabiola!.getSpineCount() : 0,
               trailingLinePositions: hasTrail ? c.trailingLine.sim.positions : EMPTY_FLOAT32,
               trailingLineCount: hasTrail ? c.trailingLine.sim.nodeCount : 0,
@@ -4746,6 +5078,8 @@ export class KiteBotWorldManager {
             slot.targetName = c.state.kiteName;
             slot.cutKite = c.state;
             slot.rabiolaPositions = hasRab ? c.rabiola!.getSpinePositions() : EMPTY_FLOAT32;
+            slot.prevRabiolaPositions = hasRab ? c.rabiola!.getSpinePreStepPositions() : EMPTY_FLOAT32;
+            slot.rabiolaAnchorUs = hasRab ? c.rabiola!.getRibbonAnchorUs() : undefined;
             slot.rabiolaCount = hasRab ? c.rabiola!.getSpineCount() : 0;
             slot.trailingLinePositions = hasTrail ? c.trailingLine.sim.positions : EMPTY_FLOAT32;
             slot.trailingLineCount = hasTrail ? c.trailingLine.sim.nodeCount : 0;
@@ -4773,6 +5107,8 @@ export class KiteBotWorldManager {
               botLineId: b.sim.lineId,
               botKite: b.sim.kite,
               rabiolaPositions: hasRab ? b.rabiola!.getSpinePositions() : EMPTY_FLOAT32,
+              prevRabiolaPositions: hasRab ? b.rabiola!.getSpinePreStepPositions() : EMPTY_FLOAT32,
+              rabiolaAnchorUs: hasRab ? b.rabiola!.getRibbonAnchorUs() : undefined,
               rabiolaCount: hasRab ? b.rabiola!.getSpineCount() : 0,
             };
             this._rabiolaBotCandidatesPool[botPoolIdx] = slot;
@@ -4782,6 +5118,8 @@ export class KiteBotWorldManager {
             slot.botLineId = b.sim.lineId;
             slot.botKite = b.sim.kite;
             slot.rabiolaPositions = hasRab ? b.rabiola!.getSpinePositions() : EMPTY_FLOAT32;
+            slot.prevRabiolaPositions = hasRab ? b.rabiola!.getSpinePreStepPositions() : EMPTY_FLOAT32;
+            slot.rabiolaAnchorUs = hasRab ? b.rabiola!.getRibbonAnchorUs() : undefined;
             slot.rabiolaCount = hasRab ? b.rabiola!.getSpineCount() : 0;
           }
           botPoolIdx += 1;
@@ -4816,6 +5154,7 @@ export class KiteBotWorldManager {
           playerReelingIn,
           wind: { x: refWind.windX, y: refWind.windY, z: refWind.windZ },
           cruzoExclusions: this._cruzoExclusionsScratch,
+          playerPrevPositions: playerLine.sim.preStepPositions,
         },
       );
       rabiolaSnagResult = multiSnagRes.primary;
@@ -4983,8 +5322,11 @@ export class KiteBotWorldManager {
               botLineId: b.sim.lineId,
               botKite: b.sim.kite,
               linePositions: b.line.sim.positions,
+              prevLinePositions: b.line.sim.preStepPositions,
               startNode: b.lineStartNode,
               nodeCount: b.line.sim.nodeCount,
+              modelId: b.sim.modelId,
+              kiteScale: b.sim.kiteScale,
             };
             this._cruzoCandidatesPool[idx] = slot;
           } else {
@@ -4992,8 +5334,11 @@ export class KiteBotWorldManager {
             slot.botLineId = b.sim.lineId;
             slot.botKite = b.sim.kite;
             slot.linePositions = b.line.sim.positions;
+            slot.prevLinePositions = b.line.sim.preStepPositions;
             slot.startNode = b.lineStartNode;
             slot.nodeCount = b.line.sim.nodeCount;
+            slot.modelId = b.sim.modelId;
+            slot.kiteScale = b.sim.kiteScale;
           }
           candidates.push(slot);
         }
@@ -5023,6 +5368,11 @@ export class KiteBotWorldManager {
         dt,
         multiSnagRes.durabilityOverrideByBotId,
         this._snagExclusionsScratch,
+        {
+          playerPrevPositions: playerLine.sim.preStepPositions,
+          playerModelId,
+          playerKiteScale,
+        },
       );
 
       // Reconcile same-frame tie if cruzo legitimately won strictly closer contact over a snag
@@ -5144,12 +5494,15 @@ export class KiteBotWorldManager {
       // Check Bot main-line or Bot-rabiola picotada against Player's rabiola (and Player-rabiola vs Bot-rabiola)
       if (playerRabiola && playerRabiola.isInitialized() && dt > 0) {
         const pRabPos = playerRabiola.getSpinePositions();
+        const pRabPrev = playerRabiola.getSpinePreStepPositions();
+        const pRabAnchors = playerRabiola.getRibbonAnchorUs();
         const pRabCount = playerRabiola.getSpineCount();
+        const maxRabCheckDist = Math.max(42, playerKite.rabiolaMeters + 16);
         for (let i = 0; i < this.bots.length; i++) {
           const b = this.bots[i];
           if (b.sim.kite.mode !== 'flying' || !b.line.sim.initialized) continue;
           const kd = Math.hypot(b.sim.kite.x - playerKite.x, b.sim.kite.z - playerKite.z);
-          if (kd > 36) continue;
+          if (kd > Math.max(maxRabCheckDist, b.sim.rabiolaMeters + 16)) continue;
 
           // A. Bot main line vs player rabiola
           const keyLine = `botline:${b.sim.id}->player`;
@@ -5169,9 +5522,20 @@ export class KiteBotWorldManager {
             pRabCount,
             playerKite,
             dt,
+            {
+              cutterPrevPositions: b.line.sim.preStepPositions,
+              targetRabPrevPositions: pRabPrev,
+              rabiolaAnchorUs: pRabAnchors,
+            },
           );
           if (resLine.rabiolaPin && !playerRabiolaPin) {
             playerRabiolaPin = resLine.rabiolaPin;
+          }
+          if (resLine.cutterPins && resLine.cutterPins.length > 0 && !botPinsById.has(b.sim.id)) {
+            botPinsById.set(
+              b.sim.id,
+              resLine.cutterPins.length > 1 ? resLine.cutterPins : resLine.cutterPins[0],
+            );
           }
           if (resLine.picotada) {
             const splitRes = playerRabiola.splitAtParamIntoPieces(
@@ -5214,6 +5578,11 @@ export class KiteBotWorldManager {
               b.rabiola.getSpineCount(),
               b.sim.kite,
               dt,
+              {
+                cutterPrevPositions: pRabPrev,
+                targetRabPrevPositions: b.rabiola.getSpinePreStepPositions(),
+                rabiolaAnchorUs: b.rabiola.getRibbonAnchorUs(),
+              },
             );
             if (resRab.picotada) {
               const splitRes = b.rabiola.splitAtParamIntoPieces(
@@ -5321,15 +5690,21 @@ export class KiteBotWorldManager {
               partA.lineId = bA.sim.lineId;
               partA.kite = bA.sim.kite;
               partA.linePositions = bA.line.sim.positions;
+              partA.prevLinePositions = bA.line.sim.preStepPositions;
               partA.startNode = bA.lineStartNode;
               partA.nodeCount = bA.line.sim.nodeCount;
+              partA.modelId = bA.sim.modelId;
+              partA.kiteScale = bA.sim.kiteScale;
 
               partB.botId = bB.sim.id;
               partB.lineId = bB.sim.lineId;
               partB.kite = bB.sim.kite;
               partB.linePositions = bB.line.sim.positions;
+              partB.prevLinePositions = bB.line.sim.preStepPositions;
               partB.startNode = bB.lineStartNode;
               partB.nodeCount = bB.line.sim.nodeCount;
+              partB.modelId = bB.sim.modelId;
+              partB.kiteScale = bB.sim.kiteScale;
 
               const res = stepBotVsBotCruzoPair(pair, partA, partB, dt);
 
@@ -5349,11 +5724,13 @@ export class KiteBotWorldManager {
                 this.botCruzoPairs.delete(key);
                 this.botPairCooldowns.set(key, 3.0);
               } else if (res.active) {
-                if (res.pinA && !botPinsById.has(bA.sim.id)) {
-                  botPinsById.set(bA.sim.id, res.pinA);
+                const pAVal = res.pinsA && res.pinsA.length > 1 ? res.pinsA : res.pinA;
+                const pBVal = res.pinsB && res.pinsB.length > 1 ? res.pinsB : res.pinB;
+                if (pAVal && !botPinsById.has(bA.sim.id)) {
+                  botPinsById.set(bA.sim.id, pAVal);
                 }
-                if (res.pinB && !botPinsById.has(bB.sim.id)) {
-                  botPinsById.set(bB.sim.id, res.pinB);
+                if (pBVal && !botPinsById.has(bB.sim.id)) {
+                  botPinsById.set(bB.sim.id, pBVal);
                 }
               } else {
                 this.botCruzoPairs.delete(key);
@@ -5364,10 +5741,11 @@ export class KiteBotWorldManager {
             this.botCruzoPairs.delete(key);
           }
 
-          // Bot-vs-Bot Rabiola Picotada when kites pass close (< 28m)
-          if (kiteDistSq < 28 * 28) {
-            this.stepBotRabiolaPicotada(bA, bB, botPicotadaPinsById, dt);
-            this.stepBotRabiolaPicotada(bB, bA, botPicotadaPinsById, dt);
+          // Bot-vs-Bot Rabiola Picotada when lines/rabiolas are within overlapping range
+          const rabRange = Math.max(32, bA.sim.rabiolaMeters + 14, bB.sim.rabiolaMeters + 14);
+          if (!disjoint || kiteDistSq < rabRange * rabRange) {
+            this.stepBotRabiolaPicotada(bA, bB, botPicotadaPinsById, botPinsById, dt);
+            this.stepBotRabiolaPicotada(bB, bA, botPicotadaPinsById, botPinsById, dt);
           }
         }
       }
@@ -5405,14 +5783,6 @@ export class KiteBotWorldManager {
 
     const botRabiolaAparoPins = this._botRabiolaAparoPinsScratch;
     botRabiolaAparoPins.clear();
-
-    let obsPos: { x: number; y: number; z: number } | undefined;
-    if (playerPos) {
-      this._obsPosScratch.x = playerPos.x;
-      this._obsPosScratch.y = playerPos.y + 1.6;
-      this._obsPosScratch.z = playerPos.z;
-      obsPos = this._obsPosScratch;
-    }
 
     for (let i = this.cutKites.length - 1; i >= 0; i--) {
       const c = this.cutKites[i];
@@ -5671,9 +6041,11 @@ export class KiteBotWorldManager {
                 tangleTightness: 0.85,
               }
             : null;
-        const cutRabPin = isHookedCutKite
+        const cutRabRaw = isHookedCutKite
           ? rabPinByTargetId.get(c.state.cutId) ?? rabiolaSnagResult.rabiolaPin
           : botAparoRabPin ?? marimbaRabPin ?? obstacleRabPin;
+        const cutRabPin = Array.isArray(cutRabRaw) ? (cutRabRaw[0] ?? null) : cutRabRaw;
+        const cutRabPinExtra = Array.isArray(cutRabRaw) && cutRabRaw.length > 1 ? cutRabRaw[1] : null;
         const cutProfile = getVoadaModelPhysicsProfile(
           c.state.modelId,
           c.state.customization,
@@ -5722,6 +6094,7 @@ export class KiteBotWorldManager {
           surfaceHeightAt,
           cutRabPin,
           skipVisualUploads,
+          cutRabPinExtra,
         );
       }
     }
@@ -5735,6 +6108,7 @@ export class KiteBotWorldManager {
         lineId: playerLineId,
         kite: playerKite,
         linePositions: playerLine.sim.positions,
+        prevLinePositions: playerLine.sim.preStepPositions,
         startNode: Math.min(2, playerLine.sim.nodeCount - 4),
         nodeCount: playerLine.sim.nodeCount,
         anchorPos: playerPos,
@@ -5750,6 +6124,7 @@ export class KiteBotWorldManager {
           lineId: b.sim.lineId,
           kite: b.sim.kite,
           linePositions: b.line.sim.positions,
+          prevLinePositions: b.line.sim.preStepPositions,
           startNode: b.lineStartNode,
           nodeCount: b.line.sim.nodeCount,
           anchorPos: b.sim.player,
@@ -5766,6 +6141,7 @@ export class KiteBotWorldManager {
         nodeCount: dr.rabiola.getSpineCount(),
         totalLengthMeters: dr.rabiola.getTotalLengthMeters(),
         positions: dr.rabiola.getSpinePositions(),
+        prevPositions: dr.rabiola.getSpinePreStepPositions(),
         hasLanded: dr.hasLanded,
         collected: dr.collected,
         hookedById: dr.hookedById,
@@ -5904,18 +6280,7 @@ export class KiteBotWorldManager {
       }
     }
 
-    // 4. Sync bot characters, bot kites, bot rabiolas, and bot physical lines
-    // Distant bots (>115m from observer and not zoomed or in active cruzo) update heavy secondary
-    // line/rabiola meshes at half-rate with accumulated dt so distant vistas stay fluid without lag.
-    this._visualTick = (this._visualTick + 1) & 1023;
-    const allowDistThrottle = !skipVisualUploads && playerPos != null && getSharedTailCameraZoom() < 2.2;
-    const farDistM = Math.max(25, visualLodOpts?.farDistM ?? 90);
-    const farDistSq = farDistM * farDistM;
-    const farStride = Math.max(1, Math.round(visualLodOpts?.farStride ?? 2));
-    const obsX = playerPos ? playerPos.x : 0;
-    const obsY = playerPos ? playerPos.y : 0;
-    const obsZ = playerPos ? playerPos.z : 0;
-
+    // 4. Sync newly resolved cruzo & picotada pins onto bot lines immediately (no Verlet double-step!)
     for (let i = 0; i < this.bots.length; i++) {
       const b = this.bots[i];
       const botPin = botPinsById.get(b.sim.id) ?? botRabiolaAparoPins.get(b.sim.id) ?? null;
@@ -5923,57 +6288,27 @@ export class KiteBotWorldManager {
         rabPinByTargetId.get(b.sim.id) ??
         botPicotadaPinsById.get(b.sim.id) ??
         null;
-      const needsLaunchReset = Boolean(b.pendingLaunchReset);
-      b.pendingLaunchReset = false;
+      const hadCruzoPin = b.lastCruzoPin !== null;
+      b.lastCruzoPin = botPin;
+      b.lastRabiolaPin = botRabiolaPin;
 
-      let stepDt = dt;
-      if (
-        allowDistThrottle &&
-        !needsLaunchReset &&
-        !botPin &&
-        !botRabiolaPin &&
-        !b.line.sim.obstacleContact.snagged &&
-        farStride > 1 &&
-        b.sim.kite.mode === 'flying'
-      ) {
-        const kdx = b.sim.kite.x - obsX;
-        const kdy = b.sim.kite.y - obsY;
-        const kdz = b.sim.kite.z - obsZ;
-        const bdx = b.sim.player.x - obsX;
-        const bdz = b.sim.player.z - obsZ;
-        const kiteDistSq = kdx * kdx + kdy * kdy + kdz * kdz;
-        const botPlayerDistSq = bdx * bdx + bdz * bdz;
-        if (Math.min(kiteDistSq, botPlayerDistSq) > farDistSq) {
-          b.accumVisualDt += dt;
-          if (((i + this._visualTick) % farStride) !== 0) {
-            // Update kite transform every frame so position stays sharp, skip heavy rope/rabiola pass
-            b.kite.group.position.set(b.sim.kite.x, b.sim.kite.y, b.sim.kite.z);
-            b.kite.group.rotation.order = 'YXZ';
-            b.kite.group.rotation.set(b.sim.kite.pitch, b.sim.kite.yaw, b.sim.kite.roll, 'YXZ');
-            continue;
-          }
-          stepDt = Math.min(0.06, b.accumVisualDt);
-          b.accumVisualDt = 0;
-        } else {
-          b.accumVisualDt = 0;
+      if (b.sim.kite.mode === 'flying') {
+        if (b.line.sim.initialized && (botPin !== null || hadCruzoPin) && !skipVisualUploads) {
+          const pinArr = Array.isArray(botPin)
+            ? botPin
+            : botPin
+              ? [botPin as LineCruzoPin]
+              : null;
+          b.line.applyCruzoPinsAndSyncGeometry(pinArr, obsPos ?? null);
         }
       } else {
-        b.accumVisualDt = 0;
+        b.kite.group.visible = Boolean(b.sim.launchPhaseActive && b.sim.kite.mode === 'stowed');
+        b.cabrestoMesh.visible = false;
+        b.rabiola?.setVisible(false);
+        if (!skipVisualUploads && b.line.sim.initialized) {
+          b.line.applyCruzoPinsAndSyncGeometry(null, obsPos ?? null);
+        }
       }
-
-      this.syncBotVisuals(
-        b,
-        elapsedTime,
-        stepDt,
-        needsLaunchReset,
-        botPin,
-        botRabiolaPin,
-        boxColliders,
-        cylinderColliders,
-        colliderQuery,
-        obsPos,
-        skipVisualUploads && !needsLaunchReset,
-      );
     }
 
     return {
@@ -6002,7 +6337,8 @@ export class KiteBotWorldManager {
   private stepBotRabiolaPicotada(
     cutter: BotVisualEntry,
     victim: BotVisualEntry,
-    botPicotadaPinsById: Map<string, RabiolaSnagPin>,
+    botPicotadaPinsById: Map<string, RabiolaSnagPin | RabiolaSnagPin[]>,
+    botPinsById: Map<string, LineCruzoPin | LineCruzoPin[]>,
     dt: number,
   ): void {
     if (
@@ -6030,9 +6366,25 @@ export class KiteBotWorldManager {
       victim.rabiola.getSpineCount(),
       victim.sim.kite,
       dt,
+      {
+        cutterPrevPositions: cutter.line.sim.preStepPositions,
+        targetRabPrevPositions: victim.rabiola.getSpinePreStepPositions(),
+        rabiolaAnchorUs: victim.rabiola.getRibbonAnchorUs(),
+      },
     );
-    if (rRes.rabiolaPin && !botPicotadaPinsById.has(victim.sim.id)) {
+    if (rRes.rabiolaPins && rRes.rabiolaPins.length > 0 && !botPicotadaPinsById.has(victim.sim.id)) {
+      botPicotadaPinsById.set(
+        victim.sim.id,
+        rRes.rabiolaPins.length > 1 ? rRes.rabiolaPins : rRes.rabiolaPins[0],
+      );
+    } else if (rRes.rabiolaPin && !botPicotadaPinsById.has(victim.sim.id)) {
       botPicotadaPinsById.set(victim.sim.id, rRes.rabiolaPin);
+    }
+    if (rRes.cutterPins && rRes.cutterPins.length > 0 && !botPinsById.has(cutter.sim.id)) {
+      botPinsById.set(
+        cutter.sim.id,
+        rRes.cutterPins.length > 1 ? rRes.cutterPins : rRes.cutterPins[0],
+      );
     }
     if (rRes.picotada) {
       const splitRes = victim.rabiola.splitAtParamIntoPieces(
@@ -6720,8 +7072,8 @@ export class KiteBotWorldManager {
     elapsedTime: number,
     dt: number,
     resetAll: boolean,
-    cruzoPin: LineCruzoPin | null,
-    rabiolaPin: RabiolaSnagPin | null,
+    cruzoPin: LineCruzoPin | readonly LineCruzoPin[] | null,
+    rabiolaPin: RabiolaSnagPin | readonly RabiolaSnagPin[] | null,
     boxColliders?: BoxCollider[],
     cylinderColliders?: CylinderCollider[],
     colliderQuery?: ColliderQueryFn,
@@ -6998,7 +7350,9 @@ export class KiteBotWorldManager {
                 tangleTightness: 0.85,
               }
             : null;
-        const effectiveBotRabPin = rabiolaPin ?? botObstacleRabPin;
+        const primaryRabPin = Array.isArray(rabiolaPin) ? (rabiolaPin[0] ?? null) : (rabiolaPin as RabiolaSnagPin | null);
+        const extraRabPin = Array.isArray(rabiolaPin) && rabiolaPin.length > 1 ? rabiolaPin[1] : null;
+        const effectiveBotRabPin = primaryRabPin ?? botObstacleRabPin;
         rw.isPulling = kp.isPulling || Boolean(effectiveBotRabPin);
         rw.solidObstacleResolver = botObsIndex
           ? (rx, ry, rz) => {
@@ -7014,6 +7368,7 @@ export class KiteBotWorldManager {
           surfaceHeightAt,
           effectiveBotRabPin,
           skipVisualUploads,
+          extraRabPin,
         );
       }
     }
@@ -7046,6 +7401,12 @@ export class KiteBotWorldManager {
       line.resetAt(exitOrigin, _tmpV3, botGuides);
     } else {
       line.setVisible(true);
+      const primaryCruzoPin = Array.isArray(cruzoPin) ? (cruzoPin[0] ?? null) : (cruzoPin as LineCruzoPin | null);
+      const cruzoPinsList = Array.isArray(cruzoPin)
+        ? cruzoPin
+        : cruzoPin
+          ? [cruzoPin as LineCruzoPin]
+          : undefined;
       line.update(
         {
           reelExit: exitOrigin,
@@ -7074,7 +7435,8 @@ export class KiteBotWorldManager {
           trees: this.worldTrees,
           powerWireSpans: this.worldPowerWireSpans,
           colliderQuery,
-          cruzoPin,
+          cruzoPin: primaryCruzoPin,
+          cruzoPins: cruzoPinsList,
           cameraPos: observerPos,
         },
         skipVisualUploads,

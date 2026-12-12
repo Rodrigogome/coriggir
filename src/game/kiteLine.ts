@@ -621,9 +621,11 @@ function distSqPointToSegment(
 export class KiteLineSimulation {
   public readonly nodeCount: number;
   public readonly positions: Float32Array;
+  public readonly preStepPositions: Float32Array;
   private readonly prevPositions: Float32Array;
   private readonly lastResolvedPositions: Float32Array;
   private readonly nodeSnaggedMask: Float32Array;
+  public lastHandNode = 0;
 
   public initialized = false;
   public connectedToKite = true;
@@ -665,6 +667,7 @@ export class KiteLineSimulation {
   constructor(nodeCount = 29) {
     this.nodeCount = Math.max(6, nodeCount);
     this.positions = new Float32Array(this.nodeCount * 3);
+    this.preStepPositions = new Float32Array(this.nodeCount * 3);
     this.prevPositions = new Float32Array(this.nodeCount * 3);
     this.lastResolvedPositions = new Float32Array(this.nodeCount * 3);
     this.nodeSnaggedMask = new Float32Array(this.nodeCount);
@@ -735,6 +738,8 @@ export class KiteLineSimulation {
       this.prevPositions[idx + 2] = z;
     }
     this.nodeSnaggedMask.fill(0);
+    this.lastHandNode = leadCount;
+    this.preStepPositions.set(this.positions);
     this.lastResolvedPositions.set(this.positions);
     this.initialized = true;
   }
@@ -811,6 +816,8 @@ export class KiteLineSimulation {
       this.prevPositions[idx + 2] = z;
     }
     this.nodeSnaggedMask.fill(0);
+    this.lastHandNode = leadCount;
+    this.preStepPositions.set(this.positions);
     this.lastResolvedPositions.set(this.positions);
     this.initialized = true;
   }
@@ -870,6 +877,7 @@ export class KiteLineSimulation {
     this.visible = true;
     this.opacity = 0.96;
     this.nodeSnaggedMask.fill(0);
+    this.preStepPositions.set(this.positions);
     this.lastResolvedPositions.set(this.positions);
   }
 
@@ -1051,6 +1059,8 @@ export class KiteLineSimulation {
     const leadCount = Math.min(guides.length, N - 4);
     const handNode = leadCount;
     const spanCount = N - handNode;
+    this.lastHandNode = handNode;
+    this.preStepPositions.set(this.positions);
 
     // Pin lead guide points (spool -> cup lip) before right-hand reelExit
     for (let g = 0; g < leadCount; g++) {
@@ -1317,6 +1327,8 @@ export class KiteLineSimulation {
     const leadCount = Math.min(guides.length, N - 4);
     const handNode = leadCount;
     const spanCount = N - handNode;
+    this.lastHandNode = handNode;
+    this.preStepPositions.set(this.positions);
     const spoolOrigin = leadCount > 0 ? guides[0] : reelExit;
 
     this.retractElapsed += dt;
@@ -2553,6 +2565,7 @@ export class KitePhysicalLine {
   private knotAnimAlpha = 0;
 
   private lastReelExit = { x: 0, y: 1.32, z: 0 };
+  private lastKiteAttach = { x: 0, y: 20, z: 20 };
   private lastForwardDir = { x: 0, y: 0.4, z: -1 };
   private lastCameraPos = { x: 0, y: 1.6, z: 1 };
   private hasCameraPos = false;
@@ -2802,6 +2815,9 @@ export class KitePhysicalLine {
     this.lastReelExit.x = reelExit.x;
     this.lastReelExit.y = reelExit.y;
     this.lastReelExit.z = reelExit.z;
+    this.lastKiteAttach.x = kiteAttach.x;
+    this.lastKiteAttach.y = kiteAttach.y;
+    this.lastKiteAttach.z = kiteAttach.z;
     this.sim.resetConnected(reelExit, kiteAttach, 0.24, guidePoints);
     this.syncVisualState(reelExit, kiteAttach);
   }
@@ -2816,6 +2832,9 @@ export class KitePhysicalLine {
     this.lastReelExit.x = reelExit.x;
     this.lastReelExit.y = reelExit.y;
     this.lastReelExit.z = reelExit.z;
+    this.lastKiteAttach.x = kiteAttach.x;
+    this.lastKiteAttach.y = kiteAttach.y;
+    this.lastKiteAttach.z = kiteAttach.z;
     this.sim.resetFromTrailingLine(
       reelExit,
       kiteAttach,
@@ -2842,6 +2861,9 @@ export class KitePhysicalLine {
     this.lastReelExit.x = params.reelExit.x;
     this.lastReelExit.y = params.reelExit.y;
     this.lastReelExit.z = params.reelExit.z;
+    this.lastKiteAttach.x = params.kiteAttach.x;
+    this.lastKiteAttach.y = params.kiteAttach.y;
+    this.lastKiteAttach.z = params.kiteAttach.z;
     this.lastTension = params.tension;
     this.lastLineLength = params.lineLength;
     if (params.cameraPos) {
@@ -2858,6 +2880,102 @@ export class KitePhysicalLine {
       this.nearRibbonMat.uniforms.uTension.value = params.tension;
       this.syncVisualState(params.reelExit, params.kiteAttach);
     }
+  }
+
+  /**
+   * Applies resolved cruzo pins to already-stepped geometry without advancing Verlet dt,
+   * and uploads the synchronized render buffers.
+   */
+  public applyCruzoPinsAndSyncGeometry(
+    cruzoPins?: readonly LineCruzoPin[] | null,
+    cameraPos?: { x: number; y: number; z: number } | null,
+  ): void {
+    if (cameraPos) {
+      this.hasCameraPos = true;
+      this.lastCameraPos.x = cameraPos.x;
+      this.lastCameraPos.y = cameraPos.y;
+      this.lastCameraPos.z = cameraPos.z;
+    }
+    if (
+      this.sim.initialized &&
+      this.sim.connectedToKite &&
+      this.sim.visible &&
+      cruzoPins &&
+      cruzoPins.length > 0
+    ) {
+      const N = this.sim.nodeCount;
+      const handNode = Math.max(0, Math.min(N - 4, this.sim.lastHandNode));
+      const spanCount = N - handNode;
+      const dx = this.lastKiteAttach.x - this.lastReelExit.x;
+      const dy = this.lastKiteAttach.y - this.lastReelExit.y;
+      const dz = this.lastKiteAttach.z - this.lastReelExit.z;
+      const directDist = Math.hypot(dx, dy, dz) || 1;
+      const ltx = dx / directDist;
+      const lty = dy / directDist;
+      const ltz = dz / directDist;
+      const segLen = Math.max(0.05, this.sim.currentArcLength / Math.max(1, spanCount - 1));
+      const pos = this.sim.positions;
+
+      for (let p = 0; p < cruzoPins.length; p++) {
+        const pin = cruzoPins[p];
+        if (!pin || pin.strength <= 0.01) continue;
+        const pinNodeF = handNode + Math.max(0.03, Math.min(0.97, pin.paramU)) * (spanCount - 1);
+        const effectiveRadius = pin.softBend ? 4.4 : 3.0;
+        const minI = Math.max(handNode + 1, Math.floor(pinNodeF - effectiveRadius));
+        const maxI = Math.min(N - 2, Math.ceil(pinNodeF + effectiveRadius));
+        for (let i = minI; i <= maxI; i++) {
+          const relNode = i - pinNodeF;
+          const dNode = Math.abs(relNode);
+          if (dNode <= effectiveRadius) {
+            const w = Math.max(0, 1 - dNode / effectiveRadius);
+            const maxPull = pin.softBend ? 0.22 : 0.48;
+            const pullWeight = Math.min(maxPull, w * pin.strength * maxPull);
+            const hookMag = pin.hookOffset * Math.pow(w, 1.35);
+            const axial = relNode * segLen * 0.92;
+            const targetX = pin.contactPoint.x + ltx * axial + pin.hookNormal.x * hookMag;
+            const targetY = pin.contactPoint.y + lty * axial + pin.hookNormal.y * hookMag;
+            const targetZ = pin.contactPoint.z + ltz * axial + pin.hookNormal.z * hookMag;
+            const idx = i * 3;
+            pos[idx] += (targetX - pos[idx]) * pullWeight;
+            pos[idx + 1] += (targetY - pos[idx + 1]) * pullWeight;
+            pos[idx + 2] += (targetZ - pos[idx + 2]) * pullWeight;
+          }
+        }
+      }
+
+      const segLenSq = segLen * segLen;
+      for (let pass = 0; pass < 2; pass++) {
+        for (let i = handNode; i < N - 1; i++) {
+          const i0 = i * 3;
+          const i1 = (i + 1) * 3;
+          const sdx = pos[i1] - pos[i0];
+          const sdy = pos[i1 + 1] - pos[i0 + 1];
+          const sdz = pos[i1 + 2] - pos[i0 + 2];
+          const distSq = sdx * sdx + sdy * sdy + sdz * sdz;
+          if (distSq > segLenSq) {
+            const dist = Math.sqrt(distSq) || 1e-4;
+            const diff = (dist - segLen) / dist;
+            if (i === handNode) {
+              pos[i1] -= sdx * diff;
+              pos[i1 + 1] -= sdy * diff;
+              pos[i1 + 2] -= sdz * diff;
+            } else if (i === N - 2) {
+              pos[i0] += sdx * diff;
+              pos[i0 + 1] += sdy * diff;
+              pos[i0 + 2] += sdz * diff;
+            } else {
+              pos[i0] += sdx * diff * 0.5;
+              pos[i0 + 1] += sdy * diff * 0.5;
+              pos[i0 + 2] += sdz * diff * 0.5;
+              pos[i1] -= sdx * diff * 0.5;
+              pos[i1 + 1] -= sdy * diff * 0.5;
+              pos[i1 + 2] -= sdz * diff * 0.5;
+            }
+          }
+        }
+      }
+    }
+    this.syncVisualState(this.lastReelExit, this.lastKiteAttach);
   }
 
   private sampleSimAtU(u: number, out: THREE.Vector3): THREE.Vector3 {
@@ -3431,12 +3549,7 @@ export class CutTrailingLineSim {
       : Math.min(oldTotal - 0.25, Math.max(0.35, oldTotal * cutU));
     const severedMeters = Math.max(0, oldTotal - keptMeters);
 
-    let pieceCount = 1;
-    if (severedMeters >= 2.2) {
-      pieceCount = Math.max(3, Math.min(5, Math.ceil(severedMeters / 2.05)));
-    } else if (severedMeters >= 1.1) {
-      pieceCount = 2;
-    }
+    const pieceCount = 1;
 
     const rng = createLineSliceRng(Math.round(this.phaseOffset * 1000) + seedOffset * 7919 + 421);
     const weights: number[] = [];
@@ -4154,19 +4267,10 @@ export class DetachedLinePieceEntity {
       return null;
     }
 
-    let pieceCount = 2;
-    if (this.totalLengthMeters >= 2.2) {
-      pieceCount = Math.max(3, Math.min(5, Math.ceil(this.totalLengthMeters / 1.8)));
-    }
-
+    const pieceCount = 2;
     const rng = createLineSliceRng(Math.round(this.phaseOffset * 1000) + seedOffset * 7919 + 811);
-    const weights: number[] = [];
-    let weightSum = 0;
-    for (let p = 0; p < pieceCount; p++) {
-      const w = 0.76 + rng() * 0.48;
-      weights.push(w);
-      weightSum += w;
-    }
+    const cutU = Math.max(0.15, Math.min(0.85, Number.isFinite(paramU) ? paramU : 0.5));
+    const fracs = [cutU, 1.0 - cutU];
 
     const sxRaw = shearDir?.x ?? 0.7;
     const szRaw = shearDir?.z ?? 0.7;
@@ -4176,22 +4280,20 @@ export class DetachedLinePieceEntity {
     const perpX = -dirZ;
     const perpZ = dirX;
 
-    const cutU = Math.max(0.15, Math.min(0.85, Number.isFinite(paramU) ? paramU : 0.5));
     const refDt = 0.016;
     const result: DetachedLinePieceEntity[] = [];
     let uCursor = 0;
 
     for (let p = 0; p < pieceCount; p++) {
-      const frac = weights[p] / weightSum;
-      const uNext = p === pieceCount - 1 ? 1.0 : Math.min(1.0, uCursor + frac);
+      const frac = fracs[p];
+      const uNext = p === pieceCount - 1 ? 1.0 : cutU;
       const spanU = Math.max(1e-4, uNext - uCursor);
       const pieceMeters = this.totalLengthMeters * frac;
-      const dstCount = Math.max(4, Math.min(14, Math.round(pieceMeters / 0.35) + 1));
+      const dstCount = Math.max(4, Math.min(18, Math.round(pieceMeters / 0.35) + 1));
       const dstPos = new Float32Array(dstCount * 3);
       const dstPrev = new Float32Array(dstCount * 3);
 
-      const uMid = (uCursor + uNext) * 0.5;
-      const dirSign = uMid >= cutU ? 1 : -1;
+      const dirSign = p === 0 ? -1 : 1;
       const sideSign = p % 2 === 0 ? 1 : -1;
       const scatter = 0.8 + p * 0.35 + rng() * 0.4;
       const sepVx = dirX * (0.45 * dirSign) + perpX * sideSign * scatter;
@@ -4364,6 +4466,9 @@ export class DetachedLinePieceEntity {
     if (!hookPin && maxClearance < 0.28) {
       this.hasLanded = true;
       this.ageAfterLanding += dt;
+    } else if (!hookPin && maxClearance >= 0.28) {
+      this.hasLanded = false;
+      this.ageAfterLanding = 0;
     }
 
     if (!skipVisualUpload) {

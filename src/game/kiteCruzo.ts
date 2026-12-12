@@ -47,6 +47,8 @@ export interface ClosestLineMatch {
   dirB: Vec3;
 }
 
+export type CruzoContactPhase = 'sliding' | 'locked_one' | 'locked_two';
+
 export interface CruzoContactState {
   active: boolean;
   botId: string | null;
@@ -62,6 +64,19 @@ export interface CruzoContactState {
   prevContactPoint: Vec3;
   cooldownTimer: number;
   lastMatchDist?: number;
+  // Etapa 9: sliding -> 1/2-point lock, secondary contact wear & break hysteresis
+  contactPhase?: CruzoContactPhase;
+  hasSecondaryContact?: boolean;
+  sPlayer2?: number;
+  sBot2?: number;
+  contactPoint2?: Vec3;
+  hookNormalPlayer2?: Vec3;
+  hookNormalBot2?: Vec3;
+  botCutDamage2?: number;
+  playerCutDamage2?: number;
+  lockGrip?: number;
+  contactElapsedSec?: number;
+  breakGraceTimer?: number;
 }
 
 export function createInitialCruzoState(): CruzoContactState {
@@ -80,6 +95,18 @@ export function createInitialCruzoState(): CruzoContactState {
     prevContactPoint: { x: 0, y: 0, z: 0 },
     cooldownTimer: 0,
     lastMatchDist: 0,
+    contactPhase: 'sliding',
+    hasSecondaryContact: false,
+    sPlayer2: 0.5,
+    sBot2: 0.5,
+    contactPoint2: { x: 0, y: 0, z: 0 },
+    hookNormalPlayer2: { x: 0, y: 1, z: 0 },
+    hookNormalBot2: { x: 0, y: -1, z: 0 },
+    botCutDamage2: 0,
+    playerCutDamage2: 0,
+    lockGrip: 0,
+    contactElapsedSec: 0,
+    breakGraceTimer: 0,
   };
 }
 
@@ -91,6 +118,15 @@ export function resetCruzoState(state: CruzoContactState): void {
   state.relativeSlideSpeed = 0;
   state.hasPrevContact = false;
   state.lastMatchDist = 0;
+  state.contactPhase = 'sliding';
+  state.hasSecondaryContact = false;
+  state.sPlayer2 = 0.5;
+  state.sBot2 = 0.5;
+  state.botCutDamage2 = 0;
+  state.playerCutDamage2 = 0;
+  state.lockGrip = 0;
+  state.contactElapsedSec = 0;
+  state.breakGraceTimer = 0;
 }
 
 export interface LineContactExclusion {
@@ -208,6 +244,13 @@ export function closestSegmentPair3D(
   };
 }
 
+export interface PolylineExcludeWindow {
+  paramA: number;
+  paramB: number;
+  minSepA: number;
+  minSepB: number;
+}
+
 /**
  * Finds the closest crossing between two 3D polylines within custom U/V bounds.
  * Zero per-pair heap allocations; skips polylines/segments outside maxDistThreshold when given.
@@ -224,6 +267,7 @@ export function findClosestPolylineCrossing(
   minParamB = CRUZO_CONSTANTS.minParamU,
   maxParamB = CRUZO_CONSTANTS.maxParamU,
   maxDistThreshold?: number,
+  excludeWindow?: PolylineExcludeWindow,
 ): ClosestLineMatch | null {
   const spanA = nodeCountA - 1 - startNodeA;
   const spanB = nodeCountB - 1 - startNodeB;
@@ -427,6 +471,13 @@ export function findClosestPolylineCrossing(
         if (uA < minParamA || uA > maxParamA || uB < minParamB || uB > maxParamB) {
           continue;
         }
+        if (
+          excludeWindow &&
+          (Math.abs(uA - excludeWindow.paramA) < excludeWindow.minSepA ||
+            Math.abs(uB - excludeWindow.paramB) < excludeWindow.minSepB)
+        ) {
+          continue;
+        }
         bestDistSq = distSq;
         boundDist = Math.sqrt(distSq);
         bestParamA = uA;
@@ -462,6 +513,237 @@ export function findClosestPolylineCrossing(
   };
 }
 
+export function findSecondaryPolylineCrossing(
+  posA: Float32Array,
+  startNodeA: number,
+  nodeCountA: number,
+  posB: Float32Array,
+  startNodeB: number,
+  nodeCountB: number,
+  primaryParamA: number,
+  primaryParamB: number,
+  minSepA: number,
+  minSepB: number,
+  minParamA = CRUZO_CONSTANTS.minParamU,
+  maxParamA = CRUZO_CONSTANTS.maxParamU,
+  minParamB = CRUZO_CONSTANTS.minParamU,
+  maxParamB = CRUZO_CONSTANTS.maxParamU,
+  maxDistThreshold?: number,
+): ClosestLineMatch | null {
+  return findClosestPolylineCrossing(
+    posA,
+    startNodeA,
+    nodeCountA,
+    posB,
+    startNodeB,
+    nodeCountB,
+    minParamA,
+    maxParamA,
+    minParamB,
+    maxParamB,
+    maxDistThreshold,
+    {
+      paramA: primaryParamA,
+      paramB: primaryParamB,
+      minSepA,
+      minSepB,
+    },
+  );
+}
+
+let _sweptScratchA = new Float32Array(128 * 3);
+let _sweptScratchB = new Float32Array(128 * 3);
+
+function ensureSweptScratch(which: 'A' | 'B', minFloats: number): Float32Array {
+  if (which === 'A') {
+    if (_sweptScratchA.length < minFloats) {
+      _sweptScratchA = new Float32Array(Math.max(minFloats, _sweptScratchA.length * 2));
+    }
+    return _sweptScratchA;
+  }
+  if (_sweptScratchB.length < minFloats) {
+    _sweptScratchB = new Float32Array(Math.max(minFloats, _sweptScratchB.length * 2));
+  }
+  return _sweptScratchB;
+}
+
+/**
+ * Zero-tunneling continuous crossing detector across [prev -> curr] motion.
+ * Checks current positions first (fast path); if missed and previous positions are provided,
+ * sweeps intermediate sub-steps (tau = 0.5, 0.25, 0.75) and opposing-side sign flips
+ * so fast line sweeps never pass through each other undetected.
+ */
+export function findSweptPolylineCrossing(
+  posA: Float32Array,
+  prevPosA: Float32Array | undefined,
+  startNodeA: number,
+  nodeCountA: number,
+  posB: Float32Array,
+  prevPosB: Float32Array | undefined,
+  startNodeB: number,
+  nodeCountB: number,
+  minParamA = CRUZO_CONSTANTS.minParamU,
+  maxParamA = CRUZO_CONSTANTS.maxParamU,
+  minParamB = CRUZO_CONSTANTS.minParamU,
+  maxParamB = CRUZO_CONSTANTS.maxParamU,
+  maxDistThreshold?: number,
+): ClosestLineMatch | null {
+  const direct = findClosestPolylineCrossing(
+    posA,
+    startNodeA,
+    nodeCountA,
+    posB,
+    startNodeB,
+    nodeCountB,
+    minParamA,
+    maxParamA,
+    minParamB,
+    maxParamB,
+    maxDistThreshold,
+  );
+  if (direct) return direct;
+
+  const hasPrevA =
+    prevPosA !== undefined && prevPosA !== posA && prevPosA.length >= nodeCountA * 3;
+  const hasPrevB =
+    prevPosB !== undefined && prevPosB !== posB && prevPosB.length >= nodeCountB * 3;
+  if (!hasPrevA && !hasPrevB) return null;
+
+  let maxDispSq = 0;
+  if (hasPrevA) {
+    for (let i = startNodeA; i < nodeCountA; i++) {
+      const idx = i * 3;
+      const dx = posA[idx] - prevPosA![idx];
+      const dy = posA[idx + 1] - prevPosA![idx + 1];
+      const dz = posA[idx + 2] - prevPosA![idx + 2];
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq > maxDispSq) maxDispSq = dSq;
+    }
+  }
+  if (hasPrevB) {
+    for (let j = startNodeB; j < nodeCountB; j++) {
+      const idx = j * 3;
+      const dx = posB[idx] - prevPosB![idx];
+      const dy = posB[idx + 1] - prevPosB![idx + 1];
+      const dz = posB[idx + 2] - prevPosB![idx + 2];
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq > maxDispSq) maxDispSq = dSq;
+    }
+  }
+  if (maxDispSq < 0.0025) return null;
+
+  const neededA = nodeCountA * 3;
+  const neededB = nodeCountB * 3;
+  const bufA = hasPrevA ? ensureSweptScratch('A', neededA) : posA;
+  const bufB = hasPrevB ? ensureSweptScratch('B', neededB) : posB;
+
+  const maxDisp = Math.sqrt(maxDispSq);
+  const subStepCount = maxDisp > 2.2 ? 7 : maxDisp > 0.65 ? 3 : 1;
+
+  let bestTauMatch: ClosestLineMatch | null = null;
+  for (let k = 1; k <= subStepCount; k++) {
+    const tau = k / (subStepCount + 1);
+    const invTau = 1 - tau;
+    if (hasPrevA) {
+      for (let i = startNodeA * 3; i < neededA; i++) {
+        bufA[i] = prevPosA![i] * invTau + posA[i] * tau;
+      }
+    }
+    if (hasPrevB) {
+      for (let j = startNodeB * 3; j < neededB; j++) {
+        bufB[j] = prevPosB![j] * invTau + posB[j] * tau;
+      }
+    }
+    const m = findClosestPolylineCrossing(
+      bufA,
+      startNodeA,
+      nodeCountA,
+      bufB,
+      startNodeB,
+      nodeCountB,
+      minParamA,
+      maxParamA,
+      minParamB,
+      maxParamB,
+      maxDistThreshold,
+    );
+    if (m && (!bestTauMatch || m.dist < bestTauMatch.dist)) {
+      bestTauMatch = m;
+      if (m.dist <= 0.15) break;
+    }
+  }
+
+  if (bestTauMatch) {
+    // Map swept crossing onto current endpoints while preserving swept contact accuracy
+    const sA = samplePolylineAtParam(posA, startNodeA, nodeCountA, bestTauMatch.paramA);
+    const sB = samplePolylineAtParam(posB, startNodeB, nodeCountB, bestTauMatch.paramB);
+    const midDist = Math.hypot(
+      sA.point.x - sB.point.x,
+      sA.point.y - sB.point.y,
+      sA.point.z - sB.point.z,
+    );
+    const capDist =
+      maxDistThreshold !== undefined
+        ? Math.min(bestTauMatch.dist, maxDistThreshold * 0.92, midDist)
+        : bestTauMatch.dist;
+    return {
+      dist: capDist,
+      paramA: bestTauMatch.paramA,
+      paramB: bestTauMatch.paramB,
+      ptA: bestTauMatch.ptA,
+      ptB: bestTauMatch.ptB,
+      dirA: sA.tangent,
+      dirB: sB.tangent,
+    };
+  }
+
+  // Fallback check: fast step jumped completely across the opposing line between t=0 and t=1
+  const prevBest = findClosestPolylineCrossing(
+    hasPrevA ? prevPosA! : posA,
+    startNodeA,
+    nodeCountA,
+    hasPrevB ? prevPosB! : posB,
+    startNodeB,
+    nodeCountB,
+    minParamA,
+    maxParamA,
+    minParamB,
+    maxParamB,
+    maxDistThreshold !== undefined ? maxDistThreshold + maxDisp * 1.1 : undefined,
+  );
+  if (prevBest) {
+    const sA0 = prevBest.ptA;
+    const sB0 = prevBest.ptB;
+    const sA1 = samplePolylineAtParam(posA, startNodeA, nodeCountA, prevBest.paramA);
+    const sB1 = samplePolylineAtParam(posB, startNodeB, nodeCountB, prevBest.paramB);
+    const dotSign =
+      (sA0.x - sB0.x) * (sA1.point.x - sB1.point.x) +
+      (sA0.y - sB0.y) * (sA1.point.y - sB1.point.y) +
+      (sA0.z - sB0.z) * (sA1.point.z - sB1.point.z);
+    if (dotSign < 0) {
+      return {
+        dist: Math.min(prevBest.dist, maxDistThreshold ?? prevBest.dist) * 0.5,
+        paramA: prevBest.paramA,
+        paramB: prevBest.paramB,
+        ptA: {
+          x: (sA0.x + sA1.point.x) * 0.5,
+          y: (sA0.y + sA1.point.y) * 0.5,
+          z: (sA0.z + sA1.point.z) * 0.5,
+        },
+        ptB: {
+          x: (sB0.x + sB1.point.x) * 0.5,
+          y: (sB0.y + sB1.point.y) * 0.5,
+          z: (sB0.z + sB1.point.z) * 0.5,
+        },
+        dirA: sA1.tangent,
+        dirB: sB1.tangent,
+      };
+    }
+  }
+
+  return null;
+}
+
 /**
  * Finds the closest crossing between two 3D line polylines within their flying spans.
  */
@@ -494,8 +776,11 @@ export interface CruzoStepCandidate {
   botLineId: string;
   botKite: KitePhysicsState;
   linePositions: Float32Array;
+  prevLinePositions?: Float32Array;
   startNode: number;
   nodeCount: number;
+  modelId?: string;
+  kiteScale?: number;
 }
 
 export interface CruzoStepResult {
@@ -503,6 +788,9 @@ export interface CruzoStepResult {
   engagedBotId: string | null;
   playerPin: LineCruzoPin | null;
   botPin: LineCruzoPin | null;
+  playerPins?: LineCruzoPin[];
+  botPins?: LineCruzoPin[];
+  contactPhase?: CruzoContactPhase;
   botCut: boolean;
   playerCut: boolean;
   botCutProgress: number; // 0..1
@@ -614,10 +902,17 @@ export function measurePolylineSliceLengths(
   };
 }
 
+export interface StepCruzoOptions {
+  playerPrevPositions?: Float32Array;
+  playerModelId?: string;
+  playerKiteScale?: number;
+}
+
 /**
  * Evaluates and solves physical 3D line crossing (cruzo) between the player's
- * active flying line and all flying bot lines, applying coupled snag reaction,
- * hook-pin deflection matching the reference image, and line-type cut duel math.
+ * active flying line and all flying bot lines, applying swept zero-tunneling detection,
+ * 1-or-2-point sliding lock & friction wear, coupled snag reaction, hook-pin deflection,
+ * and strong-pull rupture at the point of greatest wear.
  */
 export function stepCruzoSystem(
   cruzo: CruzoContactState,
@@ -630,6 +925,7 @@ export function stepCruzoSystem(
   dt: number,
   botDurabilityOverrides?: Record<string, number>,
   snagExclusions?: ReadonlyMap<string, LineContactExclusion>,
+  options?: StepCruzoOptions,
 ): CruzoStepResult {
   if (cruzo.cooldownTimer > 0) {
     cruzo.cooldownTimer = Math.max(0, cruzo.cooldownTimer - dt);
@@ -649,6 +945,7 @@ export function stepCruzoSystem(
     };
   }
 
+  const playerPrevPos = options?.playerPrevPositions;
   let matched: CruzoStepCandidate | null = null;
   let matchInfo: ClosestLineMatch | null = null;
 
@@ -662,11 +959,13 @@ export function stepCruzoSystem(
       }
     }
     if (currentTarget) {
-      const m = findClosestPolylineCrossing(
+      const m = findSweptPolylineCrossing(
         playerLinePos,
+        playerPrevPos,
         playerStartNode,
         playerNodeCount,
         currentTarget.linePositions,
+        currentTarget.prevLinePositions,
         currentTarget.startNode,
         currentTarget.nodeCount,
         0.025,
@@ -689,6 +988,27 @@ export function stepCruzoSystem(
         if (!blockedBySnag) {
           matched = currentTarget;
           matchInfo = m;
+          cruzo.breakGraceTimer = 0;
+        }
+      } else if ((cruzo.breakGraceTimer ?? 0) < 0.14 && (cruzo.contactElapsedSec ?? 0) > 0.04) {
+        // Brief break hysteresis prevents sub-frame oscillation or fast sweep drop-off
+        const mGrace = findClosestPolylineCrossing(
+          playerLinePos,
+          playerStartNode,
+          playerNodeCount,
+          currentTarget.linePositions,
+          currentTarget.startNode,
+          currentTarget.nodeCount,
+          0.025,
+          0.985,
+          0.025,
+          0.99,
+          CRUZO_CONSTANTS.breakDistanceM * 1.22,
+        );
+        if (mGrace) {
+          cruzo.breakGraceTimer = (cruzo.breakGraceTimer ?? 0) + dt;
+          matched = currentTarget;
+          matchInfo = mGrace;
         }
       }
     }
@@ -702,11 +1022,13 @@ export function stepCruzoSystem(
     for (let i = 0; i < candidates.length; i++) {
       const cand = candidates[i];
       if (cand.botKite.mode !== 'flying') continue;
-      const m = findClosestPolylineCrossing(
+      const m = findSweptPolylineCrossing(
         playerLinePos,
+        playerPrevPos,
         playerStartNode,
         playerNodeCount,
         cand.linePositions,
+        cand.prevLinePositions,
         cand.startNode,
         cand.nodeCount,
         0.025,
@@ -741,6 +1063,15 @@ export function stepCruzoSystem(
       cruzo.sBot = matchInfo.paramB;
       cruzo.botCutDamage = 0;
       cruzo.playerCutDamage = 0;
+      cruzo.botCutDamage2 = 0;
+      cruzo.playerCutDamage2 = 0;
+      cruzo.hasSecondaryContact = false;
+      cruzo.sPlayer2 = matchInfo.paramA;
+      cruzo.sBot2 = matchInfo.paramB;
+      cruzo.contactPhase = 'sliding';
+      cruzo.lockGrip = 0;
+      cruzo.contactElapsedSec = 0;
+      cruzo.breakGraceTimer = 0;
       cruzo.hasPrevContact = false;
       cruzo.lastMatchDist = matchInfo.dist;
     }
@@ -760,9 +1091,30 @@ export function stepCruzoSystem(
   }
 
   cruzo.lastMatchDist = matchInfo.dist;
+  cruzo.contactElapsedSec = (cruzo.contactElapsedSec ?? 0) + dt;
 
-  // Smooth parameter slide along both lines
-  const paramBlend = 1 - Math.exp(-14 * dt);
+  // Check if the two crossed lines wrap/cross at a second separated contact point
+  const secondaryMatch = findSecondaryPolylineCrossing(
+    playerLinePos,
+    playerStartNode,
+    playerNodeCount,
+    matched.linePositions,
+    matched.startNode,
+    matched.nodeCount,
+    matchInfo.paramA,
+    matchInfo.paramB,
+    0.14,
+    0.14,
+    0.025,
+    0.985,
+    0.025,
+    0.99,
+    CRUZO_CONSTANTS.contactDistanceM * 1.08,
+  );
+
+  // Smooth parameter slide along both lines (reduced slip once friction locks)
+  const lockBlendScale = cruzo.contactPhase === 'sliding' ? 1.0 : 0.72;
+  const paramBlend = 1 - Math.exp(-14 * lockBlendScale * dt);
   cruzo.sPlayer += (matchInfo.paramA - cruzo.sPlayer) * paramBlend;
   cruzo.sBot += (matchInfo.paramB - cruzo.sBot) * paramBlend;
 
@@ -811,7 +1163,6 @@ export function stepCruzoSystem(
     ny /= nLen;
     nz /= nLen;
   }
-  // Keep hook offset curving smoothly upward/outward for crisp silhouette against sky
   if (ny < -0.25) {
     nx = -nx;
     ny = -ny;
@@ -821,16 +1172,78 @@ export function stepCruzoSystem(
   cruzo.hookNormalPlayer = { x: nx, y: ny, z: nz };
   cruzo.hookNormalBot = { x: -nx, y: -ny, z: -nz };
 
+  const pSpec = getLineTypeSpec(playerLineId);
+  const bSpec = getLineTypeSpec(matched.botLineId);
+  const combinedGrip = (pSpec.frictionGrip + bSpec.frictionGrip) * 0.5;
+  if (matchInfo.dist <= CRUZO_CONSTANTS.contactDistanceM) {
+    const gripGain =
+      (0.75 + combinedGrip * 0.72) *
+      (playerKite.isPulling || matched.botKite.isPulling ? 1.35 : 0.9);
+    cruzo.lockGrip = clamp((cruzo.lockGrip ?? 0) + gripGain * dt, 0, 1);
+  } else {
+    cruzo.lockGrip = clamp((cruzo.lockGrip ?? 0) - 0.55 * dt, 0, 1);
+  }
+
+  // Secondary contact point tracking (2-point line lock)
+  if (secondaryMatch && secondaryMatch.dist <= CRUZO_CONSTANTS.contactDistanceM * 1.08) {
+    if (!cruzo.hasSecondaryContact) {
+      cruzo.hasSecondaryContact = true;
+      cruzo.sPlayer2 = secondaryMatch.paramA;
+      cruzo.sBot2 = secondaryMatch.paramB;
+      cruzo.botCutDamage2 = Math.min(cruzo.botCutDamage, 0.25);
+      cruzo.playerCutDamage2 = Math.min(cruzo.playerCutDamage, 0.25);
+    } else {
+      cruzo.sPlayer2 = (cruzo.sPlayer2 ?? secondaryMatch.paramA) +
+        (secondaryMatch.paramA - (cruzo.sPlayer2 ?? secondaryMatch.paramA)) * paramBlend;
+      cruzo.sBot2 = (cruzo.sBot2 ?? secondaryMatch.paramB) +
+        (secondaryMatch.paramB - (cruzo.sBot2 ?? secondaryMatch.paramB)) * paramBlend;
+    }
+    const sx2 = secondaryMatch.ptB.x + (secondaryMatch.ptA.x - secondaryMatch.ptB.x) * weightPlayer;
+    const sy2 = secondaryMatch.ptB.y + (secondaryMatch.ptA.y - secondaryMatch.ptB.y) * weightPlayer;
+    const sz2 = secondaryMatch.ptB.z + (secondaryMatch.ptA.z - secondaryMatch.ptB.z) * weightPlayer;
+    cruzo.contactPoint2 = { x: sx2, y: sy2, z: sz2 };
+    let nx2 = secondaryMatch.dirA.y * secondaryMatch.dirB.z - secondaryMatch.dirA.z * secondaryMatch.dirB.y;
+    let ny2 = secondaryMatch.dirA.z * secondaryMatch.dirB.x - secondaryMatch.dirA.x * secondaryMatch.dirB.z;
+    let nz2 = secondaryMatch.dirA.x * secondaryMatch.dirB.y - secondaryMatch.dirA.y * secondaryMatch.dirB.x;
+    const n2Len = Math.hypot(nx2, ny2, nz2) || 1;
+    nx2 /= n2Len;
+    ny2 /= n2Len;
+    nz2 /= n2Len;
+    if (ny2 < -0.25) {
+      nx2 = -nx2;
+      ny2 = -ny2;
+      nz2 = -nz2;
+    }
+    cruzo.hookNormalPlayer2 = { x: nx2, y: ny2, z: nz2 };
+    cruzo.hookNormalBot2 = { x: -nx2, y: -ny2, z: -nz2 };
+  } else {
+    cruzo.hasSecondaryContact = false;
+    cruzo.botCutDamage2 = Math.max(0, (cruzo.botCutDamage2 ?? 0) - dt * 0.28);
+    cruzo.playerCutDamage2 = Math.max(0, (cruzo.playerCutDamage2 ?? 0) - dt * 0.28);
+  }
+
+  if (cruzo.hasSecondaryContact) {
+    cruzo.contactPhase = 'locked_two';
+  } else if (
+    (cruzo.contactElapsedSec ?? 0) >= 0.08 &&
+    ((cruzo.lockGrip ?? 0) >= 0.22 || playerKite.isPulling || matched.botKite.isPulling)
+  ) {
+    cruzo.contactPhase = 'locked_one';
+  } else {
+    cruzo.contactPhase = 'sliding';
+  }
+
   // Lower-tension line shows deeper hook wrap around the taut cutting line
   const playerHookOffset = clamp((1 - weightPlayer) * 0.22 + 0.04, 0.03, 0.22);
   const botHookOffset = clamp(weightPlayer * 0.22 + 0.04, 0.03, 0.22);
+  const pinStrengthScale = cruzo.contactPhase === 'sliding' ? 0.88 : 1.0;
 
   const playerPin: LineCruzoPin = {
     paramU: cruzo.sPlayer,
     contactPoint: { ...cruzo.contactPoint },
     hookNormal: { ...cruzo.hookNormalPlayer },
     hookOffset: playerHookOffset,
-    strength: 0.72,
+    strength: 0.72 * pinStrengthScale,
     softBend: true,
   };
   const botPin: LineCruzoPin = {
@@ -838,45 +1251,86 @@ export function stepCruzoSystem(
     contactPoint: { ...cruzo.contactPoint },
     hookNormal: { ...cruzo.hookNormalBot },
     hookOffset: botHookOffset,
-    strength: 0.78,
+    strength: 0.78 * pinStrengthScale,
     softBend: true,
   };
 
+  const playerPins: LineCruzoPin[] = [playerPin];
+  const botPins: LineCruzoPin[] = [botPin];
+  if (cruzo.hasSecondaryContact && cruzo.contactPoint2) {
+    playerPins.push({
+      paramU: cruzo.sPlayer2 ?? cruzo.sPlayer,
+      contactPoint: { ...cruzo.contactPoint2 },
+      hookNormal: { ...(cruzo.hookNormalPlayer2 ?? cruzo.hookNormalPlayer) },
+      hookOffset: playerHookOffset * 0.85,
+      strength: 0.64,
+      softBend: true,
+    });
+    botPins.push({
+      paramU: cruzo.sBot2 ?? cruzo.sBot,
+      contactPoint: { ...cruzo.contactPoint2 },
+      hookNormal: { ...(cruzo.hookNormalBot2 ?? cruzo.hookNormalBot) },
+      hookOffset: botHookOffset * 0.85,
+      strength: 0.68,
+      softBend: true,
+    });
+  }
+
   // Physical snag coupling: both kites experience realistic line-crossing drag & tension feedback
   const snagFactor = clamp(1 - matchInfo.dist / CRUZO_CONSTANTS.breakDistanceM, 0.2, 1.0);
-  const dragPlayer = (1.6 + tB * 1.4) * snagFactor;
-  const dragBot = (1.8 + tP * 1.5) * snagFactor;
+  const twoPtDragMult = cruzo.hasSecondaryContact ? 1.28 : 1.0;
+  const dragPlayer = (1.6 + tB * 1.4) * snagFactor * twoPtDragMult;
+  const dragBot = (1.8 + tP * 1.5) * snagFactor * twoPtDragMult;
 
   playerKite.vx *= Math.exp(-dragPlayer * dt);
   playerKite.vz *= Math.exp(-dragPlayer * dt);
-  playerKite.tension = clamp(Math.max(playerKite.tension, 0.34 * snagFactor), 0.03, 1.0);
+  playerKite.tension = clamp(
+    Math.max(playerKite.tension, (0.34 + (cruzo.hasSecondaryContact ? 0.08 : 0)) * snagFactor),
+    0.03,
+    1.0,
+  );
 
   matched.botKite.vx *= Math.exp(-dragBot * dt);
   matched.botKite.vz *= Math.exp(-dragBot * dt);
-  matched.botKite.tension = clamp(Math.max(matched.botKite.tension, 0.38 * snagFactor), 0.03, 1.0);
+  matched.botKite.tension = clamp(
+    Math.max(matched.botKite.tension, (0.38 + (cruzo.hasSecondaryContact ? 0.08 : 0)) * snagFactor),
+    0.03,
+    1.0,
+  );
 
   // Pull both kites slightly toward each other's crossing tension vector
   const pToCX = sharedX - playerKite.x;
   const pToCZ = sharedZ - playerKite.z;
   const pToCLen = Math.hypot(pToCX, pToCZ) || 1;
-  playerKite.vx += (pToCX / pToCLen) * tB * 1.35 * dt;
-  playerKite.vz += (pToCZ / pToCLen) * tB * 1.35 * dt;
+  playerKite.vx += (pToCX / pToCLen) * tB * 1.35 * twoPtDragMult * dt;
+  playerKite.vz += (pToCZ / pToCLen) * tB * 1.35 * twoPtDragMult * dt;
 
   const bToCX = sharedX - matched.botKite.x;
   const bToCZ = sharedZ - matched.botKite.z;
   const bToCLen = Math.hypot(bToCX, bToCZ) || 1;
-  matched.botKite.vx += (bToCX / bToCLen) * tP * 1.45 * dt;
-  matched.botKite.vz += (bToCZ / bToCLen) * tP * 1.45 * dt;
+  matched.botKite.vx += (bToCX / bToCLen) * tP * 1.45 * twoPtDragMult * dt;
+  matched.botKite.vz += (bToCZ / bToCLen) * tP * 1.45 * twoPtDragMult * dt;
 
-  // Compute cutting duel progress ONLY while main lines remain in valid physical contact
-  // AND under active contest (pulling or sliding under tension).
+  // Compute cutting duel wear ONLY while main lines remain in valid physical contact.
+  // Gradual wear accumulates at contact points 1 & 2, NEVER rupturing on light initial contact;
+  // rupture requires established contact (>= 0.14s) + active strong pull at the worn point!
   const hasValidContact = matchInfo.dist <= CRUZO_CONSTANTS.contactDistanceM;
   const hasValidContest =
     playerKite.isPulling ||
     matched.botKite.isPulling ||
     (cruzo.relativeSlideSpeed >= 0.45 &&
       playerKite.tension >= 0.22 &&
+      matched.botKite.tension >= 0.22) ||
+    (cruzo.contactPhase !== 'sliding' &&
+      playerKite.tension >= 0.22 &&
       matched.botKite.tension >= 0.22);
+  const strongPullPlayer =
+    (playerKite.isPulling && playerKite.letOutSlack <= 0.08 && playerKite.tension >= 0.36) ||
+    (cruzo.relativeSlideSpeed >= 2.2 && playerKite.letOutSlack <= 0.05 && playerKite.tension >= 0.56);
+  const strongPullBot =
+    (matched.botKite.isPulling && matched.botKite.letOutSlack <= 0.08 && matched.botKite.tension >= 0.36) ||
+    (cruzo.relativeSlideSpeed >= 2.2 && matched.botKite.letOutSlack <= 0.05 && matched.botKite.tension >= 0.56);
+  const passiveWearCap = 0.84;
 
   if (hasValidContact && hasValidContest) {
     const durabilityMult = botDurabilityOverrides?.[matched.botId] ?? 1.0;
@@ -922,26 +1376,73 @@ export function stepCruzoSystem(
       crossingAngleSin,
       playerPullDirectionDot: playerSawDot,
       botPullDirectionDot: botSawDot,
+      playerModelId: options?.playerModelId,
+      playerKiteScale: options?.playerKiteScale,
+      botModelId: matched.modelId,
+      botKiteScale: matched.kiteScale,
     });
 
-    cruzo.botCutDamage = Math.min(1, cruzo.botCutDamage + rates.botDamagePerSec * dt);
-    cruzo.playerCutDamage = Math.min(1, cruzo.playerCutDamage + rates.playerDamagePerSec * dt);
+    const lockWearMult = cruzo.contactPhase === 'sliding' ? 0.85 : 1.0;
+    const maxBotPt = strongPullPlayer ? 1.0 : passiveWearCap;
+    const maxPlayerPt = strongPullBot ? 1.0 : passiveWearCap;
+
+    cruzo.botCutDamage = Math.min(
+      maxBotPt,
+      cruzo.botCutDamage + rates.botDamagePerSec * lockWearMult * dt,
+    );
+    cruzo.playerCutDamage = Math.min(
+      maxPlayerPt,
+      cruzo.playerCutDamage + rates.playerDamagePerSec * lockWearMult * dt,
+    );
+
+    if (cruzo.hasSecondaryContact && secondaryMatch) {
+      const n2 = Math.hypot(
+        secondaryMatch.dirA.y * secondaryMatch.dirB.z - secondaryMatch.dirA.z * secondaryMatch.dirB.y,
+        secondaryMatch.dirA.z * secondaryMatch.dirB.x - secondaryMatch.dirA.x * secondaryMatch.dirB.z,
+        secondaryMatch.dirA.x * secondaryMatch.dirB.y - secondaryMatch.dirA.y * secondaryMatch.dirB.x,
+      );
+      const pt2TightMult = clamp(0.78 + n2 * 0.36, 0.65, 1.14);
+      cruzo.botCutDamage2 = Math.min(
+        maxBotPt,
+        (cruzo.botCutDamage2 ?? 0) + rates.botDamagePerSec * pt2TightMult * dt,
+      );
+      cruzo.playerCutDamage2 = Math.min(
+        maxPlayerPt,
+        (cruzo.playerCutDamage2 ?? 0) + rates.playerDamagePerSec * pt2TightMult * dt,
+      );
+    }
   } else {
-    // Lines drifted out of tight contact or lack active contest -> stop & cool down progress
     cruzo.botCutDamage = Math.max(0, cruzo.botCutDamage - dt * 0.28);
     cruzo.playerCutDamage = Math.max(0, cruzo.playerCutDamage - dt * 0.28);
+    cruzo.botCutDamage2 = Math.max(0, (cruzo.botCutDamage2 ?? 0) - dt * 0.28);
+    cruzo.playerCutDamage2 = Math.max(0, (cruzo.playerCutDamage2 ?? 0) - dt * 0.28);
   }
 
-  const botCut = hasValidContact && hasValidContest && cruzo.botCutDamage >= 1.0;
+  const maxBotWear = cruzo.hasSecondaryContact
+    ? Math.max(cruzo.botCutDamage, cruzo.botCutDamage2 ?? 0)
+    : cruzo.botCutDamage;
+  const maxPlayerWear = cruzo.hasSecondaryContact
+    ? Math.max(cruzo.playerCutDamage, cruzo.playerCutDamage2 ?? 0)
+    : cruzo.playerCutDamage;
+
+  const minHoldMet = (cruzo.contactElapsedSec ?? 0) >= 0.14;
+  const botCut = hasValidContact && minHoldMet && strongPullPlayer && maxBotWear >= 1.0;
   const playerCut =
-    !botCut && hasValidContact && hasValidContest && cruzo.playerCutDamage >= 1.0;
-  const botCutProgress = cruzo.botCutDamage;
-  const playerCutProgress = cruzo.playerCutDamage;
+    !botCut && hasValidContact && minHoldMet && strongPullBot && maxPlayerWear >= 1.0;
+  const botCutProgress = maxBotWear;
+  const playerCutProgress = maxPlayerWear;
 
   if (botCut || playerCut) {
-    const cutParamPlayer = cruzo.sPlayer;
-    const cutParamBot = cruzo.sBot;
-    const cutPoint = { ...cruzo.contactPoint };
+    // Always rupture at the contact point with the greatest accumulated wear
+    const usePt2 =
+      cruzo.hasSecondaryContact &&
+      cruzo.contactPoint2 !== undefined &&
+      (botCut
+        ? (cruzo.botCutDamage2 ?? 0) > cruzo.botCutDamage
+        : (cruzo.playerCutDamage2 ?? 0) > cruzo.playerCutDamage);
+    const cutParamPlayer = usePt2 ? (cruzo.sPlayer2 ?? cruzo.sPlayer) : cruzo.sPlayer;
+    const cutParamBot = usePt2 ? (cruzo.sBot2 ?? cruzo.sBot) : cruzo.sBot;
+    const cutPoint = usePt2 && cruzo.contactPoint2 ? { ...cruzo.contactPoint2 } : { ...cruzo.contactPoint };
     cruzo.cooldownTimer = 0.8;
     resetCruzoState(cruzo);
     return {
@@ -949,6 +1450,9 @@ export function stepCruzoSystem(
       engagedBotId: matched.botId,
       playerPin: null,
       botPin: null,
+      playerPins: undefined,
+      botPins: undefined,
+      contactPhase: 'sliding',
       botCut,
       playerCut,
       botCutProgress,
@@ -964,6 +1468,9 @@ export function stepCruzoSystem(
     engagedBotId: matched.botId,
     playerPin,
     botPin,
+    playerPins,
+    botPins,
+    contactPhase: cruzo.contactPhase,
     botCut: false,
     playerCut: false,
     botCutProgress,
@@ -2939,6 +3446,11 @@ export const RABIOLA_SNAG_CONSTANTS = {
 };
 
 export type RabiolaSnagMode = 'bot_flying' | 'cut_voada';
+export type RabiolaContactPhase =
+  | 'sliding'
+  | 'caught_fitinha'
+  | 'caught_volta'
+  | 'caught_two_points';
 
 export interface RabiolaSnagState {
   active: boolean;
@@ -2971,6 +3483,14 @@ export interface RabiolaSnagState {
   cooldownTimer: number;
   lastReleasedTargetId: string | null;
   lastMatchDist?: number;
+  // Etapa 9: rabiola sliding -> fitinha/volta/two-point catch
+  contactPhase?: RabiolaContactPhase;
+  hasSecondaryPin?: boolean;
+  sLine2?: number;
+  sRabiola2?: number;
+  contactPoint2?: Vec3;
+  hookNormalLine2?: Vec3;
+  hookNormalRabiola2?: Vec3;
 }
 
 export function createInitialRabiolaSnagState(): RabiolaSnagState {
@@ -3005,6 +3525,13 @@ export function createInitialRabiolaSnagState(): RabiolaSnagState {
     cooldownTimer: 0,
     lastReleasedTargetId: null,
     lastMatchDist: 0,
+    contactPhase: 'sliding',
+    hasSecondaryPin: false,
+    sLine2: 0.5,
+    sRabiola2: 0.5,
+    contactPoint2: { x: 0, y: 0, z: 0 },
+    hookNormalLine2: { x: 0, y: 1, z: 0 },
+    hookNormalRabiola2: { x: 0, y: -1, z: 0 },
   };
 }
 
@@ -3030,6 +3557,10 @@ export function resetRabiolaSnagState(state: RabiolaSnagState): void {
   state.hasPrevLineKnot = false;
   state.lineKnotVel = { x: 0, y: 0, z: 0 };
   state.lastMatchDist = 0;
+  state.contactPhase = 'sliding';
+  state.hasSecondaryPin = false;
+  state.sLine2 = 0.5;
+  state.sRabiola2 = 0.5;
 }
 
 export type RabiolaSnagCandidate =
@@ -3040,6 +3571,8 @@ export type RabiolaSnagCandidate =
       botLineId: string;
       botKite: KitePhysicsState;
       rabiolaPositions: Float32Array;
+      prevRabiolaPositions?: Float32Array;
+      rabiolaAnchorUs?: number[];
       rabiolaCount: number;
     }
   | {
@@ -3048,8 +3581,11 @@ export type RabiolaSnagCandidate =
       targetName: string;
       cutKite: CutKiteEntityState;
       rabiolaPositions: Float32Array;
+      prevRabiolaPositions?: Float32Array;
+      rabiolaAnchorUs?: number[];
       rabiolaCount: number;
       trailingLinePositions?: Float32Array;
+      prevTrailingLinePositions?: Float32Array;
       trailingLineCount?: number;
     };
 
@@ -3068,6 +3604,9 @@ export interface RabiolaSnagResult {
   targetName: string | null;
   playerPin: LineCruzoPin | null;
   rabiolaPin: RabiolaSnagPin | null;
+  playerPins?: LineCruzoPin[];
+  rabiolaPins?: RabiolaSnagPin[];
+  contactPhase?: RabiolaContactPhase;
   aparoProgress: number;
   sliceProgress?: number;
   remainingSec: number;
@@ -3091,12 +3630,16 @@ export function findLineToRabiolaCrossing(
   rabiolaPositions: Float32Array,
   rabiolaCount: number,
   maxDistThreshold?: number,
+  playerPrevLinePos?: Float32Array,
+  prevRabiolaPos?: Float32Array,
 ): ClosestLineMatch | null {
-  return findClosestPolylineCrossing(
+  return findSweptPolylineCrossing(
     playerLinePos,
+    playerPrevLinePos,
     playerStartNode,
     playerNodeCount,
     rabiolaPositions,
+    prevRabiolaPos,
     0,
     rabiolaCount,
     RABIOLA_SNAG_CONSTANTS.minLineParamU,
@@ -3195,6 +3738,24 @@ export interface StepRabiolaSnagOptions {
   playerReelingIn?: boolean;
   wind?: Vec3;
   cruzoExclusions?: ReadonlyMap<string, LineContactExclusion>;
+  playerPrevPositions?: Float32Array;
+}
+
+function findNearestFitinhaAnchorU(
+  paramU: number,
+  anchorUs?: readonly number[],
+): number | null {
+  if (!anchorUs || anchorUs.length === 0) return null;
+  let bestU: number | null = null;
+  let bestDiff = 0.085;
+  for (let i = 0; i < anchorUs.length; i++) {
+    const diff = Math.abs(anchorUs[i] - paramU);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestU = anchorUs[i];
+    }
+  }
+  return bestU;
 }
 
 /**
@@ -3362,6 +3923,8 @@ export function stepRabiolaSnagSystem(
           current.rabiolaPositions,
           current.rabiolaCount,
           RABIOLA_SNAG_CONSTANTS.breakDistanceM,
+          options?.playerPrevPositions,
+          current.prevRabiolaPositions,
         );
         if (m && m.dist <= RABIOLA_SNAG_CONSTANTS.breakDistanceM) {
           matched = current;
@@ -3417,6 +3980,8 @@ export function stepRabiolaSnagSystem(
               cand.rabiolaPositions,
               cand.rabiolaCount,
               RABIOLA_SNAG_CONSTANTS.engageDistanceM,
+              options?.playerPrevPositions,
+              cand.prevRabiolaPositions,
             )
           : null;
 
@@ -3439,11 +4004,13 @@ export function stepRabiolaSnagSystem(
         cand.trailingLinePositions &&
         (cand.trailingLineCount ?? 0) >= 2 &&
         (cand.cutKite.trailingLineMeters ?? 0) >= 0.45
-          ? findClosestPolylineCrossing(
+          ? findSweptPolylineCrossing(
               playerLinePos,
+              options?.playerPrevPositions,
               playerStartNode,
               playerNodeCount,
               cand.trailingLinePositions,
+              cand.prevTrailingLinePositions,
               0,
               cand.trailingLineCount!,
               RABIOLA_SNAG_CONSTANTS.minLineParamU,
@@ -3530,8 +4097,9 @@ export function stepRabiolaSnagSystem(
       snag.slicePullStress = 0;
       snag.botCutDamage = 0;
       snag.picotadaFriction = 0;
-      snag.caughtLoopParam =
-        matchedAttachMode === 'rabiola' ? Math.round(matchInfo.paramB * 12) / 12 : null;
+      snag.caughtLoopParam = null;
+      snag.contactPhase = 'sliding';
+      snag.hasSecondaryPin = false;
       snag.hasPrevContact = false;
       snag.hasPrevLineKnot = false;
       snag.lineKnotVel = { x: 0, y: 0, z: 0 };
@@ -3558,24 +4126,42 @@ export function stepRabiolaSnagSystem(
   }
 
   snag.lastMatchDist = matchInfo.dist;
-
   snag.elapsedSec += dt;
 
-  // Release handling:
-  // - 'bot_flying': pure capture/entanglement; never auto-cuts or pops off on a fixed timer.
-  //   Stays hooked until the lines physically separate past breakDistanceM.
-  // - 'cut_voada': NEVER auto-releases! Stays hooked indefinitely on the player's line until
-  //   reeled in & captured OR intentionally sliced free with a real very strong pull.
   const remainingSec = 0;
   if (matched.mode === 'cut_voada') {
     snag.idleSlackSec = 0;
   }
 
+  // Secondary contact point detection along rabiola (two-point lock)
+  let secondaryRabMatch: ClosestLineMatch | null = null;
+  if (
+    matched.mode === 'bot_flying' &&
+    snag.attachMode === 'rabiola' &&
+    matched.rabiolaCount >= 6
+  ) {
+    secondaryRabMatch = findSecondaryPolylineCrossing(
+      playerLinePos,
+      playerStartNode,
+      playerNodeCount,
+      matched.rabiolaPositions,
+      0,
+      matched.rabiolaCount,
+      matchInfo.paramA,
+      matchInfo.paramB,
+      0.12,
+      0.14,
+      RABIOLA_SNAG_CONSTANTS.minLineParamU,
+      RABIOLA_SNAG_CONSTANTS.maxLineParamU,
+      RABIOLA_SNAG_CONSTANTS.minRabiolaParamU,
+      RABIOLA_SNAG_CONSTANTS.maxRabiolaParamU,
+      RABIOLA_SNAG_CONSTANTS.engageDistanceM * 1.12,
+    );
+  }
+
   // Update contact parameters along line & rabiola/trailing_line
   if (matched.mode === 'cut_voada') {
     if (playerReelingIn) {
-      // Winding the carretilha pulls the tangled knot along the line toward the hand
-      // and draws the rabiola or trailing-line tether shorter toward the kite.
       snag.sLine = Math.max(0.06, snag.sLine - dt * 0.14);
       if (snag.attachMode === 'rabiola') {
         snag.sRabiola = Math.max(0.06, snag.sRabiola - dt * 0.14);
@@ -3589,13 +4175,47 @@ export function stepRabiolaSnagSystem(
     const paramBlend = 1 - Math.exp(-13 * dt);
     snag.sLine += (matchInfo.paramA - snag.sLine) * paramBlend;
     if (snag.attachMode === 'rabiola') {
-      // Allow rabiola to slide along the line and latch onto a fitinha loop without jumping rapidly
-      if (snag.caughtLoopParam === null || Math.abs(matchInfo.paramB - snag.caughtLoopParam) > 0.11) {
-        snag.caughtLoopParam = clamp(Math.round(matchInfo.paramB * 12) / 12, 0.12, 0.92);
+      // Phase 1: Slide freely along rabiola until catching a real fitinha, forming a volta, or locking 2 points
+      const fitinhaU = findNearestFitinhaAnchorU(matchInfo.paramB, matched.rabiolaAnchorUs);
+      if (fitinhaU !== null && snag.elapsedSec >= 0.06) {
+        snag.caughtLoopParam = fitinhaU;
+      } else if (
+        snag.caughtLoopParam === null &&
+        snag.elapsedSec >= 0.25 &&
+        (playerKite.isPulling || matched.botKite.isPulling || snag.relativeSlideSpeed < 2.2)
+      ) {
+        // Forms a volta wrap catch on the rabiola cord
+        snag.caughtLoopParam = clamp(matchInfo.paramB, 0.12, 0.92);
+      } else if (
+        snag.caughtLoopParam !== null &&
+        Math.abs(matchInfo.paramB - snag.caughtLoopParam) > 0.16 &&
+        !playerKite.isPulling
+      ) {
+        // Slides onward along rabiola if line slips past light snag without pulling
+        snag.caughtLoopParam = fitinhaU;
       }
-      const catchPull = Math.abs(matchInfo.paramB - snag.caughtLoopParam) < 0.06 ? 0.48 : 0.14;
-      const targetRabU = matchInfo.paramB + (snag.caughtLoopParam - matchInfo.paramB) * catchPull;
-      snag.sRabiola += (targetRabU - snag.sRabiola) * (1 - Math.exp(-7.5 * dt));
+
+      if (secondaryRabMatch) {
+        snag.contactPhase = 'caught_two_points';
+      } else if (fitinhaU !== null && snag.caughtLoopParam !== null && Math.abs(snag.caughtLoopParam - fitinhaU) < 0.025) {
+        snag.contactPhase = 'caught_fitinha';
+      } else if (snag.caughtLoopParam !== null) {
+        snag.contactPhase = 'caught_volta';
+      } else {
+        snag.contactPhase = 'sliding';
+      }
+
+      const catchPull =
+        snag.contactPhase === 'sliding'
+          ? 0
+          : snag.contactPhase === 'caught_fitinha'
+            ? 0.62
+            : 0.45;
+      const targetRabU =
+        snag.caughtLoopParam !== null
+          ? matchInfo.paramB + (snag.caughtLoopParam - matchInfo.paramB) * catchPull
+          : matchInfo.paramB;
+      snag.sRabiola += (targetRabU - snag.sRabiola) * (1 - Math.exp(-9.0 * dt));
     }
   }
 
@@ -3631,7 +4251,6 @@ export function stepRabiolaSnagSystem(
   let sharedY: number;
   let sharedZ: number;
   if (matched.mode === 'cut_voada') {
-    // Live moving knot on the player's line (never frozen at an old sky coordinate!)
     sharedX = knotPos.x;
     sharedY = knotPos.y;
     sharedZ = knotPos.z;
@@ -3702,7 +4321,8 @@ export function stepRabiolaSnagSystem(
     0.42 +
       Math.min(0.32, snag.elapsedSec * 0.25) +
       (playerKite.isPulling ? 0.22 : 0) +
-      (playerReelingIn ? 0.22 : 0),
+      (playerReelingIn ? 0.22 : 0) +
+      (secondaryRabMatch ? 0.14 : 0),
     0.35,
     1.0,
   );
@@ -3712,7 +4332,7 @@ export function stepRabiolaSnagSystem(
     contactPoint: { ...snag.contactPoint },
     hookNormal: { ...snag.hookNormalLine },
     hookOffset: clamp((1 - weightLine) * 0.12 + 0.03, 0.02, 0.14),
-    strength: 0.45,
+    strength: snag.contactPhase === 'sliding' ? 0.34 : 0.48,
     softBend: true,
   };
 
@@ -3723,11 +4343,45 @@ export function stepRabiolaSnagSystem(
           contactPoint: { ...snag.contactPoint },
           hookNormal: { ...snag.hookNormalRabiola },
           hookOffset: clamp(weightLine * 0.16 + 0.05, 0.05, 0.22),
-          strength: 0.96,
+          strength: snag.contactPhase === 'sliding' ? 0.65 : 0.96,
           lineTangent: { ...lineDir },
           tangleTightness,
         }
       : null;
+
+  const playerPins: LineCruzoPin[] = [playerPin];
+  const rabiolaPins: RabiolaSnagPin[] = rabiolaPin ? [rabiolaPin] : [];
+
+  if (secondaryRabMatch && snag.attachMode === 'rabiola') {
+    snag.hasSecondaryPin = true;
+    snag.sLine2 = secondaryRabMatch.paramA;
+    snag.sRabiola2 = secondaryRabMatch.paramB;
+    const sx2 = secondaryRabMatch.ptB.x + (secondaryRabMatch.ptA.x - secondaryRabMatch.ptB.x) * weightLine;
+    const sy2 = secondaryRabMatch.ptB.y + (secondaryRabMatch.ptA.y - secondaryRabMatch.ptB.y) * weightLine;
+    const sz2 = secondaryRabMatch.ptB.z + (secondaryRabMatch.ptA.z - secondaryRabMatch.ptB.z) * weightLine;
+    snag.contactPoint2 = { x: sx2, y: sy2, z: sz2 };
+    snag.hookNormalLine2 = { ...snag.hookNormalLine };
+    snag.hookNormalRabiola2 = { ...snag.hookNormalRabiola };
+    playerPins.push({
+      paramU: snag.sLine2,
+      contactPoint: { ...snag.contactPoint2 },
+      hookNormal: { ...snag.hookNormalLine2 },
+      hookOffset: clamp((1 - weightLine) * 0.10 + 0.02, 0.02, 0.12),
+      strength: 0.42,
+      softBend: true,
+    });
+    rabiolaPins.push({
+      paramU: snag.sRabiola2,
+      contactPoint: { ...snag.contactPoint2 },
+      hookNormal: { ...snag.hookNormalRabiola2 },
+      hookOffset: clamp(weightLine * 0.14 + 0.04, 0.04, 0.18),
+      strength: 0.88,
+      lineTangent: { ...lineDir },
+      tangleTightness,
+    });
+  } else {
+    snag.hasSecondaryPin = false;
+  }
 
   const snagFactor =
     matched.mode === 'cut_voada'
@@ -3735,7 +4389,8 @@ export function stepRabiolaSnagSystem(
       : clamp(1 - matchInfo.dist / RABIOLA_SNAG_CONSTANTS.breakDistanceM, 0.25, 1.0);
 
   // Player's line feels realistic snag load & velocity damping
-  const playerDrag = (matched.mode === 'bot_flying' ? 1.25 : 0.68) * snagFactor;
+  const catchLoadMult = snag.contactPhase === 'caught_two_points' ? 1.25 : snag.contactPhase === 'sliding' ? 0.65 : 1.0;
+  const playerDrag = (matched.mode === 'bot_flying' ? 1.25 : 0.68) * snagFactor * catchLoadMult;
   playerKite.vx *= Math.exp(-playerDrag * dt);
   playerKite.vz *= Math.exp(-playerDrag * dt);
   playerKite.tension = clamp(
@@ -3756,7 +4411,8 @@ export function stepRabiolaSnagSystem(
     const pullForce =
       (playerKite.isPulling ? 7.6 : 4.2) *
       (0.55 + playerKite.tension * 0.85) *
-      snagFactor;
+      snagFactor *
+      catchLoadMult;
     const resistInv = clamp(1 - rabResistance * 0.55, 0.45, 0.92);
 
     bot.vx +=
@@ -3782,8 +4438,6 @@ export function stepRabiolaSnagSystem(
     bot.tension = clamp(Math.max(bot.tension, 0.48 * snagFactor), 0.05, 1.0);
 
     if (snag.attachMode === 'kite_body') {
-      // Player physically hooked/aparou a flying bot's kite frame or cabresto!
-      // Pulling/reeling saws the bridle and severs the bot's main line cleanly near the kite.
       snag.picotadaFriction = 0;
       const pullingContest =
         playerKite.isPulling ||
@@ -3808,7 +4462,6 @@ export function stepRabiolaSnagSystem(
       if (snag.botCutDamage >= 1.0) {
         const cutTargetId = matched.targetId;
         const cutTargetName = matched.targetName;
-        // Leave snag active for BotManager to transfer onto the newly severed CutKiteEntityState
         snag.botCutDamage = 0;
         return {
           active: true,
@@ -3817,6 +4470,9 @@ export function stepRabiolaSnagSystem(
           targetName: cutTargetName,
           playerPin,
           rabiolaPin: null,
+          playerPins,
+          rabiolaPins,
+          contactPhase: snag.contactPhase,
           aparoProgress: 0.1,
           remainingSec: RABIOLA_SNAG_CONSTANTS.voadaAparoReleaseSec,
           aparoCapturedCutId: null,
@@ -3835,6 +4491,9 @@ export function stepRabiolaSnagSystem(
         targetName: matched.targetName,
         playerPin,
         rabiolaPin,
+        playerPins,
+        rabiolaPins,
+        contactPhase: snag.contactPhase,
         aparoProgress: snag.botCutDamage * 0.5,
         remainingSec,
         aparoCapturedCutId: null,
@@ -3846,36 +4505,45 @@ export function stepRabiolaSnagSystem(
     }
 
     // === 'rabiola' snag against a flying bot ===
-    // Never cuts the bot's main line (snagBotCutId = null) and NEVER cuts on initial touch.
-    // Slides along line, catches on fitinha/laço, builds friction with movement & tension,
-    // and triggers PICOTADA when friction + strong puxão sever the rabiola itself!
+    // Slides along line, catches on fitinha / volta / two points, builds mutual tension & friction,
+    // NEVER cuts on weak pull, and only picota on a sufficiently strong pull at the caught point!
     snag.botCutDamage = 0;
     const lineSpec = getLineTypeSpec(_playerLineId);
-    const strongPull = playerKite.isPulling && playerKite.tension >= 0.62;
+    const strongPull = playerKite.isPulling && playerKite.tension >= 0.58;
     const activeAbrasion =
       strongPull ||
-      playerReelingIn ||
+      (playerReelingIn && playerKite.tension >= 0.58) ||
       (snag.relativeSlideSpeed >= 1.35 && playerKite.tension >= 0.35);
 
-    if (snag.elapsedSec >= 0.35 && activeAbrasion && matchInfo.dist <= 1.85) {
+    if (snag.elapsedSec >= 0.20 && activeAbrasion && matchInfo.dist <= 1.85) {
       const slideFactor = clamp(0.45 + snag.relativeSlideSpeed * 0.32, 0.45, 2.2);
-      const pullMult = strongPull ? 1.45 : playerReelingIn ? 1.05 : 0.5;
+      const pullMult = strongPull ? 1.55 : playerReelingIn ? 1.05 : 0.5;
+      const catchBoost =
+        snag.contactPhase === 'caught_two_points'
+          ? 1.25
+          : snag.contactPhase === 'caught_fitinha'
+            ? 1.15
+            : snag.contactPhase === 'caught_volta'
+              ? 1.0
+              : 0.55;
       const tensionMult = 0.45 + playerKite.tension * 0.85;
       const frictionGain =
-        0.32 * lineSpec.cutPower * lineSpec.frictionGrip * slideFactor * pullMult * tensionMult;
-      const maxFriction = strongPull || (playerReelingIn && playerKite.tension >= 0.65) ? 1.0 : 0.55;
+        0.34 * lineSpec.cutPower * lineSpec.frictionGrip * slideFactor * pullMult * tensionMult * catchBoost;
+      const maxFriction = strongPull ? 1.0 : 0.55;
       snag.picotadaFriction = Math.min(maxFriction, snag.picotadaFriction + frictionGain * dt);
     } else {
       snag.picotadaFriction = Math.max(0, snag.picotadaFriction - 0.24 * dt);
     }
 
+    const isCaught = snag.contactPhase !== 'sliding' || snag.caughtLoopParam !== null;
     const canPicotar =
-      snag.elapsedSec >= 0.65 &&
-      ((snag.picotadaFriction >= 0.72 && strongPull) ||
-        (snag.picotadaFriction >= 0.96 && playerReelingIn && playerKite.tension >= 0.65));
+      snag.elapsedSec >= 0.48 &&
+      isCaught &&
+      strongPull &&
+      snag.picotadaFriction >= 0.72;
 
     if (canPicotar) {
-      const picotadaParam = clamp(snag.sRabiola, 0.16, 0.86);
+      const picotadaParam = clamp(snag.caughtLoopParam ?? snag.sRabiola, 0.14, 0.88);
       const picotadaPt = { ...snag.contactPoint };
       const tId = matched.targetId;
       const tName = matched.targetName;
@@ -3889,6 +4557,7 @@ export function stepRabiolaSnagSystem(
         targetName: tName,
         playerPin: null,
         rabiolaPin: null,
+        contactPhase: snag.contactPhase,
         aparoProgress: 0,
         remainingSec: 0,
         aparoCapturedCutId: null,
@@ -3909,6 +4578,9 @@ export function stepRabiolaSnagSystem(
       targetName: matched.targetName,
       playerPin,
       rabiolaPin,
+      playerPins,
+      rabiolaPins,
+      contactPhase: snag.contactPhase,
       aparoProgress: snag.picotadaFriction,
       remainingSec,
       aparoCapturedCutId: null,
@@ -4469,6 +5141,12 @@ export interface RabiolaPicotadaPairState {
   prevPoint: Vec3;
   contactPoint: Vec3;
   cooldownTimer: number;
+  contactPhase?: RabiolaContactPhase;
+  caughtLoopParam?: number | null;
+  hasSecondaryPin?: boolean;
+  sCutter2?: number;
+  sTargetRab2?: number;
+  contactPoint2?: Vec3;
 }
 
 export function createRabiolaPicotadaPairState(): RabiolaPicotadaPairState {
@@ -4482,7 +5160,19 @@ export function createRabiolaPicotadaPairState(): RabiolaPicotadaPairState {
     prevPoint: { x: 0, y: 0, z: 0 },
     contactPoint: { x: 0, y: 0, z: 0 },
     cooldownTimer: 0,
+    contactPhase: 'sliding',
+    caughtLoopParam: null,
+    hasSecondaryPin: false,
+    sCutter2: 0.5,
+    sTargetRab2: 0.5,
+    contactPoint2: { x: 0, y: 0, z: 0 },
   };
+}
+
+export interface StepRabiolaPicotadaPairOptions {
+  cutterPrevPositions?: Float32Array;
+  targetRabPrevPositions?: Float32Array;
+  rabiolaAnchorUs?: number[];
 }
 
 export function stepRabiolaPicotadaPair(
@@ -4496,12 +5186,17 @@ export function stepRabiolaPicotadaPair(
   targetRabCount: number,
   targetKite: KitePhysicsState,
   dt: number,
+  options?: StepRabiolaPicotadaPairOptions,
 ): {
   active: boolean;
   picotada: boolean;
   paramU: number;
   contactPoint: Vec3;
   rabiolaPin: RabiolaSnagPin | null;
+  rabiolaPins?: RabiolaSnagPin[];
+  cutterPin?: LineCruzoPin | null;
+  cutterPins?: LineCruzoPin[];
+  contactPhase?: RabiolaContactPhase;
 } {
   if (pair.cooldownTimer > 0) {
     pair.cooldownTimer = Math.max(0, pair.cooldownTimer - dt);
@@ -4518,12 +5213,16 @@ export function stepRabiolaPicotadaPair(
     pair.friction = 0;
     pair.elapsedSec = 0;
     pair.hasPrev = false;
+    pair.contactPhase = 'sliding';
+    pair.caughtLoopParam = null;
+    pair.hasSecondaryPin = false;
     return {
       active: false,
       picotada: false,
       paramU: 0.5,
       contactPoint: pair.contactPoint,
       rabiolaPin: null,
+      contactPhase: 'sliding',
     };
   }
 
@@ -4531,11 +5230,13 @@ export function stepRabiolaPicotadaPair(
     ? RABIOLA_SNAG_CONSTANTS.breakDistanceM * 0.85
     : RABIOLA_SNAG_CONSTANTS.engageDistanceM;
 
-  const m = findClosestPolylineCrossing(
+  const m = findSweptPolylineCrossing(
     cutterPositions,
+    options?.cutterPrevPositions,
     cutterStartNode,
     cutterNodeCount,
     targetRabPositions,
+    options?.targetRabPrevPositions,
     0,
     targetRabCount,
     0.08,
@@ -4550,22 +5251,87 @@ export function stepRabiolaPicotadaPair(
     pair.friction = Math.max(0, pair.friction - 0.5 * dt);
     pair.elapsedSec = 0;
     pair.hasPrev = false;
+    pair.contactPhase = 'sliding';
+    pair.caughtLoopParam = null;
+    pair.hasSecondaryPin = false;
     return {
       active: false,
       picotada: false,
       paramU: pair.sTargetRab,
       contactPoint: pair.contactPoint,
       rabiolaPin: null,
+      contactPhase: 'sliding',
     };
   }
 
+  const wasActive = pair.active;
   pair.active = true;
   pair.elapsedSec += dt;
   const blend = 1 - Math.exp(-11 * dt);
-  pair.sCutter += (m.paramA - pair.sCutter) * blend;
-  const nearestKnot = clamp(Math.round(m.paramB * 10) / 10, 0.14, 0.9);
-  const caughtTargetU = m.paramB + (nearestKnot - m.paramB) * 0.35;
-  pair.sTargetRab += (caughtTargetU - pair.sTargetRab) * (1 - Math.exp(-7.5 * dt));
+  if (!wasActive) {
+    pair.sCutter = m.paramA;
+    pair.sTargetRab = m.paramB;
+    pair.caughtLoopParam = null;
+    pair.contactPhase = 'sliding';
+  } else {
+    pair.sCutter += (m.paramA - pair.sCutter) * blend;
+  }
+
+  // Secondary contact point along rabiola
+  const secondaryMatch = findSecondaryPolylineCrossing(
+    cutterPositions,
+    cutterStartNode,
+    cutterNodeCount,
+    targetRabPositions,
+    0,
+    targetRabCount,
+    m.paramA,
+    m.paramB,
+    0.12,
+    0.14,
+    0.08,
+    0.96,
+    0.1,
+    0.94,
+    RABIOLA_SNAG_CONSTANTS.engageDistanceM * 1.12,
+  );
+
+  const fitinhaU = findNearestFitinhaAnchorU(m.paramB, options?.rabiolaAnchorUs);
+  if (fitinhaU !== null && pair.elapsedSec >= 0.06) {
+    pair.caughtLoopParam = fitinhaU;
+  } else if (
+    pair.caughtLoopParam === null &&
+    pair.elapsedSec >= 0.22 &&
+    (cutterKite.isPulling || targetKite.isPulling)
+  ) {
+    pair.caughtLoopParam = clamp(m.paramB, 0.14, 0.9);
+  }
+
+  if (secondaryMatch) {
+    pair.contactPhase = 'caught_two_points';
+  } else if (
+    fitinhaU !== null &&
+    pair.caughtLoopParam !== null &&
+    Math.abs(pair.caughtLoopParam - fitinhaU) < 0.025
+  ) {
+    pair.contactPhase = 'caught_fitinha';
+  } else if (pair.caughtLoopParam !== null) {
+    pair.contactPhase = 'caught_volta';
+  } else {
+    pair.contactPhase = 'sliding';
+  }
+
+  const catchPull =
+    pair.contactPhase === 'sliding'
+      ? 0
+      : pair.contactPhase === 'caught_fitinha'
+        ? 0.62
+        : 0.45;
+  const caughtTargetU =
+    pair.caughtLoopParam !== null
+      ? m.paramB + (pair.caughtLoopParam - m.paramB) * catchPull
+      : m.paramB;
+  pair.sTargetRab += (caughtTargetU - pair.sTargetRab) * (1 - Math.exp(-8.5 * dt));
 
   const pt = {
     x: (m.ptA.x + m.ptB.x) * 0.5,
@@ -4597,43 +5363,110 @@ export function stepRabiolaPicotadaPair(
   ny /= nLen;
   nz /= nLen;
 
+  const tangleTightness = clamp(0.4 + pair.friction * 0.55 + (secondaryMatch ? 0.14 : 0), 0.35, 0.98);
+
   const rabiolaPin: RabiolaSnagPin = {
     paramU: pair.sTargetRab,
     contactPoint: pt,
     hookNormal: { x: -nx, y: -ny, z: -nz },
     hookOffset: 0.1,
-    strength: 0.9,
+    strength: pair.contactPhase === 'sliding' ? 0.65 : 0.94,
     lineTangent: { ...m.dirA },
-    tangleTightness: clamp(0.4 + pair.friction * 0.55, 0.35, 0.95),
+    tangleTightness,
+  };
+  const cutterPin: LineCruzoPin = {
+    paramU: pair.sCutter,
+    contactPoint: pt,
+    hookNormal: { x: nx, y: ny, z: nz },
+    hookOffset: 0.08,
+    strength: pair.contactPhase === 'sliding' ? 0.32 : 0.48,
+    softBend: true,
   };
 
+  const rabiolaPins: RabiolaSnagPin[] = [rabiolaPin];
+  const cutterPins: LineCruzoPin[] = [cutterPin];
+
+  if (secondaryMatch) {
+    pair.hasSecondaryPin = true;
+    pair.sCutter2 = secondaryMatch.paramA;
+    pair.sTargetRab2 = secondaryMatch.paramB;
+    const pt2 = {
+      x: (secondaryMatch.ptA.x + secondaryMatch.ptB.x) * 0.5,
+      y: (secondaryMatch.ptA.y + secondaryMatch.ptB.y) * 0.5,
+      z: (secondaryMatch.ptA.z + secondaryMatch.ptB.z) * 0.5,
+    };
+    pair.contactPoint2 = pt2;
+    rabiolaPins.push({
+      paramU: pair.sTargetRab2,
+      contactPoint: pt2,
+      hookNormal: { x: -nx, y: -ny, z: -nz },
+      hookOffset: 0.08,
+      strength: 0.86,
+      lineTangent: { ...m.dirA },
+      tangleTightness,
+    });
+    cutterPins.push({
+      paramU: pair.sCutter2,
+      contactPoint: pt2,
+      hookNormal: { x: nx, y: ny, z: nz },
+      hookOffset: 0.06,
+      strength: 0.42,
+      softBend: true,
+    });
+  } else {
+    pair.hasSecondaryPin = false;
+  }
+
+  // Mutual tension and drag feedback while snagged
+  const snagFactor = clamp(1 - m.dist / RABIOLA_SNAG_CONSTANTS.breakDistanceM, 0.25, 1.0);
+  const catchLoad = pair.contactPhase === 'caught_two_points' ? 1.25 : pair.contactPhase === 'sliding' ? 0.65 : 1.0;
+  cutterKite.vx *= Math.exp(-0.95 * snagFactor * catchLoad * dt);
+  cutterKite.vz *= Math.exp(-0.95 * snagFactor * catchLoad * dt);
+  cutterKite.tension = clamp(Math.max(cutterKite.tension, 0.36 * snagFactor), 0.04, 1.0);
+  targetKite.vx *= Math.exp(-1.1 * snagFactor * catchLoad * dt);
+  targetKite.vz *= Math.exp(-1.1 * snagFactor * catchLoad * dt);
+  targetKite.tension = clamp(Math.max(targetKite.tension, 0.42 * snagFactor), 0.04, 1.0);
+
   const strongPull =
-    (cutterKite.isPulling && cutterKite.tension >= 0.55) ||
+    (cutterKite.isPulling && cutterKite.tension >= 0.56) ||
     (targetKite.isPulling && targetKite.tension >= 0.65);
 
-  if (pair.elapsedSec >= 0.35 && (strongPull || slideSpeed >= 1.4)) {
+  if (pair.elapsedSec >= 0.2 && (strongPull || slideSpeed >= 1.4)) {
     const spec = getLineTypeSpec(cutterLineId);
+    const catchBoost =
+      pair.contactPhase === 'caught_two_points'
+        ? 1.25
+        : pair.contactPhase === 'caught_fitinha'
+          ? 1.15
+          : pair.contactPhase === 'caught_volta'
+            ? 1.0
+            : 0.55;
     const rate =
-      0.32 *
+      0.34 *
       spec.cutPower *
       spec.frictionGrip *
       clamp(0.45 + slideSpeed * 0.3, 0.45, 2.1) *
-      (strongPull ? 1.45 : 0.55);
+      (strongPull ? 1.55 : 0.55) *
+      catchBoost;
     const maxFric = strongPull ? 1.0 : 0.55;
     pair.friction = Math.min(maxFric, pair.friction + rate * dt);
   } else {
     pair.friction = Math.max(0, pair.friction - 0.25 * dt);
   }
 
+  const isCaught = pair.contactPhase !== 'sliding' || pair.caughtLoopParam !== null;
   const picotada =
-    pair.elapsedSec >= 0.65 && strongPull && pair.friction >= 0.7;
+    pair.elapsedSec >= 0.48 && isCaught && strongPull && pair.friction >= 0.7;
 
   if (picotada) {
-    const outParam = clamp(pair.sTargetRab, 0.16, 0.86);
+    const outParam = clamp(pair.caughtLoopParam ?? pair.sTargetRab, 0.14, 0.88);
     pair.active = false;
     pair.friction = 0;
     pair.elapsedSec = 0;
     pair.hasPrev = false;
+    pair.contactPhase = 'sliding';
+    pair.caughtLoopParam = null;
+    pair.hasSecondaryPin = false;
     pair.cooldownTimer = 1.6;
     return {
       active: false,
@@ -4641,6 +5474,7 @@ export function stepRabiolaPicotadaPair(
       paramU: outParam,
       contactPoint: pt,
       rabiolaPin: null,
+      contactPhase: 'caught_fitinha',
     };
   }
 
@@ -4650,6 +5484,10 @@ export function stepRabiolaPicotadaPair(
     paramU: pair.sTargetRab,
     contactPoint: pt,
     rabiolaPin,
+    rabiolaPins,
+    cutterPin,
+    cutterPins,
+    contactPhase: pair.contactPhase,
   };
 }
 
@@ -4675,7 +5513,7 @@ export interface MultiCruzoResult {
   activeCount: number;
   engagedBotIds: string[];
   playerPins: LineCruzoPin[];
-  botPinsById: Map<string, LineCruzoPin>;
+  botPinsById: Map<string, LineCruzoPin | LineCruzoPin[]>;
   botCutEvents: MultiCruzoBotCutEvent[];
   playerCut: boolean;
   playerCutParam: number | null;
@@ -4714,6 +5552,7 @@ export function stepMultiCruzoSystem(
   dt: number,
   botDurabilityOverrides?: Record<string, number>,
   snagExclusions?: ReadonlyMap<string, LineContactExclusion>,
+  options?: StepCruzoOptions,
 ): MultiCruzoResult {
   if (dt > 0 && multi.cooldowns.size > 0) {
     for (const [id, cd] of multi.cooldowns) {
@@ -4723,7 +5562,7 @@ export function stepMultiCruzoSystem(
   }
 
   const playerPins: LineCruzoPin[] = [];
-  const botPinsById = new Map<string, LineCruzoPin>();
+  const botPinsById = new Map<string, LineCruzoPin | LineCruzoPin[]>();
   const engagedBotIds: string[] = [];
   const botCutEvents: MultiCruzoBotCutEvent[] = [];
   let playerCut = false;
@@ -4783,6 +5622,7 @@ export function stepMultiCruzoSystem(
       dt,
       botDurabilityOverrides,
       snagExclusions,
+      options,
     );
     slot.cooldownTimer = 0;
 
@@ -4801,8 +5641,16 @@ export function stepMultiCruzoSystem(
     } else if (res.active && res.engagedBotId) {
       _multiCruzoEngagedSetScratch.add(res.engagedBotId);
       engagedBotIds.push(res.engagedBotId);
-      if (res.playerPin) playerPins.push(res.playerPin);
-      if (res.botPin) botPinsById.set(res.engagedBotId, res.botPin);
+      if (res.playerPins && res.playerPins.length > 0) {
+        for (let k = 0; k < res.playerPins.length; k++) playerPins.push(res.playerPins[k]);
+      } else if (res.playerPin) {
+        playerPins.push(res.playerPin);
+      }
+      if (res.botPins && res.botPins.length > 1) {
+        botPinsById.set(res.engagedBotId, res.botPins);
+      } else if (res.botPin) {
+        botPinsById.set(res.engagedBotId, res.botPin);
+      }
       if (!primary.active || res.botCutProgress >= primary.botCutProgress) {
         primary = res;
       }
@@ -4839,14 +5687,23 @@ export function stepMultiCruzoSystem(
       dt,
       botDurabilityOverrides,
       snagExclusions,
+      options,
     );
     freeSlot.cooldownTimer = 0;
 
     if (res.active && res.engagedBotId) {
       _multiCruzoEngagedSetScratch.add(res.engagedBotId);
       engagedBotIds.push(res.engagedBotId);
-      if (res.playerPin) playerPins.push(res.playerPin);
-      if (res.botPin) botPinsById.set(res.engagedBotId, res.botPin);
+      if (res.playerPins && res.playerPins.length > 0) {
+        for (let k = 0; k < res.playerPins.length; k++) playerPins.push(res.playerPins[k]);
+      } else if (res.playerPin) {
+        playerPins.push(res.playerPin);
+      }
+      if (res.botPins && res.botPins.length > 1) {
+        botPinsById.set(res.engagedBotId, res.botPins);
+      } else if (res.botPin) {
+        botPinsById.set(res.engagedBotId, res.botPin);
+      }
       if (!primary.active) {
         primary = res;
       }
@@ -4890,7 +5747,7 @@ export interface MultiRabiolaSnagResult {
   hookedBotIds: Set<string>;
   slotAttachByCutId: Map<string, RabiolaSnagState>;
   playerPins: LineCruzoPin[];
-  rabiolaPinsByTargetId: Map<string, RabiolaSnagPin>;
+  rabiolaPinsByTargetId: Map<string, RabiolaSnagPin | RabiolaSnagPin[]>;
   aparoCapturedCutIds: string[];
   slicedFreeCutIds: string[];
   cutVoadaSliceEvents: CutVoadaSliceEvent[];
@@ -4988,7 +5845,7 @@ export function stepMultiRabiolaSnagSystem(
   }
 
   const playerPins: LineCruzoPin[] = [];
-  const rabiolaPinsByTargetId = new Map<string, RabiolaSnagPin>();
+  const rabiolaPinsByTargetId = new Map<string, RabiolaSnagPin | RabiolaSnagPin[]>();
   const hookedNames: string[] = [];
   const hookedCutIds = new Set<string>();
   const hookedBotIds = new Set<string>();
@@ -5094,8 +5951,16 @@ export function stepMultiRabiolaSnagSystem(
       });
       _multiSnagActiveIdsScratch.add(res.snagBotCutId);
       hookedBotIds.add(res.snagBotCutId);
-      if (res.playerPin) playerPins.push(res.playerPin);
-      if (res.rabiolaPin) rabiolaPinsByTargetId.set(res.snagBotCutId, res.rabiolaPin);
+      if (res.playerPins && res.playerPins.length > 0) {
+        for (let k = 0; k < res.playerPins.length; k++) playerPins.push(res.playerPins[k]);
+      } else if (res.playerPin) {
+        playerPins.push(res.playerPin);
+      }
+      if (res.rabiolaPins && res.rabiolaPins.length > 1) {
+        rabiolaPinsByTargetId.set(res.snagBotCutId, res.rabiolaPins);
+      } else if (res.rabiolaPin) {
+        rabiolaPinsByTargetId.set(res.snagBotCutId, res.rabiolaPin);
+      }
     } else if (res.rabiolaPicotadaTargetId) {
       multi.cooldowns.set(res.rabiolaPicotadaTargetId, 0.85);
       rabiolaPicotadaEvents.push({
@@ -5114,8 +5979,16 @@ export function stepMultiRabiolaSnagSystem(
       } else {
         hookedBotIds.add(res.targetId);
       }
-      if (res.playerPin) playerPins.push(res.playerPin);
-      if (res.rabiolaPin) rabiolaPinsByTargetId.set(res.targetId, res.rabiolaPin);
+      if (res.playerPins && res.playerPins.length > 0) {
+        for (let k = 0; k < res.playerPins.length; k++) playerPins.push(res.playerPins[k]);
+      } else if (res.playerPin) {
+        playerPins.push(res.playerPin);
+      }
+      if (res.rabiolaPins && res.rabiolaPins.length > 1) {
+        rabiolaPinsByTargetId.set(res.targetId, res.rabiolaPins);
+      } else if (res.rabiolaPin) {
+        rabiolaPinsByTargetId.set(res.targetId, res.rabiolaPin);
+      }
       if (res.durabilityOverrideBotId) {
         durabilityOverrideByBotId[res.durabilityOverrideBotId] = res.durabilityOverrideMult;
       }
@@ -5170,8 +6043,16 @@ export function stepMultiRabiolaSnagSystem(
       } else {
         hookedBotIds.add(res.targetId);
       }
-      if (res.playerPin) playerPins.push(res.playerPin);
-      if (res.rabiolaPin) rabiolaPinsByTargetId.set(res.targetId, res.rabiolaPin);
+      if (res.playerPins && res.playerPins.length > 0) {
+        for (let k = 0; k < res.playerPins.length; k++) playerPins.push(res.playerPins[k]);
+      } else if (res.playerPin) {
+        playerPins.push(res.playerPin);
+      }
+      if (res.rabiolaPins && res.rabiolaPins.length > 1) {
+        rabiolaPinsByTargetId.set(res.targetId, res.rabiolaPins);
+      } else if (res.rabiolaPin) {
+        rabiolaPinsByTargetId.set(res.targetId, res.rabiolaPin);
+      }
       const sp = res.sliceProgress ?? 0;
       if (sp > maxSliceProgress) maxSliceProgress = sp;
       if (!primary.active) {
@@ -5213,6 +6094,7 @@ export interface DetachedPieceCarrier {
   lineId: string;
   kite: KitePhysicsState;
   linePositions: Float32Array;
+  prevLinePositions?: Float32Array;
   startNode: number;
   nodeCount: number;
   anchorPos: Vec3;
@@ -5338,11 +6220,13 @@ export function stepDetachedPiecesCollisionAndAparo(
       for (let cIdx = 0; cIdx < carriers.length; cIdx++) {
         const c = carriers[cIdx];
         if (c.kite.mode !== 'flying' || c.nodeCount < 4) continue;
-        const m = findClosestPolylineCrossing(
+        const m = findSweptPolylineCrossing(
           c.linePositions,
+          c.prevLinePositions,
           c.startNode,
           c.nodeCount,
           lp.positions,
+          undefined,
           0,
           lp.nodeCount,
           0.05,
@@ -5374,7 +6258,7 @@ export function stepDetachedPiecesCollisionAndAparo(
       Boolean(carrier.isReelingIn) ||
       carrier.kite.isPulling ||
       carrier.kite.reelVelocity > 0.15;
-    const strongPull = carrier.kite.isPulling && carrier.kite.tension >= 0.72;
+    const strongPull = carrier.kite.isPulling && carrier.kite.tension >= 0.65;
     const slideSpeed = pullOrReel ? 0.34 : 0.16;
     lp.hookParamLine = Math.max(0.06, (lp.hookParamLine ?? 0.5) - slideSpeed * dt);
 
@@ -5402,10 +6286,10 @@ export function stepDetachedPiecesCollisionAndAparo(
       });
     }
 
-    // Strong pull on a long falling line piece slices it into multiple independent pieces (zero meter inflation)
-    if (strongPull && lp.totalLengthMeters >= 1.8 && lp.hookElapsed >= 0.30) {
+    // Strong pull on a falling line piece slices it cleanly into two whole halves (zero meter inflation)
+    if (strongPull && lp.totalLengthMeters >= 0.85 && lp.hookElapsed >= 0.25) {
       const lineSpec = getLineTypeSpec(carrier.lineId);
-      lp.sliceStress = Math.min(1.0, (lp.sliceStress ?? 0) + 1.25 * lineSpec.cutPower * dt);
+      lp.sliceStress = Math.min(1.0, (lp.sliceStress ?? 0) + 1.35 * lineSpec.cutPower * dt);
       if (lp.sliceStress >= 1.0) {
         const pieceU = clamp(lp.hookParamPiece ?? 0.5, 0.2, 0.8);
         lp.hookedById = null;
@@ -5450,7 +6334,7 @@ export function stepDetachedPiecesCollisionAndAparo(
     }
   }
 
-  // 2. Detached severed rabiola pieces: real 3D line collision -> hook/xepa or further picotada
+  // 2. Detached severed rabiola pieces: real 3D line collision -> hook/xepa or 2-half picotada
   for (let i = 0; i < rabiolaPieces.length; i++) {
     const rp = rabiolaPieces[i];
     if (rp.collected || rp.nodeCount < 3) continue;
@@ -5465,11 +6349,13 @@ export function stepDetachedPiecesCollisionAndAparo(
       for (let cIdx = 0; cIdx < carriers.length; cIdx++) {
         const c = carriers[cIdx];
         if (c.kite.mode !== 'flying' || c.nodeCount < 4) continue;
-        const m = findClosestPolylineCrossing(
+        const m = findSweptPolylineCrossing(
           c.linePositions,
+          c.prevLinePositions,
           c.startNode,
           c.nodeCount,
           rp.positions,
+          undefined,
           0,
           rp.nodeCount,
           0.05,
@@ -5500,7 +6386,7 @@ export function stepDetachedPiecesCollisionAndAparo(
     const pullOrReel =
       Boolean(carrier.isReelingIn) ||
       carrier.kite.reelVelocity > 0.15;
-    const strongPull = carrier.kite.isPulling && carrier.kite.tension >= 0.72;
+    const strongPull = carrier.kite.isPulling && carrier.kite.tension >= 0.65;
     const slideSpeed = pullOrReel ? 0.30 : 0.13;
     rp.hookParamLine = Math.max(0.06, (rp.hookParamLine ?? 0.5) - slideSpeed * dt);
 
@@ -5533,10 +6419,10 @@ export function stepDetachedPiecesCollisionAndAparo(
       });
     }
 
-    // Strong pull on a long falling rabiola can slice/picotar it further before capture
-    if (strongPull && rp.totalLengthMeters >= 2.2 && rp.hookElapsed >= 0.35) {
+    // Strong pull on a falling rabiola cuts it into two whole halves
+    if (strongPull && rp.totalLengthMeters >= 0.85 && rp.hookElapsed >= 0.28) {
       const lineSpec = getLineTypeSpec(carrier.lineId);
-      rp.sliceStress = Math.min(1.0, (rp.sliceStress ?? 0) + 1.15 * lineSpec.cutPower * dt);
+      rp.sliceStress = Math.min(1.0, (rp.sliceStress ?? 0) + 1.25 * lineSpec.cutPower * dt);
       if (rp.sliceStress >= 1.0) {
         const pieceU = clamp(rp.hookParamPiece ?? 0.5, 0.2, 0.8);
         rp.hookedById = null;
