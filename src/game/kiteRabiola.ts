@@ -127,6 +127,7 @@ export interface RabiolaWindState {
   voadaEmboloIntensity?: number;
   voadaSpinDir?: number;
   cameraPos?: { x: number; y: number; z: number };
+  solidObstacleResolver?: ((x: number, y: number, z: number) => Vec3Like | null) | null;
 }
 
 export interface RabiolaConfig extends TailConfigOptions {
@@ -366,6 +367,7 @@ export class KiteRabiola {
     ks.desbiquePulse = wind.desbiquePulse;
     ks.voadaEmboloIntensity = wind.voadaEmboloIntensity;
     ks.voadaSpinDir = wind.voadaSpinDir;
+    ks.solidObstacleResolver = wind.solidObstacleResolver ?? null;
     ks.elapsedTime = elapsedTime;
 
     this._windVecScratch.x = wind.windX;

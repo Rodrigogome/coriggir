@@ -505,7 +505,7 @@ export function resolveTActionDecision(params: {
     return { action: 'already_flying_own_kite' };
   }
   if (params.nearbyMatch) {
-    if (params.nearbyMatch.cutState.treeSnagged) {
+    if (params.nearbyMatch.cutState.obstacleSnagged || params.nearbyMatch.cutState.treeSnagged) {
       return {
         action: 'blocked_snagged',
         kiteName: params.nearbyMatch.cutState.kiteName,

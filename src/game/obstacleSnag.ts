@@ -1,0 +1,2217 @@
+import type { PowerWireSpan } from './kiteLine';
+import type { HouseSpec, PoleSpec, TreeSpec, WallSpec, WorldPropSpec } from './types';
+
+export type ObstacleSnagKind =
+  | 'power_wire'
+  | 'pole'
+  | 'tree_branch'
+  | 'tree_canopy'
+  | 'palm'
+  | 'roof'
+  | 'antenna'
+  | 'balcony_eave'
+  | 'wall'
+  | 'prop';
+
+export type ObstacleSnagBy = 'body' | 'rabiola' | 'line';
+
+export interface Vec3Like {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface ObstacleWireSegment {
+  id: string;
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+  radius: number;
+  tx: number;
+  ty: number;
+  tz: number;
+}
+
+export interface ObstacleCapsule {
+  id: string;
+  kind: ObstacleSnagKind;
+  partLabel: string;
+  solid: boolean;
+  resistance: number;
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+  radius: number;
+}
+
+export interface ObstacleSphere {
+  id: string;
+  kind: ObstacleSnagKind;
+  partLabel: string;
+  solid: boolean;
+  resistance: number;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+}
+
+export interface ObstacleHouseEntry {
+  id: string;
+  spec: HouseSpec;
+  cosY: number;
+  sinY: number;
+  maxHalfExtentXZ: number;
+  maxTopY: number;
+}
+
+export interface ObstacleOrientedBox {
+  id: string;
+  kind: ObstacleSnagKind;
+  partLabel: string;
+  solid: boolean;
+  resistance: number;
+  cx: number;
+  cy: number;
+  cz: number;
+  halfW: number;
+  halfH: number;
+  halfD: number;
+  cosY: number;
+  sinY: number;
+  tiltX: number; // local X rotation (e.g. pitched roof / awning)
+}
+
+export interface ObstacleSnagHit {
+  snagKind: ObstacleSnagKind;
+  snagBy: ObstacleSnagBy;
+  obstacleId: string;
+  partLabel: string;
+  contactPoint: Vec3Like;
+  normal: Vec3Like;
+  tangent: Vec3Like;
+  resistance: number;
+  rabiolaParamU: number;
+  lineParamU: number;
+  solidPushOut: Vec3Like | null;
+}
+
+export interface ObstacleSegmentHit {
+  obstacleId: string;
+  kind: ObstacleSnagKind;
+  partLabel: string;
+  t: number;
+  point: Vec3Like;
+  normal: Vec3Like;
+}
+
+export interface ObstacleIndexInput {
+  houses?: readonly HouseSpec[];
+  poles?: readonly PoleSpec[];
+  walls?: readonly WallSpec[];
+  trees?: readonly TreeSpec[];
+  props?: readonly WorldPropSpec[];
+  powerWireSpans?: readonly PowerWireSpan[];
+  groundHeightFn?: (x: number, z: number) => number;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function hashGridKey(gx: number, gz: number): number {
+  return ((gx + 2048) << 14) ^ (gz + 2048);
+}
+
+function closestPointOnSegment(
+  px: number,
+  py: number,
+  pz: number,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+): { x: number; y: number; z: number; t: number; distSq: number } {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const abz = bz - az;
+  const lenSq = abx * abx + aby * aby + abz * abz;
+  const t = lenSq > 1e-8 ? clamp(((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / lenSq, 0, 1) : 0;
+  const x = ax + abx * t;
+  const y = ay + aby * t;
+  const z = az + abz * t;
+  const dx = px - x;
+  const dy = py - y;
+  const dz = pz - z;
+  return { x, y, z, t, distSq: dx * dx + dy * dy + dz * dz };
+}
+
+function closestSegmentPair(
+  a0x: number,
+  a0y: number,
+  a0z: number,
+  a1x: number,
+  a1y: number,
+  a1z: number,
+  b0x: number,
+  b0y: number,
+  b0z: number,
+  b1x: number,
+  b1y: number,
+  b1z: number,
+): { distSq: number; tA: number; tB: number; ptA: Vec3Like; ptB: Vec3Like } {
+  const ux = a1x - a0x;
+  const uy = a1y - a0y;
+  const uz = a1z - a0z;
+  const vx = b1x - b0x;
+  const vy = b1y - b0y;
+  const vz = b1z - b0z;
+  const wx = a0x - b0x;
+  const wy = a0y - b0y;
+  const wz = a0z - b0z;
+
+  const a = ux * ux + uy * uy + uz * uz;
+  const b = ux * vx + uy * vy + uz * vz;
+  const c = vx * vx + vy * vy + vz * vz;
+  const d = ux * wx + uy * wy + uz * wz;
+  const e = vx * wx + vy * wy + vz * wz;
+  const denom = a * c - b * b;
+
+  let sN: number;
+  let sD = denom;
+  let tN: number;
+  let tD = denom;
+
+  if (denom < 1e-8) {
+    sN = 0;
+    sD = 1;
+    tN = e;
+    tD = c;
+  } else {
+    sN = b * e - c * d;
+    tN = a * e - b * d;
+    if (sN < 0) {
+      sN = 0;
+      tN = e;
+      tD = c;
+    } else if (sN > sD) {
+      sN = sD;
+      tN = e + b;
+      tD = c;
+    }
+  }
+
+  if (tN < 0) {
+    tN = 0;
+    if (-d < 0) {
+      sN = 0;
+    } else if (-d > a) {
+      sN = sD;
+    } else {
+      sN = -d;
+      sD = a;
+    }
+  } else if (tN > tD) {
+    tN = tD;
+    if (-d + b < 0) {
+      sN = 0;
+    } else if (-d + b > a) {
+      sN = sD;
+    } else {
+      sN = -d + b;
+      sD = a;
+    }
+  }
+
+  const sc = Math.abs(sN) < 1e-8 ? 0 : sN / sD;
+  const tc = Math.abs(tN) < 1e-8 ? 0 : tN / tD;
+
+  const ptA = { x: a0x + sc * ux, y: a0y + sc * uy, z: a0z + sc * uz };
+  const ptB = { x: b0x + tc * vx, y: b0y + tc * vy, z: b0z + tc * vz };
+  const dx = ptA.x - ptB.x;
+  const dy = ptA.y - ptB.y;
+  const dz = ptA.z - ptB.z;
+  return { distSq: dx * dx + dy * dy + dz * dz, tA: sc, tB: tc, ptA, ptB };
+}
+
+function worldToLocalXZ(
+  wx: number,
+  wz: number,
+  ox: number,
+  oz: number,
+  cosY: number,
+  sinY: number,
+): { lx: number; lz: number } {
+  const dx = wx - ox;
+  const dz = wz - oz;
+  // R_y(rotationY)^T = R_y(-rotationY): lx = dx*cos - dz*sin, lz = dx*sin + dz*cos
+  return {
+    lx: dx * cosY - dz * sinY,
+    lz: dx * sinY + dz * cosY,
+  };
+}
+
+function localToWorldVecXZ(
+  vx: number,
+  vz: number,
+  cosY: number,
+  sinY: number,
+): { x: number; z: number } {
+  return {
+    x: vx * cosY + vz * sinY,
+    z: -vx * sinY + vz * cosY,
+  };
+}
+
+function rotateLocalPointEuler(
+  px: number,
+  py: number,
+  pz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  cosY: number,
+  sinY: number,
+): Vec3Like {
+  return {
+    x: cx + px * cosY + pz * sinY,
+    y: cy + py,
+    z: cz - px * sinY + pz * cosY,
+  };
+}
+
+/**
+ * Exact palm trunk curve matching organicMeshes.ts `createCoconutPalmGeo`:
+ * 6 stacked tapered cylinders leaning along local +Z, rotated by tree.rotationY.
+ */
+export function buildPalmCapsules(
+  tree: TreeSpec,
+  baseY: number,
+): { trunkCapsules: ObstacleCapsule[]; frondCapsules: ObstacleCapsule[]; crownSphere: ObstacleSphere } {
+  const scale = Math.max(0.45, tree.scale || 1);
+  const cosY = Math.cos(tree.rotationY);
+  const sinY = Math.sin(tree.rotationY);
+
+  const trunkSegs = 6;
+  const trunkCapsules: ObstacleCapsule[] = [];
+  let curX = 0;
+  let curY = 0;
+  let curZ = 0;
+
+  for (let s = 0; s < trunkSegs; s++) {
+    const segLen = 1.05 * scale;
+    const tiltZ = 0.15 * (0.28 + s * 0.25);
+    const dirY = Math.cos(tiltZ);
+    const dirZ = Math.sin(tiltZ);
+    const nextX = curX;
+    const nextY = curY + dirY * segLen;
+    const nextZ = curZ + dirZ * segLen;
+
+    const aW = rotateLocalPointEuler(curX, curY, curZ, tree.x, baseY, tree.z, cosY, sinY);
+    const bW = rotateLocalPointEuler(nextX, nextY, nextZ, tree.x, baseY, tree.z, cosY, sinY);
+    const r = (0.22 - s * 0.022) * scale;
+    trunkCapsules.push({
+      id: tree.id,
+      kind: 'palm',
+      partLabel: 'tronco de coqueiro',
+      solid: true,
+      resistance: 1.05,
+      ax: aW.x,
+      ay: aW.y,
+      az: aW.z,
+      bx: bW.x,
+      by: bW.y,
+      bz: bW.z,
+      radius: Math.max(0.11, r),
+    });
+    curX = nextX;
+    curY = nextY;
+    curZ = nextZ;
+  }
+
+  const crownW = rotateLocalPointEuler(curX, curY, curZ, tree.x, baseY, tree.z, cosY, sinY);
+  const frondCapsules: ObstacleCapsule[] = [];
+  const frondCount = 10;
+  for (let i = 0; i < frondCount; i++) {
+    const angle = (i / frondCount) * Math.PI * 2 + tree.rotationY;
+    const dirX = Math.cos(angle);
+    const dirZ = Math.sin(angle);
+    const pitchLift = i % 2 === 0 ? 0.56 : 0.18;
+    const midR = 1.28 * scale;
+    const tipR = 2.48 * scale;
+    const midY = crownW.y + pitchLift * scale;
+    const tipY = crownW.y + (pitchLift - 0.88) * scale;
+
+    // Inner rising section + outer arching tip section
+    frondCapsules.push({
+      id: tree.id,
+      kind: 'palm',
+      partLabel: 'folha de coqueiro',
+      solid: false,
+      resistance: 0.92,
+      ax: crownW.x,
+      ay: crownW.y,
+      az: crownW.z,
+      bx: crownW.x + dirX * midR,
+      by: midY,
+      bz: crownW.z + dirZ * midR,
+      radius: 0.36 * scale,
+    });
+    frondCapsules.push({
+      id: tree.id,
+      kind: 'palm',
+      partLabel: 'ponta da folha de coqueiro',
+      solid: false,
+      resistance: 0.78,
+      ax: crownW.x + dirX * midR,
+      ay: midY,
+      az: crownW.z + dirZ * midR,
+      bx: crownW.x + dirX * tipR,
+      by: tipY,
+      bz: crownW.z + dirZ * tipR,
+      radius: 0.34 * scale,
+    });
+  }
+
+  const crownSphere: ObstacleSphere = {
+    id: tree.id,
+    kind: 'palm',
+    partLabel: 'copa do coqueiro',
+    solid: false,
+    resistance: 0.95,
+    x: crownW.x,
+    y: crownW.y + 0.15 * scale,
+    z: crownW.z,
+    radius: 2.35 * scale,
+  };
+
+  return { trunkCapsules, frondCapsules, crownSphere };
+}
+
+/**
+ * Exact broadleaf/pine/ipe limbs matching `createOrganicTreeTrunkGeo` in organicMeshes.ts.
+ */
+export function buildBroadleafTreePrimitives(
+  tree: TreeSpec,
+  baseY: number,
+): { limbs: ObstacleCapsule[]; canopy: ObstacleSphere[] } {
+  const scale = Math.max(0.45, tree.scale || 1);
+  const cosY = Math.cos(tree.rotationY);
+  const sinY = Math.sin(tree.rotationY);
+
+  const limbDefs: ReadonlyArray<[number, number, number, number, number, number, number, number, string]> = [
+    [0, 0.28, 0, 0, 0, 0.03, 0.58, 0.36, 'tronco'],
+    [0.04, 1.06, 0.02, 0.03, 0, -0.05, 1.15, 0.28, 'tronco'],
+    [0.09, 2.06, -0.02, -0.04, 0, 0.04, 1.10, 0.22, 'tronco'],
+    [0.44, 2.78, 0.18, 0.24, 0.2, -0.58, 1.45, 0.125, 'galho direito'],
+    [-0.38, 2.72, -0.20, -0.22, -0.15, 0.54, 1.38, 0.12, 'galho esquerdo'],
+    [-0.06, 2.94, 0.40, 0.48, 0, 0.18, 1.24, 0.11, 'galho frontal'],
+  ];
+
+  const limbs: ObstacleCapsule[] = [];
+  for (let i = 0; i < limbDefs.length; i++) {
+    const [px, py, pz, rx, ry, rz, len, r, label] = limbDefs[i];
+    const cx = Math.cos(rx);
+    const sx = Math.sin(rx);
+    const cy = Math.cos(ry);
+    const sy = Math.sin(ry);
+    const cz = Math.cos(rz);
+    const sz = Math.sin(rz);
+
+    const ux = -cy * sz;
+    const uy = cx * cz - sx * sy * sz;
+    const uz = sx * cz + cx * sy * sz;
+    const half = len * 0.5;
+
+    const lax = (px - ux * half) * scale;
+    const lay = (py - uy * half) * scale;
+    const laz = (pz - uz * half) * scale;
+    const lbx = (px + ux * half) * scale;
+    const lby = (py + uy * half) * scale;
+    const lbz = (pz + uz * half) * scale;
+
+    limbs.push({
+      id: tree.id,
+      kind: 'tree_branch',
+      partLabel: label,
+      solid: i < 3,
+      resistance: i < 3 ? 1.15 : 0.98,
+      ax: tree.x + lax * cosY + laz * sinY,
+      ay: baseY + lay,
+      az: tree.z - lax * sinY + laz * cosY,
+      bx: tree.x + lbx * cosY + lbz * sinY,
+      by: baseY + lby,
+      bz: tree.z - lbx * sinY + lbz * cosY,
+      radius: r * scale,
+    });
+  }
+
+  // Main canopy + 3 sub-foliage puffs matching tree bough tips
+  const canopyCenterY =
+    baseY + (tree.kind === 'mango' ? 4.45 : 4.25) * scale;
+  const canopyRadius =
+    (tree.kind === 'mango' ? 2.55 : 2.32) * scale;
+  const canopy: ObstacleSphere[] = [
+    {
+      id: tree.id,
+      kind: 'tree_canopy',
+      partLabel: 'copa da árvore',
+      solid: false,
+      resistance: 0.92,
+      x: tree.x,
+      y: canopyCenterY,
+      z: tree.z,
+      radius: canopyRadius,
+    },
+    {
+      id: tree.id,
+      kind: 'tree_canopy',
+      partLabel: 'folhagem lateral',
+      solid: false,
+      resistance: 0.78,
+      x: tree.x + (0.85 * cosY + 0.32 * sinY) * scale,
+      y: baseY + 3.65 * scale,
+      z: tree.z + (-0.85 * sinY + 0.32 * cosY) * scale,
+      radius: 1.55 * scale,
+    },
+    {
+      id: tree.id,
+      kind: 'tree_canopy',
+      partLabel: 'folhagem lateral',
+      solid: false,
+      resistance: 0.78,
+      x: tree.x + (-0.78 * cosY - 0.34 * sinY) * scale,
+      y: baseY + 3.55 * scale,
+      z: tree.z + (0.78 * sinY - 0.34 * cosY) * scale,
+      radius: 1.48 * scale,
+    },
+  ];
+
+  return { limbs, canopy };
+}
+
+interface CellBucket {
+  wires: ObstacleWireSegment[];
+  capsules: ObstacleCapsule[];
+  spheres: ObstacleSphere[];
+  boxes: ObstacleOrientedBox[];
+  houses: ObstacleHouseEntry[];
+}
+
+export class WorldObstacleSnagIndex {
+  private readonly cellSize = 24;
+  private readonly buckets = new Map<number, CellBucket>();
+  public readonly wires: ObstacleWireSegment[] = [];
+  public readonly capsules: ObstacleCapsule[] = [];
+  public readonly spheres: ObstacleSphere[] = [];
+  public readonly boxes: ObstacleOrientedBox[] = [];
+  public readonly houses: ObstacleHouseEntry[] = [];
+
+  constructor(input: ObstacleIndexInput) {
+    const groundFn = input.groundHeightFn ?? (() => 0);
+
+    if (input.powerWireSpans) {
+      for (let i = 0; i < input.powerWireSpans.length; i++) {
+        this.addPowerWireSpan(`wire-${i}`, input.powerWireSpans[i]);
+      }
+    }
+
+    if (input.poles) {
+      for (let i = 0; i < input.poles.length; i++) {
+        this.addPole(input.poles[i], groundFn);
+      }
+    }
+
+    if (input.trees) {
+      for (let i = 0; i < input.trees.length; i++) {
+        this.addTree(input.trees[i], groundFn);
+      }
+    }
+
+    if (input.houses) {
+      for (let i = 0; i < input.houses.length; i++) {
+        this.addHouse(input.houses[i]);
+      }
+    }
+
+    if (input.walls) {
+      for (let i = 0; i < input.walls.length; i++) {
+        this.addWall(input.walls[i], groundFn);
+      }
+    }
+
+    if (input.props) {
+      for (let i = 0; i < input.props.length; i++) {
+        this.addProp(input.props[i], groundFn);
+      }
+    }
+  }
+
+  private getOrCreateBucket(gx: number, gz: number): CellBucket {
+    const key = hashGridKey(gx, gz);
+    let b = this.buckets.get(key);
+    if (!b) {
+      b = { wires: [], capsules: [], spheres: [], boxes: [], houses: [] };
+      this.buckets.set(key, b);
+    }
+    return b;
+  }
+
+  private insertXZBounds(
+    minX: number,
+    maxX: number,
+    minZ: number,
+    maxZ: number,
+    cb: (b: CellBucket) => void,
+  ): void {
+    const gx0 = Math.floor(minX / this.cellSize);
+    const gx1 = Math.floor(maxX / this.cellSize);
+    const gz0 = Math.floor(minZ / this.cellSize);
+    const gz1 = Math.floor(maxZ / this.cellSize);
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gz = gz0; gz <= gz1; gz++) {
+        cb(this.getOrCreateBucket(gx, gz));
+      }
+    }
+  }
+
+  private addPowerWireSpan(baseId: string, span: PowerWireSpan): void {
+    // Sample quadratic catenary curve matching A -> M -> B (6 accurate sub-segments)
+    const steps = 6;
+    let px = span.ax;
+    let py = span.ay;
+    let pz = span.az;
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      const u = 1 - t;
+      // Quadratic Bezier passing near midpoint M at t=0.5 (control C = 2*M - 0.5*(A+B))
+      const cx = 2 * span.mx - 0.5 * (span.ax + span.bx);
+      const cy = 2 * span.my - 0.5 * (span.ay + span.by);
+      const cz = 2 * span.mz - 0.5 * (span.az + span.bz);
+      const nx = u * u * span.ax + 2 * u * t * cx + t * t * span.bx;
+      const ny = u * u * span.ay + 2 * u * t * cy + t * t * span.by;
+      const nz = u * u * span.az + 2 * u * t * cz + t * t * span.bz;
+
+      const dx = nx - px;
+      const dy = ny - py;
+      const dz = nz - pz;
+      const len = Math.hypot(dx, dy, dz) || 1;
+      const seg: ObstacleWireSegment = {
+        id: baseId,
+        ax: px,
+        ay: py,
+        az: pz,
+        bx: nx,
+        by: ny,
+        bz: nz,
+        radius: 0.06,
+        tx: dx / len,
+        ty: dy / len,
+        tz: dz / len,
+      };
+      this.wires.push(seg);
+      this.insertXZBounds(
+        Math.min(px, nx) - 0.5,
+        Math.max(px, nx) + 0.5,
+        Math.min(pz, nz) - 0.5,
+        Math.max(pz, nz) + 0.5,
+        (b) => b.wires.push(seg),
+      );
+      px = nx;
+      py = ny;
+      pz = nz;
+    }
+  }
+
+  private pushCapsule(cap: ObstacleCapsule): void {
+    this.capsules.push(cap);
+    const pad = cap.radius + 0.4;
+    this.insertXZBounds(
+      Math.min(cap.ax, cap.bx) - pad,
+      Math.max(cap.ax, cap.bx) + pad,
+      Math.min(cap.az, cap.bz) - pad,
+      Math.max(cap.az, cap.bz) + pad,
+      (b) => b.capsules.push(cap),
+    );
+  }
+
+  private pushSphere(sph: ObstacleSphere): void {
+    this.spheres.push(sph);
+    const pad = sph.radius + 0.4;
+    this.insertXZBounds(sph.x - pad, sph.x + pad, sph.z - pad, sph.z + pad, (b) =>
+      b.spheres.push(sph),
+    );
+  }
+
+  private pushBox(box: ObstacleOrientedBox): void {
+    this.boxes.push(box);
+    const r = Math.hypot(box.halfW, box.halfD) + 0.5;
+    this.insertXZBounds(box.cx - r, box.cx + r, box.cz - r, box.cz + r, (b) => b.boxes.push(box));
+  }
+
+  private addPole(pole: PoleSpec, groundFn: (x: number, z: number) => number): void {
+    const baseY = pole.baseY ?? groundFn(pole.x, pole.z);
+    const cosY = Math.cos(pole.rotationY);
+    const sinY = Math.sin(pole.rotationY);
+    const toWorld = (lx: number, ly: number, lz: number) =>
+      rotateLocalPointEuler(lx, ly, lz, pole.x, baseY, pole.z, cosY, sinY);
+
+    // 1. Concrete pole shaft (h=8.6, r=0.24)
+    this.pushCapsule({
+      id: pole.id,
+      kind: 'pole',
+      partLabel: 'poste de concreto',
+      solid: true,
+      resistance: 1.05,
+      ax: pole.x,
+      ay: baseY,
+      az: pole.z,
+      bx: pole.x,
+      by: baseY + 8.6,
+      bz: pole.z,
+      radius: 0.25,
+    });
+
+    // 2. Crossarm (1.9m wide at y=8.15)
+    const cL = toWorld(-0.95, 8.15, 0);
+    const cR = toWorld(0.95, 8.15, 0);
+    this.pushCapsule({
+      id: pole.id,
+      kind: 'pole',
+      partLabel: 'cruzeta do poste',
+      solid: true,
+      resistance: 1.1,
+      ax: cL.x,
+      ay: cL.y,
+      az: cL.z,
+      bx: cR.x,
+      by: cR.y,
+      bz: cR.z,
+      radius: 0.14,
+    });
+
+    // 3. Insulator pins (-0.82, 0, +0.82 at y=8.29)
+    for (const ix of [-0.82, 0, 0.82]) {
+      const iBot = toWorld(ix, 8.15, 0);
+      const iTop = toWorld(ix, 8.38, 0);
+      this.pushCapsule({
+        id: pole.id,
+        kind: 'pole',
+        partLabel: 'isolador do poste',
+        solid: true,
+        resistance: 1.0,
+        ax: iBot.x,
+        ay: iBot.y,
+        az: iBot.z,
+        bx: iTop.x,
+        by: iTop.y,
+        bz: iTop.z,
+        radius: 0.12,
+      });
+    }
+
+    // 4. Lamp arm + hood (y=6.62..6.92, z=0.05..1.42)
+    const armStart = toWorld(0, 6.62, 0.08);
+    const armEnd = toWorld(0, 6.92, 1.42);
+    this.pushCapsule({
+      id: pole.id,
+      kind: 'pole',
+      partLabel: 'braço da luminária',
+      solid: true,
+      resistance: 1.05,
+      ax: armStart.x,
+      ay: armStart.y,
+      az: armStart.z,
+      bx: armEnd.x,
+      by: armEnd.y,
+      bz: armEnd.z,
+      radius: 0.16,
+    });
+
+    // 5. Optional transformer drum (y=5.38..6.42, z=-0.45)
+    if (pole.hasTransformer) {
+      const trBot = toWorld(0, 5.38, -0.45);
+      const trTop = toWorld(0, 6.42, -0.45);
+      this.pushCapsule({
+        id: pole.id,
+        kind: 'pole',
+        partLabel: 'transformador do poste',
+        solid: true,
+        resistance: 1.15,
+        ax: trBot.x,
+        ay: trBot.y,
+        az: trBot.z,
+        bx: trTop.x,
+        by: trTop.y,
+        bz: trTop.z,
+        radius: 0.36,
+      });
+    }
+  }
+
+  private addTree(tree: TreeSpec, groundFn: (x: number, z: number) => number): void {
+    const baseY = tree.baseY ?? groundFn(tree.x, tree.z);
+    if (tree.kind === 'palm') {
+      const palm = buildPalmCapsules(tree, baseY);
+      for (const c of palm.trunkCapsules) this.pushCapsule(c);
+      for (const f of palm.frondCapsules) this.pushCapsule(f);
+      this.pushSphere(palm.crownSphere);
+    } else {
+      const { limbs, canopy } = buildBroadleafTreePrimitives(tree, baseY);
+      for (const l of limbs) this.pushCapsule(l);
+      for (const s of canopy) this.pushSphere(s);
+    }
+  }
+
+  private addHouse(spec: HouseSpec): void {
+    const cosY = Math.cos(spec.rotationY);
+    const sinY = Math.sin(spec.rotationY);
+    const storyH = spec.height;
+    const totalH = storyH * spec.stories;
+    const roofY = spec.baseY + totalH + 0.2;
+    const roofPeak =
+      spec.roofStyle === 'colonial'
+        ? Math.tan(0.34) * (spec.depth * 0.5 + 0.28) + 0.25
+        : spec.roofStyle === 'brasilit'
+          ? Math.sin(0.12) * (spec.depth * 0.5 + 0.35) + 0.35
+          : (spec.roofStyle === 'platibanda' ? 0.92 : 0.55) + 0.3;
+    const extraAnt = spec.hasAntenna ? 1.55 : spec.hasWaterTank ? 1.35 : spec.hasClothesline ? 1.3 : 0.4;
+    const maxTopY = roofY + Math.max(roofPeak, extraAnt) + 0.5;
+    const wingPad = spec.styleVariant === 'puxadinho' ? 2.9 : 0;
+    const maxHalfExtentXZ = Math.hypot(spec.width * 0.5 + wingPad + 0.9, spec.depth * 0.5 + 1.65);
+
+    const entry: ObstacleHouseEntry = {
+      id: spec.id,
+      spec,
+      cosY,
+      sinY,
+      maxHalfExtentXZ,
+      maxTopY,
+    };
+    this.houses.push(entry);
+    this.insertXZBounds(
+      spec.x - maxHalfExtentXZ,
+      spec.x + maxHalfExtentXZ,
+      spec.z - maxHalfExtentXZ,
+      spec.z + maxHalfExtentXZ,
+      (b) => b.houses.push(entry),
+    );
+
+    // Register rooftop micro-structures (antennas, varal clothesline, favela rebars) as snag capsules
+    const toWorld = (lx: number, ly: number, lz: number) =>
+      rotateLocalPointEuler(lx, ly, lz, spec.x, spec.baseY, spec.z, cosY, sinY);
+    const isFlatSlab = spec.roofStyle === 'laje' || spec.roofStyle === 'platibanda';
+    const localRoofY = totalH + 0.2;
+
+    if (spec.hasAntenna) {
+      const antBaseY = isFlatSlab
+        ? localRoofY + 0.22
+        : localRoofY + (spec.roofStyle === 'colonial' ? 0.62 : 0.42);
+      const ax = spec.width * 0.28;
+      const az = -spec.depth * 0.22;
+      const mastBot = toWorld(ax, antBaseY, az);
+      const mastTop = toWorld(ax, antBaseY + 1.28, az);
+      this.pushCapsule({
+        id: spec.id,
+        kind: 'antenna',
+        partLabel: 'antena do telhado',
+        solid: true,
+        resistance: 1.0,
+        ax: mastBot.x,
+        ay: mastBot.y,
+        az: mastBot.z,
+        bx: mastTop.x,
+        by: mastTop.y,
+        bz: mastTop.z,
+        radius: 0.24,
+      });
+      const dishCenter = toWorld(ax, antBaseY + 1.06, az + 0.12);
+      this.pushSphere({
+        id: spec.id,
+        kind: 'antenna',
+        partLabel: 'parabólica',
+        solid: true,
+        resistance: 1.08,
+        x: dishCenter.x,
+        y: dishCenter.y,
+        z: dishCenter.z,
+        radius: 0.46,
+      });
+    }
+
+    if (spec.hasClothesline && isFlatSlab && !spec.isWalkableLaje) {
+      const vY = localRoofY + 0.22;
+      const vSpan = Math.min(spec.width * 0.54, 3.6);
+      const vz = spec.depth * 0.16;
+      const leftTop = toWorld(-vSpan * 0.5, vY + 1.18, vz);
+      const rightTop = toWorld(vSpan * 0.5, vY + 1.18, vz);
+      this.pushCapsule({
+        id: spec.id,
+        kind: 'roof',
+        partLabel: 'varal na laje',
+        solid: false,
+        resistance: 0.85,
+        ax: leftTop.x,
+        ay: leftTop.y,
+        az: leftTop.z,
+        bx: rightTop.x,
+        by: rightTop.y,
+        bz: rightTop.z,
+        radius: 0.16,
+      });
+    }
+
+    if (
+      isFlatSlab &&
+      (spec.region === 'favela' ||
+        spec.styleVariant === 'favela_mista' ||
+        spec.styleVariant === 'favela_sobrado')
+    ) {
+      for (const cx of [-spec.width * 0.46, spec.width * 0.46]) {
+        for (const cz of [-spec.depth * 0.46, spec.depth * 0.46]) {
+          const rBot = toWorld(cx, localRoofY + 0.22, cz);
+          const rTop = toWorld(cx, localRoofY + 0.76, cz);
+          this.pushCapsule({
+            id: spec.id,
+            kind: 'roof',
+            partLabel: 'ferragem da laje',
+            solid: true,
+            resistance: 1.12,
+            ax: rBot.x,
+            ay: rBot.y,
+            az: rBot.z,
+            bx: rTop.x,
+            by: rTop.y,
+            bz: rTop.z,
+            radius: 0.12,
+          });
+        }
+      }
+    }
+  }
+
+  private addWall(wall: WallSpec, groundFn: (x: number, z: number) => number): void {
+    const baseY = wall.baseY ?? groundFn(wall.x, wall.z);
+    const cosY = Math.cos(wall.rotationY);
+    const sinY = Math.sin(wall.rotationY);
+    this.pushBox({
+      id: wall.id,
+      kind: 'wall',
+      partLabel: wall.style === 'grade' ? 'grade/portão' : wall.style === 'madeira' ? 'cerca' : 'muro',
+      solid: true,
+      resistance: 0.92,
+      cx: wall.x,
+      cy: baseY + wall.height * 0.5,
+      cz: wall.z,
+      halfW: wall.length * 0.5,
+      halfH: wall.height * 0.5,
+      halfD: Math.max(0.14, wall.thickness * 0.5),
+      cosY,
+      sinY,
+      tiltX: 0,
+    });
+  }
+
+  private addProp(prop: WorldPropSpec, groundFn: (x: number, z: number) => number): void {
+    const baseY = prop.baseY ?? groundFn(prop.x, prop.z);
+    const sc = Math.max(0.5, prop.scale || 1);
+    const cosY = Math.cos(prop.rotationY);
+    const sinY = Math.sin(prop.rotationY);
+    const toWorld = (lx: number, ly: number, lz: number) =>
+      rotateLocalPointEuler(lx, ly, lz, prop.x, baseY, prop.z, cosY, sinY);
+
+    if (prop.kind === 'soccer_goal') {
+      const goalW = (prop.width ?? 4.2) * sc;
+      const goalH = 2.2 * sc;
+      const lBot = toWorld(-goalW * 0.5, 0, 0);
+      const lTop = toWorld(-goalW * 0.5, goalH, 0);
+      const rBot = toWorld(goalW * 0.5, 0, 0);
+      const rTop = toWorld(goalW * 0.5, goalH, 0);
+      this.pushCapsule({
+        id: prop.id,
+        kind: 'prop',
+        partLabel: 'trave do gol',
+        solid: true,
+        resistance: 0.9,
+        ax: lBot.x,
+        ay: lBot.y,
+        az: lBot.z,
+        bx: lTop.x,
+        by: lTop.y,
+        bz: lTop.z,
+        radius: 0.14,
+      });
+      this.pushCapsule({
+        id: prop.id,
+        kind: 'prop',
+        partLabel: 'trave do gol',
+        solid: true,
+        resistance: 0.9,
+        ax: rBot.x,
+        ay: rBot.y,
+        az: rBot.z,
+        bx: rTop.x,
+        by: rTop.y,
+        bz: rTop.z,
+        radius: 0.14,
+      });
+      this.pushCapsule({
+        id: prop.id,
+        kind: 'prop',
+        partLabel: 'travessão do gol',
+        solid: true,
+        resistance: 0.95,
+        ax: lTop.x,
+        ay: lTop.y,
+        az: lTop.z,
+        bx: rTop.x,
+        by: rTop.y,
+        bz: rTop.z,
+        radius: 0.14,
+      });
+    } else if (prop.kind === 'water_tower') {
+      this.pushCapsule({
+        id: prop.id,
+        kind: 'prop',
+        partLabel: 'torre d’água',
+        solid: true,
+        resistance: 1.15,
+        ax: prop.x,
+        ay: baseY,
+        az: prop.z,
+        bx: prop.x,
+        by: baseY + 8.5 * sc,
+        bz: prop.z,
+        radius: 1.35 * sc,
+      });
+    } else if (prop.kind === 'bus_stop') {
+      this.pushBox({
+        id: prop.id,
+        kind: 'balcony_eave',
+        partLabel: 'cobertura do ponto',
+        solid: true,
+        resistance: 0.9,
+        cx: prop.x,
+        cy: baseY + 2.35 * sc,
+        cz: prop.z,
+        halfW: 1.75 * sc,
+        halfH: 0.14 * sc,
+        halfD: 0.9 * sc,
+        cosY,
+        sinY,
+        tiltX: 0,
+      });
+    } else if (prop.kind === 'rock') {
+      this.pushSphere({
+        id: prop.id,
+        kind: 'prop',
+        partLabel: 'pedra',
+        solid: true,
+        resistance: 0.8,
+        x: prop.x,
+        y: baseY + 0.65 * sc,
+        z: prop.z,
+        radius: 0.95 * sc,
+      });
+    } else if (prop.kind === 'crate_stack') {
+      this.pushBox({
+        id: prop.id,
+        kind: 'prop',
+        partLabel: 'caixotes',
+        solid: true,
+        resistance: 0.8,
+        cx: prop.x,
+        cy: baseY + 0.75 * sc,
+        cz: prop.z,
+        halfW: 0.95 * sc,
+        halfH: 0.75 * sc,
+        halfD: 0.95 * sc,
+        cosY,
+        sinY,
+        tiltX: 0,
+      });
+    }
+  }
+
+  private queryNearbyBucketUnion(
+    minX: number,
+    maxX: number,
+    minZ: number,
+    maxZ: number,
+    outWires: ObstacleWireSegment[],
+    outCaps: ObstacleCapsule[],
+    outSpheres: ObstacleSphere[],
+    outBoxes: ObstacleOrientedBox[],
+    outHouses: ObstacleHouseEntry[],
+  ): void {
+    outWires.length = 0;
+    outCaps.length = 0;
+    outSpheres.length = 0;
+    outBoxes.length = 0;
+    outHouses.length = 0;
+
+    const gx0 = Math.floor(minX / this.cellSize);
+    const gx1 = Math.floor(maxX / this.cellSize);
+    const gz0 = Math.floor(minZ / this.cellSize);
+    const gz1 = Math.floor(maxZ / this.cellSize);
+
+    const singleCell = gx0 === gx1 && gz0 === gz1;
+    if (singleCell) {
+      const b = this.buckets.get(hashGridKey(gx0, gz0));
+      if (!b) return;
+      for (let i = 0; i < b.wires.length; i++) outWires.push(b.wires[i]);
+      for (let i = 0; i < b.capsules.length; i++) outCaps.push(b.capsules[i]);
+      for (let i = 0; i < b.spheres.length; i++) outSpheres.push(b.spheres[i]);
+      for (let i = 0; i < b.boxes.length; i++) outBoxes.push(b.boxes[i]);
+      for (let i = 0; i < b.houses.length; i++) outHouses.push(b.houses[i]);
+      return;
+    }
+
+    const seenW = new Set<ObstacleWireSegment>();
+    const seenC = new Set<ObstacleCapsule>();
+    const seenS = new Set<ObstacleSphere>();
+    const seenB = new Set<ObstacleOrientedBox>();
+    const seenH = new Set<ObstacleHouseEntry>();
+
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gz = gz0; gz <= gz1; gz++) {
+        const b = this.buckets.get(hashGridKey(gx, gz));
+        if (!b) continue;
+        for (let i = 0; i < b.wires.length; i++) {
+          if (!seenW.has(b.wires[i])) {
+            seenW.add(b.wires[i]);
+            outWires.push(b.wires[i]);
+          }
+        }
+        for (let i = 0; i < b.capsules.length; i++) {
+          if (!seenC.has(b.capsules[i])) {
+            seenC.add(b.capsules[i]);
+            outCaps.push(b.capsules[i]);
+          }
+        }
+        for (let i = 0; i < b.spheres.length; i++) {
+          if (!seenS.has(b.spheres[i])) {
+            seenS.add(b.spheres[i]);
+            outSpheres.push(b.spheres[i]);
+          }
+        }
+        for (let i = 0; i < b.boxes.length; i++) {
+          if (!seenB.has(b.boxes[i])) {
+            seenB.add(b.boxes[i]);
+            outBoxes.push(b.boxes[i]);
+          }
+        }
+        for (let i = 0; i < b.houses.length; i++) {
+          if (!seenH.has(b.houses[i])) {
+            seenH.add(b.houses[i]);
+            outHouses.push(b.houses[i]);
+          }
+        }
+      }
+    }
+  }
+
+  private evaluateHouseSurfaceAtPoint(
+    house: ObstacleHouseEntry,
+    px: number,
+    py: number,
+    pz: number,
+    margin: number,
+  ): {
+    kind: ObstacleSnagKind;
+    partLabel: string;
+    contactPoint: Vec3Like;
+    normal: Vec3Like;
+    tangent: Vec3Like;
+    resistance: number;
+    solidPushOut: Vec3Like | null;
+    distSq: number;
+  } | null {
+    const spec = house.spec;
+    if (py < spec.baseY - margin || py > house.maxTopY + margin) return null;
+
+    const { lx, lz } = worldToLocalXZ(px, pz, spec.x, spec.z, house.cosY, house.sinY);
+    if (Math.abs(lx) > house.maxHalfExtentXZ + margin || Math.abs(lz) > house.maxHalfExtentXZ + margin) {
+      return null;
+    }
+
+    const ly = py - spec.baseY;
+    const w = spec.width;
+    const d = spec.depth;
+    const hw = w * 0.5;
+    const hd = d * 0.5;
+    const storyH = spec.height;
+    const totalH = storyH * spec.stories;
+    const localRoofY = totalH + 0.2;
+
+    let best: {
+      kind: ObstacleSnagKind;
+      partLabel: string;
+      localContact: Vec3Like;
+      localNormal: Vec3Like;
+      localTangent: Vec3Like;
+      resistance: number;
+      pushLocal: Vec3Like | null;
+      distSq: number;
+    } | null = null;
+
+    const considerBoxLocal = (
+      kind: ObstacleSnagKind,
+      partLabel: string,
+      cx: number,
+      cy: number,
+      cz: number,
+      bx: number,
+      by: number,
+      bz: number,
+      resistance: number,
+      solid = true,
+    ) => {
+      const rx = lx - cx;
+      const ry = ly - cy;
+      const rz = lz - cz;
+      const clx = clamp(rx, -bx, bx);
+      const cly = clamp(ry, -by, by);
+      const clz = clamp(rz, -bz, bz);
+      const dx = rx - clx;
+      const dy = ry - cly;
+      const dz = rz - clz;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq > margin * margin) return;
+
+      // Inside or touching surface: compute outward normal & push-out
+      let nx = 0;
+      let ny = 1;
+      let nz = 0;
+      let pushX = cx + clx;
+      let pushY = cy + cly;
+      let pushZ = cz + clz;
+      if (dSq > 1e-6) {
+        const inv = 1 / Math.sqrt(dSq);
+        nx = dx * inv;
+        ny = dy * inv;
+        nz = dz * inv;
+        if (solid) {
+          pushX = cx + clx + nx * Math.max(0.14, margin * 0.45);
+          pushY = cy + cly + ny * Math.max(0.14, margin * 0.45);
+          pushZ = cz + clz + nz * Math.max(0.14, margin * 0.45);
+        }
+      } else {
+        const penX = bx - Math.abs(rx);
+        const penY = by - Math.abs(ry);
+        const penZ = bz - Math.abs(rz);
+        if (penY <= penX && penY <= penZ) {
+          ny = ry >= 0 ? 1 : -1;
+          nx = 0;
+          nz = 0;
+          pushY = cy + ny * (by + 0.16);
+        } else if (penX <= penZ) {
+          nx = rx >= 0 ? 1 : -1;
+          ny = 0;
+          nz = 0;
+          pushX = cx + nx * (bx + 0.16);
+        } else {
+          nz = rz >= 0 ? 1 : -1;
+          nx = 0;
+          ny = 0;
+          pushZ = cz + nz * (bz + 0.16);
+        }
+      }
+
+      if (!best || dSq < best.distSq) {
+        best = {
+          kind,
+          partLabel,
+          localContact: { x: cx + clx, y: cy + cly, z: cz + clz },
+          localNormal: { x: nx, y: ny, z: nz },
+          localTangent: Math.abs(ny) > 0.7 ? { x: 1, y: 0, z: 0 } : { x: -nz, y: 0, z: nx },
+          resistance,
+          pushLocal: solid ? { x: pushX, y: pushY, z: pushZ } : null,
+          distSq: dSq,
+        };
+      }
+    };
+
+    // 1. Roof structure (exact by roofStyle)
+    if (spec.roofStyle === 'colonial') {
+      const slopeAngle = 0.34;
+      const roofPeak = Math.tan(slopeAngle) * (hd + 0.28);
+      const eaveZ = hd + 0.55;
+      const eaveX = hw + 0.36;
+      if (Math.abs(lx) <= eaveX + margin && Math.abs(lz) <= eaveZ + margin && ly >= localRoofY - 0.35) {
+        const clampedX = clamp(lx, -eaveX, eaveX);
+        const clampedZ = clamp(lz, -eaveZ, eaveZ);
+        const slopeTopY = localRoofY + Math.max(0.02, roofPeak + 0.08 - Math.abs(clampedZ) * Math.tan(slopeAngle));
+        const slopeBotY = slopeTopY - 0.22;
+        if (ly >= slopeBotY - margin && ly <= slopeTopY + margin) {
+          const onEdge = Math.abs(lx) > eaveX - 0.28 || Math.abs(lz) > eaveZ - 0.28;
+          const signZ = clampedZ >= 0 ? 1 : -1;
+          const nY = Math.cos(slopeAngle);
+          const nZ = signZ * Math.sin(slopeAngle);
+          const cY = clamp(ly, slopeBotY, slopeTopY);
+          const dy = ly - cY;
+          const dx = lx - clampedX;
+          const dz = lz - clampedZ;
+          const dSq = dx * dx + dy * dy + dz * dz;
+          if (dSq <= margin * margin) {
+            best = {
+              kind: onEdge ? 'balcony_eave' : 'roof',
+              partLabel: onEdge ? 'beiral do telhado' : 'telhado colonial',
+              localContact: { x: clampedX, y: cY, z: clampedZ },
+              localNormal: { x: 0, y: nY, z: nZ },
+              localTangent: { x: 1, y: 0, z: 0 },
+              resistance: onEdge ? 0.96 : 0.78,
+              pushLocal: {
+                x: clampedX + (dx > 0 ? 0.14 : dx < 0 ? -0.14 : 0),
+                y: slopeTopY + 0.16,
+                z: clampedZ + nZ * 0.14,
+              },
+              distSq: dSq,
+            };
+          }
+        }
+      }
+    } else if (spec.roofStyle === 'laje' || spec.roofStyle === 'platibanda') {
+      const pH = spec.roofStyle === 'platibanda' ? 0.92 : 0.55;
+      const pyBand = localRoofY + 0.22 + pH * 0.5;
+      const openSide = spec.isWalkableLaje ? (spec.ladderSide ?? 'front') : null;
+      // Perimeter parapets (platibanda / mureta da laje)
+      if (openSide !== 'front') {
+        considerBoxLocal('roof', 'platibanda da laje', 0, pyBand, hd, hw + 0.11, pH * 0.5, 0.12, 0.95);
+      }
+      if (openSide !== 'back') {
+        considerBoxLocal('roof', 'platibanda da laje', 0, pyBand, -hd, hw + 0.11, pH * 0.5, 0.12, 0.95);
+      }
+      if (openSide !== 'left') {
+        considerBoxLocal('roof', 'platibanda da laje', -hw, pyBand, 0, 0.12, pH * 0.5, hd, 0.95);
+      }
+      if (openSide !== 'right') {
+        considerBoxLocal('roof', 'platibanda da laje', hw, pyBand, 0, 0.12, pH * 0.5, hd, 0.95);
+      }
+      // Roof slab eave lip (when touching edge or underside overhang)
+      considerBoxLocal('roof', 'borda da laje', 0, localRoofY + 0.11, 0, hw + 0.18, 0.12, hd + 0.18, 0.76);
+    } else {
+      // Brasilit tilted roof
+      const liftY = localRoofY + Math.sin(0.12) * (hd + 0.35) + 0.12;
+      const slopeY = liftY - lz * Math.sin(0.12);
+      const eaveX = hw + 0.325;
+      const eaveZ = hd + 0.375;
+      if (Math.abs(lx) <= eaveX + margin && Math.abs(lz) <= eaveZ + margin && ly >= slopeY - 0.14 - margin && ly <= slopeY + 0.14 + margin) {
+        const clampedX = clamp(lx, -eaveX, eaveX);
+        const clampedZ = clamp(lz, -eaveZ, eaveZ);
+        const cY = clamp(ly, slopeY - 0.08, slopeY + 0.08);
+        const dSq = (lx - clampedX) ** 2 + (ly - cY) ** 2 + (lz - clampedZ) ** 2;
+        if (dSq <= margin * margin) {
+          best = {
+            kind: 'roof',
+            partLabel: 'telhado brasilit',
+            localContact: { x: clampedX, y: cY, z: clampedZ },
+            localNormal: { x: 0, y: Math.cos(0.12), z: Math.sin(0.12) },
+            localTangent: { x: 1, y: 0, z: 0 },
+            resistance: 0.8,
+            pushLocal: { x: clampedX, y: slopeY + 0.18, z: clampedZ },
+            distSq: dSq,
+          };
+        }
+      }
+    }
+
+    // 2. Rooftop Caixa d'Água
+    if (spec.hasWaterTank) {
+      const tankBaseY =
+        spec.roofStyle === 'laje' || spec.roofStyle === 'platibanda'
+          ? localRoofY + 0.22
+          : localRoofY + (spec.roofStyle === 'colonial' ? 0.68 : 0.48);
+      considerBoxLocal(
+        'roof',
+        'caixa d’água',
+        -w * 0.22,
+        tankBaseY + 0.85,
+        -d * 0.18,
+        0.66,
+        0.85,
+        0.66,
+        0.92,
+      );
+    }
+
+    // 3. Balcony / Sobrado Varanda / Favela Terrace railings
+    if (spec.hasBalcony && spec.stories >= 2) {
+      considerBoxLocal(
+        'balcony_eave',
+        'sacada',
+        w * 0.18,
+        storyH + 0.65,
+        hd + 1.05,
+        w * 0.26,
+        0.52,
+        0.16,
+        0.94,
+      );
+      considerBoxLocal(
+        'balcony_eave',
+        'laje da sacada',
+        w * 0.18,
+        storyH + 0.2,
+        hd + 0.55,
+        w * 0.26,
+        0.12,
+        0.58,
+        0.85,
+      );
+    }
+    if (spec.styleVariant === 'favela_sobrado' && spec.stories >= 2) {
+      considerBoxLocal(
+        'balcony_eave',
+        'guarda-corpo da varanda',
+        -w * 0.1,
+        storyH + 0.65,
+        hd + 0.84,
+        w * 0.36,
+        0.48,
+        0.14,
+        0.94,
+      );
+    }
+    if (spec.hasVeranda || spec.styleVariant === 'sobrado_varanda') {
+      considerBoxLocal(
+        'balcony_eave',
+        'marquise da varanda',
+        0,
+        2.92,
+        hd + 0.72,
+        w * 0.45,
+        0.14,
+        0.75,
+        0.86,
+      );
+    }
+
+    // 4. Awning
+    if (spec.hasAwning) {
+      considerBoxLocal('balcony_eave', 'toldo', 0, 2.85, hd + 0.62, w * 0.39, 0.14, 0.68, 0.84);
+    }
+
+    // 5. Puxadinho wing
+    if (spec.styleVariant === 'puxadinho') {
+      const wingW = Math.min(2.6, w * 0.34);
+      const wingD = d * 0.72;
+      const wingH = Math.min(2.85, storyH * 0.88);
+      const wx = hw + wingW * 0.48;
+      considerBoxLocal('roof', 'telhado do puxadinho', wx, wingH + 0.32, -d * 0.08, wingW * 0.5 + 0.22, 0.12, wingD * 0.5 + 0.22, 0.82);
+      considerBoxLocal('wall', 'parede do puxadinho', wx, wingH * 0.5 + 0.2, -d * 0.08, wingW * 0.5, wingH * 0.5, wingD * 0.5, 0.72);
+    }
+
+    // 6. Main house exterior walls (avoid snapping while just grazing floor level)
+    if (ly >= 0.4 && ly <= localRoofY) {
+      considerBoxLocal('wall', 'parede da casa', 0, totalH * 0.5 + 0.2, 0, hw, totalH * 0.5, hd, 0.74);
+    }
+
+    if (!best) return null;
+
+    const b = best;
+    const wc = rotateLocalPointEuler(b.localContact.x, b.localContact.y, b.localContact.z, spec.x, spec.baseY, spec.z, house.cosY, house.sinY);
+    const wn = localToWorldVecXZ(b.localNormal.x, b.localNormal.z, house.cosY, house.sinY);
+    const wt = localToWorldVecXZ(b.localTangent.x, b.localTangent.z, house.cosY, house.sinY);
+    const wp = b.pushLocal
+      ? rotateLocalPointEuler(b.pushLocal.x, b.pushLocal.y, b.pushLocal.z, spec.x, spec.baseY, spec.z, house.cosY, house.sinY)
+      : null;
+
+    return {
+      kind: b.kind,
+      partLabel: b.partLabel,
+      contactPoint: wc,
+      normal: { x: wn.x, y: b.localNormal.y, z: wn.z },
+      tangent: { x: wt.x, y: b.localTangent.y, z: wt.z },
+      resistance: b.resistance,
+      solidPushOut: wp,
+      distSq: b.distSq,
+    };
+  }
+
+  private evaluateOrientedBoxAtPoint(
+    box: ObstacleOrientedBox,
+    px: number,
+    py: number,
+    pz: number,
+    margin: number,
+  ): {
+    contactPoint: Vec3Like;
+    normal: Vec3Like;
+    tangent: Vec3Like;
+    solidPushOut: Vec3Like | null;
+    distSq: number;
+  } | null {
+    const { lx, lz } = worldToLocalXZ(px, pz, box.cx, box.cz, box.cosY, box.sinY);
+    const ly = py - box.cy;
+    const clx = clamp(lx, -box.halfW, box.halfW);
+    const cly = clamp(ly, -box.halfH, box.halfH);
+    const clz = clamp(lz, -box.halfD, box.halfD);
+    const dx = lx - clx;
+    const dy = ly - cly;
+    const dz = lz - clz;
+    const dSq = dx * dx + dy * dy + dz * dz;
+    if (dSq > margin * margin) return null;
+
+    let nx = 0;
+    let ny = 1;
+    let nz = 0;
+    let pushX = clx;
+    let pushY = cly;
+    let pushZ = clz;
+    if (dSq > 1e-6) {
+      const inv = 1 / Math.sqrt(dSq);
+      nx = dx * inv;
+      ny = dy * inv;
+      nz = dz * inv;
+      if (box.solid) {
+        pushX = clx + nx * Math.max(0.14, margin * 0.45);
+        pushY = cly + ny * Math.max(0.14, margin * 0.45);
+        pushZ = clz + nz * Math.max(0.14, margin * 0.45);
+      }
+    } else {
+      const penX = box.halfW - Math.abs(lx);
+      const penY = box.halfH - Math.abs(ly);
+      const penZ = box.halfD - Math.abs(lz);
+      if (penY <= penX && penY <= penZ) {
+        ny = ly >= 0 ? 1 : -1;
+        nx = 0;
+        nz = 0;
+        pushY = ny * (box.halfH + 0.16);
+      } else if (penX <= penZ) {
+        nx = lx >= 0 ? 1 : -1;
+        ny = 0;
+        nz = 0;
+        pushX = nx * (box.halfW + 0.16);
+      } else {
+        nz = lz >= 0 ? 1 : -1;
+        nx = 0;
+        ny = 0;
+        pushZ = nz * (box.halfD + 0.16);
+      }
+    }
+
+    const wn = localToWorldVecXZ(nx, nz, box.cosY, box.sinY);
+    const wt = localToWorldVecXZ(Math.abs(ny) > 0.7 ? 1 : -nz, Math.abs(ny) > 0.7 ? 0 : nx, box.cosY, box.sinY);
+    const wc = rotateLocalPointEuler(clx, cly, clz, box.cx, box.cy, box.cz, box.cosY, box.sinY);
+    const wp = box.solid
+      ? rotateLocalPointEuler(pushX, pushY, pushZ, box.cx, box.cy, box.cz, box.cosY, box.sinY)
+      : null;
+
+    return {
+      contactPoint: wc,
+      normal: { x: wn.x, y: ny, z: wn.z },
+      tangent: { x: wt.x, y: 0, z: wt.z },
+      solidPushOut: wp,
+      distSq: dSq,
+    };
+  }
+
+  private readonly _qWires: ObstacleWireSegment[] = [];
+  private readonly _qCaps: ObstacleCapsule[] = [];
+  private readonly _qSpheres: ObstacleSphere[] = [];
+  private readonly _qBoxes: ObstacleOrientedBox[] = [];
+  private readonly _qHouses: ObstacleHouseEntry[] = [];
+
+  /**
+   * Tests a kite body (frame vertices + center), its rabiola spine, and optional trailing line
+   * against real world obstacles at exact contact points.
+   */
+  public detectKiteSnag(params: {
+    x?: number;
+    y?: number;
+    z?: number;
+    kiteX?: number;
+    kiteY?: number;
+    kiteZ?: number;
+    vx?: number;
+    vy?: number;
+    vz?: number;
+    yaw?: number;
+    pitch?: number;
+    roll?: number;
+    kiteScale?: number;
+    modelId?: string;
+    framePoints?: readonly Vec3Like[];
+    samplePoints?: readonly Vec3Like[];
+    kiteBodyRadius?: number;
+    rabiolaPositions?: Float32Array | null;
+    rabiolaCount?: number;
+    rabiolaNodeCount?: number;
+    rabiolaMeters?: number;
+    trailingPositions?: Float32Array | null;
+    trailingCount?: number;
+    trailingNodeCount?: number;
+    skipTreeCanopy?: boolean;
+    groundHeightFn?: (x: number, z: number) => number;
+  }): ObstacleSnagHit | null {
+    const kiteX = params.x ?? params.kiteX ?? 0;
+    const kiteY = params.y ?? params.kiteY ?? 0;
+    const kiteZ = params.z ?? params.kiteZ ?? 0;
+    if (!Number.isFinite(kiteX) || !Number.isFinite(kiteY) || !Number.isFinite(kiteZ)) {
+      return null;
+    }
+
+    const kiteScale = params.kiteScale ?? 2.2;
+    const bodyRadius = params.kiteBodyRadius ?? 0.48 * Math.max(0.75, kiteScale / 2.2);
+    const rabPos = params.rabiolaPositions;
+    const rabCount = params.rabiolaCount ?? params.rabiolaNodeCount ?? 0;
+    const trailPos = params.trailingPositions;
+    const trailCount = params.trailingCount ?? params.trailingNodeCount ?? 0;
+
+    let minX = kiteX - 2.2;
+    let maxX = kiteX + 2.2;
+    let minZ = kiteZ - 2.2;
+    let maxZ = kiteZ + 2.2;
+
+    const expandForPolyline = (pos: Float32Array | null | undefined, count: number) => {
+      if (!pos || count < 2) return;
+      const limit = Math.min(count, Math.floor(pos.length / 3));
+      const stride = limit > 16 ? 2 : 1;
+      for (let i = 0; i < limit; i += stride) {
+        const x = pos[i * 3];
+        const z = pos[i * 3 + 2];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+    };
+    expandForPolyline(rabPos, rabCount);
+    expandForPolyline(trailPos, trailCount);
+
+    this.queryNearbyBucketUnion(
+      minX - 1.5,
+      maxX + 1.5,
+      minZ - 1.5,
+      maxZ + 1.5,
+      this._qWires,
+      this._qCaps,
+      this._qSpheres,
+      this._qBoxes,
+      this._qHouses,
+    );
+
+    if (
+      this._qWires.length === 0 &&
+      this._qCaps.length === 0 &&
+      this._qSpheres.length === 0 &&
+      this._qBoxes.length === 0 &&
+      this._qHouses.length === 0
+    ) {
+      return null;
+    }
+
+    const explicitPts = params.framePoints ?? params.samplePoints;
+    const bodyPoints =
+      explicitPts && explicitPts.length > 0
+        ? explicitPts
+        : params.yaw !== undefined && params.pitch !== undefined && params.roll !== undefined
+          ? computeKiteFrameSamplePoints(
+              kiteX,
+              kiteY,
+              kiteZ,
+              params.yaw,
+              params.pitch,
+              params.roll,
+              kiteScale,
+            )
+          : [{ x: kiteX, y: kiteY, z: kiteZ }];
+
+    let bestHit: ObstacleSnagHit | null = null;
+    let bestPriorityScore = Infinity; // lower is better (real structural wire/pole/branch/roof beats outer canopy)
+
+    const registerHit = (hit: ObstacleSnagHit, rawDist: number, structuralBias: number) => {
+      const score = rawDist + structuralBias;
+      if (score < bestPriorityScore) {
+        bestPriorityScore = score;
+        bestHit = hit;
+      }
+    };
+
+    // --- 1. KITE BODY / FRAME VERTICES ---
+    for (let pIdx = 0; pIdx < bodyPoints.length; pIdx++) {
+      const pt = bodyPoints[pIdx];
+      const ptRadius = pIdx === 0 ? bodyRadius : Math.max(0.24, bodyRadius * 0.62);
+
+      // 1a. Power wires
+      for (let i = 0; i < this._qWires.length; i++) {
+        const w = this._qWires[i];
+        const cp = closestPointOnSegment(pt.x, pt.y, pt.z, w.ax, w.ay, w.az, w.bx, w.by, w.bz);
+        const reach = w.radius + ptRadius;
+        if (cp.distSq <= reach * reach) {
+          const dist = Math.sqrt(cp.distSq);
+          const dx = pt.x - cp.x;
+          const dy = pt.y - cp.y;
+          const dz = pt.z - cp.z;
+          const nLen = Math.hypot(dx, dy, dz) || 1;
+          registerHit(
+            {
+              snagKind: 'power_wire',
+              snagBy: 'body',
+              obstacleId: w.id,
+              partLabel: 'fio do poste',
+              contactPoint: { x: cp.x, y: cp.y, z: cp.z },
+              normal: { x: dx / nLen, y: dy / nLen, z: dz / nLen },
+              tangent: { x: w.tx, y: w.ty, z: w.tz },
+              resistance: 0.92,
+              rabiolaParamU: 0,
+              lineParamU: 0,
+              solidPushOut: null,
+            },
+            dist,
+            0.0,
+          );
+        }
+      }
+
+      // 1b. Poles, tree branches, palm trunks/fronds, antennas, props
+      for (let i = 0; i < this._qCaps.length; i++) {
+        const c = this._qCaps[i];
+        const cp = closestPointOnSegment(pt.x, pt.y, pt.z, c.ax, c.ay, c.az, c.bx, c.by, c.bz);
+        const reach = c.radius + ptRadius;
+        if (cp.distSq <= reach * reach) {
+          const dist = Math.sqrt(cp.distSq);
+          const dx = pt.x - cp.x;
+          const dy = pt.y - cp.y;
+          const dz = pt.z - cp.z;
+          const nLen = Math.hypot(dx, dy, dz) || 1;
+          const nx = nLen > 1e-4 ? dx / nLen : 0;
+          const ny = nLen > 1e-4 ? dy / nLen : 1;
+          const nz = nLen > 1e-4 ? dz / nLen : 0;
+          const tx = c.bx - c.ax;
+          const ty = c.by - c.ay;
+          const tz = c.bz - c.az;
+          const tLen = Math.hypot(tx, ty, tz) || 1;
+          registerHit(
+            {
+              snagKind: c.kind,
+              snagBy: 'body',
+              obstacleId: c.id,
+              partLabel: c.partLabel,
+              contactPoint: { x: cp.x, y: cp.y, z: cp.z },
+              normal: { x: nx, y: ny, z: nz },
+              tangent: { x: tx / tLen, y: ty / tLen, z: tz / tLen },
+              resistance: c.resistance,
+              rabiolaParamU: 0,
+              lineParamU: 0,
+              solidPushOut: c.solid
+                ? {
+                    x: cp.x + nx * (c.radius + 0.18),
+                    y: cp.y + ny * (c.radius + 0.18),
+                    z: cp.z + nz * (c.radius + 0.18),
+                  }
+                : null,
+            },
+            dist,
+            c.solid ? 0.04 : 0.12,
+          );
+        }
+      }
+
+      // 1c. Houses (real oriented roof/eave/balcony/wall parts)
+      for (let i = 0; i < this._qHouses.length; i++) {
+        const hHit = this.evaluateHouseSurfaceAtPoint(this._qHouses[i], pt.x, pt.y, pt.z, ptRadius);
+        if (hHit) {
+          registerHit(
+            {
+              snagKind: hHit.kind,
+              snagBy: 'body',
+              obstacleId: this._qHouses[i].id,
+              partLabel: hHit.partLabel,
+              contactPoint: hHit.contactPoint,
+              normal: hHit.normal,
+              tangent: hHit.tangent,
+              resistance: hHit.resistance,
+              rabiolaParamU: 0,
+              lineParamU: 0,
+              solidPushOut: hHit.solidPushOut,
+            },
+            Math.sqrt(hHit.distSq),
+            hHit.kind === 'roof' || hHit.kind === 'balcony_eave' ? 0.05 : 0.2,
+          );
+        }
+      }
+
+      // 1d. Walls & Props boxes
+      for (let i = 0; i < this._qBoxes.length; i++) {
+        const box = this._qBoxes[i];
+        const bHit = this.evaluateOrientedBoxAtPoint(box, pt.x, pt.y, pt.z, ptRadius);
+        if (bHit) {
+          registerHit(
+            {
+              snagKind: box.kind,
+              snagBy: 'body',
+              obstacleId: box.id,
+              partLabel: box.partLabel,
+              contactPoint: bHit.contactPoint,
+              normal: bHit.normal,
+              tangent: bHit.tangent,
+              resistance: box.resistance,
+              rabiolaParamU: 0,
+              lineParamU: 0,
+              solidPushOut: bHit.solidPushOut,
+            },
+            Math.sqrt(bHit.distSq),
+            0.14,
+          );
+        }
+      }
+
+      // 1e. Tree canopies / palm crowns / rocks / parabolic dishes
+      for (let i = 0; i < this._qSpheres.length; i++) {
+        const s = this._qSpheres[i];
+        if (params.skipTreeCanopy && (s.kind === 'tree_canopy' || s.kind === 'palm')) continue;
+        const dx = pt.x - s.x;
+        const dy = pt.y - s.y;
+        const dz = pt.z - s.z;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        const reach = s.radius + ptRadius * 0.6;
+        if (dSq <= reach * reach) {
+          const dist = Math.sqrt(dSq);
+          const inv = dist > 1e-4 ? 1 / dist : 1;
+          const nx = dist > 1e-4 ? dx * inv : 0;
+          const ny = dist > 1e-4 ? dy * inv : 1;
+          const nz = dist > 1e-4 ? dz * inv : 0;
+          registerHit(
+            {
+              snagKind: s.kind,
+              snagBy: 'body',
+              obstacleId: s.id,
+              partLabel: s.partLabel,
+              contactPoint: {
+                x: s.x + nx * Math.min(dist, s.radius),
+                y: s.y + ny * Math.min(dist, s.radius),
+                z: s.z + nz * Math.min(dist, s.radius),
+              },
+              normal: { x: nx, y: ny, z: nz },
+              tangent: { x: -nz, y: 0, z: nx },
+              resistance: s.resistance,
+              rabiolaParamU: 0,
+              lineParamU: 0,
+              solidPushOut: s.solid
+                ? {
+                    x: s.x + nx * (s.radius + 0.16),
+                    y: s.y + ny * (s.radius + 0.16),
+                    z: s.z + nz * (s.radius + 0.16),
+                  }
+                : null,
+            },
+            Math.max(0, dist - s.radius * 0.6),
+            s.solid ? 0.08 : 0.34,
+          );
+        }
+      }
+    }
+
+    // --- 2. RABIOLA SPINE CROSSING WIRES, POLES, BRANCHES, PALMS, ROOF EDGES ---
+    if (rabPos && rabCount >= 4) {
+      const limit = Math.min(rabCount, Math.floor(rabPos.length / 3));
+      const span = Math.max(1, limit - 1);
+      for (let n = 0; n < limit - 1; n++) {
+        const i0 = n * 3;
+        const i1 = (n + 1) * 3;
+        const ax = rabPos[i0];
+        const ay = rabPos[i0 + 1];
+        const az = rabPos[i0 + 2];
+        const bx = rabPos[i1];
+        const by = rabPos[i1 + 1];
+        const bz = rabPos[i1 + 2];
+
+        // 2a. Power wires vs rabiola segment (realistic drape/wrap over wire)
+        for (let wIdx = 0; wIdx < this._qWires.length; wIdx++) {
+          const w = this._qWires[wIdx];
+          const pair = closestSegmentPair(ax, ay, az, bx, by, bz, w.ax, w.ay, w.az, w.bx, w.by, w.bz);
+          const catchR = 0.28;
+          if (pair.distSq <= catchR * catchR) {
+            const paramU = clamp((n + pair.tA) / span, 0.05, 0.96);
+            registerHit(
+              {
+                snagKind: 'power_wire',
+                snagBy: 'rabiola',
+                obstacleId: w.id,
+                partLabel: 'fio do poste (rabiola)',
+                contactPoint: pair.ptB,
+                normal: { x: 0, y: 1, z: 0 },
+                tangent: { x: w.tx, y: w.ty, z: w.tz },
+                resistance: 0.88,
+                rabiolaParamU: paramU,
+                lineParamU: 0,
+                solidPushOut: null,
+              },
+              Math.sqrt(pair.distSq),
+              0.08,
+            );
+          }
+        }
+
+        // 2b. Pole crossarms/lamps, tree branches, palm fronds, roof antennas vs rabiola segment
+        for (let cIdx = 0; cIdx < this._qCaps.length; cIdx++) {
+          const c = this._qCaps[cIdx];
+          const pair = closestSegmentPair(ax, ay, az, bx, by, bz, c.ax, c.ay, c.az, c.bx, c.by, c.bz);
+          const catchR = c.radius + 0.16;
+          if (pair.distSq <= catchR * catchR) {
+            const paramU = clamp((n + pair.tA) / span, 0.05, 0.96);
+            const tx = c.bx - c.ax;
+            const ty = c.by - c.ay;
+            const tz = c.bz - c.az;
+            const tLen = Math.hypot(tx, ty, tz) || 1;
+            const dx = pair.ptA.x - pair.ptB.x;
+            const dy = pair.ptA.y - pair.ptB.y;
+            const dz = pair.ptA.z - pair.ptB.z;
+            const dLen = Math.hypot(dx, dy, dz) || 1;
+            registerHit(
+              {
+                snagKind: c.kind,
+                snagBy: 'rabiola',
+                obstacleId: c.id,
+                partLabel: `${c.partLabel} (rabiola)`,
+                contactPoint: pair.ptB,
+                normal: { x: dx / dLen, y: dy / dLen, z: dz / dLen },
+                tangent: { x: tx / tLen, y: ty / tLen, z: tz / tLen },
+                resistance: Math.max(0.65, c.resistance * 0.9),
+                rabiolaParamU: paramU,
+                lineParamU: 0,
+                solidPushOut: null,
+              },
+              Math.sqrt(pair.distSq),
+              0.16,
+            );
+          }
+        }
+
+        // 2c. House antennas/parapets/eaves vs rabiola sample point
+        const midX = (ax + bx) * 0.5;
+        const midY = (ay + by) * 0.5;
+        const midZ = (az + bz) * 0.5;
+        for (let hIdx = 0; hIdx < this._qHouses.length; hIdx++) {
+          const hHit = this.evaluateHouseSurfaceAtPoint(this._qHouses[hIdx], midX, midY, midZ, 0.24);
+          if (hHit && (hHit.kind === 'roof' || hHit.kind === 'balcony_eave' || hHit.kind === 'antenna')) {
+            const paramU = clamp((n + 0.5) / span, 0.05, 0.96);
+            registerHit(
+              {
+                snagKind: hHit.kind,
+                snagBy: 'rabiola',
+                obstacleId: this._qHouses[hIdx].id,
+                partLabel: `${hHit.partLabel} (rabiola)`,
+                contactPoint: hHit.contactPoint,
+                normal: hHit.normal,
+                tangent: hHit.tangent,
+                resistance: Math.max(0.6, hHit.resistance * 0.82),
+                rabiolaParamU: paramU,
+                lineParamU: 0,
+                solidPushOut: null,
+              },
+              Math.sqrt(hHit.distSq),
+              0.22,
+            );
+          }
+        }
+      }
+    }
+
+    // --- 3. TRAILING LINE CATCHING ON HIGH WIRES / TREE BRANCHES / ANTENNAS ---
+    if (trailPos && trailCount >= 3) {
+      const limit = Math.min(trailCount, Math.floor(trailPos.length / 3));
+      const span = Math.max(1, limit - 1);
+      for (let n = 0; n < limit - 1; n++) {
+        const i0 = n * 3;
+        const i1 = (n + 1) * 3;
+        const ax = trailPos[i0];
+        const ay = trailPos[i0 + 1];
+        const az = trailPos[i0 + 2];
+        const bx = trailPos[i1];
+        const by = trailPos[i1 + 1];
+        const bz = trailPos[i1 + 2];
+
+        for (let wIdx = 0; wIdx < this._qWires.length; wIdx++) {
+          const w = this._qWires[wIdx];
+          const pair = closestSegmentPair(ax, ay, az, bx, by, bz, w.ax, w.ay, w.az, w.bx, w.by, w.bz);
+          if (pair.distSq <= 0.22 * 0.22) {
+            const paramU = clamp((n + pair.tA) / span, 0.06, 0.94);
+            registerHit(
+              {
+                snagKind: 'power_wire',
+                snagBy: 'line',
+                obstacleId: w.id,
+                partLabel: 'fio do poste (linha)',
+                contactPoint: pair.ptB,
+                normal: { x: 0, y: 1, z: 0 },
+                tangent: { x: w.tx, y: w.ty, z: w.tz },
+                resistance: 0.72,
+                rabiolaParamU: 0,
+                lineParamU: paramU,
+                solidPushOut: null,
+              },
+              Math.sqrt(pair.distSq),
+              0.25,
+            );
+          }
+        }
+      }
+    }
+
+    return bestHit;
+  }
+
+  /**
+   * Pushes a world point outside any solid building/pole/wall/trunk without creating fake invisible bounds.
+   */
+  public resolvePointSolidClearance(
+    px: number,
+    py: number,
+    pz: number,
+    radius = 0.22,
+  ): { x: number; y: number; z: number; collided: boolean } {
+    this.queryNearbyBucketUnion(
+      px - 1.5,
+      px + 1.5,
+      pz - 1.5,
+      pz + 1.5,
+      this._qWires,
+      this._qCaps,
+      this._qSpheres,
+      this._qBoxes,
+      this._qHouses,
+    );
+
+    let x = px;
+    let y = py;
+    let z = pz;
+    let collided = false;
+
+    for (let i = 0; i < this._qCaps.length; i++) {
+      const c = this._qCaps[i];
+      if (!c.solid) continue;
+      const cp = closestPointOnSegment(x, y, z, c.ax, c.ay, c.az, c.bx, c.by, c.bz);
+      const minDist = c.radius + radius;
+      if (cp.distSq < minDist * minDist) {
+        const d = Math.sqrt(cp.distSq);
+        if (d > 1e-4) {
+          const push = (minDist - d) / d;
+          x += (x - cp.x) * push;
+          y += (y - cp.y) * push;
+          z += (z - cp.z) * push;
+        } else {
+          // Point sits right on capsule axis: push radially perpendicular to axis (never along vertical shaft)
+          const ax = c.bx - c.ax;
+          const ay = c.by - c.ay;
+          const az = c.bz - c.az;
+          const aLen = Math.hypot(ax, ay, az) || 1;
+          const ux = ax / aLen;
+          const uy = ay / aLen;
+          const uz = az / aLen;
+          // Cross with reference axis non-parallel to u
+          const rx = Math.abs(ux) < 0.8 ? 1 : 0;
+          const ry = Math.abs(ux) < 0.8 ? 0 : 1;
+          const rz = 0;
+          let px_ = uy * rz - uz * ry;
+          let py_ = uz * rx - ux * rz;
+          let pz_ = ux * ry - uy * rx;
+          const pLen = Math.hypot(px_, py_, pz_) || 1;
+          px_ /= pLen;
+          py_ /= pLen;
+          pz_ /= pLen;
+          x = cp.x + px_ * minDist;
+          y = cp.y + py_ * minDist;
+          z = cp.z + pz_ * minDist;
+        }
+        collided = true;
+      }
+    }
+
+    for (let i = 0; i < this._qHouses.length; i++) {
+      const hHit = this.evaluateHouseSurfaceAtPoint(this._qHouses[i], x, y, z, radius);
+      if (hHit && hHit.solidPushOut && hHit.distSq < radius * radius) {
+        x = hHit.solidPushOut.x;
+        y = hHit.solidPushOut.y;
+        z = hHit.solidPushOut.z;
+        collided = true;
+      }
+    }
+
+    for (let i = 0; i < this._qBoxes.length; i++) {
+      const box = this._qBoxes[i];
+      if (!box.solid) continue;
+      const bHit = this.evaluateOrientedBoxAtPoint(box, x, y, z, radius);
+      if (bHit && bHit.solidPushOut && bHit.distSq < radius * radius) {
+        x = bHit.solidPushOut.x;
+        y = bHit.solidPushOut.y;
+        z = bHit.solidPushOut.z;
+        collided = true;
+      }
+    }
+
+    for (let i = 0; i < this._qSpheres.length; i++) {
+      const s = this._qSpheres[i];
+      if (!s.solid) continue;
+      const dx = x - s.x;
+      const dy = y - s.y;
+      const dz = z - s.z;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      const minD = s.radius + radius;
+      if (dSq < minD * minD) {
+        const d = Math.sqrt(dSq);
+        if (d > 1e-4) {
+          const scale = minD / d;
+          x = s.x + dx * scale;
+          y = s.y + dy * scale;
+          z = s.z + dz * scale;
+        } else {
+          y = s.y + minD;
+        }
+        collided = true;
+      }
+    }
+
+    return { x, y, z, collided };
+  }
+
+  /**
+   * Checks whether the physical line of action / reach `[ax,ay,az] -> [bx,by,bz]` is blocked by a solid
+   * wall, building roof, concrete pole, or solid tree trunk (ignoring porous leaves and thin wires).
+   */
+  public evaluateSolidSegmentBlock(
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+    probeRadius = 0.14,
+  ): ObstacleSegmentHit | null {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const dz = bz - az;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 0.25) return null;
+
+    this.queryNearbyBucketUnion(
+      Math.min(ax, bx) - 1.5,
+      Math.max(ax, bx) + 1.5,
+      Math.min(az, bz) - 1.5,
+      Math.max(az, bz) + 1.5,
+      this._qWires,
+      this._qCaps,
+      this._qSpheres,
+      this._qBoxes,
+      this._qHouses,
+    );
+
+    const steps = Math.max(4, Math.min(36, Math.ceil(len / 0.75)));
+    // Ignore tiny endpoints very close to start/target so touching a target ON a roof/pole isn't marked blocked
+    for (let s = 1; s < steps; s++) {
+      const t = s / steps;
+      if (t * len < 0.35 || (1 - t) * len < 0.55) continue;
+      const px = ax + dx * t;
+      const py = ay + dy * t;
+      const pz = az + dz * t;
+
+      for (let i = 0; i < this._qHouses.length; i++) {
+        const hHit = this.evaluateHouseSurfaceAtPoint(this._qHouses[i], px, py, pz, probeRadius);
+        if (hHit && hHit.solidPushOut) {
+          return {
+            obstacleId: this._qHouses[i].id,
+            kind: hHit.kind,
+            partLabel: hHit.partLabel,
+            t,
+            point: hHit.contactPoint,
+            normal: hHit.normal,
+          };
+        }
+      }
+
+      for (let i = 0; i < this._qBoxes.length; i++) {
+        const box = this._qBoxes[i];
+        if (!box.solid) continue;
+        const bHit = this.evaluateOrientedBoxAtPoint(box, px, py, pz, probeRadius);
+        if (bHit && bHit.solidPushOut) {
+          return {
+            obstacleId: box.id,
+            kind: box.kind,
+            partLabel: box.partLabel,
+            t,
+            point: bHit.contactPoint,
+            normal: bHit.normal,
+          };
+        }
+      }
+
+      for (let i = 0; i < this._qCaps.length; i++) {
+        const c = this._qCaps[i];
+        if (!c.solid) continue;
+        const cp = closestPointOnSegment(px, py, pz, c.ax, c.ay, c.az, c.bx, c.by, c.bz);
+        const r = c.radius + probeRadius;
+        if (cp.distSq < r * r) {
+          const dist = Math.sqrt(cp.distSq);
+          const inv = dist > 1e-4 ? 1 / dist : 1;
+          return {
+            obstacleId: c.id,
+            kind: c.kind,
+            partLabel: c.partLabel,
+            t,
+            point: { x: cp.x, y: cp.y, z: cp.z },
+            normal: {
+              x: dist > 1e-4 ? (px - cp.x) * inv : 0,
+              y: dist > 1e-4 ? (py - cp.y) * inv : 1,
+              z: dist > 1e-4 ? (pz - cp.z) * inv : 0,
+            },
+          };
+        }
+      }
+    }
+
+    return null;
+  }
+}
+
+/**
+ * Helper to compute the 5 real physical frame vertices (center + top/bottom/left/right wing tips)
+ * of a kite given world position, Euler YXZ rotation, and scale.
+ */
+export function computeKiteFrameSamplePoints(
+  x: number,
+  y: number,
+  z: number,
+  yaw: number,
+  pitch: number,
+  roll: number,
+  kiteScale = 2.2,
+): Vec3Like[] {
+  const s = kiteScale / 2.2;
+  const c1 = Math.cos(pitch);
+  const s1 = Math.sin(pitch);
+  const c2 = Math.cos(yaw);
+  const s2 = Math.sin(yaw);
+  const c3 = Math.cos(roll);
+  const s3 = Math.sin(roll);
+
+  const m00 = c2 * c3 + s2 * s1 * s3;
+  const m01 = -c2 * s3 + s2 * s1 * c3;
+  const m10 = c1 * s3;
+  const m11 = c1 * c3;
+  const m20 = -s2 * c3 + c2 * s1 * s3;
+  const m21 = s2 * s3 + c2 * s1 * c3;
+
+  const toWorld = (lx: number, ly: number): Vec3Like => ({
+    x: x + m00 * lx + m01 * ly,
+    y: y + m10 * lx + m11 * ly,
+    z: z + m20 * lx + m21 * ly,
+  });
+
+  return [
+    { x, y, z },
+    toWorld(0, 0.56 * s),     // bico / top tip
+    toWorld(0, -0.56 * s),    // rabo / bottom tip
+    toWorld(-0.46 * s, 0.1 * s), // left wing tip
+    toWorld(0.46 * s, 0.1 * s),  // right wing tip
+  ];
+}

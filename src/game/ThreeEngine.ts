@@ -176,11 +176,13 @@ import {
   CanavialCollectorBotManager,
   type ManualCollectorBotPreviewActor,
 } from './canavialCollectorBots';
-import type {
-  CruzoStepResult,
-  CutKiteEntityState,
-  RabiolaSnagResult,
+import {
+  isCutKiteSnagged,
+  type CruzoStepResult,
+  type CutKiteEntityState,
+  type RabiolaSnagResult,
 } from './kiteCruzo';
+import { WorldObstacleSnagIndex } from './obstacleSnag';
 import {
   buildFavelaKiteShopBuilding,
   buildKiteShopBuilding,
@@ -242,6 +244,7 @@ import {
 import { PipaoRabioludoWorldManager } from './pipaoRabioludoWorld';
 import { LOBBY_SHOWCASE_ORIGIN, LobbyShowcaseDiorama } from './lobbyShowcase';
 import {
+  applyObstacleSnagToFlyingKite,
   canCollectKite,
   collectKite,
   createInitialKiteState,
@@ -582,6 +585,7 @@ export class ThreeEngine {
   private botManager: KiteBotWorldManager | null = null;
   private hunterManager: KiteHunterWorldManager | null = null;
   private collectorManager: CanavialCollectorBotManager | null = null;
+  private obstacleIndex: WorldObstacleSnagIndex | null = null;
   private _kiteAudioSourcesScratch: KiteSpatialAudioInput[] = [];
   private npcPlacementSig = '';
   private latestPlayerLinePin: LineCruzoPin | null = null;
@@ -2331,12 +2335,28 @@ export class ThreeEngine {
       this.syncLiveNpcManagers(false);
     }
 
+    this.rebuildObstacleSnagIndex();
+
     const focusX = this.phase === 'editor' ? this.editorCam.x : this.player.x;
     const focusZ = this.phase === 'editor' ? this.editorCam.z : this.player.z;
     this.updateWorldZoneProximityVisibility(focusX, focusZ);
     if (this.isLobbyShowcasePhase(this.phase)) {
       this.syncShowcaseVisibilityAndSky();
     }
+  }
+
+  private rebuildObstacleSnagIndex(): void {
+    const doc = this.worldData.mapDoc;
+    this.obstacleIndex = new WorldObstacleSnagIndex({
+      houses: doc.houses,
+      poles: doc.poles,
+      walls: doc.walls,
+      trees: doc.trees,
+      props: doc.props,
+      powerWireSpans: this.powerWireSpans,
+      groundHeightFn: surfaceHeightAt,
+    });
+    this.botManager?.setWorldObstacleIndex(this.obstacleIndex);
   }
 
   private computeNpcPlacementSignature(doc: WorldMapDocument): string {
@@ -2393,6 +2413,7 @@ export class ThreeEngine {
     ) {
       this.botManager.setWorldTrees(doc.trees);
       this.botManager.setWorldPowerWires(this.powerWireSpans);
+      this.botManager.setWorldObstacleIndex(this.obstacleIndex);
       this.botManager.setCombatIntensity(globalIntensity);
       return;
     }
@@ -2406,6 +2427,7 @@ export class ThreeEngine {
         manualPlacements: doc.bots ?? [],
         trees: doc.trees,
         powerWireSpans: this.powerWireSpans,
+        obstacleIndex: this.obstacleIndex,
       },
     );
     this.botManager.setCombatIntensity(globalIntensity);
@@ -2509,6 +2531,7 @@ export class ThreeEngine {
     this.rebuildEditableWorldLayers(rebuildTerrain);
     this.botManager?.setWorldTrees(cloned.trees);
     this.botManager?.setWorldPowerWires(this.powerWireSpans);
+    this.botManager?.setWorldObstacleIndex(this.obstacleIndex);
     this.botManager?.setCombatIntensity(
       cloned.botCombatIntensity
         ? normalizeBotCombatIntensity(cloned.botCombatIntensity)
@@ -3361,7 +3384,8 @@ export class ThreeEngine {
       return false;
     }
     if (decision.action === 'blocked_snagged') {
-      this.forestKiteHintText = `${decision.kiteName} presa nos galhos (~${decision.snagHeight.toFixed(1)}m) — use o Bambu [F] para soltar!`;
+      const locLabel = nearbySnagged?.snagPartLabel ?? nearbyMatch?.cutState.snagPartLabel ?? 'nos galhos';
+      this.forestKiteHintText = `${decision.kiteName} presa (${locLabel}, ~${decision.snagHeight.toFixed(1)}m) — use Bambu [F] ou Marimba [H] para soltar!`;
       this.setKiteHint(this.forestKiteHintText, 2.8);
       this.pushHudSnapshot(true);
       return false;
@@ -7099,6 +7123,23 @@ export class ThreeEngine {
           const faceNx = Math.sin(kp.yaw) * Math.cos(kp.pitch);
           const faceNy = -Math.sin(kp.pitch);
           const faceNz = Math.cos(kp.yaw) * Math.cos(kp.pitch);
+          const obstacleRabPin =
+            !this.latestPlayerRabiolaPin &&
+            kp.obstacleSnagged &&
+            kp.snagBy === 'rabiola' &&
+            kp.snagAnchor
+              ? {
+                  paramU: kp.snagRabiolaParamU ?? 0.45,
+                  contactPoint: kp.snagAnchor,
+                  hookNormal: kp.snagNormal ?? { x: 0, y: 1, z: 0 },
+                  lineTangent: kp.snagTangent ?? { x: 1, y: 0, z: 0 },
+                  hookOffset: 0.03,
+                  strength: 0.94,
+                  tangleTightness: 0.85,
+                }
+              : null;
+          const activePlayerRabPin = this.latestPlayerRabiolaPin ?? obstacleRabPin;
+          const obsIdx = this.obstacleIndex;
           this.rabiola.update(
             _vecC,
             {
@@ -7109,7 +7150,7 @@ export class ThreeEngine {
               kiteVy: kp.vy,
               kiteVz: kp.vz,
               desbiquePulse: kp.desbiquePulse,
-              isPulling: kp.isPulling,
+              isPulling: kp.isPulling || Boolean(activePlayerRabPin),
               desbiqueActive: kp.desbiqueActive,
               kiteBicoAngVel: kp.bicoAngVel,
               tension: kp.tension,
@@ -7122,11 +7163,17 @@ export class ThreeEngine {
                 y: this.camera.position.y,
                 z: this.camera.position.z,
               },
+              solidObstacleResolver: obsIdx
+                ? (rx, ry, rz) => {
+                    const res = obsIdx.resolvePointSolidClearance(rx, ry, rz, 0.06);
+                    return res.collided ? res : null;
+                  }
+                : null,
             },
             this.tourTime,
             dt,
             terrainHeightAt,
-            this.latestPlayerRabiolaPin,
+            activePlayerRabPin,
           );
         }
       } else {
@@ -7664,6 +7711,7 @@ export class ThreeEngine {
             trees: this.worldData.trees,
             cutKites: this.botManager?.getMarimbaCutKiteCandidates() ?? [],
             otherCharacters: this.marimbaCharObstaclesScratch,
+            obstacleIndex: this.obstacleIndex,
             onCutKiteCollected: (cutId) => {
               this.botManager?.markCutKiteCollected(cutId);
             },
@@ -7720,12 +7768,14 @@ export class ThreeEngine {
         const nearLine = this.botManager.findNearestGrabbableTrailingLine(this.player);
         if (this.recoveredVoada && !this.recoveredVoada.isTiedToCarretilha) {
           this.forestKiteHintText = null;
-        } else if (nearLine?.cutState.treeSnagged) {
+        } else if (nearLine && isCutKiteSnagged(nearLine.cutState)) {
           const h = nearLine.cutState.snagHeightAboveGround ?? 4.0;
-          this.forestKiteHintText = `${nearLine.cutState.kiteName} presa (~${h.toFixed(1)}m) · Use o Bambu [F] para soltar`;
+          const locLabel = nearLine.cutState.snagPartLabel ?? 'nos galhos';
+          this.forestKiteHintText = `${nearLine.cutState.kiteName} presa (${locLabel}, ~${h.toFixed(1)}m) · Use Bambu [F] ou Marimba [H]`;
         } else if (nearSnagged) {
           const h = nearSnagged.snagHeightAboveGround ?? 4.0;
-          this.forestKiteHintText = `${nearSnagged.kiteName} presa (~${h.toFixed(1)}m) · Use um Bambu [F] ou Clique para derrubar`;
+          const locLabel = nearSnagged.snagPartLabel ?? 'nos galhos';
+          this.forestKiteHintText = `${nearSnagged.kiteName} presa (${locLabel}, ~${h.toFixed(1)}m) · Use Bambu [F] ou Marimba [H]`;
         } else if (nearLine && !this.recoveredVoada) {
           this.forestKiteHintText = `[T] Pegar linha de ${nearLine.cutState.kiteName}`;
         } else if (this.kiteHintTimer <= 0) {
@@ -8020,6 +8070,11 @@ export class ThreeEngine {
         surfaceHeightAt,
       );
 
+      if (kiteRes.snagWireSnap) {
+        this.handleLoseKite('wire');
+      } else if (kiteRes.snagReleased) {
+        this.setKiteHint('Pipa soltou do obstáculo e voltou a responder no vento!', 2.4);
+      }
       if (kiteRes.letOutBlocked) {
         this.setKiteHint('Linha da carretilha acabou! Recolha ou recarregue na Loja.', 1.8);
       }
@@ -8063,24 +8118,69 @@ export class ThreeEngine {
         dt,
       );
 
-      // Check overhead power-wire contact while flying fast or pulling
+      // Check real obstacle snagging (power wires, poles, trees, palms, roofs, antennas, eaves, walls)
       if (this.kitePhysics.mode === 'flying') {
-        const kSpeed = Math.hypot(
-          this.kitePhysics.vx,
-          this.kitePhysics.vy,
-          this.kitePhysics.vz,
-        );
-        if (
-          (kSpeed > 4.5 || this.kitePhysics.isPulling) &&
-          checkKitePowerWireContact(
-            this.kitePhysics.x,
-            this.kitePhysics.y,
-            this.kitePhysics.z,
-            this.powerWireSpans,
-            0.5,
-          )
-        ) {
-          this.handleLoseKite('wire');
+        if (this.obstacleIndex) {
+          if (
+            !this.kitePhysics.obstacleSnagged &&
+            !(this.kitePhysics.snagReleaseCooldownSec && this.kitePhysics.snagReleaseCooldownSec > 0)
+          ) {
+            const rabReady = Boolean(
+              this.rabiola && this.rabiola.isInitialized() && this.rabiola.group.visible,
+            );
+            const activeKiteEntry = equippedKite;
+            const playerModelId =
+              this.recoveredVoada?.modelId ?? activeKiteEntry?.modelId ?? 'tradicional';
+            const rabLenMeters =
+              this.recoveredVoada?.rabiolaMeters ??
+              (activeKiteEntry ? getEffectiveRabiolaMeters(activeKiteEntry) : 0);
+            const snagHit = this.obstacleIndex.detectKiteSnag({
+              x: this.kitePhysics.x,
+              y: this.kitePhysics.y,
+              z: this.kitePhysics.z,
+              vx: this.kitePhysics.vx,
+              vy: this.kitePhysics.vy,
+              vz: this.kitePhysics.vz,
+              yaw: this.kitePhysics.yaw,
+              pitch: this.kitePhysics.pitch,
+              roll: this.kitePhysics.roll,
+              kiteScale: this.kiteVisualScale,
+              modelId: playerModelId,
+              rabiolaPositions: rabReady ? this.rabiola!.getSpinePositions() : null,
+              rabiolaNodeCount: rabReady ? this.rabiola!.getSpineCount() : 0,
+              rabiolaMeters: rabLenMeters,
+              groundHeightFn: surfaceHeightAt,
+            });
+            if (snagHit) {
+              applyObstacleSnagToFlyingKite(this.kitePhysics, snagHit, surfaceHeightAt);
+              const extraWireHint =
+                snagHit.snagKind === 'power_wire'
+                  ? ' (puxão forte arrebenta a linha!)'
+                  : '';
+              this.setKiteHint(
+                `Pipa presa em ${snagHit.partLabel}${extraWireHint}! Manobre ou solte linha para tentar desprender.`,
+                3.2,
+              );
+            }
+          }
+        } else {
+          const kSpeed = Math.hypot(
+            this.kitePhysics.vx,
+            this.kitePhysics.vy,
+            this.kitePhysics.vz,
+          );
+          if (
+            (kSpeed > 4.5 || this.kitePhysics.isPulling) &&
+            checkKitePowerWireContact(
+              this.kitePhysics.x,
+              this.kitePhysics.y,
+              this.kitePhysics.z,
+              this.powerWireSpans,
+              0.5,
+            )
+          ) {
+            this.handleLoseKite('wire');
+          }
         }
       }
 
@@ -8150,6 +8250,7 @@ export class ThreeEngine {
           trees: this.worldData.trees,
           cutKites: this.botManager?.getMarimbaCutKiteCandidates() ?? [],
           otherCharacters: this.marimbaCharObstaclesScratch,
+          obstacleIndex: this.obstacleIndex,
           onCutKiteCollected: (cutId) => {
             this.botManager?.markCutKiteCollected(cutId);
           },
@@ -8221,6 +8322,7 @@ export class ThreeEngine {
             trees: this.worldData.trees,
             cutKites: this.botManager?.getMarimbaCutKiteCandidates() ?? [],
             otherCharacters: this.marimbaCharObstaclesScratch,
+            obstacleIndex: this.obstacleIndex,
             onCutKiteCollected: (cutId) => {
               this.botManager?.markCutKiteCollected(cutId);
             },
@@ -8403,6 +8505,7 @@ export class ThreeEngine {
           characters: this.marimbaCharObstaclesScratch,
           cutKites: this.botManager?.getMarimbaCutKiteCandidates(),
           forestKites: this.forestKiteManager?.kites,
+          obstacleIndex: this.obstacleIndex,
           groundHeightFn: surfaceHeightAt,
           dt,
         });

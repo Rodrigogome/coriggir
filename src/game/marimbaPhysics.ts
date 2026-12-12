@@ -2,9 +2,12 @@ import { extractTreeSolidCapsules, type SolidCapsule } from './bambooPhysics';
 import type { ForestKiteState } from './forestKites';
 import {
   closestSegmentPair3D,
+  isCutKiteSnagged,
+  releaseCutKiteObstacleSnag,
   type CutKiteEntityState,
   type Vec3,
 } from './kiteCruzo';
+import type { WorldObstacleSnagIndex } from './obstacleSnag';
 import type { MarimbaSpec } from './marimbaCatalog';
 import type { BoxCollider, CylinderCollider, TreeSpec } from './types';
 
@@ -82,6 +85,7 @@ export interface StepMarimbaInput {
   characters?: readonly MarimbaCharacterObstacle[];
   cutKites?: readonly MarimbaCutKiteCandidate[];
   forestKites?: readonly ForestKiteState[];
+  obstacleIndex?: WorldObstacleSnagIndex | null;
   groundHeightFn: (x: number, z: number) => number;
   dt: number;
 }
@@ -591,6 +595,7 @@ function updateNylonRopeNodes(
   isTaut: boolean,
   dt: number,
   nearbyCapsules?: SolidCapsule[],
+  obstacleIndex?: WorldObstacleSnagIndex | null,
 ): void {
   const n = state.nodePositions.length;
   state.nodePositions[0].x = handOrigin.x;
@@ -633,6 +638,14 @@ function updateNylonRopeNodes(
       groundHeightFn,
       nearbyCapsules,
     );
+    if (obstacleIndex) {
+      const sc = obstacleIndex.resolvePointSolidClearance(pt.x, pt.y, pt.z, 0.03);
+      if (sc.collided) {
+        pt.x = sc.x;
+        pt.y = sc.y;
+        pt.z = sc.z;
+      }
+    }
   }
 }
 
@@ -693,6 +706,8 @@ export function stepMarimbaPhysics(
       groundHeightFn,
       true,
       dt,
+      undefined,
+      input.obstacleIndex,
     );
     return result;
   }
@@ -799,6 +814,34 @@ export function stepMarimbaPhysics(
           state.tipVel.x *= col.kind === 'ground' ? 0.62 : 0.78;
           state.tipVel.z *= col.kind === 'ground' ? 0.62 : 0.78;
         }
+      } else if (input.obstacleIndex) {
+        const prevX = state.tipPos.x;
+        const prevY = state.tipPos.y;
+        const prevZ = state.tipPos.z;
+        const sc = input.obstacleIndex.resolvePointSolidClearance(prevX, prevY, prevZ, 0.055);
+        if (sc.collided) {
+          state.tipPos.x = sc.x;
+          state.tipPos.y = sc.y;
+          state.tipPos.z = sc.z;
+          const ndx = sc.x - prevX;
+          const ndy = sc.y - prevY;
+          const ndz = sc.z - prevZ;
+          const nLen = Math.hypot(ndx, ndy, ndz);
+          if (nLen > 1e-4) {
+            const nx = ndx / nLen;
+            const ny = ndy / nLen;
+            const nz = ndz / nLen;
+            bounceHitKind = 'structure';
+            const vDot = state.tipVel.x * nx + state.tipVel.y * ny + state.tipVel.z * nz;
+            if (vDot < 0) {
+              state.tipVel.x -= 1.24 * vDot * nx;
+              state.tipVel.y -= 1.24 * vDot * ny;
+              state.tipVel.z -= 1.24 * vDot * nz;
+              state.tipVel.x *= 0.76;
+              state.tipVel.z *= 0.76;
+            }
+          }
+        }
       }
       tipPath.push({ x: state.tipPos.x, y: state.tipPos.y, z: state.tipPos.z });
     }
@@ -825,6 +868,7 @@ export function stepMarimbaPhysics(
       false,
       dt,
       nearbyCapsules,
+      input.obstacleIndex,
     );
     ropeUpdatedThisStep = true;
   } else if (state.phase === 'reeling') {
@@ -1026,11 +1070,22 @@ export function stepMarimbaPhysics(
               lineCatchRadiusSq,
               nylonCatchRadiusSq,
             );
-            if (hit && hit.distSq < bestHookDistSq) {
+            if (
+              hit &&
+              hit.distSq < bestHookDistSq &&
+              !input.obstacleIndex?.evaluateSolidSegmentBlock(
+                handOrigin.x,
+                handOrigin.y,
+                handOrigin.z,
+                hit.c2.x,
+                hit.c2.y,
+                hit.c2.z,
+              )
+            ) {
               bestHookDistSq = hit.distSq;
               hookedCut = k;
               hookedKind =
-                k.treeSnagged || k.snagLineCaughtOnBranch
+                isCutKiteSnagged(k) || k.snagLineCaughtOnBranch
                   ? 'snagged_branch_line'
                   : 'trailing_line';
               hookedSegKind = 'main_line';
@@ -1057,10 +1112,21 @@ export function stepMarimbaPhysics(
               lineCatchRadiusSq,
               nylonCatchRadiusSq,
             );
-            if (hit && hit.distSq < bestHookDistSq) {
+            if (
+              hit &&
+              hit.distSq < bestHookDistSq &&
+              !input.obstacleIndex?.evaluateSolidSegmentBlock(
+                handOrigin.x,
+                handOrigin.y,
+                handOrigin.z,
+                hit.c2.x,
+                hit.c2.y,
+                hit.c2.z,
+              )
+            ) {
               bestHookDistSq = hit.distSq;
               hookedCut = k;
-              hookedKind = k.treeSnagged ? 'snagged_kite' : 'rabiola';
+              hookedKind = isCutKiteSnagged(k) ? 'snagged_kite' : 'rabiola';
               hookedSegKind = 'rabiola';
               hookedParamU = clamp((n + hit.t2) / Math.max(1, rCount - 1), 0, 1);
               attachPoint = { x: hit.c2.x, y: hit.c2.y, z: hit.c2.z };
@@ -1081,7 +1147,18 @@ export function stepMarimbaPhysics(
             lineCatchRadiusSq,
             nylonCatchRadiusSq,
           );
-          if (hit && hit.distSq < bestHookDistSq) {
+          if (
+            hit &&
+            hit.distSq < bestHookDistSq &&
+            !input.obstacleIndex?.evaluateSolidSegmentBlock(
+              handOrigin.x,
+              handOrigin.y,
+              handOrigin.z,
+              hit.c2.x,
+              hit.c2.y,
+              hit.c2.z,
+            )
+          ) {
             bestHookDistSq = hit.distSq;
             hookedCut = k;
             hookedKind = 'snagged_branch_line';
@@ -1102,10 +1179,21 @@ export function stepMarimbaPhysics(
           bodyCatchRadiusSq,
           nylonCatchRadiusSq,
         );
-        if (bodyHit && bodyHit.distSq < bestHookDistSq) {
+        if (
+          bodyHit &&
+          bodyHit.distSq < bestHookDistSq &&
+          !input.obstacleIndex?.evaluateSolidSegmentBlock(
+            handOrigin.x,
+            handOrigin.y,
+            handOrigin.z,
+            k.x,
+            k.y,
+            k.z,
+          )
+        ) {
           bestHookDistSq = bodyHit.distSq;
           hookedCut = k;
-          hookedKind = k.treeSnagged ? 'snagged_kite' : 'trailing_line';
+          hookedKind = isCutKiteSnagged(k) ? 'snagged_kite' : 'trailing_line';
           hookedSegKind = 'kite_body';
           hookedParamU = null;
           attachPoint = { x: k.x, y: k.y, z: k.z };
@@ -1134,12 +1222,13 @@ export function stepMarimbaPhysics(
       state.tipVel.z = 0;
       result.justHookedKiteName = hookedCut.kiteName;
       result.justHookedKind = hookedKind;
+      const snagLocLabel = hookedCut.snagPartLabel ?? 'nos galhos';
       result.statusMessage =
         hookedKind === 'rabiola'
           ? `Laçou a rabiola de ${hookedCut.kiteName}! Segure [H] ou Clique para puxar.`
           : hookedKind === 'trailing_line'
             ? `Laçou a linha de ${hookedCut.kiteName}! Segure [H] ou Clique para puxar.`
-            : `Engatou em ${hookedCut.kiteName} nos galhos! Puxe [H] ou Clique para soltar.`;
+            : `Engatou em ${hookedCut.kiteName} (${snagLocLabel})! Puxe [H] ou Clique para soltar.`;
     } else if (forestKites && forestKites.length > 0) {
       let bestFk: ForestKiteState | null = null;
       let bestFkDistSq = Infinity;
@@ -1296,59 +1385,64 @@ export function stepMarimbaPhysics(
         state.hookedParamU = null;
         result.slippedOff = true;
         result.statusMessage = 'A marimba escapou porque passou do limite da linha de nylon!';
-      } else if (activeCut.treeSnagged) {
+      } else if (isCutKiteSnagged(activeCut)) {
         state.tipPos.x = hookWorldPos.x;
         state.tipPos.y = hookWorldPos.y;
         state.tipPos.z = hookWorldPos.z;
+        const snagLocLabel = activeCut.snagPartLabel ?? 'nos galhos';
 
         if (isReelingHeld || reelPulseTriggered) {
-          state.reelPhase += dt * 12;
-          if (!activeCut.snagShoveOffset) activeCut.snagShoveOffset = { x: 0, y: 0, z: 0 };
-          if (!activeCut.snagShoveVel) activeCut.snagShoveVel = { x: 0, y: 0, z: 0 };
-          const tugDirX = kiteDxToHand / kiteDistToHand;
-          const tugDirY = kiteDyToHand / kiteDistToHand;
-          const tugDirZ = kiteDzToHand / kiteDistToHand;
-          const impulse = (reelPulseTriggered ? 1.85 : 1.15 * dt * 10) * spec.snagPullBonus;
-          activeCut.snagShoveVel.x = clamp(activeCut.snagShoveVel.x + tugDirX * impulse, -2.6, 2.6);
-          activeCut.snagShoveVel.y = clamp(activeCut.snagShoveVel.y + tugDirY * impulse * 0.8, -2.2, 2.2);
-          activeCut.snagShoveVel.z = clamp(activeCut.snagShoveVel.z + tugDirZ * impulse, -2.6, 2.6);
-
-          const res = Math.max(0.45, activeCut.snagResistance ?? 1.0);
-          const progStep =
-            ((isReelingHeld ? 0.56 * dt : 0) + (reelPulseTriggered ? 0.34 : 0)) *
-            (spec.snagPullBonus / res);
-          activeCut.snagUntangleProgress = clamp(
-            (activeCut.snagUntangleProgress ?? 0) + progStep,
-            0,
-            1,
+          const solidPullBlock = input.obstacleIndex?.evaluateSolidSegmentBlock(
+            handOrigin.x,
+            handOrigin.y,
+            handOrigin.z,
+            hookWorldPos.x,
+            hookWorldPos.y,
+            hookWorldPos.z,
           );
-          result.untangleProgressPct = Math.round(activeCut.snagUntangleProgress * 100);
-
-          if (activeCut.snagUntangleProgress >= 1.0) {
-            activeCut.treeSnagged = false;
-            activeCut.snaggedTreeId = null;
-            activeCut.treeReleaseImmunitySec = 3.2;
-            activeCut.snagLineCaughtOnBranch = false;
-            activeCut.snagBranchPoint = null;
-            activeCut.hasLanded = false;
-            activeCut.x += activeCut.snagShoveOffset.x;
-            activeCut.y += activeCut.snagShoveOffset.y;
-            activeCut.z += activeCut.snagShoveOffset.z;
-            activeCut.snagShoveOffset = { x: 0, y: 0, z: 0 };
-            activeCut.snagShoveVel = { x: 0, y: 0, z: 0 };
-            activeCut.vx = tugDirX * 2.2;
-            activeCut.vy = -1.6;
-            activeCut.vz = tugDirZ * 2.2;
-            if (state.hookedSegmentKind === 'rabiola') {
-              state.hookedTargetKind = 'rabiola';
-            } else {
-              state.hookedTargetKind = 'trailing_line';
-            }
-            result.freedSnaggedCutKite = activeCut;
-            result.untangleProgressPct = 100;
-            result.statusMessage = `${activeCut.kiteName} soltou dos galhos! Continue puxando para recolher.`;
+          if (solidPullBlock) {
+            result.untangleProgressPct = Math.round((activeCut.snagUntangleProgress ?? 0) * 100);
+            result.statusMessage = `Puxada bloqueada por ${solidPullBlock.partLabel} — contorne o obstáculo para puxar ${activeCut.kiteName}.`;
           } else {
-            result.statusMessage = `Puxando ${activeCut.kiteName} dos galhos (${result.untangleProgressPct}%)...`;
+            state.reelPhase += dt * 12;
+            if (!activeCut.snagShoveOffset) activeCut.snagShoveOffset = { x: 0, y: 0, z: 0 };
+            if (!activeCut.snagShoveVel) activeCut.snagShoveVel = { x: 0, y: 0, z: 0 };
+            const tugDirX = kiteDxToHand / kiteDistToHand;
+            const tugDirY = kiteDyToHand / kiteDistToHand;
+            const tugDirZ = kiteDzToHand / kiteDistToHand;
+            const impulse = (reelPulseTriggered ? 1.85 : 1.15 * dt * 10) * spec.snagPullBonus;
+            activeCut.snagShoveVel.x = clamp(activeCut.snagShoveVel.x + tugDirX * impulse, -2.6, 2.6);
+            activeCut.snagShoveVel.y = clamp(activeCut.snagShoveVel.y + tugDirY * impulse * 0.8, -2.2, 2.2);
+            activeCut.snagShoveVel.z = clamp(activeCut.snagShoveVel.z + tugDirZ * impulse, -2.6, 2.6);
+
+            const res = Math.max(0.45, activeCut.snagResistance ?? 1.0);
+            const progStep =
+              ((isReelingHeld ? 0.56 * dt : 0) + (reelPulseTriggered ? 0.34 : 0)) *
+              (spec.snagPullBonus / res);
+            activeCut.snagUntangleProgress = clamp(
+              (activeCut.snagUntangleProgress ?? 0) + progStep,
+              0,
+              1,
+            );
+            result.untangleProgressPct = Math.round(activeCut.snagUntangleProgress * 100);
+
+            if (activeCut.snagUntangleProgress >= 1.0) {
+              releaseCutKiteObstacleSnag(
+                activeCut,
+                { x: tugDirX * 2.2, y: -1.6, z: tugDirZ * 2.2 },
+                3.2,
+              );
+              if (state.hookedSegmentKind === 'rabiola') {
+                state.hookedTargetKind = 'rabiola';
+              } else {
+                state.hookedTargetKind = 'trailing_line';
+              }
+              result.freedSnaggedCutKite = activeCut;
+              result.untangleProgressPct = 100;
+              result.statusMessage = `${activeCut.kiteName} soltou (${snagLocLabel})! Continue puxando para recolher.`;
+            } else {
+              result.statusMessage = `Puxando ${activeCut.kiteName} (${snagLocLabel}) (${result.untangleProgressPct}%)...`;
+            }
           }
         } else {
           result.untangleProgressPct = Math.round((activeCut.snagUntangleProgress ?? 0) * 100);
@@ -1404,6 +1498,19 @@ export function stepMarimbaPhysics(
               groundHeightFn,
               nearbyCapsules,
             );
+            if (input.obstacleIndex) {
+              const sc = input.obstacleIndex.resolvePointSolidClearance(
+                nextPt.x,
+                nextPt.y,
+                nextPt.z,
+                0.22,
+              );
+              if (sc.collided) {
+                nextPt.x = sc.x;
+                nextPt.y = sc.y;
+                nextPt.z = sc.z;
+              }
+            }
             activeCut.x = nextPt.x;
             activeCut.z = nextPt.z;
             if (activeCut.hasLanded) {
@@ -1603,6 +1710,7 @@ export function stepMarimbaPhysics(
       isTaut,
       dt,
       nearbyCapsules,
+      input.obstacleIndex,
     );
   }
   syncPrevNodesFromCurrent(state);

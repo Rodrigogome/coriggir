@@ -6,6 +6,13 @@ import type { RabiolaSnagPin } from './kiteRabiola';
 import { CANAVIAL_BOUNDS, getCaneVegetationAt } from './pipaoRabioludoLayout';
 import type { TreeSpec } from './types';
 import { queryTreesInBounds } from './worldLayout';
+import {
+  computeKiteFrameSamplePoints,
+  type ObstacleSnagBy,
+  type ObstacleSnagHit,
+  type ObstacleSnagKind,
+  type WorldObstacleSnagIndex,
+} from './obstacleSnag';
 
 const _cutTreeQueryScratch: TreeSpec[] = [];
 
@@ -1014,7 +1021,7 @@ export interface CutKiteEntityState {
   aparoHangRadius?: number;
   aparoAnchorY?: number;
   aparoHangDrop?: number;
-  // Tree-canopy snagging state for real severed kites
+  // Tree-canopy & world obstacle snagging state (wires, poles, trees, palms, roofs, antennas, walls)
   treeSnagged?: boolean;
   snaggedTreeId?: string | null;
   snagHeightAboveGround?: number;
@@ -1027,6 +1034,18 @@ export interface CutKiteEntityState {
   snagShoveOffset?: Vec3;
   snagShoveVel?: Vec3;
   lastBambooContactTime?: number;
+  obstacleSnagged?: boolean;
+  snagKind?: ObstacleSnagKind | null;
+  snagBy?: ObstacleSnagBy | null;
+  snagObstacleId?: string | null;
+  snagPartLabel?: string | null;
+  snagAnchor?: Vec3 | null;
+  snagNormal?: Vec3 | null;
+  snagTangent?: Vec3 | null;
+  snagRabiolaParamU?: number | null;
+  snagLineParamU?: number | null;
+  snagWindLoad?: number;
+  snagReleaseThreshold?: number;
   // Continuous voada ("pipa voada") aerodynamic state
   voadaInitialized?: boolean;
   voadaStability?: number;
@@ -1117,7 +1136,158 @@ export function createCutKiteFromPlayerState(params: {
     cutInitDirZ: initSpeed > 0.5 ? playerKite.vz * invSpd : 0,
     cutWhileMoving,
     cutWasPulling,
+    ...(playerKite.obstacleSnagged
+      ? {
+          obstacleSnagged: true,
+          treeSnagged:
+            playerKite.snagKind === 'tree_branch' ||
+            playerKite.snagKind === 'tree_canopy' ||
+            playerKite.snagKind === 'palm',
+          snaggedTreeId:
+            playerKite.snagKind === 'tree_branch' ||
+            playerKite.snagKind === 'tree_canopy' ||
+            playerKite.snagKind === 'palm'
+              ? (playerKite.snagObstacleId ?? null)
+              : null,
+          snagKind: playerKite.snagKind ?? null,
+          snagBy: playerKite.snagBy ?? null,
+          snagObstacleId: playerKite.snagObstacleId ?? null,
+          snagPartLabel: playerKite.snagPartLabel ?? null,
+          snagAnchor: playerKite.snagAnchor ? { ...playerKite.snagAnchor } : null,
+          snagNormal: playerKite.snagNormal ? { ...playerKite.snagNormal } : null,
+          snagTangent: playerKite.snagTangent ? { ...playerKite.snagTangent } : null,
+          snagRabiolaParamU: playerKite.snagRabiolaParamU ?? null,
+          snagResistance: playerKite.snagResistance ?? 0.9,
+          snagReleaseThreshold: clamp(1.9 * (playerKite.snagResistance ?? 0.9), 1.3, 3.6),
+          snagWindLoad: 0,
+          snagLocalYaw: playerKite.yaw,
+          snagUntangleProgress: 0,
+          snagShoveOffset: { x: 0, y: 0, z: 0 },
+          snagShoveVel: { x: 0, y: 0, z: 0 },
+        }
+      : {}),
   };
+}
+
+export function isCutKiteSnagged(cut: Pick<CutKiteEntityState, 'obstacleSnagged' | 'treeSnagged'>): boolean {
+  return Boolean(cut.obstacleSnagged || cut.treeSnagged);
+}
+
+export function clearCutKiteObstacleSnagFields(cut: CutKiteEntityState): void {
+  cut.treeSnagged = false;
+  cut.snaggedTreeId = null;
+  cut.obstacleSnagged = false;
+  cut.snagKind = null;
+  cut.snagBy = null;
+  cut.snagObstacleId = null;
+  cut.snagPartLabel = null;
+  cut.snagAnchor = null;
+  cut.snagNormal = null;
+  cut.snagTangent = null;
+  cut.snagRabiolaParamU = null;
+  cut.snagLineParamU = null;
+  cut.snagWindLoad = 0;
+  cut.snagReleaseThreshold = undefined;
+  cut.snagLineCaughtOnBranch = false;
+  cut.snagBranchPoint = null;
+  cut.snagShoveOffset = { x: 0, y: 0, z: 0 };
+  cut.snagShoveVel = { x: 0, y: 0, z: 0 };
+}
+
+export function applyObstacleSnagToCutKite(
+  cut: CutKiteEntityState,
+  hit: ObstacleSnagHit,
+  groundHeightFn: (x: number, z: number) => number = () => 0,
+): void {
+  const isTreeOrPalm =
+    hit.snagKind === 'tree_branch' || hit.snagKind === 'tree_canopy' || hit.snagKind === 'palm';
+  cut.obstacleSnagged = true;
+  cut.treeSnagged = isTreeOrPalm;
+  cut.snaggedTreeId = isTreeOrPalm ? hit.obstacleId : null;
+  cut.snagKind = hit.snagKind;
+  cut.snagBy = hit.snagBy;
+  cut.snagObstacleId = hit.obstacleId;
+  cut.snagPartLabel = hit.partLabel;
+  cut.snagAnchor = { x: hit.contactPoint.x, y: hit.contactPoint.y, z: hit.contactPoint.z };
+  cut.snagNormal = { x: hit.normal.x, y: hit.normal.y, z: hit.normal.z };
+  cut.snagTangent = { x: hit.tangent.x, y: hit.tangent.y, z: hit.tangent.z };
+  cut.snagRabiolaParamU = hit.snagBy === 'rabiola' ? hit.rabiolaParamU : null;
+  cut.snagLineParamU = hit.snagBy === 'line' ? hit.lineParamU : null;
+  cut.snagResistance = hit.resistance;
+  cut.snagWindLoad = 0;
+  cut.snagReleaseThreshold = clamp(
+    2.1 * hit.resistance + (cut.rabiolaMeters > 0 ? 0.35 : 0),
+    1.35,
+    3.8,
+  );
+  cut.snagUntangleProgress = 0;
+  cut.snagLocalYaw = cut.yaw;
+  cut.snagShoveOffset = { x: 0, y: 0, z: 0 };
+  cut.snagShoveVel = { x: 0, y: 0, z: 0 };
+
+  const rawGroundY = groundHeightFn(hit.contactPoint.x, hit.contactPoint.z);
+  if (hit.snagBy === 'body') {
+    if (hit.solidPushOut) {
+      cut.x = hit.solidPushOut.x;
+      cut.y = Math.max(rawGroundY + 0.36, hit.solidPushOut.y);
+      cut.z = hit.solidPushOut.z;
+    } else {
+      cut.x = hit.contactPoint.x + hit.normal.x * 0.08;
+      cut.y = Math.max(rawGroundY + 0.36, hit.contactPoint.y + hit.normal.y * 0.08);
+      cut.z = hit.contactPoint.z + hit.normal.z * 0.08;
+    }
+    cut.snagLineCaughtOnBranch = (cut.trailingLineMeters ?? 0) >= 1.2 && isTreeOrPalm;
+    cut.snagBranchPoint = cut.snagLineCaughtOnBranch ? { ...hit.contactPoint } : null;
+  } else if (hit.snagBy === 'rabiola') {
+    const hangDrop = clamp(
+      0.72 + (1 - hit.rabiolaParamU * 0.45) * Math.max(0.8, cut.rabiolaMeters) * 0.2,
+      0.72,
+      2.6,
+    );
+    cut.x = hit.contactPoint.x + hit.normal.x * 0.16;
+    cut.y = Math.max(rawGroundY + 0.38, hit.contactPoint.y - hangDrop);
+    cut.z = hit.contactPoint.z + hit.normal.z * 0.16;
+    cut.snagLineCaughtOnBranch = false;
+    cut.snagBranchPoint = { ...hit.contactPoint };
+  } else {
+    // snagged by trailing line
+    const lineDrop = clamp(
+      0.85 + (1 - hit.lineParamU) * Math.min(4.2, cut.trailingLineMeters ?? 3.0) * 0.42,
+      0.85,
+      3.1,
+    );
+    cut.x = hit.contactPoint.x + hit.normal.x * 0.14;
+    cut.y = Math.max(rawGroundY + 0.38, hit.contactPoint.y - lineDrop);
+    cut.z = hit.contactPoint.z + hit.normal.z * 0.14;
+    cut.snagLineCaughtOnBranch = true;
+    cut.snagBranchPoint = { ...hit.contactPoint };
+  }
+
+  cut.snagHeightAboveGround = Math.max(0.4, cut.y - rawGroundY);
+  cut.vx = 0;
+  cut.vy = 0;
+  cut.vz = 0;
+  cut.hasLanded = false;
+}
+
+export function releaseCutKiteObstacleSnag(
+  cut: CutKiteEntityState,
+  releaseVel?: Vec3,
+  immunitySec = 3.0,
+): void {
+  const shove = cut.snagShoveOffset;
+  if (shove) {
+    cut.x += shove.x;
+    cut.y += shove.y;
+    cut.z += shove.z;
+  }
+  clearCutKiteObstacleSnagFields(cut);
+  cut.snagUntangleProgress = 1;
+  cut.treeReleaseImmunitySec = immunitySec;
+  cut.hasLanded = false;
+  cut.vx = releaseVel?.x ?? 0.35;
+  cut.vy = releaseVel?.y ?? -1.65;
+  cut.vz = releaseVel?.z ?? 0.35;
 }
 
 export const KITE_TAIL_LOCAL_OFFSET: Vec3 = { x: 0, y: -0.66, z: 0 };
@@ -1768,9 +1938,17 @@ function initializeCutKiteVoadaState(
   cut.voadaBicoAngVel = 0;
 }
 
+export interface CutKiteGlideStepExtra {
+  obstacleIndex?: WorldObstacleSnagIndex | null;
+  rabiolaPositions?: Float32Array | null;
+  rabiolaNodeCount?: number;
+  trailingPositions?: Float32Array | null;
+  trailingNodeCount?: number;
+}
+
 /**
  * Simulates both hooked (aparada) kite motion and unhooked (avoada) post-cut glide & descent,
- * including real physical canopy snagging when drifting into tree foliage.
+ * including real physical snagging on wires, poles, trees, palms, roofs, antennas, and walls.
  */
 export function stepCutKiteGlideFall(
   cut: CutKiteEntityState,
@@ -1778,6 +1956,7 @@ export function stepCutKiteGlideFall(
   dt: number,
   groundHeightFn: (x: number, z: number) => number,
   trees?: readonly TreeSpec[],
+  extra?: CutKiteGlideStepExtra,
 ): void {
   if (cut.collected) return;
 
@@ -1786,8 +1965,7 @@ export function stepCutKiteGlideFall(
   }
 
   if (cut.hookedToPlayer) {
-    cut.treeSnagged = false;
-    cut.snaggedTreeId = null;
+    clearCutKiteObstacleSnagFields(cut);
     cut.cutElapsed += dt;
     cut.hasLanded = false;
     cut.voadaEmboloIntensity = 0;
@@ -1869,7 +2047,7 @@ export function stepCutKiteGlideFall(
     return;
   }
 
-  if (cut.treeSnagged) {
+  if (isCutKiteSnagged(cut)) {
     cut.cutElapsed += dt;
     cut.hasLanded = false;
     cut.vx = 0;
@@ -1878,24 +2056,84 @@ export function stepCutKiteGlideFall(
     cut.voadaEmboloIntensity = 0;
     cut.voadaBicoAngVel = 0;
 
-    // Spring-damper physical shove response when bumped/worked by a bamboo pole
+    // Live wind-driven structural oscillation & pendulum sway around real snag point
     if (!cut.snagShoveOffset) cut.snagShoveOffset = { x: 0, y: 0, z: 0 };
     if (!cut.snagShoveVel) cut.snagShoveVel = { x: 0, y: 0, z: 0 };
-    const stiff = 26.0;
-    const damp = 7.5;
-    cut.snagShoveVel.x += (-cut.snagShoveOffset.x * stiff - cut.snagShoveVel.x * damp) * dt;
-    cut.snagShoveVel.y += (-cut.snagShoveOffset.y * stiff - cut.snagShoveVel.y * damp) * dt;
-    cut.snagShoveVel.z += (-cut.snagShoveOffset.z * stiff - cut.snagShoveVel.z * damp) * dt;
-    cut.snagShoveOffset.x = clamp(cut.snagShoveOffset.x + cut.snagShoveVel.x * dt, -0.55, 0.55);
-    cut.snagShoveOffset.y = clamp(cut.snagShoveOffset.y + cut.snagShoveVel.y * dt, -0.45, 0.45);
-    cut.snagShoveOffset.z = clamp(cut.snagShoveOffset.z + cut.snagShoveVel.z * dt, -0.55, 0.55);
 
-    const sway = cut.cutElapsed * 2.4 + cut.swayPhase;
-    const shoveTilt = (cut.snagShoveOffset.x + cut.snagShoveOffset.z) * 0.65;
-    cut.pitch = -0.58 + Math.sin(sway) * 0.08 + cut.snagShoveOffset.y * 0.8;
-    cut.roll = Math.cos(sway * 0.85) * 0.14 + shoveTilt;
+    const windHoriz = Math.hypot(wind.x, wind.z);
+    const wDirX = windHoriz > 0.12 ? wind.x / windHoriz : 0;
+    const wDirZ = windHoriz > 0.12 ? wind.z / windHoriz : 1;
+    const crossX = -wDirZ;
+    const crossZ = wDirX;
+    const swayFreq = 2.1 + Math.min(2.2, windHoriz * 0.15);
+    const sway = cut.cutElapsed * swayFreq + cut.swayPhase;
+    const gustFlutter = Math.sin(sway) * 0.72 + Math.cos(sway * 1.73 + 0.6) * 0.28;
+    const windPushGain = clamp(windHoriz * 0.28, 0.35, 3.6);
+    const isHanging = cut.snagBy === 'rabiola' || cut.snagBy === 'line';
+    const hangAmp = isHanging ? 1.55 : 0.78;
+
+    const windForceX =
+      (wDirX * (0.45 + 0.35 * Math.sin(sway * 0.7)) + crossX * gustFlutter * 0.95) *
+      windPushGain *
+      hangAmp;
+    const windForceY =
+      (Math.cos(sway * 1.35) * 0.42 + wind.y * 0.22) * windPushGain * (isHanging ? 0.52 : 0.35);
+    const windForceZ =
+      (wDirZ * (0.45 + 0.35 * Math.sin(sway * 0.7)) + crossZ * gustFlutter * 0.95) *
+      windPushGain *
+      hangAmp;
+
+    const stiff = isHanging ? 15.0 : 26.0;
+    const damp = isHanging ? 5.2 : 7.4;
+    cut.snagShoveVel.x += (-cut.snagShoveOffset.x * stiff + windForceX - cut.snagShoveVel.x * damp) * dt;
+    cut.snagShoveVel.y += (-cut.snagShoveOffset.y * stiff + windForceY - cut.snagShoveVel.y * damp) * dt;
+    cut.snagShoveVel.z += (-cut.snagShoveOffset.z * stiff + windForceZ - cut.snagShoveVel.z * damp) * dt;
+
+    const maxShoveXZ = isHanging ? 0.85 : 0.48;
+    const maxShoveY = isHanging ? 0.45 : 0.36;
+    cut.snagShoveOffset.x = clamp(cut.snagShoveOffset.x + cut.snagShoveVel.x * dt, -maxShoveXZ, maxShoveXZ);
+    cut.snagShoveOffset.y = clamp(cut.snagShoveOffset.y + cut.snagShoveVel.y * dt, -maxShoveY, maxShoveY);
+    cut.snagShoveOffset.z = clamp(cut.snagShoveOffset.z + cut.snagShoveVel.z * dt, -maxShoveXZ, maxShoveXZ);
+
+    // Keep dangling kites physically tethered below their anchor without clipping through solid geometry
+    if (extra?.obstacleIndex && cut.snagAnchor) {
+      const solidCheck = extra.obstacleIndex.resolvePointSolidClearance(
+        cut.x + cut.snagShoveOffset.x,
+        cut.y + cut.snagShoveOffset.y,
+        cut.z + cut.snagShoveOffset.z,
+        0.18,
+      );
+      if (solidCheck.collided) {
+        cut.snagShoveOffset.x = clamp(solidCheck.x - cut.x, -maxShoveXZ, maxShoveXZ);
+        cut.snagShoveOffset.y = clamp(solidCheck.y - cut.y, -maxShoveY, maxShoveY);
+        cut.snagShoveOffset.z = clamp(solidCheck.z - cut.z, -maxShoveXZ, maxShoveXZ);
+      }
+    }
+
+    const minGroundClear = groundHeightFn(cut.x, cut.z) + 0.32;
+    if (cut.y + cut.snagShoveOffset.y < minGroundClear) {
+      cut.snagShoveOffset.y = Math.max(-maxShoveY, minGroundClear - cut.y);
+    }
+
+    const shoveTilt = (cut.snagShoveOffset.x + cut.snagShoveOffset.z) * 0.68;
+    const windPitch = isHanging ? -0.34 : -0.52;
+    cut.pitch = windPitch + Math.sin(sway) * (0.09 + Math.min(0.12, windHoriz * 0.01)) + cut.snagShoveOffset.y * 0.72;
+    cut.roll = Math.cos(sway * 0.85) * (0.16 + Math.min(0.22, windHoriz * 0.015)) + shoveTilt;
     if (cut.snagLocalYaw !== undefined) {
-      cut.yaw = cut.snagLocalYaw + Math.sin(sway * 0.6) * 0.08 + shoveTilt * 0.45;
+      cut.yaw = cut.snagLocalYaw + Math.sin(sway * 0.65) * 0.14 + shoveTilt * 0.45;
+    }
+
+    // Strong wind gusts can eventually shake loose lightly-snagged kites back into natural freefall
+    if (cut.snagReleaseThreshold !== undefined && windHoriz > 8.8) {
+      const gustExcess = windHoriz - 8.8;
+      cut.snagWindLoad = (cut.snagWindLoad ?? 0) + gustExcess * 0.42 * dt;
+      if (cut.snagWindLoad >= cut.snagReleaseThreshold) {
+        releaseCutKiteObstacleSnag(
+          cut,
+          { x: wind.x * 0.38, y: -1.45, z: wind.z * 0.38 },
+          3.2,
+        );
+      }
     }
     return;
   }
@@ -2321,14 +2559,68 @@ export function stepCutKiteGlideFall(
   const rawGroundY = groundHeightFn(cut.x, cut.z);
   const floorY = rawGroundY + 0.24;
 
-  // Real canopy snag check when drifting cut kite descends near tree foliage
-  if (
+  // Full-world real-geometry obstacle snag detection (wires, poles, trees, palms, roofs, antennas, eaves, walls)
+  if (extra?.obstacleIndex) {
+    if (!(cut.treeReleaseImmunitySec && cut.treeReleaseImmunitySec > 0) && cut.y > floorY + 0.35) {
+      const framePts = computeKiteFrameSamplePoints(
+        cut.x,
+        cut.y,
+        cut.z,
+        cut.yaw,
+        cut.pitch,
+        cut.roll,
+        cut.kiteScale ?? 2.2,
+      );
+      const hit = extra.obstacleIndex.detectKiteSnag({
+        x: cut.x,
+        y: cut.y,
+        z: cut.z,
+        yaw: cut.yaw,
+        pitch: cut.pitch,
+        roll: cut.roll,
+        kiteScale: cut.kiteScale ?? 2.2,
+        samplePoints: framePts,
+        rabiolaPositions: extra.rabiolaPositions ?? null,
+        rabiolaNodeCount: extra.rabiolaNodeCount ?? 0,
+        trailingPositions: extra.trailingPositions ?? null,
+        trailingNodeCount: extra.trailingNodeCount ?? 0,
+      });
+      if (hit) {
+        applyObstacleSnagToCutKite(cut, hit, groundHeightFn);
+        return;
+      }
+    }
+
+    // Even during release immunity, prevent free-falling kites from penetrating solid walls, roofs, or poles
+    const solidClear = extra.obstacleIndex.resolvePointSolidClearance(cut.x, cut.y, cut.z, 0.24);
+    if (solidClear.collided) {
+      const pDx = solidClear.x - cut.x;
+      const pDy = solidClear.y - cut.y;
+      const pDz = solidClear.z - cut.z;
+      const pLen = Math.hypot(pDx, pDy, pDz);
+      cut.x = solidClear.x;
+      cut.y = Math.max(floorY, solidClear.y);
+      cut.z = solidClear.z;
+      if (pLen > 1e-4) {
+        const nx = pDx / pLen;
+        const ny = pDy / pLen;
+        const nz = pDz / pLen;
+        const vDot = cut.vx * nx + cut.vy * ny + cut.vz * nz;
+        if (vDot < 0) {
+          cut.vx -= nx * vDot * 1.18;
+          cut.vy -= ny * vDot * 1.18;
+          cut.vz -= nz * vDot * 1.18;
+        }
+      }
+    }
+  } else if (
     trees &&
     trees.length > 0 &&
     !(cut.treeReleaseImmunitySec && cut.treeReleaseImmunitySec > 0) &&
     cut.y > floorY + 1.1 &&
     cut.y <= floorY + 22.0
   ) {
+    // Legacy canopy snag fallback when no WorldObstacleSnagIndex is supplied
     queryTreesInBounds(
       trees,
       cut.x - 6,
@@ -2351,6 +2643,11 @@ export function stepCutKiteGlideFall(
       if (distSq <= catchR * catchR) {
         cut.y = Math.max(rawGroundY + 1.6, Math.min(canopy.y + canopy.radius * 0.55, cut.y));
         cut.treeSnagged = true;
+        cut.obstacleSnagged = true;
+        cut.snagKind = 'tree_canopy';
+        cut.snagBy = 'body';
+        cut.snagObstacleId = tree.id;
+        cut.snagPartLabel = 'copa da árvore';
         cut.snaggedTreeId = tree.id;
         cut.snagHeightAboveGround = Math.max(1.5, cut.y - rawGroundY);
         cut.snagLocalYaw = cut.yaw;
@@ -2365,6 +2662,7 @@ export function stepCutKiteGlideFall(
           y: cut.y + 0.12,
           z: cut.z + (canopy.z - cut.z) * 0.25,
         };
+        cut.snagAnchor = { x: cut.x, y: cut.y, z: cut.z };
         cut.snagShoveOffset = { x: 0, y: 0, z: 0 };
         cut.snagShoveVel = { x: 0, y: 0, z: 0 };
         cut.vx = 0;
@@ -2376,9 +2674,9 @@ export function stepCutKiteGlideFall(
     }
   }
 
-  // If the kite detached from canopy leaves while its trailing line is still draped over a branch,
+  // If the kite detached from obstacle/canopy while its trailing line is still draped,
   // simulate physical line tension tethering below snagBranchPoint until line clears or hits ground.
-  if (!cut.treeSnagged && cut.snagLineCaughtOnBranch && cut.snagBranchPoint) {
+  if (!isCutKiteSnagged(cut) && cut.snagLineCaughtOnBranch && cut.snagBranchPoint) {
     const bp = cut.snagBranchPoint;
     const maxTether = Math.max(2.6, Math.min(cut.trailingLineMeters ?? 4.5, 5.8));
     const dx = cut.x - bp.x;
@@ -2433,7 +2731,7 @@ export function canRecoverCutKite(
   cut: CutKiteEntityState,
   playerPos: Vec3,
 ): boolean {
-  if (cut.collected || cut.treeSnagged) return false;
+  if (cut.collected || isCutKiteSnagged(cut)) return false;
   const dx = cut.x - playerPos.x;
   const dz = cut.z - playerPos.z;
   const horiz = Math.hypot(dx, dz);
@@ -2453,7 +2751,7 @@ export interface CutKiteBambooPokeResult {
 
 /**
  * Checks whether an upward Bamboo pole poke aimed from the player reaches a
- * real tree-snagged CutKiteEntityState, releasing it to fall cleanly to the ground.
+ * real snagged CutKiteEntityState, releasing it to fall cleanly to the ground.
  */
 export function attemptBambooFreeCutKite(
   cutKites: CutKiteEntityState[],
@@ -2477,7 +2775,7 @@ export function attemptBambooFreeCutKite(
 
   for (let i = 0; i < cutKites.length; i++) {
     const k = cutKites[i];
-    if (k.collected || !k.treeSnagged) continue;
+    if (k.collected || !isCutKiteSnagged(k)) continue;
     const vx = k.x - originX;
     const vy = k.y - originY;
     const vz = k.z - originZ;
@@ -2499,18 +2797,11 @@ export function attemptBambooFreeCutKite(
   }
 
   if (bestInReach) {
-    bestInReach.treeSnagged = false;
-    bestInReach.snaggedTreeId = null;
-    bestInReach.snagLineCaughtOnBranch = false;
-    bestInReach.snagBranchPoint = null;
-    bestInReach.snagUntangleProgress = 1;
-    bestInReach.snagShoveOffset = { x: 0, y: 0, z: 0 };
-    bestInReach.snagShoveVel = { x: 0, y: 0, z: 0 };
-    bestInReach.treeReleaseImmunitySec = 3.2;
-    bestInReach.hasLanded = false;
-    bestInReach.vx = dx * 1.45;
-    bestInReach.vy = -2.4;
-    bestInReach.vz = dz * 1.45;
+    releaseCutKiteObstacleSnag(
+      bestInReach,
+      { x: dx * 1.45, y: -2.4, z: dz * 1.45 },
+      3.2,
+    );
     return {
       hit: true,
       freedKite: bestInReach,
@@ -2545,7 +2836,7 @@ export interface CutKiteLineDragResult {
 
 /**
  * Handles pulling a severed kite's trailing line ([T]):
- * - If tree-snagged, line locks taut in the branches and prompts for a Bamboo pole ([F]).
+ * - If obstacle-snagged, line locks taut and requires reaching/freeing with Bamboo or Marimba.
  * - If only the trailing line is caught on a branch after the kite dropped, pulling slides it free!
  * - If landed or gliding freely, drags the kite toward the player for [E] collection.
  */
@@ -2559,13 +2850,14 @@ export function stepCutKiteLineDrag(
   if (cut.collected) {
     return { pulled: false, blockedBySnag: false, arrived: false, message: null };
   }
-  if (cut.treeSnagged) {
+  if (isCutKiteSnagged(cut)) {
     const h = cut.snagHeightAboveGround ?? 4.0;
+    const where = cut.snagPartLabel ?? 'nos galhos';
     return {
       pulled: false,
       blockedBySnag: true,
       arrived: false,
-      message: `Linha presa nos galhos (~${h.toFixed(1)}m)! Use um Bambu [F] ou Clique para derrubar.`,
+      message: `Linha presa em ${where} (~${h.toFixed(1)}m)! Use o Bambu [F] ou Marimba [H].`,
     };
   }
   if (cut.snagLineCaughtOnBranch) {

@@ -46,6 +46,8 @@ export interface TailKiteState {
   voadaSpinDir?: number;
   /** Tempo acumulado de simulação da cena em segundos. */
   elapsedTime: number;
+  /** Resolvedor opcional de colisão contra estruturas sólidas (telhados, postes, muros, troncos). */
+  solidObstacleResolver?: ((x: number, y: number, z: number) => Vec3Like | null) | null;
 }
 
 export interface RibbonParticleChain {
@@ -1429,14 +1431,28 @@ export class TailPhysics {
         }
       }
 
-      // Colisão com o terreno na última iteração (evita reamostrar quando bem acima do solo)
+      // Colisão com o terreno e estruturas sólidas na última iteração
       if (iter === cfg.constraintIterations - 1) {
+        const solidResolver = kiteState.solidObstacleResolver;
         for (let i = startSpineIdx; i < this.spineNodeCount; i++) {
           const idx = i * 3;
-          const sy = this.spinePos[idx + 1];
+          let sx = this.spinePos[idx];
+          let sy = this.spinePos[idx + 1];
+          let sz = this.spinePos[idx + 2];
           if (sy <= this.spineGroundCache[i] + 3.0) {
-            const gy = this.sampleSpineGround(i, this.spinePos[idx], this.spinePos[idx + 2], sy, groundHeightFn) + 0.035;
-            if (sy < gy) this.spinePos[idx + 1] = gy;
+            const gy = this.sampleSpineGround(i, sx, sz, sy, groundHeightFn) + 0.035;
+            if (sy < gy) {
+              sy = gy;
+              this.spinePos[idx + 1] = gy;
+            }
+          }
+          if (solidResolver) {
+            const pushed = solidResolver(sx, sy, sz);
+            if (pushed) {
+              this.spinePos[idx] = pushed.x;
+              this.spinePos[idx + 1] = pushed.y;
+              this.spinePos[idx + 2] = pushed.z;
+            }
           }
         }
       }

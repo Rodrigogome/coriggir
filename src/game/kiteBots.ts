@@ -39,6 +39,7 @@ import {
   getCutKiteFaceNormal,
   getHookedKiteAttachWorld,
   getVoadaModelPhysicsProfile,
+  isCutKiteSnagged,
   isSameLineContact,
   measurePolylineSliceLengths,
   RABIOLA_SNAG_CONSTANTS,
@@ -112,6 +113,7 @@ import {
 import { computeLineDuelRates, getLineTypeSpec } from './kiteLineTypes';
 import { buildBrazilianKite, type BrazilianKiteInstance } from './kiteModel';
 import {
+  applyObstacleSnagToFlyingKite,
   createInitialKiteState,
   createKiteActionsController,
   evaluateWindFieldAt,
@@ -123,6 +125,7 @@ import {
   type KiteActionsInterface,
   type KitePhysicsState,
 } from './kitePhysics';
+import { WorldObstacleSnagIndex } from './obstacleSnag';
 import { CANAVIAL_BOUNDS } from './pipaoRabioludoLayout';
 import {
   DetachedRabiolaEntity,
@@ -424,6 +427,7 @@ export interface BotSimState {
   lataoTargetTilt?: number;
   lataoCanavialTargetX?: number;
   lataoCanavialTargetZ?: number;
+  pendingWireSnap?: boolean;
 }
 
 function makeBotCustomConfig(
@@ -3165,10 +3169,28 @@ export function stepBotSim(
     actions.recolherLinha(dt * 0.8);
   }
 
+  if (sim.kite.obstacleSnagged) {
+    actions.soltarTenteio();
+    if (sim.kite.snagKind === 'power_wire') {
+      if (sim.kite.lineLength < sim.maxLineLength - 2) {
+        actions.soltarLinha(dt * 1.35);
+      }
+    } else {
+      const wiggleSide = ((Math.floor(elapsedTime * 1.4) + (sim.tenteioDir ?? 1)) % 2 === 0 ? 1 : -1) as -1 | 1;
+      actions.girarBico(wiggleSide);
+      if (sim.kite.lineLength > 12) {
+        actions.recolherLinha(dt * 0.85);
+      }
+    }
+  }
+
   const ctrl = actions.getControlInput();
   const wasPulling = sim.kite.isPulling;
   const wasReleasing = sim.kite.reelVelocity < -0.35;
   const stepRes = stepKitePhysics(sim.kite, sim.player, ctrl, elapsedTime, dt, groundHeightFn);
+  if (stepRes.snagWireSnap) {
+    sim.pendingWireSnap = true;
+  }
 
   // Track real maneuver telemetry on BotSimState for confrontation verification
   if (!wasPulling && sim.kite.isPulling) {
@@ -3266,6 +3288,30 @@ export function severBotKite(
     cutInitDirZ: initSpeed > 0.5 ? sim.kite.vz * invSpd : 0,
     cutWhileMoving,
     cutWasPulling: sim.kite.isPulling,
+    obstacleSnagged: Boolean(sim.kite.obstacleSnagged),
+    treeSnagged: Boolean(
+      sim.kite.obstacleSnagged &&
+      (sim.kite.snagKind === 'tree_branch' ||
+        sim.kite.snagKind === 'tree_canopy' ||
+        sim.kite.snagKind === 'palm'),
+    ),
+    snaggedTreeId:
+      sim.kite.obstacleSnagged &&
+      (sim.kite.snagKind === 'tree_branch' ||
+        sim.kite.snagKind === 'tree_canopy' ||
+        sim.kite.snagKind === 'palm')
+        ? (sim.kite.snagObstacleId ?? null)
+        : null,
+    snagKind: sim.kite.snagKind ?? null,
+    snagBy: sim.kite.snagBy ?? null,
+    snagObstacleId: sim.kite.snagObstacleId ?? null,
+    snagPartLabel: sim.kite.snagPartLabel ?? null,
+    snagAnchor: sim.kite.snagAnchor ? { ...sim.kite.snagAnchor } : null,
+    snagNormal: sim.kite.snagNormal ? { ...sim.kite.snagNormal } : null,
+    snagTangent: sim.kite.snagTangent ? { ...sim.kite.snagTangent } : null,
+    snagRabiolaParamU: sim.kite.snagRabiolaParamU ?? null,
+    snagResistance: sim.kite.snagResistance ?? undefined,
+    snagWindLoad: sim.kite.snagWindLoad ?? 0,
   };
 
   const currentStock = Math.max(0, sim.lineStockMeters ?? sim.maxLineLength);
@@ -4015,7 +4061,28 @@ export class KiteBotWorldManager {
   private _visualTick = 0;
   private worldTrees: readonly TreeSpec[] = [];
   private worldPowerWireSpans: readonly PowerWireSpan[] = [];
+  private worldObstacleIndex: WorldObstacleSnagIndex | null = null;
+  private fallbackObstacleIndex: WorldObstacleSnagIndex | null = null;
   private cutCounter = 0;
+
+  public setWorldObstacleIndex(index: WorldObstacleSnagIndex | null): void {
+    this.worldObstacleIndex = index;
+  }
+
+  private getEffectiveObstacleIndex(): WorldObstacleSnagIndex | null {
+    if (this.worldObstacleIndex) return this.worldObstacleIndex;
+    if (this.worldTrees.length === 0 && this.worldPowerWireSpans.length === 0) {
+      return null;
+    }
+    if (!this.fallbackObstacleIndex) {
+      this.fallbackObstacleIndex = new WorldObstacleSnagIndex({
+        trees: this.worldTrees,
+        powerWireSpans: this.worldPowerWireSpans,
+        groundHeightFn: surfaceHeightAt,
+      });
+    }
+    return this.fallbackObstacleIndex;
+  }
 
   public setMarimbaHookState(
     hook: {
@@ -4075,6 +4142,7 @@ export class KiteBotWorldManager {
       manualPlacements?: readonly BotPlacementSpec[];
       trees?: readonly TreeSpec[];
       powerWireSpans?: readonly PowerWireSpan[];
+      obstacleIndex?: WorldObstacleSnagIndex | null;
     },
   ) {
     this.scene = scene;
@@ -4082,6 +4150,7 @@ export class KiteBotWorldManager {
     this.castShadows = castShadows;
     this.worldTrees = opts?.trees ?? [];
     this.worldPowerWireSpans = opts?.powerWireSpans ?? [];
+    this.worldObstacleIndex = opts?.obstacleIndex ?? null;
 
     const sims = opts?.manualPlacements
       ? createBotSimsFromPlacements(opts.manualPlacements)
@@ -4378,7 +4447,7 @@ export class KiteBotWorldManager {
     aparoTargets.length = 0;
     for (let k = 0; k < this.cutKites.length; k++) {
       const st = this.cutKites[k].state;
-      if (st.collected || st.hasLanded || st.treeSnagged || st.hookedToPlayer) continue;
+      if (st.collected || st.hasLanded || isCutKiteSnagged(st) || st.hookedToPlayer) continue;
       if (st.fromPlayer && st.cutElapsed < 0.75) continue;
       const idx = aparoTargets.length;
       let slot = this._aparoTargetsPool[idx];
@@ -4547,6 +4616,43 @@ export class KiteBotWorldManager {
         }
         b.line.setVisible(true);
         b.pendingLaunchReset = true;
+      }
+      if (isFlyingNow) {
+        if (b.sim.pendingWireSnap) {
+          b.sim.pendingWireSnap = false;
+          this.spawnCutKiteFromBot(b, 0.65);
+          continue;
+        }
+        const obsIndex = this.getEffectiveObstacleIndex();
+        if (
+          obsIndex &&
+          !b.sim.kite.obstacleSnagged &&
+          !(b.sim.kite.snagReleaseCooldownSec && b.sim.kite.snagReleaseCooldownSec > 0)
+        ) {
+          const rabReady = Boolean(b.rabiola && b.rabiola.isInitialized() && b.rabiola.group.visible);
+          const snagHit = obsIndex.detectKiteSnag({
+            x: b.sim.kite.x,
+            y: b.sim.kite.y,
+            z: b.sim.kite.z,
+            vx: b.sim.kite.vx,
+            vy: b.sim.kite.vy,
+            vz: b.sim.kite.vz,
+            yaw: b.sim.kite.yaw,
+            pitch: b.sim.kite.pitch,
+            roll: b.sim.kite.roll,
+            kiteScale: b.sim.kiteScale,
+            modelId: b.sim.modelId,
+            rabiolaPositions: rabReady ? b.rabiola!.getSpinePositions() : null,
+            rabiolaNodeCount: rabReady ? b.rabiola!.getSpineCount() : 0,
+            rabiolaMeters: b.sim.rabiolaMeters,
+            groundHeightFn: surfaceHeightAt,
+          });
+          if (snagHit) {
+            applyObstacleSnagToFlyingKite(b.sim.kite, snagHit, surfaceHeightAt);
+          }
+        }
+      } else {
+        b.sim.pendingWireSnap = false;
       }
     }
 
@@ -5312,6 +5418,21 @@ export class KiteBotWorldManager {
       const isHookedCutKite = Boolean(hookedSlot);
       c.state.hookedToPlayer = isHookedCutKite;
 
+      const cutObsIndex = this.getEffectiveObstacleIndex();
+      const hasRabForSnag = Boolean(
+        c.rabiola &&
+        c.rabiola.isInitialized() &&
+        c.rabiola.group.visible &&
+        c.state.rabiolaMeters >= 0.45,
+      );
+      const trailMetersForSnag = c.state.trailingLineMeters ?? c.trailingLine.sim.totalLengthMeters;
+      const hasTrailForSnag = Boolean(
+        c.trailingLine &&
+        c.trailingLine.sim.initialized &&
+        c.trailingLine.lineMesh.visible &&
+        trailMetersForSnag >= 0.35,
+      );
+
       const cutWind = evaluateWindFieldAt(c.state.x, c.state.z, elapsedTime);
       stepCutKiteGlideFall(
         c.state,
@@ -5319,6 +5440,13 @@ export class KiteBotWorldManager {
         dt,
         surfaceHeightAt,
         this.worldTrees,
+        {
+          obstacleIndex: cutObsIndex,
+          rabiolaPositions: hasRabForSnag ? c.rabiola!.getSpinePositions() : null,
+          rabiolaNodeCount: hasRabForSnag ? c.rabiola!.getSpineCount() : 0,
+          trailingPositions: hasTrailForSnag ? c.trailingLine.sim.positions : null,
+          trailingNodeCount: hasTrailForSnag ? c.trailingLine.sim.nodeCount : 0,
+        },
       );
 
       let botAparoRabPin: RabiolaSnagPin | null = null;
@@ -5378,7 +5506,7 @@ export class KiteBotWorldManager {
         }
       } else if (
         !c.state.hasLanded &&
-        !c.state.treeSnagged &&
+        !isCutKiteSnagged(c.state) &&
         (!c.state.fromPlayer || c.state.cutElapsed > 0.75) &&
         botAparoCandidates.length > 0 &&
         dt > 0
@@ -5428,9 +5556,10 @@ export class KiteBotWorldManager {
         }
       }
 
-      const shoveX = c.state.treeSnagged && c.state.snagShoveOffset ? c.state.snagShoveOffset.x : 0;
-      const shoveY = c.state.treeSnagged && c.state.snagShoveOffset ? c.state.snagShoveOffset.y : 0;
-      const shoveZ = c.state.treeSnagged && c.state.snagShoveOffset ? c.state.snagShoveOffset.z : 0;
+      const cutIsSnagged = isCutKiteSnagged(c.state);
+      const shoveX = cutIsSnagged && c.state.snagShoveOffset ? c.state.snagShoveOffset.x : 0;
+      const shoveY = cutIsSnagged && c.state.snagShoveOffset ? c.state.snagShoveOffset.y : 0;
+      const shoveZ = cutIsSnagged && c.state.snagShoveOffset ? c.state.snagShoveOffset.z : 0;
       c.kite.group.position.set(c.state.x + shoveX, c.state.y + shoveY, c.state.z + shoveZ);
       c.kite.group.rotation.order = 'YXZ';
       c.kite.group.rotation.set(c.state.pitch, c.state.yaw, c.state.roll, 'YXZ');
@@ -5521,9 +5650,21 @@ export class KiteBotWorldManager {
                 tangleTightness: 0.76,
               }
             : null;
+        const obstacleRabPin: RabiolaSnagPin | null =
+          isCutKiteSnagged(c.state) && c.state.snagBy === 'rabiola' && c.state.snagAnchor
+            ? {
+                paramU: c.state.snagRabiolaParamU ?? 0.45,
+                contactPoint: c.state.snagAnchor,
+                hookNormal: c.state.snagNormal ?? { x: 0, y: 1, z: 0 },
+                lineTangent: c.state.snagTangent ?? { x: 1, y: 0, z: 0 },
+                hookOffset: 0.03,
+                strength: 0.94,
+                tangleTightness: 0.85,
+              }
+            : null;
         const cutRabPin = isHookedCutKite
           ? rabPinByTargetId.get(c.state.cutId) ?? rabiolaSnagResult.rabiolaPin
-          : botAparoRabPin ?? marimbaRabPin;
+          : botAparoRabPin ?? marimbaRabPin ?? obstacleRabPin;
         const cutProfile = getVoadaModelPhysicsProfile(
           c.state.modelId,
           c.state.customization,
@@ -5560,6 +5701,12 @@ export class KiteBotWorldManager {
             cameraPos: playerPos
               ? { x: playerPos.x, y: playerPos.y + 1.6, z: playerPos.z }
               : undefined,
+            solidObstacleResolver: cutObsIndex
+              ? (rx, ry, rz) => {
+                  const res = cutObsIndex.resolvePointSolidClearance(rx, ry, rz, 0.06);
+                  return res.collided ? res : null;
+                }
+              : null,
           },
           elapsedTime,
           dt,
@@ -6278,10 +6425,12 @@ export class KiteBotWorldManager {
 
   public setWorldTrees(trees: readonly TreeSpec[]): void {
     this.worldTrees = trees;
+    this.fallbackObstacleIndex = null;
   }
 
   public setWorldPowerWires(wires: readonly PowerWireSpan[]): void {
     this.worldPowerWireSpans = wires;
+    this.fallbackObstacleIndex = null;
   }
 
   private readonly bambooCandScratch: CutKiteBambooCandidate[] = [];
@@ -6322,6 +6471,7 @@ export class KiteBotWorldManager {
       pokeTriggered,
       dt,
       nowSec,
+      this.getEffectiveObstacleIndex(),
     );
   }
 
@@ -6382,7 +6532,7 @@ export class KiteBotWorldManager {
     let bestDist = maxRadius;
     for (let i = 0; i < this.cutKites.length; i++) {
       const st = this.cutKites[i].state;
-      if (st.collected || !st.treeSnagged) continue;
+      if (st.collected || !isCutKiteSnagged(st)) continue;
       const d = Math.hypot(st.x - player.x, st.z - player.z);
       if (d < bestDist) {
         bestDist = d;
@@ -6830,13 +6980,34 @@ export class KiteBotWorldManager {
         rw.kiteFaceNormal = this._rabFaceScratch;
         rw.kiteClearanceRadius = 0.58 * (kite.scale / 2.2);
         rw.cameraPos = observerPos;
+        const botObsIndex = this.getEffectiveObstacleIndex();
+        const botObstacleRabPin: RabiolaSnagPin | null =
+          !rabiolaPin && kp.obstacleSnagged && kp.snagBy === 'rabiola' && kp.snagAnchor
+            ? {
+                paramU: kp.snagRabiolaParamU ?? 0.45,
+                contactPoint: kp.snagAnchor,
+                hookNormal: kp.snagNormal ?? { x: 0, y: 1, z: 0 },
+                lineTangent: kp.snagTangent ?? { x: 1, y: 0, z: 0 },
+                hookOffset: 0.03,
+                strength: 0.94,
+                tangleTightness: 0.85,
+              }
+            : null;
+        const effectiveBotRabPin = rabiolaPin ?? botObstacleRabPin;
+        rw.isPulling = kp.isPulling || Boolean(effectiveBotRabPin);
+        rw.solidObstacleResolver = botObsIndex
+          ? (rx, ry, rz) => {
+              const res = botObsIndex.resolvePointSolidClearance(rx, ry, rz, 0.06);
+              return res.collided ? res : null;
+            }
+          : null;
         rabiola.update(
           _tmpV1,
           rw,
           elapsedTime,
           dt,
           surfaceHeightAt,
-          rabiolaPin,
+          effectiveBotRabPin,
           skipVisualUploads,
         );
       }

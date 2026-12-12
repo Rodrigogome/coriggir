@@ -5,7 +5,8 @@ import {
   buildHumanCharacterRig,
   type HumanCharacterRig,
 } from './humanCharacterRig';
-import type { CutKiteEntityState, Vec3 } from './kiteCruzo';
+import { isCutKiteSnagged, type CutKiteEntityState, type Vec3 } from './kiteCruzo';
+import type { WorldObstacleSnagIndex } from './obstacleSnag';
 import { kiteHasRabiola } from './kiteInventory';
 import { createDefaultCustomizationForModel, cloneCustomization } from './kiteCustomization';
 import {
@@ -165,6 +166,7 @@ export interface StepCollectorBotOptions {
   otherCharacters?: readonly MarimbaCharacterObstacle[];
   otherVehicles?: readonly { id: string; x: number; z: number; yaw?: number; speed?: number }[];
   claimedCutIds?: Set<string>;
+  obstacleIndex?: WorldObstacleSnagIndex | null;
   onCutKiteCollected?: (cutId: string) => void;
 }
 
@@ -1066,13 +1068,14 @@ function selectTargetVoada(
     }
     if (!isVoadaInCollectorTerritory(cand, sim)) continue;
 
-    if (k.y > 48 && !k.hasLanded && !k.treeSnagged && (cand.trailingNodeCount ?? 0) < 2) {
+    const snagged = isCutKiteSnagged(k);
+    if (k.y > 48 && !k.hasLanded && !snagged && (cand.trailingNodeCount ?? 0) < 2) {
       continue;
     }
 
     const sampled = sampleCandidateAimPoint(cand, refX, refZ);
     const dist = Math.hypot(sampled.point.x - refX, sampled.point.z - refZ);
-    const bonusLanded = k.hasLanded || k.treeSnagged ? -35 : 0;
+    const bonusLanded = k.hasLanded || snagged ? -35 : 0;
     const score = dist + bonusLanded;
     if (score < bestScore) {
       bestScore = score;
@@ -1734,7 +1737,18 @@ function hasClearThrowSight(
   boxColliders: readonly BoxCollider[],
   cylinderColliders: readonly CylinderCollider[],
   trees?: readonly TreeSpec[],
+  obstacleIndex?: WorldObstacleSnagIndex | null,
+  ay?: number,
+  by?: number,
 ): boolean {
+  if (
+    obstacleIndex &&
+    ay !== undefined &&
+    by !== undefined &&
+    obstacleIndex.evaluateSolidSegmentBlock(ax, ay, az, bx, by, bz)
+  ) {
+    return false;
+  }
   const dx = bx - ax;
   const dz = bz - az;
   const len = Math.hypot(dx, dz);
@@ -1890,6 +1904,7 @@ export function stepCollectorBotSimulation(
     otherCharacters,
     otherVehicles,
     claimedCutIds,
+    obstacleIndex,
     onCutKiteCollected,
   } = opts;
 
@@ -2290,6 +2305,9 @@ export function stepCollectorBotSimulation(
       boxColliders,
       cylinderColliders,
       trees,
+      obstacleIndex,
+      handOrigin.y,
+      sim.targetAimPoint.y,
     );
     const atEndOfRoute =
       sim.routeWaypoints.length === 0 ||
@@ -2509,6 +2527,7 @@ export function stepCollectorBotSimulation(
           cylinderColliders,
           characters: otherCharacters,
           cutKites,
+          obstacleIndex,
           groundHeightFn: surfaceHeightAt,
           dt,
         });
@@ -2532,6 +2551,7 @@ export function stepCollectorBotSimulation(
         cylinderColliders,
         characters: otherCharacters,
         cutKites,
+        obstacleIndex,
         groundHeightFn: surfaceHeightAt,
         dt,
       });
@@ -2572,6 +2592,7 @@ export function stepCollectorBotSimulation(
       cylinderColliders,
       characters: otherCharacters,
       cutKites,
+      obstacleIndex,
       groundHeightFn: surfaceHeightAt,
       dt,
     });
@@ -3080,6 +3101,7 @@ export class CanavialCollectorBotManager {
     trees: readonly TreeSpec[];
     cutKites: readonly MarimbaCutKiteCandidate[];
     otherCharacters?: readonly MarimbaCharacterObstacle[];
+    obstacleIndex?: WorldObstacleSnagIndex | null;
     onCutKiteCollected?: (cutId: string) => void;
   }): CollectorMarimbaHookRef[] {
     this._hooksScratch.length = 0;
@@ -3124,6 +3146,7 @@ export class CanavialCollectorBotManager {
         otherCharacters: params.otherCharacters,
         otherVehicles: this._otherVehiclesScratch,
         claimedCutIds: this._claimedCutIds,
+        obstacleIndex: params.obstacleIndex,
         onCutKiteCollected: params.onCutKiteCollected,
       });
       if (hook) {

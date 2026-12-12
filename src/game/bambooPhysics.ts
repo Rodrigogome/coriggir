@@ -1,9 +1,11 @@
 import {
   closestSegmentPair3D,
   computeTreeCanopySphere,
+  isCutKiteSnagged,
   type CutKiteEntityState,
   type Vec3,
 } from './kiteCruzo';
+import type { WorldObstacleSnagIndex } from './obstacleSnag';
 import type { BambooPoleSpec } from './shopCatalog';
 import type { BoxCollider, CylinderCollider, TreeSpec } from './types';
 
@@ -848,6 +850,7 @@ export function stepBambooCutKiteInteraction(
   pokeTriggered: boolean,
   dt: number,
   nowSec = 0,
+  obstacleIndex?: WorldObstacleSnagIndex | null,
 ): BambooCutKiteInteractionResult {
   const clampedDt = clamp(dt, 0.001, 0.05);
   const bx = baseWorld.x;
@@ -885,8 +888,8 @@ export function stepBambooCutKiteInteraction(
     const k = cand.cutState;
     if (k.collected) continue;
 
-    // 1. Snagged kite in branches OR dangling only by caught branch line
-    if (k.treeSnagged) {
+    // 1. Snagged kite on obstacle/branches OR dangling only by caught branch line
+    if (isCutKiteSnagged(k)) {
       const kx = k.x + (k.snagShoveOffset?.x ?? 0);
       const ky = k.y + (k.snagShoveOffset?.y ?? 0);
       const kz = k.z + (k.snagShoveOffset?.z ?? 0);
@@ -906,7 +909,11 @@ export function stepBambooCutKiteInteraction(
         tz,
       );
 
-      if (kitePt.dist <= kiteContactRadius && distFromBase <= spec.reachMeters + 0.55) {
+      if (
+        kitePt.dist <= kiteContactRadius &&
+        distFromBase <= spec.reachMeters + 0.55 &&
+        !obstacleIndex?.evaluateSolidSegmentBlock(bx, by, bz, kx, ky, kz)
+      ) {
         if (kitePt.dist < bestContactDist) {
           bestContactDist = kitePt.dist;
           touchedCand = cand;
@@ -1009,7 +1016,7 @@ export function stepBambooCutKiteInteraction(
   // Slowly let unworked snags settle back slightly if untouched for > 2.5s
   for (let i = 0; i < candidates.length; i++) {
     const k = candidates[i].cutState;
-    if (!k.treeSnagged || candMatches(k, touchedCand?.cutState)) continue;
+    if (!isCutKiteSnagged(k) || candMatches(k, touchedCand?.cutState)) continue;
     if (
       (k.snagUntangleProgress ?? 0) > 0 &&
       nowSec - (k.lastBambooContactTime ?? 0) > 2.5
@@ -1036,7 +1043,7 @@ export function stepBambooCutKiteInteraction(
   k.lastBambooContactTime = nowSec;
 
   // Case A: Kite already dropped from foliage, player pokes/lifts caught trailing line off branch
-  if (!k.treeSnagged && k.snagLineCaughtOnBranch) {
+  if (!isCutKiteSnagged(k) && k.snagLineCaughtOnBranch) {
     const sweepEnergy = tipSpeed + (pokeTriggered ? 4.8 : 0);
     if (pokeTriggered || sweepEnergy > 1.2) {
       k.snagLineCaughtOnBranch = false;
@@ -1098,9 +1105,25 @@ export function stepBambooCutKiteInteraction(
   k.snagUntangleProgress = clamp(progress, 0, 1);
 
   if (k.snagUntangleProgress >= 1.0) {
-    // Freed from tree branches! Apply realistic release momentum so it falls physically to the floor
+    // Freed from obstacle/branches! Apply realistic release momentum so it falls physically to the floor
+    const keepLineCaught = Boolean(k.snagLineCaughtOnBranch);
+    const prevBranchPt = k.snagBranchPoint ?? null;
     k.treeSnagged = false;
     k.snaggedTreeId = null;
+    k.obstacleSnagged = false;
+    k.snagKind = null;
+    k.snagBy = null;
+    k.snagObstacleId = null;
+    k.snagPartLabel = null;
+    k.snagAnchor = null;
+    k.snagNormal = null;
+    k.snagTangent = null;
+    k.snagRabiolaParamU = null;
+    k.snagLineParamU = null;
+    k.snagWindLoad = 0;
+    k.snagReleaseThreshold = undefined;
+    k.snagLineCaughtOnBranch = keepLineCaught;
+    k.snagBranchPoint = keepLineCaught ? prevBranchPt : null;
     k.treeReleaseImmunitySec = 3.2;
     k.hasLanded = false;
     k.x += k.snagShoveOffset.x;
