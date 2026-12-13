@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import {
+  getGlobalBotTailQuality,
   resolveTailConfig,
+  setGlobalBotTailQuality,
   TAIL_COLOR_PALETTES,
   TAIL_DEFAULT_CONFIG,
   type TailColorPalettePreset,
   type TailConfig,
   type TailConfigOptions,
+  type TailGraphicsQualityPreset,
   type TailLodDistances,
   type TailQualityTier,
 } from './tailConfig';
@@ -23,7 +26,9 @@ import {
 import { TailRenderer } from './TailRenderer';
 
 export {
+  getGlobalBotTailQuality,
   resolveTailConfig,
+  setGlobalBotTailQuality,
   TAIL_COLOR_PALETTES,
   TAIL_DEFAULT_CONFIG,
   TailPhysics,
@@ -33,6 +38,7 @@ export {
   type TailColorPalettePreset,
   type TailConfig,
   type TailConfigOptions,
+  type TailGraphicsQualityPreset,
   type TailKiteState,
   type TailLodDistances,
   type TailMultiSplitResult,
@@ -96,7 +102,14 @@ export function updateTail(
     _sharedWindVecScratch.z = wind.windZ;
     windVec = _sharedWindVecScratch;
   }
-  const clearance = tail.physics.step(dt, kiteState, windVec, groundHeightFn, snagPin);
+  const clearance = tail.physics.step(
+    dt,
+    kiteState,
+    windVec,
+    groundHeightFn,
+    snagPin,
+    cameraPos,
+  );
   if (!skipVisualUpload) {
     tail.renderer.sync(tail.physics, cameraPos);
   }

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { createDelicateThreadMaterial } from './kiteLine';
-import type { TailConfig } from './tailConfig';
+import { getBotTailIterationBudget, type TailConfig } from './tailConfig';
 import type { TailPhysics, Vec3Like } from './TailPhysics';
 
 const sharedPaperGrainTextures = new Map<number, THREE.DataTexture>();
@@ -382,7 +382,11 @@ if (tailFarLift > 0.001) {
       const dz = sp[midIdx + 2] - cameraPos.z;
       const camDist = Math.hypot(dx, dy, dz);
       effDist = camDist / activeZoom;
-      const lod = physics.config.lodDistances;
+      const budget =
+        physics.config.performanceProfile === 'bot' ? getBotTailIterationBudget() : null;
+      const lodNear = budget ? Math.min(physics.config.lodDistances.near, budget.lodNear) : physics.config.lodDistances.near;
+      const lodMid = budget ? Math.min(physics.config.lodDistances.mid, budget.lodMid) : physics.config.lodDistances.mid;
+      const lodFar = budget ? Math.min(physics.config.lodDistances.far, budget.lodFar) : physics.config.lodDistances.far;
 
       const spanFrac = Math.max(
         0.1,
@@ -391,7 +395,7 @@ if (tailFarLift > 0.001) {
       const ribbonStepMeters =
         (physics.config.tailLength * spanFrac) / Math.max(1, physics.ribbons.length);
       // Garante separação nítida entre fitinhas individuais à distância sem dispersar ou virar faixa sólida
-      const minWorldGap = effDist > 24 ? effDist * RABIOLA_LOD_TUNING.minWorldGapSlope : 0;
+      const minWorldGap = effDist > lodNear ? effDist * RABIOLA_LOD_TUNING.minWorldGapSlope : 0;
       const gapStride =
         minWorldGap > 0
           ? Math.max(1, Math.floor(minWorldGap / Math.max(0.06, ribbonStepMeters)))
@@ -400,13 +404,13 @@ if (tailFarLift > 0.001) {
       if (effDist > 240) {
         ribbonStride = Math.max(gapStride, 4);
         segStride = 3;
-      } else if (effDist > lod.far) {
+      } else if (effDist > lodFar) {
         ribbonStride = Math.max(gapStride, 3);
         segStride = 2;
-      } else if (effDist > lod.mid) {
+      } else if (effDist > lodMid) {
         ribbonStride = Math.max(gapStride, 2);
         segStride = 2;
-      } else if (effDist > lod.near) {
+      } else if (effDist > lodNear) {
         ribbonStride = 1;
         segStride = 1;
       }
@@ -654,14 +658,38 @@ if (tailFarLift > 0.001) {
     const normAttr = this.ribbonGeo.attributes.normal as THREE.BufferAttribute;
     const sideAttr = this.ribbonGeo.attributes.aSideOffset as THREE.BufferAttribute;
     const tipAttr = this.ribbonGeo.attributes.aTipOffset as THREE.BufferAttribute;
+    if (vPtr > 0) {
+      posAttr.clearUpdateRanges();
+      posAttr.addUpdateRange(0, vPtr);
+      normAttr.clearUpdateRanges();
+      normAttr.addUpdateRange(0, vPtr);
+      sideAttr.clearUpdateRanges();
+      sideAttr.addUpdateRange(0, vPtr);
+      tipAttr.clearUpdateRanges();
+      tipAttr.addUpdateRange(0, vPtr);
+    }
     posAttr.needsUpdate = true;
     normAttr.needsUpdate = true;
     sideAttr.needsUpdate = true;
     tipAttr.needsUpdate = true;
     if (staticDirty) {
-      (this.ribbonGeo.attributes.uv as THREE.BufferAttribute).needsUpdate = true;
-      (this.ribbonGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+      const uvAttr = this.ribbonGeo.attributes.uv as THREE.BufferAttribute;
+      const colAttr = this.ribbonGeo.attributes.color as THREE.BufferAttribute;
+      if (uvPtr > 0) {
+        uvAttr.clearUpdateRanges();
+        uvAttr.addUpdateRange(0, uvPtr);
+      }
+      if (vPtr > 0) {
+        colAttr.clearUpdateRanges();
+        colAttr.addUpdateRange(0, vPtr);
+      }
+      uvAttr.needsUpdate = true;
+      colAttr.needsUpdate = true;
       if (this.ribbonGeo.index) {
+        if (idxPtr > 0) {
+          this.ribbonGeo.index.clearUpdateRanges();
+          this.ribbonGeo.index.addUpdateRange(0, idxPtr);
+        }
         this.ribbonGeo.index.needsUpdate = true;
       }
     }

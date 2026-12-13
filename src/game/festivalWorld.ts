@@ -3,7 +3,6 @@ import {
   applyFoliageWindShader,
   naturalizeFabricColor,
 } from './materialShaders';
-import { buildCompositeCarMesh } from './trafficCars';
 import {
   BAMBOO_SHOP_ANCHOR,
   FESTIVAL_PARKING_BOUNDS,
@@ -24,11 +23,12 @@ function seededRandom(seed: number): () => number {
   };
 }
 
-interface SpectatorActor {
-  group: THREE.Group;
-  baseY: number;
+interface SpectatorArmSlot {
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
   phase: number;
-  rightArm: THREE.Mesh;
 }
 
 export interface FestivalTentLayoutSpec {
@@ -76,7 +76,9 @@ export interface FestivalWorldUpdateOptions {
 
 export class FestivalWorldManager {
   public readonly root = new THREE.Group();
-  private readonly spectators: SpectatorActor[] = [];
+  private readonly spectators: SpectatorArmSlot[] = [];
+  private spectatorRightArmInst: THREE.InstancedMesh | null = null;
+  private readonly _armDummy = new THREE.Object3D();
   private readonly plantationsGroup = new THREE.Group();
   private readonly festivalGroup = new THREE.Group();
   private readonly mataPropsGroup = new THREE.Group();
@@ -348,13 +350,125 @@ export class FestivalWorldManager {
       });
     }
 
-    carCoords.forEach((c, idx) => {
-      const variant = idx % 4 === 0 ? 'van' : idx % 2 === 0 ? 'sedan' : 'hatch';
-      const { group } = buildCompositeCarMesh(colors[idx % colors.length], variant);
-      group.position.set(c.x, terrainHeightAt(c.x, c.z), c.z);
-      group.rotation.y = c.yaw;
-      this.festivalGroup.add(group);
+    if (carCoords.length === 0) return;
+
+    const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const wheelGeo = new THREE.CylinderGeometry(0.33, 0.33, 0.24, 12);
+    wheelGeo.rotateZ(Math.PI / 2);
+    const rimGeo = new THREE.CylinderGeometry(0.18, 0.18, 0.26, 8);
+    rimGeo.rotateZ(Math.PI / 2);
+
+    const paintMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.36, metalness: 0.25 });
+    const cabinGlassMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.18, metalness: 0.5 });
+    const bumperMat = new THREE.MeshStandardMaterial({ color: '#18181b', roughness: 0.8 });
+    const tireMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.88 });
+    const rimMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.35, metalness: 0.65 });
+    const headMat = new THREE.MeshStandardMaterial({
+      color: '#fef9c3',
+      emissive: '#fef08a',
+      emissiveIntensity: 0.45,
+      roughness: 0.2,
     });
+    const tailMat = new THREE.MeshStandardMaterial({
+      color: '#ef4444',
+      emissive: '#dc2626',
+      emissiveIntensity: 0.35,
+      roughness: 0.3,
+    });
+
+    const carCount = carCoords.length;
+    const paintInst = new THREE.InstancedMesh(unitBoxGeo, paintMat, carCount * 2); // chassis + cabin
+    const bumperInst = new THREE.InstancedMesh(unitBoxGeo, bumperMat, carCount * 2);
+    const glassInst = new THREE.InstancedMesh(unitBoxGeo, cabinGlassMat, carCount);
+    const headInst = new THREE.InstancedMesh(unitBoxGeo, headMat, carCount * 2);
+    const tailInst = new THREE.InstancedMesh(unitBoxGeo, tailMat, carCount * 2);
+    const tireInst = new THREE.InstancedMesh(wheelGeo, tireMat, carCount * 4);
+    const rimInst = new THREE.InstancedMesh(rimGeo, rimMat, carCount * 4);
+
+    const rootObj = new THREE.Object3D();
+    const partObj = new THREE.Object3D();
+    const worldMat = new THREE.Matrix4();
+    const carColor = new THREE.Color();
+
+    let paintIdx = 0;
+    let bumperIdx = 0;
+    let glassIdx = 0;
+    let lightIdx = 0;
+    let wheelIdx = 0;
+
+    for (let idx = 0; idx < carCount; idx++) {
+      const c = carCoords[idx];
+      const variant = idx % 4 === 0 ? 'van' : idx % 2 === 0 ? 'sedan' : 'hatch';
+      const bodyLen = variant === 'sedan' ? 4.25 : variant === 'van' ? 4.4 : 3.85;
+      const bodyW = variant === 'van' ? 1.88 : 1.78;
+      const lowerH = variant === 'van' ? 0.85 : 0.66;
+      const cabinLen = variant === 'van' ? 2.95 : variant === 'sedan' ? 2.1 : 2.25;
+      const cabinH = variant === 'van' ? 0.72 : 0.58;
+      const cabinZ = variant === 'van' ? -0.15 : -0.22;
+
+      rootObj.position.set(c.x, terrainHeightAt(c.x, c.z), c.z);
+      rootObj.rotation.set(0, c.yaw, 0);
+      rootObj.scale.set(1, 1, 1);
+      rootObj.updateMatrix();
+      carColor.set(colors[idx % colors.length]);
+
+      const stamp = (
+        inst: THREE.InstancedMesh,
+        slot: number,
+        lx: number,
+        ly: number,
+        lz: number,
+        sx: number,
+        sy: number,
+        sz: number,
+      ) => {
+        partObj.position.set(lx, ly, lz);
+        partObj.scale.set(sx, sy, sz);
+        partObj.updateMatrix();
+        worldMat.multiplyMatrices(rootObj.matrix, partObj.matrix);
+        inst.setMatrixAt(slot, worldMat);
+      };
+
+      // Chassis & Cabin
+      stamp(paintInst, paintIdx, 0, 0.28 + lowerH * 0.5, 0, bodyW, lowerH, bodyLen);
+      paintInst.setColorAt(paintIdx++, carColor);
+      stamp(paintInst, paintIdx, 0, 0.28 + lowerH + cabinH * 0.5 - 0.02, cabinZ, bodyW - 0.22, cabinH, cabinLen);
+      paintInst.setColorAt(paintIdx++, carColor);
+
+      // Front & Rear bumpers
+      stamp(bumperInst, bumperIdx++, 0, 0.34, bodyLen * 0.5 + 0.04, bodyW + 0.04, 0.22, 0.22);
+      stamp(bumperInst, bumperIdx++, 0, 0.34, -bodyLen * 0.5 - 0.04, bodyW + 0.04, 0.22, 0.22);
+
+      // Cabin Glass
+      stamp(glassInst, glassIdx++, 0, 0.28 + lowerH + cabinH * 0.45, cabinZ, bodyW - 0.18, cabinH * 0.68, cabinLen + 0.03);
+
+      // Headlights & Taillights
+      for (const sx of [-0.6, 0.6]) {
+        stamp(headInst, lightIdx, sx, 0.64, bodyLen * 0.5 + 0.01, 0.32, 0.16, 0.06);
+        stamp(tailInst, lightIdx, sx, 0.66, -bodyLen * 0.5 - 0.01, 0.34, 0.16, 0.06);
+        lightIdx++;
+      }
+
+      // 4 Wheels + Rims
+      const axleZ = bodyLen * 0.32;
+      for (const [wx, wz] of [
+        [-bodyW * 0.48, axleZ],
+        [bodyW * 0.48, axleZ],
+        [-bodyW * 0.48, -axleZ],
+        [bodyW * 0.48, -axleZ],
+      ] as const) {
+        stamp(tireInst, wheelIdx, wx, 0.33, wz, 1, 1, 1);
+        stamp(rimInst, wheelIdx, wx, 0.33, wz, 1, 1, 1);
+        wheelIdx++;
+      }
+    }
+
+    for (const inst of [paintInst, bumperInst, glassInst, headInst, tailInst, tireInst, rimInst]) {
+      inst.instanceMatrix.needsUpdate = true;
+      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+      inst.computeBoundingSphere();
+      this.festivalGroup.add(inst);
+    }
   }
 
   private buildFestivalTentsAndStalls(terrainHeightAt: (x: number, z: number) => number): void {
@@ -492,56 +606,95 @@ export class FestivalWorldManager {
     const shorts = ['#1e293b', '#334155', '#0f172a', '#475569'];
     const skins = ['#c68b59', '#8d5524', '#e0ac69', '#a5694f'];
 
-    const legMats = shorts.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.85 }));
-    const shirtMats = shirts.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.8 }));
-    const skinMats = skins.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.72 }));
-
     const legGeo = new THREE.BoxGeometry(0.32, 0.78, 0.22);
     const torsoGeo = new THREE.BoxGeometry(0.38, 0.62, 0.24);
-    const headGeo = new THREE.SphereGeometry(0.14, 10, 8);
+    const headGeo = new THREE.SphereGeometry(0.14, 8, 6);
     const armGeo = new THREE.BoxGeometry(0.11, 0.52, 0.11);
 
+    const baseMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82 });
+    const skinInstMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 });
+
+    const crowdPlacements: Array<{ x: number; y: number; z: number; rotY: number; idx: number }> = [];
     for (let i = 0; i < 42; i++) {
       // Cluster spectators near perimeter tents & parking while leaving middle arena open for user F10 bots
       const side = i % 2 === 0 ? -1 : 1;
       const px = side * (22 + rand() * 32);
       const pz = FESTIVAL_Z_START + 100 + rand() * 290;
       if (Math.hypot(px - BAMBOO_SHOP_ANCHOR.x, pz - BAMBOO_SHOP_ANCHOR.z) < 8) continue;
-      const py = terrainHeightAt(px, pz);
-
-      const g = new THREE.Group();
-      g.position.set(px, py, pz);
-      g.rotation.y = rand() * Math.PI * 2;
-
-      const legMat = legMats[i % legMats.length];
-      const shirtMat = shirtMats[i % shirtMats.length];
-      const skinMat = skinMats[i % skinMats.length];
-
-      const legs = new THREE.Mesh(legGeo, legMat);
-      legs.position.y = 0.39;
-      g.add(legs);
-
-      const torso = new THREE.Mesh(torsoGeo, shirtMat);
-      torso.position.y = 1.08;
-      g.add(torso);
-
-      const head = new THREE.Mesh(headGeo, skinMat);
-      head.position.y = 1.54;
-      g.add(head);
-
-      const rightArm = new THREE.Mesh(armGeo, skinMat);
-      rightArm.position.set(0.24, 1.24, 0.14);
-      rightArm.rotation.x = -0.95;
-      g.add(rightArm);
-
-      this.festivalGroup.add(g);
-      this.spectators.push({
-        group: g,
-        baseY: py,
-        phase: rand() * Math.PI * 2,
-        rightArm,
+      crowdPlacements.push({
+        x: px,
+        y: terrainHeightAt(px, pz),
+        z: pz,
+        rotY: rand() * Math.PI * 2,
+        idx: i,
       });
     }
+    const count = crowdPlacements.length;
+    if (count === 0) return;
+
+    const legsInst = new THREE.InstancedMesh(legGeo, baseMat, count);
+    const torsoInst = new THREE.InstancedMesh(torsoGeo, baseMat, count);
+    const headInst = new THREE.InstancedMesh(headGeo, skinInstMat, count);
+    const armInst = new THREE.InstancedMesh(armGeo, skinInstMat, count);
+
+    const rootObj = new THREE.Object3D();
+    const partObj = new THREE.Object3D();
+    const worldMat = new THREE.Matrix4();
+    const cWork = new THREE.Color();
+
+    for (let k = 0; k < count; k++) {
+      const p = crowdPlacements[k];
+      rootObj.position.set(p.x, p.y, p.z);
+      rootObj.rotation.set(0, p.rotY, 0);
+      rootObj.updateMatrix();
+
+      partObj.rotation.set(0, 0, 0);
+      partObj.position.set(0, 0.39, 0);
+      partObj.updateMatrix();
+      worldMat.multiplyMatrices(rootObj.matrix, partObj.matrix);
+      legsInst.setMatrixAt(k, worldMat);
+      cWork.set(shorts[p.idx % shorts.length]);
+      legsInst.setColorAt(k, cWork);
+
+      partObj.position.set(0, 1.08, 0);
+      partObj.updateMatrix();
+      worldMat.multiplyMatrices(rootObj.matrix, partObj.matrix);
+      torsoInst.setMatrixAt(k, worldMat);
+      cWork.set(shirts[p.idx % shirts.length]);
+      torsoInst.setColorAt(k, cWork);
+
+      partObj.position.set(0, 1.54, 0);
+      partObj.updateMatrix();
+      worldMat.multiplyMatrices(rootObj.matrix, partObj.matrix);
+      headInst.setMatrixAt(k, worldMat);
+      cWork.set(skins[p.idx % skins.length]);
+      headInst.setColorAt(k, cWork);
+
+      partObj.position.set(0.24, 1.24, 0.14);
+      partObj.rotation.set(-0.95, 0, 0);
+      partObj.updateMatrix();
+      worldMat.multiplyMatrices(rootObj.matrix, partObj.matrix);
+      armInst.setMatrixAt(k, worldMat);
+      armInst.setColorAt(k, cWork);
+
+      const cosY = Math.cos(p.rotY);
+      const sinY = Math.sin(p.rotY);
+      this.spectators.push({
+        x: p.x + 0.24 * cosY + 0.14 * sinY,
+        y: p.y + 1.24,
+        z: p.z - 0.24 * sinY + 0.14 * cosY,
+        rotY: p.rotY,
+        phase: rand() * Math.PI * 2,
+      });
+    }
+
+    for (const inst of [legsInst, torsoInst, headInst, armInst]) {
+      inst.instanceMatrix.needsUpdate = true;
+      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+      inst.computeBoundingSphere();
+      this.festivalGroup.add(inst);
+    }
+    this.spectatorRightArmInst = armInst;
   }
 
   private buildMataUndergrowthAndCrossedLines(
@@ -742,12 +895,18 @@ export class FestivalWorldManager {
     this.festivalGroup.visible = showFestival;
     this.mataPropsGroup.visible = showMata;
 
-    if (!showFestival) return;
+    if (!showFestival || !this.spectatorRightArmInst) return;
 
+    const armDummy = this._armDummy;
+    armDummy.rotation.order = 'YXZ';
     for (let i = 0; i < this.spectators.length; i++) {
       const sp = this.spectators[i];
-      sp.rightArm.rotation.x = -0.95 + Math.sin(elapsedSec * 2.4 + sp.phase) * 0.25;
+      armDummy.position.set(sp.x, sp.y, sp.z);
+      armDummy.rotation.set(-0.95 + Math.sin(elapsedSec * 2.4 + sp.phase) * 0.25, sp.rotY, 0);
+      armDummy.updateMatrix();
+      this.spectatorRightArmInst.setMatrixAt(i, armDummy.matrix);
     }
+    this.spectatorRightArmInst.instanceMatrix.needsUpdate = true;
   }
 
   public dispose(): void {

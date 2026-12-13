@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { BoxCollider, CylinderCollider } from './types';
 import { resolveHorizontalCollisions } from './physics';
 import {
@@ -268,6 +269,8 @@ export class BairroTrafficManager {
     yaw: 0,
   };
 
+  private readonly sharedDisposables: Array<{ dispose: () => void }> = [];
+
   constructor(surfaceHeightAt: (x: number, z: number) => number) {
     this.surfaceHeightAt = surfaceHeightAt;
     this.root.name = 'bairro-traffic-cars';
@@ -275,13 +278,111 @@ export class BairroTrafficManager {
   }
 
   private spawnInitialCars(): void {
-    // 14 autonomous vehicles distributed evenly across the 4 street loops
+    // 14 autonomous vehicles distributed evenly across the 4 street loops with shared materials & merged static sub-meshes
     const allocations: Array<{ routeIndex: number; count: number }> = [
       { routeIndex: 0, count: 5 },
       { routeIndex: 1, count: 5 },
       { routeIndex: 2, count: 2 },
       { routeIndex: 3, count: 2 },
     ];
+
+    const bodyMats = new Map<string, THREE.MeshStandardMaterial>();
+    for (const hex of CAR_PALETTE) {
+      const mat = new THREE.MeshStandardMaterial({
+        color: hex,
+        roughness: 0.36,
+        metalness: 0.25,
+      });
+      bodyMats.set(hex, mat);
+      this.sharedDisposables.push(mat);
+    }
+
+    const cabinGlassMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.18, metalness: 0.5 });
+    const bumperMat = new THREE.MeshStandardMaterial({ color: '#18181b', roughness: 0.8 });
+    const tireMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.88 });
+    const rimMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.35, metalness: 0.65 });
+    const headMat = new THREE.MeshStandardMaterial({
+      color: '#fef9c3',
+      emissive: '#fef08a',
+      emissiveIntensity: 0.45,
+      roughness: 0.2,
+    });
+    const tailMat = new THREE.MeshStandardMaterial({
+      color: '#ef4444',
+      emissive: '#dc2626',
+      emissiveIntensity: 0.35,
+      roughness: 0.3,
+    });
+    this.sharedDisposables.push(cabinGlassMat, bumperMat, tireMat, rimMat, headMat, tailMat);
+
+    const tireGeo = new THREE.CylinderGeometry(0.33, 0.33, 0.24, 14);
+    tireGeo.rotateZ(Math.PI / 2);
+    const rimGeo = new THREE.CylinderGeometry(0.18, 0.18, 0.26, 10);
+    rimGeo.rotateZ(Math.PI / 2);
+    const mergedWheelGeo = mergeGeometries([tireGeo, rimGeo], true);
+    tireGeo.dispose();
+    rimGeo.dispose();
+    if (mergedWheelGeo) this.sharedDisposables.push(mergedWheelGeo);
+    const wheelMats = [tireMat, rimMat];
+
+    const variantMeshCache = new Map<
+      TrafficCarSpec['variant'],
+      { bodyGeo: THREE.BufferGeometry; trimGeo: THREE.BufferGeometry; bodyLen: number; bodyW: number }
+    >();
+    const trimMats = [bumperMat, cabinGlassMat, headMat, tailMat];
+
+    for (const variant of ['hatch', 'sedan', 'van'] as const) {
+      const bodyLen = variant === 'sedan' ? 4.25 : variant === 'van' ? 4.4 : 3.85;
+      const bodyW = variant === 'van' ? 1.88 : 1.78;
+      const lowerH = variant === 'van' ? 0.85 : 0.66;
+      const cabinLen = variant === 'van' ? 2.95 : variant === 'sedan' ? 2.1 : 2.25;
+      const cabinH = variant === 'van' ? 0.72 : 0.58;
+      const cabinZ = variant === 'van' ? -0.15 : -0.22;
+
+      const chassisGeo = new THREE.BoxGeometry(bodyW, lowerH, bodyLen);
+      chassisGeo.translate(0, 0.28 + lowerH * 0.5, 0);
+      const cabinGeo = new THREE.BoxGeometry(bodyW - 0.22, cabinH, cabinLen);
+      cabinGeo.translate(0, 0.28 + lowerH + cabinH * 0.5 - 0.02, cabinZ);
+      const bodyGeo = mergeGeometries([chassisGeo, cabinGeo], false)!;
+      chassisGeo.dispose();
+      cabinGeo.dispose();
+
+      const frontBumperGeo = new THREE.BoxGeometry(bodyW + 0.04, 0.22, 0.22);
+      frontBumperGeo.translate(0, 0.34, bodyLen * 0.5 + 0.04);
+      const rearBumperGeo = new THREE.BoxGeometry(bodyW + 0.04, 0.22, 0.22);
+      rearBumperGeo.translate(0, 0.34, -bodyLen * 0.5 - 0.04);
+      const bumperCombined = mergeGeometries([frontBumperGeo, rearBumperGeo], false)!;
+      frontBumperGeo.dispose();
+      rearBumperGeo.dispose();
+
+      const glassGeo = new THREE.BoxGeometry(bodyW - 0.18, cabinH * 0.68, cabinLen + 0.03);
+      glassGeo.translate(0, 0.28 + lowerH + cabinH * 0.45, cabinZ);
+
+      const hlL = new THREE.BoxGeometry(0.32, 0.16, 0.06);
+      hlL.translate(-0.6, 0.64, bodyLen * 0.5 + 0.01);
+      const hlR = new THREE.BoxGeometry(0.32, 0.16, 0.06);
+      hlR.translate(0.6, 0.64, bodyLen * 0.5 + 0.01);
+      const headsCombined = mergeGeometries([hlL, hlR], false)!;
+      hlL.dispose();
+      hlR.dispose();
+
+      const tlL = new THREE.BoxGeometry(0.34, 0.16, 0.06);
+      tlL.translate(-0.6, 0.66, -bodyLen * 0.5 - 0.01);
+      const tlR = new THREE.BoxGeometry(0.34, 0.16, 0.06);
+      tlR.translate(0.6, 0.66, -bodyLen * 0.5 - 0.01);
+      const tailsCombined = mergeGeometries([tlL, tlR], false)!;
+      tlL.dispose();
+      tlR.dispose();
+
+      const trimGeo = mergeGeometries([bumperCombined, glassGeo, headsCombined, tailsCombined], true)!;
+      bumperCombined.dispose();
+      glassGeo.dispose();
+      headsCombined.dispose();
+      tailsCombined.dispose();
+
+      this.sharedDisposables.push(bodyGeo, trimGeo);
+      variantMeshCache.set(variant, { bodyGeo, trimGeo, bodyLen, bodyW });
+    }
 
     let seq = 0;
     for (const alloc of allocations) {
@@ -301,7 +402,26 @@ export class BairroTrafficManager {
         const speedMps =
           route.speedMin + (route.speedMax - route.speedMin) * speedRatio;
 
-        const { group, wheels } = buildCompositeCarMesh(bodyColor, variant);
+        const vCache = variantMeshCache.get(variant)!;
+        const group = new THREE.Group();
+        const bodyMesh = new THREE.Mesh(vCache.bodyGeo, bodyMats.get(bodyColor)!);
+        const trimMesh = new THREE.Mesh(vCache.trimGeo, trimMats);
+        group.add(bodyMesh, trimMesh);
+
+        const wheels: THREE.Mesh[] = [];
+        const axleZ = vCache.bodyLen * 0.32;
+        for (const [wx, wz] of [
+          [-vCache.bodyW * 0.48, axleZ],
+          [vCache.bodyW * 0.48, axleZ],
+          [-vCache.bodyW * 0.48, -axleZ],
+          [vCache.bodyW * 0.48, -axleZ],
+        ] as const) {
+          const wMesh = new THREE.Mesh(mergedWheelGeo!, wheelMats);
+          wMesh.position.set(wx, 0.33, wz);
+          group.add(wMesh);
+          wheels.push(wMesh);
+        }
+
         const y = this.surfaceHeightAt(pa.x, pa.z);
         const yaw = Math.atan2(pb.x - pa.x, pb.z - pa.z);
         group.position.set(pa.x, y, pa.z);
@@ -436,17 +556,10 @@ export class BairroTrafficManager {
   }
 
   public dispose(): void {
-    this.root.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        const m = obj as THREE.Mesh;
-        m.geometry.dispose();
-        if (Array.isArray(m.material)) {
-          m.material.forEach((mat) => mat.dispose());
-        } else {
-          m.material.dispose();
-        }
-      }
-    });
+    for (const d of this.sharedDisposables) {
+      d.dispose();
+    }
+    this.sharedDisposables.length = 0;
   }
 }
 

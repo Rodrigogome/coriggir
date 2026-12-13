@@ -1689,7 +1689,7 @@ export function buildHumanCharacterRig(
       color,
       roughness,
       metalness,
-      map: map ?? undefined,
+      ...(map ? { map } : {}),
       side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
       transparent: isGhost,
       opacity: isGhost ? 0.92 : 1.0,

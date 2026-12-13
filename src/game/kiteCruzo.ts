@@ -155,6 +155,114 @@ function dot3(ax: number, ay: number, az: number, bx: number, by: number, bz: nu
   return ax * bx + ay * by + az * bz;
 }
 
+export interface ClosestSegmentPairOut {
+  distSq: number;
+  t1: number;
+  t2: number;
+  c1x: number;
+  c1y: number;
+  c1z: number;
+  c2x: number;
+  c2y: number;
+  c2z: number;
+}
+
+/**
+ * Zero-allocation exact closest points between two 3D line segments P1->Q1 and P2->Q2.
+ */
+export function closestSegmentPair3DInto(
+  p1x: number,
+  p1y: number,
+  p1z: number,
+  q1x: number,
+  q1y: number,
+  q1z: number,
+  p2x: number,
+  p2y: number,
+  p2z: number,
+  q2x: number,
+  q2y: number,
+  q2z: number,
+  out: ClosestSegmentPairOut,
+): ClosestSegmentPairOut {
+  const d1x = q1x - p1x;
+  const d1y = q1y - p1y;
+  const d1z = q1z - p1z;
+  const d2x = q2x - p2x;
+  const d2y = q2y - p2y;
+  const d2z = q2z - p2z;
+  const rx = p1x - p2x;
+  const ry = p1y - p2y;
+  const rz = p1z - p2z;
+
+  const a = dot3(d1x, d1y, d1z, d1x, d1y, d1z);
+  const e = dot3(d2x, d2y, d2z, d2x, d2y, d2z);
+  const f = dot3(d2x, d2y, d2z, rx, ry, rz);
+
+  let s = 0;
+  let t = 0;
+
+  if (a <= 1e-6 && e <= 1e-6) {
+    out.distSq = dot3(rx, ry, rz, rx, ry, rz);
+    out.t1 = 0;
+    out.t2 = 0;
+    out.c1x = p1x;
+    out.c1y = p1y;
+    out.c1z = p1z;
+    out.c2x = p2x;
+    out.c2y = p2y;
+    out.c2z = p2z;
+    return out;
+  }
+  if (a <= 1e-6) {
+    s = 0;
+    t = clamp(f / e, 0, 1);
+  } else {
+    const c = dot3(d1x, d1y, d1z, rx, ry, rz);
+    if (e <= 1e-6) {
+      t = 0;
+      s = clamp(-c / a, 0, 1);
+    } else {
+      const b = dot3(d1x, d1y, d1z, d2x, d2y, d2z);
+      const denom = a * e - b * b;
+      if (denom !== 0) {
+        s = clamp((b * f - c * e) / denom, 0, 1);
+      } else {
+        s = 0;
+      }
+      t = (b * s + f) / e;
+      if (t < 0) {
+        t = 0;
+        s = clamp(-c / a, 0, 1);
+      } else if (t > 1) {
+        t = 1;
+        s = clamp((b - c) / a, 0, 1);
+      }
+    }
+  }
+
+  const c1x = p1x + d1x * s;
+  const c1y = p1y + d1y * s;
+  const c1z = p1z + d1z * s;
+  const c2x = p2x + d2x * t;
+  const c2y = p2y + d2y * t;
+  const c2z = p2z + d2z * t;
+  const dx = c1x - c2x;
+  const dy = c1y - c2y;
+  const dz = c1z - c2z;
+
+  out.distSq = dx * dx + dy * dy + dz * dz;
+  out.t1 = s;
+  out.t2 = t;
+  out.c1x = c1x;
+  out.c1y = c1y;
+  out.c1z = c1z;
+  out.c2x = c2x;
+  out.c2y = c2y;
+  out.c2z = c2z;
+  return out;
+}
+
 /**
  * Computes exact closest points between two 3D line segments P1->Q1 and P2->Q2.
  */

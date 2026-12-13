@@ -4,6 +4,85 @@
  */
 
 export type TailQualityTier = 'high' | 'medium' | 'low';
+export type TailGraphicsQualityPreset = 'muito_baixo' | 'baixa' | 'media' | 'alta' | 'ultra';
+
+export interface BotTailSimBudget {
+  botSubSteps: number;
+  botFixedStep: number;
+  botCordIters: number;
+  botRibbonIters: number;
+  farDistM: number;
+  lodNear: number;
+  lodMid: number;
+  lodFar: number;
+}
+
+const BOT_TAIL_BUDGETS: Record<TailGraphicsQualityPreset, BotTailSimBudget> = {
+  muito_baixo: {
+    botSubSteps: 2,
+    botFixedStep: 1 / 48,
+    botCordIters: 2,
+    botRibbonIters: 1,
+    farDistM: 38,
+    lodNear: 12,
+    lodMid: 26,
+    lodFar: 52,
+  },
+  baixa: {
+    botSubSteps: 3,
+    botFixedStep: 1 / 52,
+    botCordIters: 3,
+    botRibbonIters: 2,
+    farDistM: 48,
+    lodNear: 16,
+    lodMid: 34,
+    lodFar: 68,
+  },
+  media: {
+    botSubSteps: 3,
+    botFixedStep: 1 / 58,
+    botCordIters: 3,
+    botRibbonIters: 2,
+    farDistM: 60,
+    lodNear: 20,
+    lodMid: 44,
+    lodFar: 88,
+  },
+  alta: {
+    botSubSteps: 4,
+    botFixedStep: 1 / 60,
+    botCordIters: 4,
+    botRibbonIters: 2,
+    farDistM: 74,
+    lodNear: 24,
+    lodMid: 55,
+    lodFar: 105,
+  },
+  ultra: {
+    botSubSteps: 4,
+    botFixedStep: 1 / 60,
+    botCordIters: 4,
+    botRibbonIters: 2,
+    farDistM: 90,
+    lodNear: 26,
+    lodMid: 60,
+    lodFar: 115,
+  },
+};
+
+let globalBotTailQuality: TailGraphicsQualityPreset = 'alta';
+
+export function setGlobalBotTailQuality(tier: TailGraphicsQualityPreset): void {
+  globalBotTailQuality = tier;
+}
+
+export function getGlobalBotTailQuality(): TailGraphicsQualityPreset {
+  return globalBotTailQuality;
+}
+
+export function getBotTailIterationBudget(): BotTailSimBudget {
+  return BOT_TAIL_BUDGETS[globalBotTailQuality];
+}
 
 export interface TailLodDistances {
   /** Distância (m) até onde todas as fitinhas e subdivisões são renderizadas em detalhe total. */
@@ -90,6 +169,8 @@ export interface TailConfig {
   randomSeed: number;
   /** Escala da textura/borda serrilhada e granulação do papel (0..1). */
   paperGrainStrength: number;
+  /** Perfil de simulação ('player' mantém detalhe máximo; 'bot' otimiza CPU mantendo aparência). */
+  performanceProfile?: 'player' | 'bot';
 }
 
 export type TailColorPalettePreset = 'black' | 'white' | 'carnival' | 'sunset';

@@ -43,9 +43,12 @@ export interface GraphicsQualityProfile {
   houseMicroDetails: boolean;
   shadowMapSize: 0 | 512 | 1024 | 2048;
   shadowOrthoRadius: number;
+  composerEnabled: boolean;
   gtaoEnabled: boolean;
   smaaEnabled: boolean;
   bloomEnabled: boolean;
+  skyCloudDetail: 0 | 1 | 2;
+  triplanarWeight: 0 | 0.6 | 1.0;
   foliageWindDetail: 0 | 1 | 2;
   anisotropyCap: number;
   desktopPixelRatioCap: number;
@@ -73,9 +76,12 @@ export const GRAPHICS_QUALITY_PROFILES: Record<GraphicsQuality, GraphicsQualityP
     houseMicroDetails: false,
     shadowMapSize: 0,
     shadowOrthoRadius: 0,
+    composerEnabled: false,
     gtaoEnabled: false,
     smaaEnabled: false,
     bloomEnabled: false,
+    skyCloudDetail: 0,
+    triplanarWeight: 0,
     foliageWindDetail: 0,
     anisotropyCap: 1,
     desktopPixelRatioCap: 0.78,
@@ -101,9 +107,12 @@ export const GRAPHICS_QUALITY_PROFILES: Record<GraphicsQuality, GraphicsQualityP
     houseMicroDetails: false,
     shadowMapSize: 512,
     shadowOrthoRadius: 56,
+    composerEnabled: false,
     gtaoEnabled: false,
     smaaEnabled: false,
     bloomEnabled: false,
+    skyCloudDetail: 1,
+    triplanarWeight: 0,
     foliageWindDetail: 1,
     anisotropyCap: 2,
     desktopPixelRatioCap: 0.88,
@@ -129,9 +138,12 @@ export const GRAPHICS_QUALITY_PROFILES: Record<GraphicsQuality, GraphicsQualityP
     houseMicroDetails: true,
     shadowMapSize: 1024,
     shadowOrthoRadius: 78,
+    composerEnabled: true,
     gtaoEnabled: false,
     smaaEnabled: true,
     bloomEnabled: false,
+    skyCloudDetail: 2,
+    triplanarWeight: 0.6,
     foliageWindDetail: 1,
     anisotropyCap: 4,
     desktopPixelRatioCap: 1.15,
@@ -157,9 +169,12 @@ export const GRAPHICS_QUALITY_PROFILES: Record<GraphicsQuality, GraphicsQualityP
     houseMicroDetails: true,
     shadowMapSize: 2048,
     shadowOrthoRadius: 96,
+    composerEnabled: true,
     gtaoEnabled: true,
     smaaEnabled: true,
     bloomEnabled: true,
+    skyCloudDetail: 2,
+    triplanarWeight: 1.0,
     foliageWindDetail: 2,
     anisotropyCap: 8,
     desktopPixelRatioCap: 2.0,
@@ -185,9 +200,12 @@ export const GRAPHICS_QUALITY_PROFILES: Record<GraphicsQuality, GraphicsQualityP
     houseMicroDetails: true,
     shadowMapSize: 2048,
     shadowOrthoRadius: 115,
+    composerEnabled: true,
     gtaoEnabled: true,
     smaaEnabled: true,
     bloomEnabled: true,
+    skyCloudDetail: 2,
+    triplanarWeight: 1.0,
     foliageWindDetail: 2,
     anisotropyCap: 16,
     desktopPixelRatioCap: 2.0,
@@ -207,6 +225,7 @@ export function getGraphicsQualityProfile(
   // On mobile GPUs even high/ultra manual overrides avoid heavy full-screen GTAO/Bloom passes unless Ultra is explicitly chosen
   return {
     ...base,
+    composerEnabled: quality === 'ultra' || quality === 'alta' || quality === 'media',
     gtaoEnabled: quality === 'ultra',
     bloomEnabled: false,
     caneReceiveShadow: quality === 'ultra',

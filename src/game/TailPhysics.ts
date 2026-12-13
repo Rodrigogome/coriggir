@@ -1,4 +1,4 @@
-import type { TailConfig } from './tailConfig';
+import { getBotTailIterationBudget, type TailConfig } from './tailConfig';
 
 export interface Vec3Like {
   x: number;
@@ -273,10 +273,78 @@ export class TailPhysics {
   private frameWindT31 = 0;
   private frameWindT41 = 0;
   private frameWindT44 = 0;
+  private frameSpineHadContact = false;
 
   constructor(config: TailConfig) {
     this.config = config;
     this.allocateFromConfig(config);
+  }
+
+  private recordSpineContact(
+    nodeIdx: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    soft: boolean,
+  ): void {
+    this.frameSpineHadContact = true;
+    this.spineContactMask[nodeIdx] = 1;
+    if (soft) this.spineSoftMask[nodeIdx] = 1;
+    const b = nodeIdx * 3;
+    this.spineContactNorm[b] += nx;
+    this.spineContactNorm[b + 1] += ny;
+    this.spineContactNorm[b + 2] += nz;
+  }
+
+  private resolveSpineSegments(obsResolver: TailObstacleResolver, skipSoftCanopy: boolean): void {
+    if (!obsResolver.resolveSegment) return;
+    for (let i = 0; i < this.spineNodeCount - 1; i++) {
+      const i0 = i * 3;
+      const i1 = (i + 1) * 3;
+      const lockA = !this.freeFallMode && i === 0;
+      const hit = obsResolver.resolveSegment(
+        this.spinePos[i0],
+        this.spinePos[i0 + 1],
+        this.spinePos[i0 + 2],
+        this.spinePos[i1],
+        this.spinePos[i1 + 1],
+        this.spinePos[i1 + 2],
+        this.spinePrev[i0],
+        this.spinePrev[i0 + 1],
+        this.spinePrev[i0 + 2],
+        this.spinePrev[i1],
+        this.spinePrev[i1 + 1],
+        this.spinePrev[i1 + 2],
+        0.055,
+        lockA,
+        this.tmpObsSeg,
+        skipSoftCanopy,
+      );
+      if (hit && this.tmpObsSeg.collided) {
+        if (!lockA) {
+          this.spinePos[i0] = this.tmpObsSeg.ax;
+          this.spinePos[i0 + 1] = this.tmpObsSeg.ay;
+          this.spinePos[i0 + 2] = this.tmpObsSeg.az;
+          this.recordSpineContact(
+            i,
+            this.tmpObsSeg.nx,
+            this.tmpObsSeg.ny,
+            this.tmpObsSeg.nz,
+            Boolean(this.tmpObsSeg.softContact),
+          );
+        }
+        this.spinePos[i1] = this.tmpObsSeg.bx;
+        this.spinePos[i1 + 1] = this.tmpObsSeg.by;
+        this.spinePos[i1 + 2] = this.tmpObsSeg.bz;
+        this.recordSpineContact(
+          i + 1,
+          this.tmpObsSeg.nx,
+          this.tmpObsSeg.ny,
+          this.tmpObsSeg.nz,
+          Boolean(this.tmpObsSeg.softContact),
+        );
+      }
+    }
   }
 
   public isInitialized(): boolean {
@@ -1119,6 +1187,7 @@ export class TailPhysics {
     wind: Vec3Like,
     groundHeightFn: (x: number, z: number) => number,
     snagPin?: TailSnagPin | readonly TailSnagPin[] | null,
+    cameraPos?: Vec3Like | null,
   ): number {
     const dt = Math.max(0, Math.min(rawDt, this.config.maxFrameDt));
     if (dt <= 0) return 0;
@@ -1143,12 +1212,19 @@ export class TailPhysics {
     }
     this.spinePreStepPos.set(this.spinePos);
 
-    const fixedDt = this.config.fixedTimeStep;
+    const isBotProfile = this.config.performanceProfile === 'bot';
+    const botBudget = isBotProfile ? getBotTailIterationBudget() : null;
+    const fixedDt = botBudget
+      ? Math.max(this.config.fixedTimeStep, botBudget.botFixedStep)
+      : this.config.fixedTimeStep;
+    const maxSubSteps = botBudget
+      ? Math.min(this.config.maxSubStepsPerFrame, botBudget.botSubSteps)
+      : this.config.maxSubStepsPerFrame;
     this.accumulator += dt;
 
     let steps = Math.floor(this.accumulator / fixedDt);
-    if (steps > this.config.maxSubStepsPerFrame) {
-      steps = this.config.maxSubStepsPerFrame;
+    if (steps > maxSubSteps) {
+      steps = maxSubSteps;
       this.accumulator = 0;
     } else {
       this.accumulator -= steps * fixedDt;
@@ -1158,6 +1234,14 @@ export class TailPhysics {
     // apenas para garantir suavidade imediata se necessário, mantendo acumulador exato.
     if (steps === 0) {
       return this.freeFallMode ? this.computeMaxHeightAboveGround(groundHeightFn) : 0;
+    }
+
+    let farSimplify = false;
+    if (isBotProfile && !this.freeFallMode && cameraPos && botBudget) {
+      const cdx = kiteState.tailAnchorWorld.x - cameraPos.x;
+      const cdy = kiteState.tailAnchorWorld.y - cameraPos.y;
+      const cdz = kiteState.tailAnchorWorld.z - cameraPos.z;
+      farSimplify = cdx * cdx + cdy * cdy + cdz * cdz > botBudget.farDistM * botBudget.farDistM;
     }
 
     const startAnchorX = this.prevAnchor.x;
@@ -1185,6 +1269,9 @@ export class TailPhysics {
         wind,
         groundHeightFn,
         snagPin,
+        farSimplify,
+        botBudget?.botCordIters ?? this.config.constraintIterations,
+        botBudget?.botRibbonIters ?? 4,
       );
     }
 
@@ -1242,8 +1329,18 @@ export class TailPhysics {
     wind: Vec3Like,
     groundHeightFn: (x: number, z: number) => number,
     snagPin?: TailSnagPin | readonly TailSnagPin[] | null,
+    farSimplify = false,
+    botCordIters = this.config.constraintIterations,
+    botRibbonIters = 4,
   ): number {
     const cfg = this.config;
+    const isBotProfile = cfg.performanceProfile === 'bot';
+    const cordIters = farSimplify
+      ? Math.min(2, cfg.constraintIterations)
+      : isBotProfile
+      ? Math.min(cfg.constraintIterations, botCordIters)
+      : cfg.constraintIterations;
+    this.frameSpineHadContact = false;
     const invDt = 1 / dt;
     const damping = cfg.damping;
     const maxSpeed = cfg.maxParticleSpeed;
@@ -1566,75 +1663,9 @@ export class TailPhysics {
       this.spineSoftMask.fill(0);
     }
 
-    const recordSpineContact = (
-      nodeIdx: number,
-      nx: number,
-      ny: number,
-      nz: number,
-      soft: boolean,
-    ) => {
-      this.spineContactMask[nodeIdx] = 1;
-      if (soft) this.spineSoftMask[nodeIdx] = 1;
-      const b = nodeIdx * 3;
-      this.spineContactNorm[b] += nx;
-      this.spineContactNorm[b + 1] += ny;
-      this.spineContactNorm[b + 2] += nz;
-    };
-
-    const resolveSpineSegments = (skipSoftCanopy: boolean) => {
-      if (!obsResolver?.resolveSegment) return;
-      for (let i = 0; i < this.spineNodeCount - 1; i++) {
-        const i0 = i * 3;
-        const i1 = (i + 1) * 3;
-        const lockA = !this.freeFallMode && i === 0;
-        const hit = obsResolver.resolveSegment(
-          this.spinePos[i0],
-          this.spinePos[i0 + 1],
-          this.spinePos[i0 + 2],
-          this.spinePos[i1],
-          this.spinePos[i1 + 1],
-          this.spinePos[i1 + 2],
-          this.spinePrev[i0],
-          this.spinePrev[i0 + 1],
-          this.spinePrev[i0 + 2],
-          this.spinePrev[i1],
-          this.spinePrev[i1 + 1],
-          this.spinePrev[i1 + 2],
-          0.055,
-          lockA,
-          this.tmpObsSeg,
-          skipSoftCanopy,
-        );
-        if (hit && this.tmpObsSeg.collided) {
-          if (!lockA) {
-            this.spinePos[i0] = this.tmpObsSeg.ax;
-            this.spinePos[i0 + 1] = this.tmpObsSeg.ay;
-            this.spinePos[i0 + 2] = this.tmpObsSeg.az;
-            recordSpineContact(
-              i,
-              this.tmpObsSeg.nx,
-              this.tmpObsSeg.ny,
-              this.tmpObsSeg.nz,
-              Boolean(this.tmpObsSeg.softContact),
-            );
-          }
-          this.spinePos[i1] = this.tmpObsSeg.bx;
-          this.spinePos[i1 + 1] = this.tmpObsSeg.by;
-          this.spinePos[i1 + 2] = this.tmpObsSeg.bz;
-          recordSpineContact(
-            i + 1,
-            this.tmpObsSeg.nx,
-            this.tmpObsSeg.ny,
-            this.tmpObsSeg.nz,
-            Boolean(this.tmpObsSeg.softContact),
-          );
-        }
-      }
-    };
-
     // Deflexão suave inicial de copas/folhagens (1x por substep, antes das restrições de comprimento)
     if (obsResolver) {
-      resolveSpineSegments(false);
+      this.resolveSpineSegments(obsResolver, false);
       for (let i = startSpineIdx; i < this.spineNodeCount; i++) {
         const idx = i * 3;
         const hit = obsResolver.resolvePoint(
@@ -1652,7 +1683,7 @@ export class TailPhysics {
           this.spinePos[idx] = this.tmpObsPt.x;
           this.spinePos[idx + 1] = this.tmpObsPt.y;
           this.spinePos[idx + 2] = this.tmpObsPt.z;
-          recordSpineContact(
+          this.recordSpineContact(
             i,
             this.tmpObsPt.nx,
             this.tmpObsPt.ny,
@@ -1665,7 +1696,7 @@ export class TailPhysics {
 
     // 2. Iterações PBD da linha central (estiramento + curvatura suave + colisão pipa/árvores/solo)
     const bendRest2 = this.cordSegmentLength * 1.985;
-    for (let iter = 0; iter < cfg.constraintIterations; iter++) {
+    for (let iter = 0; iter < cordIters; iter++) {
       if (!this.freeFallMode) {
         this.spinePos[0] = anchorX;
         this.spinePos[1] = anchorY;
@@ -1791,7 +1822,7 @@ export class TailPhysics {
 
       // Colisão suave com cápsula/plano da pipa nos primeiros nós para evitar atravessar a seda
       const emboloClearAmt = Math.max(0, Math.min(1, kiteState.voadaEmboloIntensity ?? 0));
-      if (hasKiteClearance && iter >= cfg.constraintIterations - 2) {
+      if (hasKiteClearance && iter >= cordIters - 2) {
         const checkLimit = Math.min(this.spineNodeCount, emboloClearAmt > 0.05 ? 18 : 12);
         for (let i = 2; i < checkLimit; i++) {
           const idx = i * 3;
@@ -1807,12 +1838,12 @@ export class TailPhysics {
       }
 
       // Colisão contínua por segmento contra troncos, galhos e estruturas sólidas (sem folhagem elástica)
-      if (obsResolver && iter >= cfg.constraintIterations - 2) {
-        resolveSpineSegments(true);
+      if (obsResolver && iter >= cordIters - 2) {
+        this.resolveSpineSegments(obsResolver, true);
       }
 
       // Colisão com terreno e projeção tangencial em troncos/galhos/estruturas
-      const checkGroundThisIter = iter === cfg.constraintIterations - 1;
+      const checkGroundThisIter = iter === cordIters - 1;
       for (let i = startSpineIdx; i < this.spineNodeCount; i++) {
         const idx = i * 3;
         let sx = this.spinePos[idx];
@@ -1837,7 +1868,7 @@ export class TailPhysics {
             this.spinePos[idx] = sx;
             this.spinePos[idx + 1] = sy;
             this.spinePos[idx + 2] = sz;
-            recordSpineContact(
+            this.recordSpineContact(
               i,
               this.tmpObsPt.nx,
               this.tmpObsPt.ny,
@@ -1859,9 +1890,9 @@ export class TailPhysics {
             this.spinePos[idx + 1] = sy;
             this.spinePos[idx + 2] = sz;
             if (pLen > 1e-5) {
-              recordSpineContact(i, pDx / pLen, pDy / pLen, pDz / pLen, false);
+              this.recordSpineContact(i, pDx / pLen, pDy / pLen, pDz / pLen, false);
             } else {
-              recordSpineContact(i, 0, 1, 0, false);
+              this.recordSpineContact(i, 0, 1, 0, false);
             }
           }
         }
@@ -1919,7 +1950,7 @@ export class TailPhysics {
             this.spinePos[i1] = this.tmpObsPt.x;
             this.spinePos[i1 + 1] = this.tmpObsPt.y;
             this.spinePos[i1 + 2] = this.tmpObsPt.z;
-            recordSpineContact(
+            this.recordSpineContact(
               i + 1,
               this.tmpObsPt.nx,
               this.tmpObsPt.ny,
@@ -1945,15 +1976,15 @@ export class TailPhysics {
             this.spinePos[i1 + 1] = pushed.y;
             this.spinePos[i1 + 2] = pushed.z;
             if (pLen > 1e-5) {
-              recordSpineContact(i + 1, pDx / pLen, pDy / pLen, pDz / pLen, false);
+              this.recordSpineContact(i + 1, pDx / pLen, pDy / pLen, pDz / pLen, false);
             } else {
-              recordSpineContact(i + 1, 0, 1, 0, false);
+              this.recordSpineContact(i + 1, 0, 1, 0, false);
             }
           }
         }
       }
       if (obsResolver) {
-        resolveSpineSegments(true);
+        this.resolveSpineSegments(obsResolver, true);
         // Re-enforce segment length bound after segment collision pushout so root/branch contact cannot over-stretch
         for (let i = 0; i < this.spineNodeCount - 1; i++) {
           const i0 = i * 3;
@@ -1970,7 +2001,7 @@ export class TailPhysics {
             this.spinePos[i1 + 2] = this.spinePos[i0 + 2] + dz * scale;
           }
         }
-        resolveSpineSegments(true);
+        this.resolveSpineSegments(obsResolver, true);
       }
     }
 
@@ -1993,7 +2024,11 @@ export class TailPhysics {
     }
 
     // 3. Simulação física Verlet independente para cada fitinha (4..8 nós)
-    const rbIterations = Math.max(2, Math.min(4, Math.ceil(cfg.constraintIterations * 0.5)));
+    const rbIterations = farSimplify
+      ? 1
+      : isBotProfile
+      ? Math.max(1, Math.min(botRibbonIters, Math.ceil(cordIters * 0.5)))
+      : Math.max(2, Math.min(4, Math.ceil(cordIters * 0.5)));
     for (let r = 0; r < this.ribbons.length; r++) {
       const rb = this.ribbons[r];
       const p0 = rb.anchorNode0 * 3;
@@ -2223,8 +2258,8 @@ export class TailPhysics {
             }
           }
         }
-        if (obsResolver) {
-          if (obsResolver.resolveSegment && it === rbIterations - 1) {
+        if (obsResolver && (!farSimplify || this.frameSpineHadContact)) {
+          if (obsResolver.resolveSegment && it === rbIterations - 1 && (!isBotProfile || this.frameSpineHadContact || ay <= anchorGroundY + 14)) {
             for (let k = 0; k < this.ribbonNodeCount - 1; k++) {
               const k0 = k * 3;
               const k1 = (k + 1) * 3;
@@ -2350,7 +2385,7 @@ export class TailPhysics {
           rb.pos[k1 + 1] = rb.pos[k0 + 1] + dy * sc;
           rb.pos[k1 + 2] = rb.pos[k0 + 2] + dz * sc;
         }
-        if (obsResolver) {
+        if (obsResolver && (!farSimplify || this.frameSpineHadContact)) {
           const hit = obsResolver.resolvePoint(
             rb.pos[k1],
             rb.pos[k1 + 1],
@@ -2411,7 +2446,7 @@ export class TailPhysics {
     // 4. Separação suave entre fitinhas vizinhas (O(N) local sem N^2 caro) para não atravessarem nem empilharem
     const sepDist = cfg.neighborSeparationDist;
     const sepStrength = cfg.neighborSeparationStrength;
-    if (sepDist > 0.002 && sepStrength > 0.002 && this.ribbons.length > 1) {
+    if (!farSimplify && sepDist > 0.002 && sepStrength > 0.002 && this.ribbons.length > 1) {
       const thirdIdx = Math.max(1, Math.floor(this.ribbonNodeCount * 0.34)) * 3;
       const twoThirdIdx = Math.max(2, Math.floor(this.ribbonNodeCount * 0.68)) * 3;
       const tipIdx = (this.ribbonNodeCount - 1) * 3;

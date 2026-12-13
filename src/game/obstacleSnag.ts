@@ -160,7 +160,15 @@ function hashGridKey(gx: number, gz: number): number {
   return ((gx + 2048) << 14) ^ (gz + 2048);
 }
 
-function closestPointOnSegment(
+interface ClosestPointScratch {
+  x: number;
+  y: number;
+  z: number;
+  t: number;
+  distSq: number;
+}
+
+function closestPointOnSegmentInto(
   px: number,
   py: number,
   pz: number,
@@ -170,7 +178,8 @@ function closestPointOnSegment(
   bx: number,
   by: number,
   bz: number,
-): { x: number; y: number; z: number; t: number; distSq: number } {
+  out: ClosestPointScratch,
+): void {
   const abx = bx - ax;
   const aby = by - ay;
   const abz = bz - az;
@@ -182,10 +191,42 @@ function closestPointOnSegment(
   const dx = px - x;
   const dy = py - y;
   const dz = pz - z;
-  return { x, y, z, t, distSq: dx * dx + dy * dy + dz * dz };
+  out.x = x;
+  out.y = y;
+  out.z = z;
+  out.t = t;
+  out.distSq = dx * dx + dy * dy + dz * dz;
 }
 
-function closestSegmentPair(
+function closestPointOnSegment(
+  px: number,
+  py: number,
+  pz: number,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+): { x: number; y: number; z: number; t: number; distSq: number } {
+  const out = { x: 0, y: 0, z: 0, t: 0, distSq: 0 };
+  closestPointOnSegmentInto(px, py, pz, ax, ay, az, bx, by, bz, out);
+  return out;
+}
+
+interface ClosestSegmentPairScratch {
+  distSq: number;
+  tA: number;
+  tB: number;
+  ptAx: number;
+  ptAy: number;
+  ptAz: number;
+  ptBx: number;
+  ptBy: number;
+  ptBz: number;
+}
+
+function closestSegmentPairInto(
   a0x: number,
   a0y: number,
   a0z: number,
@@ -198,7 +239,8 @@ function closestSegmentPair(
   b1x: number,
   b1y: number,
   b1z: number,
-): { distSq: number; tA: number; tB: number; ptA: Vec3Like; ptB: Vec3Like } {
+  out: ClosestSegmentPairScratch,
+): void {
   const ux = a1x - a0x;
   const uy = a1y - a0y;
   const uz = a1z - a0z;
@@ -265,12 +307,59 @@ function closestSegmentPair(
   const sc = Math.abs(sN) < 1e-8 ? 0 : sN / sD;
   const tc = Math.abs(tN) < 1e-8 ? 0 : tN / tD;
 
-  const ptA = { x: a0x + sc * ux, y: a0y + sc * uy, z: a0z + sc * uz };
-  const ptB = { x: b0x + tc * vx, y: b0y + tc * vy, z: b0z + tc * vz };
-  const dx = ptA.x - ptB.x;
-  const dy = ptA.y - ptB.y;
-  const dz = ptA.z - ptB.z;
-  return { distSq: dx * dx + dy * dy + dz * dz, tA: sc, tB: tc, ptA, ptB };
+  const ptAx = a0x + sc * ux;
+  const ptAy = a0y + sc * uy;
+  const ptAz = a0z + sc * uz;
+  const ptBx = b0x + tc * vx;
+  const ptBy = b0y + tc * vy;
+  const ptBz = b0z + tc * vz;
+  const dx = ptAx - ptBx;
+  const dy = ptAy - ptBy;
+  const dz = ptAz - ptBz;
+  out.distSq = dx * dx + dy * dy + dz * dz;
+  out.tA = sc;
+  out.tB = tc;
+  out.ptAx = ptAx;
+  out.ptAy = ptAy;
+  out.ptAz = ptAz;
+  out.ptBx = ptBx;
+  out.ptBy = ptBy;
+  out.ptBz = ptBz;
+}
+
+function closestSegmentPair(
+  a0x: number,
+  a0y: number,
+  a0z: number,
+  a1x: number,
+  a1y: number,
+  a1z: number,
+  b0x: number,
+  b0y: number,
+  b0z: number,
+  b1x: number,
+  b1y: number,
+  b1z: number,
+): { distSq: number; tA: number; tB: number; ptA: Vec3Like; ptB: Vec3Like } {
+  const tmp: ClosestSegmentPairScratch = {
+    distSq: 0,
+    tA: 0,
+    tB: 0,
+    ptAx: 0,
+    ptAy: 0,
+    ptAz: 0,
+    ptBx: 0,
+    ptBy: 0,
+    ptBz: 0,
+  };
+  closestSegmentPairInto(a0x, a0y, a0z, a1x, a1y, a1z, b0x, b0y, b0z, b1x, b1y, b1z, tmp);
+  return {
+    distSq: tmp.distSq,
+    tA: tmp.tA,
+    tB: tmp.tB,
+    ptA: { x: tmp.ptAx, y: tmp.ptAy, z: tmp.ptAz },
+    ptB: { x: tmp.ptBx, y: tmp.ptBy, z: tmp.ptBz },
+  };
 }
 
 function worldToLocalXZ(
@@ -553,11 +642,15 @@ interface CellBucket {
   spheres: ObstacleSphere[];
   boxes: ObstacleOrientedBox[];
   houses: ObstacleHouseEntry[];
+  maxY: number;
+  maxSolidAndRabiolaY: number;
 }
 
 export class WorldObstacleSnagIndex {
   private readonly cellSize = 24;
   private readonly buckets = new Map<number, CellBucket>();
+  public maxObstacleY = -Infinity;
+  public maxSolidAndRabiolaY = -Infinity;
   public readonly wires: ObstacleWireSegment[] = [];
   public readonly capsules: ObstacleCapsule[] = [];
   public readonly spheres: ObstacleSphere[] = [];
@@ -668,7 +761,15 @@ export class WorldObstacleSnagIndex {
     const key = hashGridKey(gx, gz);
     let b = this.buckets.get(key);
     if (!b) {
-      b = { wires: [], capsules: [], spheres: [], boxes: [], houses: [] };
+      b = {
+        wires: [],
+        capsules: [],
+        spheres: [],
+        boxes: [],
+        houses: [],
+        maxY: -Infinity,
+        maxSolidAndRabiolaY: -Infinity,
+      };
       this.buckets.set(key, b);
     }
     return b;
@@ -727,12 +828,17 @@ export class WorldObstacleSnagIndex {
         tz: dz / len,
       };
       this.wires.push(seg);
+      const wireMaxY = Math.max(py, ny) + 0.1;
+      if (wireMaxY > this.maxObstacleY) this.maxObstacleY = wireMaxY;
       this.insertXZBounds(
         Math.min(px, nx) - 0.5,
         Math.max(px, nx) + 0.5,
         Math.min(pz, nz) - 0.5,
         Math.max(pz, nz) + 0.5,
-        (b) => b.wires.push(seg),
+        (b) => {
+          b.wires.push(seg);
+          if (wireMaxY > b.maxY) b.maxY = wireMaxY;
+        },
       );
       px = nx;
       py = ny;
@@ -742,28 +848,47 @@ export class WorldObstacleSnagIndex {
 
   private pushCapsule(cap: ObstacleCapsule): void {
     this.capsules.push(cap);
+    const maxY = Math.max(cap.ay, cap.by) + cap.radius + 0.05;
+    if (maxY > this.maxObstacleY) this.maxObstacleY = maxY;
+    if (maxY > this.maxSolidAndRabiolaY) this.maxSolidAndRabiolaY = maxY;
     const pad = cap.radius + 0.4;
     this.insertXZBounds(
       Math.min(cap.ax, cap.bx) - pad,
       Math.max(cap.ax, cap.bx) + pad,
       Math.min(cap.az, cap.bz) - pad,
       Math.max(cap.az, cap.bz) + pad,
-      (b) => b.capsules.push(cap),
+      (b) => {
+        b.capsules.push(cap);
+        if (maxY > b.maxY) b.maxY = maxY;
+        if (maxY > b.maxSolidAndRabiolaY) b.maxSolidAndRabiolaY = maxY;
+      },
     );
   }
 
   private pushSphere(sph: ObstacleSphere): void {
     this.spheres.push(sph);
+    const maxY = sph.y + (sph.radiusY ?? sph.radius) + 0.05;
+    if (maxY > this.maxObstacleY) this.maxObstacleY = maxY;
+    if (maxY > this.maxSolidAndRabiolaY) this.maxSolidAndRabiolaY = maxY;
     const pad = sph.radius + 0.4;
-    this.insertXZBounds(sph.x - pad, sph.x + pad, sph.z - pad, sph.z + pad, (b) =>
-      b.spheres.push(sph),
-    );
+    this.insertXZBounds(sph.x - pad, sph.x + pad, sph.z - pad, sph.z + pad, (b) => {
+      b.spheres.push(sph);
+      if (maxY > b.maxY) b.maxY = maxY;
+      if (maxY > b.maxSolidAndRabiolaY) b.maxSolidAndRabiolaY = maxY;
+    });
   }
 
   private pushBox(box: ObstacleOrientedBox): void {
     this.boxes.push(box);
+    const maxY = box.cy + box.halfH + Math.abs(Math.sin(box.tiltX || 0)) * box.halfD + 0.2;
+    if (maxY > this.maxObstacleY) this.maxObstacleY = maxY;
+    if (maxY > this.maxSolidAndRabiolaY) this.maxSolidAndRabiolaY = maxY;
     const r = Math.hypot(box.halfW, box.halfD) + 0.5;
-    this.insertXZBounds(box.cx - r, box.cx + r, box.cz - r, box.cz + r, (b) => b.boxes.push(box));
+    this.insertXZBounds(box.cx - r, box.cx + r, box.cz - r, box.cz + r, (b) => {
+      b.boxes.push(box);
+      if (maxY > b.maxY) b.maxY = maxY;
+      if (maxY > b.maxSolidAndRabiolaY) b.maxSolidAndRabiolaY = maxY;
+    });
   }
 
   private addPole(pole: PoleSpec, groundFn: (x: number, z: number) => number): void {
@@ -906,12 +1031,19 @@ export class WorldObstacleSnagIndex {
       maxTopY,
     };
     this.houses.push(entry);
+    const houseMaxY = maxTopY + 0.25;
+    if (houseMaxY > this.maxObstacleY) this.maxObstacleY = houseMaxY;
+    if (houseMaxY > this.maxSolidAndRabiolaY) this.maxSolidAndRabiolaY = houseMaxY;
     this.insertXZBounds(
       spec.x - maxHalfExtentXZ,
       spec.x + maxHalfExtentXZ,
       spec.z - maxHalfExtentXZ,
       spec.z + maxHalfExtentXZ,
-      (b) => b.houses.push(entry),
+      (b) => {
+        b.houses.push(entry);
+        if (houseMaxY > b.maxY) b.maxY = houseMaxY;
+        if (houseMaxY > b.maxSolidAndRabiolaY) b.maxSolidAndRabiolaY = houseMaxY;
+      },
     );
 
     // Register rooftop micro-structures (antennas, varal clothesline, favela rebars) as snag capsules
@@ -1150,6 +1282,12 @@ export class WorldObstacleSnagIndex {
     }
   }
 
+  private readonly _seenW = new Set<ObstacleWireSegment>();
+  private readonly _seenC = new Set<ObstacleCapsule>();
+  private readonly _seenS = new Set<ObstacleSphere>();
+  private readonly _seenB = new Set<ObstacleOrientedBox>();
+  private readonly _seenH = new Set<ObstacleHouseEntry>();
+
   private queryNearbyBucketUnion(
     minX: number,
     maxX: number,
@@ -1160,6 +1298,8 @@ export class WorldObstacleSnagIndex {
     outSpheres: ObstacleSphere[],
     outBoxes: ObstacleOrientedBox[],
     outHouses: ObstacleHouseEntry[],
+    minCheckY = -Infinity,
+    includeWires = true,
   ): void {
     outWires.length = 0;
     outCaps.length = 0;
@@ -1176,7 +1316,11 @@ export class WorldObstacleSnagIndex {
     if (singleCell) {
       const b = this.buckets.get(hashGridKey(gx0, gz0));
       if (!b) return;
-      for (let i = 0; i < b.wires.length; i++) outWires.push(b.wires[i]);
+      const cellMaxY = includeWires ? b.maxY : b.maxSolidAndRabiolaY;
+      if (minCheckY > cellMaxY) return;
+      if (includeWires) {
+        for (let i = 0; i < b.wires.length; i++) outWires.push(b.wires[i]);
+      }
       for (let i = 0; i < b.capsules.length; i++) outCaps.push(b.capsules[i]);
       for (let i = 0; i < b.spheres.length; i++) outSpheres.push(b.spheres[i]);
       for (let i = 0; i < b.boxes.length; i++) outBoxes.push(b.boxes[i]);
@@ -1184,44 +1328,58 @@ export class WorldObstacleSnagIndex {
       return;
     }
 
-    const seenW = new Set<ObstacleWireSegment>();
-    const seenC = new Set<ObstacleCapsule>();
-    const seenS = new Set<ObstacleSphere>();
-    const seenB = new Set<ObstacleOrientedBox>();
-    const seenH = new Set<ObstacleHouseEntry>();
+    const seenW = this._seenW;
+    const seenC = this._seenC;
+    const seenS = this._seenS;
+    const seenB = this._seenB;
+    const seenH = this._seenH;
+    seenW.clear();
+    seenC.clear();
+    seenS.clear();
+    seenB.clear();
+    seenH.clear();
 
     for (let gx = gx0; gx <= gx1; gx++) {
       for (let gz = gz0; gz <= gz1; gz++) {
         const b = this.buckets.get(hashGridKey(gx, gz));
         if (!b) continue;
-        for (let i = 0; i < b.wires.length; i++) {
-          if (!seenW.has(b.wires[i])) {
-            seenW.add(b.wires[i]);
-            outWires.push(b.wires[i]);
+        const cellMaxY = includeWires ? b.maxY : b.maxSolidAndRabiolaY;
+        if (minCheckY > cellMaxY) continue;
+        if (includeWires) {
+          for (let i = 0; i < b.wires.length; i++) {
+            const item = b.wires[i];
+            if (!seenW.has(item)) {
+              seenW.add(item);
+              outWires.push(item);
+            }
           }
         }
         for (let i = 0; i < b.capsules.length; i++) {
-          if (!seenC.has(b.capsules[i])) {
-            seenC.add(b.capsules[i]);
-            outCaps.push(b.capsules[i]);
+          const item = b.capsules[i];
+          if (!seenC.has(item)) {
+            seenC.add(item);
+            outCaps.push(item);
           }
         }
         for (let i = 0; i < b.spheres.length; i++) {
-          if (!seenS.has(b.spheres[i])) {
-            seenS.add(b.spheres[i]);
-            outSpheres.push(b.spheres[i]);
+          const item = b.spheres[i];
+          if (!seenS.has(item)) {
+            seenS.add(item);
+            outSpheres.push(item);
           }
         }
         for (let i = 0; i < b.boxes.length; i++) {
-          if (!seenB.has(b.boxes[i])) {
-            seenB.add(b.boxes[i]);
-            outBoxes.push(b.boxes[i]);
+          const item = b.boxes[i];
+          if (!seenB.has(item)) {
+            seenB.add(item);
+            outBoxes.push(item);
           }
         }
         for (let i = 0; i < b.houses.length; i++) {
-          if (!seenH.has(b.houses[i])) {
-            seenH.add(b.houses[i]);
-            outHouses.push(b.houses[i]);
+          const item = b.houses[i];
+          if (!seenH.has(item)) {
+            seenH.add(item);
+            outHouses.push(item);
           }
         }
       }
@@ -1630,6 +1788,43 @@ export class WorldObstacleSnagIndex {
   private readonly _qBoxes: ObstacleOrientedBox[] = [];
   private readonly _qHouses: ObstacleHouseEntry[] = [];
 
+  private readonly _cpPtScratch: ClosestPointScratch = {
+    x: 0,
+    y: 0,
+    z: 0,
+    t: 0,
+    distSq: 0,
+  };
+  private readonly _cpPtPrevScratch: ClosestPointScratch = {
+    x: 0,
+    y: 0,
+    z: 0,
+    t: 0,
+    distSq: 0,
+  };
+  private readonly _cpSegScratchA: ClosestSegmentPairScratch = {
+    distSq: 0,
+    tA: 0,
+    tB: 0,
+    ptAx: 0,
+    ptAy: 0,
+    ptAz: 0,
+    ptBx: 0,
+    ptBy: 0,
+    ptBz: 0,
+  };
+  private readonly _cpSegScratchB: ClosestSegmentPairScratch = {
+    distSq: 0,
+    tA: 0,
+    tB: 0,
+    ptAx: 0,
+    ptAy: 0,
+    ptAz: 0,
+    ptBx: 0,
+    ptBy: 0,
+    ptBz: 0,
+  };
+
   /**
    * Tests a kite body (frame vertices + center), its rabiola spine, and optional trailing line
    * against real world obstacles at exact contact points.
@@ -1681,6 +1876,7 @@ export class WorldObstacleSnagIndex {
     let maxX = kiteX + 2.2;
     let minZ = kiteZ - 2.2;
     let maxZ = kiteZ + 2.2;
+    let minY = kiteY - Math.max(1.8, kiteScale * 0.9);
 
     const expandForPolyline = (pos: Float32Array | null | undefined, count: number) => {
       if (!pos || count < 2) return;
@@ -1688,15 +1884,24 @@ export class WorldObstacleSnagIndex {
       const stride = limit > 16 ? 2 : 1;
       for (let i = 0; i < limit; i += stride) {
         const x = pos[i * 3];
+        const y = pos[i * 3 + 1];
         const z = pos[i * 3 + 2];
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
         if (z < minZ) minZ = z;
         if (z > maxZ) maxZ = z;
       }
+      const last = (limit - 1) * 3;
+      const ly = pos[last + 1];
+      if (ly < minY) minY = ly;
     };
     expandForPolyline(rabPos, rabCount);
     expandForPolyline(trailPos, trailCount);
+
+    if (minY - 1.0 > this.maxObstacleY) {
+      return null;
+    }
 
     this.queryNearbyBucketUnion(
       minX - 1.5,
@@ -1708,6 +1913,8 @@ export class WorldObstacleSnagIndex {
       this._qSpheres,
       this._qBoxes,
       this._qHouses,
+      minY - 1.0,
+      true,
     );
 
     if (
@@ -2139,6 +2346,19 @@ export class WorldObstacleSnagIndex {
       nz: 0,
       softContact: false,
     };
+    const qMinY = Math.min(py, prevY) - radius - 0.3;
+    if (qMinY > this.maxSolidAndRabiolaY) {
+      res.collided = false;
+      res.x = px;
+      res.y = py;
+      res.z = pz;
+      res.nx = 0;
+      res.ny = 1;
+      res.nz = 0;
+      res.softContact = false;
+      return res;
+    }
+
     const qPad = 3.8;
     this.queryNearbyBucketUnion(
       px - qPad,
@@ -2150,7 +2370,26 @@ export class WorldObstacleSnagIndex {
       this._qSpheres,
       this._qBoxes,
       this._qHouses,
+      qMinY,
+      false,
     );
+
+    if (
+      this._qCaps.length === 0 &&
+      this._qSpheres.length === 0 &&
+      this._qBoxes.length === 0 &&
+      this._qHouses.length === 0
+    ) {
+      res.collided = false;
+      res.x = px;
+      res.y = py;
+      res.z = pz;
+      res.nx = 0;
+      res.ny = 1;
+      res.nz = 0;
+      res.softContact = false;
+      return res;
+    }
 
     let x = px;
     let y = py;
@@ -2233,6 +2472,8 @@ export class WorldObstacleSnagIndex {
     }
 
     // 2. Capsules: soft palm fronds first, then wooden tree trunks/branches and solid structures
+    const cp = this._cpPtScratch;
+    const pCp = this._cpPtPrevScratch;
     for (let pass = 0; pass < 2; pass++) {
       for (let i = 0; i < this._qCaps.length; i++) {
         const c = this._qCaps[i];
@@ -2240,7 +2481,7 @@ export class WorldObstacleSnagIndex {
         if (!c.solid && !isTreeLimb) continue;
         const isWoodOrSolid = c.solid || c.kind === 'tree_branch';
         if ((pass === 0 && isWoodOrSolid) || (pass === 1 && !isWoodOrSolid)) continue;
-        const cp = closestPointOnSegment(x, y, z, c.ax, c.ay, c.az, c.bx, c.by, c.bz);
+        closestPointOnSegmentInto(x, y, z, c.ax, c.ay, c.az, c.bx, c.by, c.bz, cp);
         const minDist = c.radius + radius;
         if (cp.distSq < minDist * minDist) {
           let dirX = x - cp.x;
@@ -2250,7 +2491,7 @@ export class WorldObstacleSnagIndex {
 
           // Swept side check: never flip/teleport a particle across a branch/trunk axis
           if (hasPrev) {
-            const pCp = closestPointOnSegment(prevX, prevY, prevZ, c.ax, c.ay, c.az, c.bx, c.by, c.bz);
+            closestPointOnSegmentInto(prevX, prevY, prevZ, c.ax, c.ay, c.az, c.bx, c.by, c.bz, pCp);
             const pdx = prevX - pCp.x;
             const pdy = prevY - pCp.y;
             const pdz = prevZ - pCp.z;
@@ -2429,6 +2670,22 @@ export class WorldObstacleSnagIndex {
       softContact: false,
     };
 
+    const segMinY = Math.min(ay, by, pay, pby) - radius - 0.3;
+    if (segMinY > this.maxSolidAndRabiolaY) {
+      res.collided = false;
+      res.ax = ax;
+      res.ay = ay;
+      res.az = az;
+      res.bx = bx;
+      res.by = by;
+      res.bz = bz;
+      res.nx = 0;
+      res.ny = 1;
+      res.nz = 0;
+      res.softContact = false;
+      return res;
+    }
+
     const minX = Math.min(ax, bx) - 2.8;
     const maxX = Math.max(ax, bx) + 2.8;
     const minZ = Math.min(az, bz) - 2.8;
@@ -2443,7 +2700,24 @@ export class WorldObstacleSnagIndex {
       this._qSpheres,
       this._qBoxes,
       this._qHouses,
+      segMinY,
+      false,
     );
+
+    if (this._qCaps.length === 0 && this._qSpheres.length === 0) {
+      res.collided = false;
+      res.ax = ax;
+      res.ay = ay;
+      res.az = az;
+      res.bx = bx;
+      res.by = by;
+      res.bz = bz;
+      res.nx = 0;
+      res.ny = 1;
+      res.nz = 0;
+      res.softContact = false;
+      return res;
+    }
 
     let curAx = ax;
     let curAy = ay;
@@ -2576,6 +2850,8 @@ export class WorldObstacleSnagIndex {
     }
 
     // 2. Segment vs Capsules (soft palm fronds first, then wooden tree trunks/branches and solid poles with full clearance)
+    const pair = this._cpSegScratchA;
+    const prevPair = this._cpSegScratchB;
     for (let pass = 0; pass < 2; pass++) {
       const innerPasses = pass === 1 ? 2 : 1;
       for (let sub = 0; sub < innerPasses; sub++) {
@@ -2587,7 +2863,7 @@ export class WorldObstacleSnagIndex {
           if ((pass === 0 && isWoodOrSolid) || (pass === 1 && !isWoodOrSolid)) continue;
 
           const minDist = c.radius + radius;
-          let pair = closestSegmentPair(
+          closestSegmentPairInto(
             curAx,
             curAy,
             curAz,
@@ -2600,16 +2876,17 @@ export class WorldObstacleSnagIndex {
             c.bx,
             c.by,
             c.bz,
+            pair,
           );
           if (pair.distSq >= minDist * minDist) continue;
 
-          let dx = pair.ptA.x - pair.ptB.x;
-          let dy = pair.ptA.y - pair.ptB.y;
-          let dz = pair.ptA.z - pair.ptB.z;
+          let dx = pair.ptAx - pair.ptBx;
+          let dy = pair.ptAy - pair.ptBy;
+          let dz = pair.ptAz - pair.ptBz;
           let d = Math.sqrt(dx * dx + dy * dy + dz * dz);
 
           if (hasPrev && sub === 0) {
-            const prevPair = closestSegmentPair(
+            closestSegmentPairInto(
               pax,
               pay,
               paz,
@@ -2622,10 +2899,11 @@ export class WorldObstacleSnagIndex {
               c.bx,
               c.by,
               c.bz,
+              prevPair,
             );
-            const pdx = prevPair.ptA.x - prevPair.ptB.x;
-            const pdy = prevPair.ptA.y - prevPair.ptB.y;
-            const pdz = prevPair.ptA.z - prevPair.ptB.z;
+            const pdx = prevPair.ptAx - prevPair.ptBx;
+            const pdy = prevPair.ptAy - prevPair.ptBy;
+            const pdz = prevPair.ptAz - prevPair.ptBz;
             const pdLen = Math.hypot(pdx, pdy, pdz);
             if (pdLen > 1e-4 && (dx * pdx + dy * pdy + dz * pdz < 0 || d <= 1e-4)) {
               const pnx = pdx / pdLen;
@@ -2653,7 +2931,7 @@ export class WorldObstacleSnagIndex {
                 if (!isWoodOrSolid) softContact = true;
                 // Re-measure segment distance after anti-flip shift for wooden/solid capsules
                 if (!isWoodOrSolid) continue;
-                pair = closestSegmentPair(
+                closestSegmentPairInto(
                   curAx,
                   curAy,
                   curAz,
@@ -2666,11 +2944,12 @@ export class WorldObstacleSnagIndex {
                   c.bx,
                   c.by,
                   c.bz,
+                  pair,
                 );
                 if (pair.distSq >= minDist * minDist) continue;
-                dx = pair.ptA.x - pair.ptB.x;
-                dy = pair.ptA.y - pair.ptB.y;
-                dz = pair.ptA.z - pair.ptB.z;
+                dx = pair.ptAx - pair.ptBx;
+                dy = pair.ptAy - pair.ptBy;
+                dz = pair.ptAz - pair.ptBz;
                 d = Math.sqrt(dx * dx + dy * dy + dz * dz);
               }
             }

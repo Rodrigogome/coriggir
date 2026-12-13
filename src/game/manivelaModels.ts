@@ -211,13 +211,13 @@ export function buildCustomManivela(
 
   const discFaceMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    map: discTex ?? undefined,
+    ...(discTex ? { map: discTex } : {}),
     roughness: 0.42,
     metalness: 0.08,
   });
   const bladeFaceMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    map: bladesTex ?? undefined,
+    ...(bladesTex ? { map: bladesTex } : {}),
     roughness: 0.56,
     metalness: 0.05,
   });

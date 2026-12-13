@@ -263,6 +263,7 @@ import {
   createDelicateThreadMaterial,
   getPlayerReelExitPosition,
   KitePhysicalLine,
+  setGlobalLineSimQuality,
   type LineCruzoPin,
   type PowerWireSpan,
   type ReelAnchorInfo,
@@ -295,13 +296,14 @@ import {
   zoomMultiplierToNormalizedLevel,
   type CameraZoomState,
 } from './cameraZoom';
-import { KiteRabiola, type RabiolaSnagPin } from './kiteRabiola';
+import { KiteRabiola, setGlobalBotTailQuality, type RabiolaSnagPin } from './kiteRabiola';
 import { setSharedTailCameraZoom } from './TailRenderer';
 import { buildWireKiteDecorationsLayer } from './wireDecorations';
 import {
   applyTerrainTriplanarRockDetail,
   createOutdoorEnvironmentTexture,
   sharedFoliageWindUniforms,
+  sharedTerrainShaderUniforms,
 } from './materialShaders';
 import { createSculptedRockGeo } from './organicMeshes';
 import {
@@ -444,6 +446,7 @@ export class ThreeEngine {
   private isSoftwareGl: boolean;
   private renderer: THREE.WebGLRenderer;
   private composer: EffectComposer | null = null;
+  private composerActive = false;
   private gtaoPass: GTAOPass | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private smaaPass: SMAAPass | null = null;
@@ -1038,7 +1041,7 @@ export class ThreeEngine {
     this._chunkFrustum.setFromProjectionMatrix(this._chunkFrustumMatrix);
   }
 
-  private updateTerrainChunkCulling(): void {
+  private updateTerrainChunkCulling(skipFrustumUpdate = false): void {
     if (this.terrainChunks.length === 0) return;
     if (this.isLobbyShowcasePhase(this.phase)) {
       for (let i = 0; i < this.terrainChunks.length; i++) {
@@ -1052,7 +1055,9 @@ export class ThreeEngine {
       }
       return;
     }
-    this.updateCameraFrustum();
+    if (!skipFrustumUpdate) {
+      this.updateCameraFrustum();
+    }
     const camX = this.camera.position.x;
     const camZ = this.camera.position.z;
     const maxDist = Math.min(2450, this.activeProfile.renderDistanceM + 220);
@@ -1070,12 +1075,12 @@ export class ThreeEngine {
     }
   }
 
-  private renderFrame(): void {
-    this.updateTerrainChunkCulling();
+  private renderFrame(skipFrustumUpdate = false): void {
+    this.updateTerrainChunkCulling(skipFrustumUpdate);
     if (this.skyDomeMesh) {
       this.skyDomeMesh.position.copy(this.camera.position);
     }
-    if (this.composer) {
+    if (this.composer && this.composerActive) {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
@@ -5062,6 +5067,21 @@ export class ThreeEngine {
       this.editableMicroDetailMeshes[i].visible = profile.houseMicroDetails;
     }
 
+    const wantComposer = Boolean(
+      this.composer &&
+        !this.isSoftwareGl &&
+        profile.composerEnabled &&
+        (profile.gtaoEnabled || profile.bloomEnabled || profile.smaaEnabled),
+    );
+    const composerJustEnabled = wantComposer && !this.composerActive;
+    this.composerActive = wantComposer;
+    if (composerJustEnabled && this.composer && width > 0 && height > 0) {
+      const pr = this.renderer.getPixelRatio();
+      this.composer.setPixelRatio(pr);
+      this.composer.setSize(width, height);
+      this.bloomPass?.setSize(width, height);
+    }
+
     if (this.gtaoPass) {
       this.gtaoPass.enabled = profile.gtaoEnabled;
     }
@@ -5071,8 +5091,16 @@ export class ThreeEngine {
     if (this.smaaPass) {
       this.smaaPass.enabled = profile.smaaEnabled;
     }
+    if (this.skyDomeMat) {
+      this.skyDomeMat.uniforms.uInlineOutput.value = wantComposer ? 0.0 : 1.0;
+      this.skyDomeMat.uniforms.uCloudDetail.value =
+        profile.skyCloudDetail === 2 ? 1.0 : profile.skyCloudDetail === 1 ? 0.5 : 0.0;
+    }
+    sharedTerrainShaderUniforms.uTriplanarWeight.value = profile.triplanarWeight;
     sharedFoliageWindUniforms.uWindDetail.value =
       profile.foliageWindDetail === 2 ? 1.0 : profile.foliageWindDetail === 1 ? 0.45 : 0.0;
+    setGlobalLineSimQuality(profile.id);
+    setGlobalBotTailQuality(profile.id);
     if (this.dustPoints) {
       this.dustPoints.visible = !next.reducedParticles;
     }
@@ -5082,7 +5110,7 @@ export class ThreeEngine {
     const focusZ = this.phase === 'editor' ? this.editorCam.z : this.player.z;
     this.updateWorldCullingForCurrentCamera(focusX, focusZ);
     this.syncKiteVisuals(0.016, false);
-    this.renderFrame();
+    this.renderFrame(true);
 
     if (this.phase === 'playing') {
       this.pushHudSnapshot(true);
@@ -7698,9 +7726,8 @@ export class ThreeEngine {
         dt,
         surfaceHeightAt,
       );
-      const npcSubsteps = this.isSoftwareGl ? 3 : 1;
+      const npcSubsteps = 1;
       for (let sub = 0; sub < npcSubsteps; sub++) {
-        if (sub > 0) this.tourTime += dt;
         const skipVisualUploads = sub < npcSubsteps - 1;
         if (this.botManager) {
           this.botManager.update(
@@ -8258,7 +8285,7 @@ export class ThreeEngine {
         this.syncKiteVisuals(dt, false);
       }
 
-      const npcExtraSubsteps = this.isSoftwareGl ? 2 : 0;
+      const npcExtraSubsteps = 0;
 
       if (this.botManager) {
         const playerLineId = this.getActiveOuterLineSpec().lineId;
@@ -8864,7 +8891,7 @@ export class ThreeEngine {
       this.syncShadowFocus(0, 18, -32);
     }
 
-    this.renderFrame();
+    this.renderFrame(!this.isLobbyShowcasePhase(this.phase));
     this.scheduleNextTick();
   }
 

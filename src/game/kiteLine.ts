@@ -488,6 +488,19 @@ export interface KiteLineStepParams {
   cameraPos?: { x: number; y: number; z: number };
   isManivelaEquipped?: boolean;
   isCarretilhaEquipped?: boolean;
+  isBot?: boolean;
+}
+
+export type LineSimQualityTier = 'muito_baixo' | 'baixa' | 'media' | 'alta' | 'ultra';
+
+let _globalLineSimQuality: LineSimQualityTier = 'alta';
+
+export function setGlobalLineSimQuality(tier: LineSimQualityTier): void {
+  _globalLineSimQuality = tier;
+}
+
+export function getGlobalLineSimQuality(): LineSimQualityTier {
+  return _globalLineSimQuality;
 }
 
 const _activeCruzoPinsScratch: LineCruzoPin[] = [];
@@ -662,7 +675,9 @@ export class KiteLineSimulation {
   private _nodeGroundZCache = new Float32Array(64);
   private _nodeGroundValid = new Uint8Array(64);
   private lastGroundFn: ((x: number, z: number) => number) | null = null;
+  private lastHasLowNodes = true;
   private readonly _effectiveHandScratch = { x: 0, y: 0, z: 0 };
+  private readonly _snagPointScratch = { x: 0, y: 0, z: 0 };
 
   constructor(nodeCount = 29) {
     this.nodeCount = Math.max(6, nodeCount);
@@ -1151,7 +1166,17 @@ export class KiteLineSimulation {
 
     // Distance constraints + Laplacian bending smoothness + continuous ground/obstacle/tree/wire clearance
     const segLen = Math.max(0.05, this.currentArcLength / (spanCount - 1));
-    const solverPasses = params.isPulling ? 8 : 7;
+    let solverPasses = params.isPulling ? 8 : 7;
+    if (params.isBot) {
+      const q = _globalLineSimQuality;
+      if (q === 'muito_baixo') solverPasses = params.isPulling ? 5 : 4;
+      else if (q === 'baixa') solverPasses = params.isPulling ? 6 : 5;
+      else if (q === 'media') solverPasses = params.isPulling ? 7 : 6;
+    }
+    const midClearanceIter =
+      params.isBot && (_globalLineSimQuality === 'muito_baixo' || _globalLineSimQuality === 'baixa')
+        ? (this.lastHasLowNodes || this.obstacleContact.collided ? Math.floor(solverPasses * 0.5) : -1)
+        : Math.floor(solverPasses * 0.5);
     const bendSmooth = params.isPulling ? 0.38 : 0.26;
 
     const activePins = _activeCruzoPinsScratch;
@@ -1283,7 +1308,7 @@ export class KiteLineSimulation {
         this.positions[idx + 2] += (midZ - this.positions[idx + 2]) * localSmooth;
       }
 
-      if (iter === 1 || iter === 3 || iter === 5) {
+      if (iter === midClearanceIter) {
         this.applyWorldClearance(
           params.groundHeightFn,
           params.boxColliders,
@@ -1556,7 +1581,10 @@ export class KiteLineSimulation {
 
     let collided = false;
     let snagged = false;
-    let snagPoint: { x: number; y: number; z: number } | null = null;
+    let hasSnagPoint = false;
+    let snagPtX = 0;
+    let snagPtY = 0;
+    let snagPtZ = 0;
     let contactKind: LineObstacleContact['contactKind'] = null;
     let dragStrength = 0;
 
@@ -1619,6 +1647,7 @@ export class KiteLineSimulation {
         if (nz > lowMaxZ) lowMaxZ = nz;
       }
     }
+    this.lastHasLowNodes = hasLowNodes;
 
     const pos = this.positions;
     const prevPos = this.prevPositions;
@@ -1794,11 +1823,10 @@ export class KiteLineSimulation {
           }
           if (localDrag >= dragStrength) {
             dragStrength = localDrag;
-            snagPoint = {
-              x: _segPairA.c2x + nx * capR,
-              y: Math.max(groundYs[segIdxA] + 0.06, _segPairA.c2y + ny * capR),
-              z: _segPairA.c2z + nz * capR,
-            };
+            hasSnagPoint = true;
+            snagPtX = _segPairA.c2x + nx * capR;
+            snagPtY = Math.max(groundYs[segIdxA] + 0.06, _segPairA.c2y + ny * capR);
+            snagPtZ = _segPairA.c2z + nz * capR;
           }
         }
       } else if (recordContact && distSq < touchR * touchR && _segPairA.v > 0.002 && _segPairA.v < 0.998) {
@@ -1822,11 +1850,10 @@ export class KiteLineSimulation {
         }
         if (baseDrag >= dragStrength) {
           dragStrength = baseDrag;
-          snagPoint = {
-            x: _segPairA.c2x + nx * capR,
-            y: Math.max(groundYs[segIdxA] + 0.06, _segPairA.c2y + ny * capR),
-            z: _segPairA.c2z + nz * capR,
-          };
+          hasSnagPoint = true;
+          snagPtX = _segPairA.c2x + nx * capR;
+          snagPtY = Math.max(groundYs[segIdxA] + 0.06, _segPairA.c2y + ny * capR);
+          snagPtZ = _segPairA.c2z + nz * capR;
         }
       }
     };
@@ -1981,11 +2008,10 @@ export class KiteLineSimulation {
             const localDrag = Math.min(0.92, 0.46 + depthWorld * 0.42);
             if (localDrag >= dragStrength) {
               dragStrength = localDrag;
-              snagPoint = {
-                x: surfX,
-                y: Math.max(groundYs[segIdxA] + 0.06, surfY),
-                z: surfZ,
-              };
+              hasSnagPoint = true;
+              snagPtX = surfX;
+              snagPtY = Math.max(groundYs[segIdxA] + 0.06, surfY);
+              snagPtZ = surfZ;
             }
           }
         }
@@ -2002,11 +2028,10 @@ export class KiteLineSimulation {
           this.nodeSnaggedMask[segIdxB] = Math.max(this.nodeSnaggedMask[segIdxB], (0.45 + u * 0.55) * 0.7);
           if (dragStrength < 0.46) {
             dragStrength = 0.46;
-            snagPoint = {
-              x: cx + enx * rx * pushScale,
-              y: Math.max(groundYs[segIdxA] + 0.06, cy + eny * ry * pushScale),
-              z: cz + enz * rz * pushScale,
-            };
+            hasSnagPoint = true;
+            snagPtX = cx + enx * rx * pushScale;
+            snagPtY = Math.max(groundYs[segIdxA] + 0.06, cy + eny * ry * pushScale);
+            snagPtZ = cz + enz * rz * pushScale;
           }
         }
       }
@@ -2035,17 +2060,37 @@ export class KiteLineSimulation {
     const boxes = hasLowNodes ? (localCols ? localCols.boxes : boxColliders) : undefined;
     const cylinders = hasLowNodes ? (localCols ? localCols.cylinders : cylinderColliders) : undefined;
 
+    let obsMaxY = -Infinity;
+    for (let t = 0; t < nearbyTreesCount; t++) {
+      const tc = getTreeCollisionData(_nearbyTreeSpecsScratch[t], groundHeightFn);
+      if (tc.maxY > obsMaxY) obsMaxY = tc.maxY;
+    }
+    if (cylinders) {
+      for (let c = 0; c < cylinders.length; c++) {
+        if (cylinders[c].maxY > obsMaxY) obsMaxY = cylinders[c].maxY;
+      }
+    }
+    if (boxes) {
+      for (let b = 0; b < boxes.length; b++) {
+        const bx = boxes[b];
+        if (!bx.id.endsWith('shop-counter') && bx.maxY > obsMaxY) obsMaxY = bx.maxY;
+      }
+    }
+
     // 2. Continuous segment-level clearance against trees (trunks, branches, palms, canopies) and cylinders.
     // Overhead power wires are intentionally NOT trapped here so active & voada lines glide past wires smoothly.
-    for (let s = segStart; s < segEnd; s++) {
-      // Trees & Coconut Palms
-      for (let t = 0; t < nearbyTreesCount; t++) {
-        const tc = getTreeCollisionData(_nearbyTreeSpecsScratch[t], groundHeightFn);
+    if (obsMaxY > -Infinity) {
+      for (let s = segStart; s < segEnd; s++) {
         const s0 = s * 3;
         const s1 = (s + 1) * 3;
-        const smaxX = Math.max(pos[s0], pos[s1]) + 0.5;
-        const sminX = Math.min(pos[s0], pos[s1]) - 0.5;
-        if (smaxX < tc.minX || sminX > tc.maxX) continue;
+        if (Math.min(pos[s0 + 1], pos[s1 + 1]) - 0.5 > obsMaxY) continue;
+
+        // Trees & Coconut Palms
+        for (let t = 0; t < nearbyTreesCount; t++) {
+          const tc = getTreeCollisionData(_nearbyTreeSpecsScratch[t], groundHeightFn);
+          const smaxX = Math.max(pos[s0], pos[s1]) + 0.5;
+          const sminX = Math.min(pos[s0], pos[s1]) - 0.5;
+          if (smaxX < tc.minX || sminX > tc.maxX) continue;
         const smaxZ = Math.max(pos[s0 + 2], pos[s1 + 2]) + 0.5;
         const sminZ = Math.min(pos[s0 + 2], pos[s1 + 2]) - 0.5;
         if (smaxZ < tc.minZ || sminZ > tc.maxZ) continue;
@@ -2136,6 +2181,7 @@ export class KiteLineSimulation {
           }
         }
       }
+      }
     }
 
     // 3. Node-level ground, BoxCollider, fallback CylinderCollider, and sugarcane checks
@@ -2195,11 +2241,19 @@ export class KiteLineSimulation {
               if (!contactKind) contactKind = 'obstacle';
               if (dragStrength < 0.35) {
                 dragStrength = 0.35;
-                snagPoint = snagPoint ?? { x, y, z };
+                if (!hasSnagPoint) {
+                  hasSnagPoint = true;
+                  snagPtX = x;
+                  snagPtY = y;
+                  snagPtZ = z;
+                }
               }
               if (minHoriz > 0.14 || dTop > 0.25) {
                 snagged = true;
-                snagPoint = { x, y, z };
+                hasSnagPoint = true;
+                snagPtX = x;
+                snagPtY = y;
+                snagPtZ = z;
                 dragStrength = Math.max(dragStrength, 0.42);
               }
             }
@@ -2208,7 +2262,12 @@ export class KiteLineSimulation {
             if (!contactKind) contactKind = 'obstacle';
             if (dragStrength < 0.35) {
               dragStrength = 0.35;
-              snagPoint = snagPoint ?? { x, y, z };
+              if (!hasSnagPoint) {
+                hasSnagPoint = true;
+                snagPtX = x;
+                snagPtY = y;
+                snagPtZ = z;
+              }
             }
           }
         }
@@ -2236,7 +2295,12 @@ export class KiteLineSimulation {
               dragStrength = Math.max(dragStrength, 0.25 + cane.density * 0.34);
               if (pen > 0.55) {
                 snagged = true;
-                snagPoint = snagPoint ?? { x, y, z };
+                if (!hasSnagPoint) {
+                  hasSnagPoint = true;
+                  snagPtX = x;
+                  snagPtY = y;
+                  snagPtZ = z;
+                }
               }
             }
           }
@@ -2251,7 +2315,14 @@ export class KiteLineSimulation {
     if (recordContact) {
       this.obstacleContact.collided = collided;
       this.obstacleContact.snagged = snagged;
-      this.obstacleContact.snagPoint = snagPoint;
+      if (hasSnagPoint) {
+        this._snagPointScratch.x = snagPtX;
+        this._snagPointScratch.y = snagPtY;
+        this._snagPointScratch.z = snagPtZ;
+        this.obstacleContact.snagPoint = this._snagPointScratch;
+      } else {
+        this.obstacleContact.snagPoint = null;
+      }
       this.obstacleContact.contactKind = contactKind;
       this.obstacleContact.dragStrength = dragStrength;
     }

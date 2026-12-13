@@ -148,6 +148,10 @@ export function applyBoxWorldUvAndWeathering(
   return material;
 }
 
+export const sharedTerrainShaderUniforms = {
+  uTriplanarWeight: { value: 1.0 },
+};
+
 /**
  * Adds crisp world-space triplanar granite strata on cliffs/slopes AND multi-scale organic
  * soil/grass variation across open ground so terrain never looks flat or tiled.
@@ -158,11 +162,12 @@ export function applyTerrainTriplanarRockDetail(
   rockNormal: THREE.Texture,
   rockRoughness: THREE.Texture,
 ): THREE.MeshStandardMaterial {
-  material.customProgramCacheKey = () => 'terrain-triplanar-rock-v2';
+  material.customProgramCacheKey = () => 'terrain-triplanar-rock-v3';
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uRockMap = { value: rockMap };
     shader.uniforms.uRockNormal = { value: rockNormal };
     shader.uniforms.uRockRoughness = { value: rockRoughness };
+    shader.uniforms.uTriplanarWeight = sharedTerrainShaderUniforms.uTriplanarWeight;
 
     shader.vertexShader =
       `varying vec3 vTerrainWorldPos;\nvarying vec3 vTerrainWorldNormal;\n` +
@@ -179,7 +184,7 @@ export function applyTerrainTriplanarRockDetail(
     );
 
     shader.fragmentShader =
-      `uniform sampler2D uRockMap;\nuniform sampler2D uRockNormal;\nuniform sampler2D uRockRoughness;\nvarying vec3 vTerrainWorldPos;\nvarying vec3 vTerrainWorldNormal;\n` +
+      `uniform sampler2D uRockMap;\nuniform sampler2D uRockNormal;\nuniform sampler2D uRockRoughness;\nuniform float uTriplanarWeight;\nvarying vec3 vTerrainWorldPos;\nvarying vec3 vTerrainWorldNormal;\n` +
       shader.fragmentShader;
 
     shader.fragmentShader = shader.fragmentShader.replace(
@@ -198,7 +203,7 @@ export function applyTerrainTriplanarRockDetail(
       float groundTone = mix(0.88, 1.09, earthMix);
       diffuseColor.rgb *= mix(groundTone, 1.0, cliffZone * 0.75);
 
-      if (cliffZone > 0.01) {
+      if (cliffZone > 0.01 && uTriplanarWeight > 0.05) {
         vec3 triBlend = pow(abs(tWn), vec3(4.0));
         triBlend /= max(triBlend.x + triBlend.y + triBlend.z, 0.0001);
 
@@ -214,6 +219,9 @@ export function applyTerrainTriplanarRockDetail(
           * (0.85 + 0.15 * cos(vTerrainWorldPos.z * 0.06));
         vec3 rockTint = diffuseColor.rgb * (0.54 + rockDetail * 0.78) * macroStreak;
         diffuseColor.rgb = mix(diffuseColor.rgb, rockTint, cliffZone * 0.82);
+      } else if (cliffZone > 0.01) {
+        float macroStreak = 0.76 + 0.22 * sin(vTerrainWorldPos.x * 0.07 + vTerrainWorldPos.y * 0.04);
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.82 * macroStreak, cliffZone * 0.65);
       }
       `,
     );
@@ -226,7 +234,7 @@ export function applyTerrainTriplanarRockDetail(
       float rCliffMask = max(smoothstep(0.80, 0.46, tWnR.y), smoothstep(56.0, 74.0, vTerrainWorldPos.y));
       float groundMicroRough = 0.5 + 0.5 * sin(vTerrainWorldPos.x * 0.17 + vTerrainWorldPos.z * 0.14);
       roughnessFactor = clamp(roughnessFactor + (groundMicroRough - 0.5) * 0.06, 0.84, 0.99);
-      if (rCliffMask > 0.01) {
+      if (rCliffMask > 0.01 && uTriplanarWeight > 0.05) {
         vec3 triBlendR = pow(abs(tWnR), vec3(4.0));
         triBlendR /= max(triBlendR.x + triBlendR.y + triBlendR.z, 0.0001);
         float rSample =
@@ -244,7 +252,7 @@ export function applyTerrainTriplanarRockDetail(
       #include <normal_fragment_maps>
       vec3 tWnN = normalize(vTerrainWorldNormal);
       float nCliffMask = max(smoothstep(0.80, 0.46, tWnN.y), smoothstep(56.0, 74.0, vTerrainWorldPos.y));
-      if (nCliffMask > 0.01) {
+      if (nCliffMask > 0.01 && uTriplanarWeight > 0.75) {
         vec3 triBlendN = pow(abs(tWnN), vec3(4.0));
         triBlendN /= max(triBlendN.x + triBlendN.y + triBlendN.z, 0.0001);
         vec3 nX = texture2D(uRockNormal, vTerrainWorldPos.zy * 0.026).xyz * 2.0 - 1.0;

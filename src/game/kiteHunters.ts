@@ -353,6 +353,11 @@ function wrapRad(a: number): number {
   return r;
 }
 
+const _hunterClaimedInRecovery = new Set<string>();
+const _hunterChasingCounts = new Map<string, number>();
+const _manualClaimedInRecovery = new Set<string>();
+const _manualChasingCounts = new Map<string, number>();
+
 export function stepHunterSimulation(
   state: HunterSimulationState,
   cutKites: readonly CutKiteHunterCandidate[],
@@ -387,8 +392,10 @@ export function stepHunterSimulation(
 
   // Track which cutIds are already claimed by a hunter so two hunters don't fight the exact same spot awkwardly
   // (up to 2 hunters can race for one cut kite, or 1 claims once recovering)
-  const claimedInRecovery = new Set<string>();
-  const chasingCounts = new Map<string, number>();
+  const claimedInRecovery = _hunterClaimedInRecovery;
+  const chasingCounts = _hunterChasingCounts;
+  claimedInRecovery.clear();
+  chasingCounts.clear();
   for (const h of state.hunters) {
     if (!h.active || !h.targetCutId) continue;
     if (h.state === 'recovering') claimedInRecovery.add(h.targetCutId);
@@ -787,8 +794,10 @@ export function stepManualHunterSimulation(
   const groundFn = opts.groundHeightFn ?? surfaceHeightAt;
   const collectedIds: string[] = [];
 
-  const claimedInRecovery = new Set<string>();
-  const chasingCounts = new Map<string, number>();
+  const claimedInRecovery = _manualClaimedInRecovery;
+  const chasingCounts = _manualChasingCounts;
+  claimedInRecovery.clear();
+  chasingCounts.clear();
   for (const s of sims) {
     if (!s.targetCutId) continue;
     if (s.state === 'recovering') claimedInRecovery.add(s.targetCutId);
@@ -1086,6 +1095,21 @@ const _xpTmp1 = new THREE.Vector3();
 const _xpTmp2 = new THREE.Vector3();
 const _xpTmp3 = new THREE.Vector3();
 
+interface ExternalFlyingBotEntry {
+  botId: string;
+  name: string;
+  sim: BotSimState;
+  line: KitePhysicalLine;
+  rabiola: KiteRabiola | null;
+  kite: BrazilianKiteInstance;
+  lineStartNode: number;
+  onCut: () => void;
+  onApplyPins: (
+    cruzoPin: LineCruzoPin | LineCruzoPin[] | null,
+    rabiolaPin: RabiolaSnagPin | RabiolaSnagPin[] | null,
+  ) => void;
+}
+
 export class KiteHunterWorldManager {
   private readonly scene: THREE.Scene;
   private readonly simState: HunterSimulationState | null = null;
@@ -1096,6 +1120,17 @@ export class KiteHunterWorldManager {
   private readonly isManualMode: boolean;
   private _hunterCandidatesScratch: CutKiteHunterCandidate[] = [];
   private _hunterCandidatePool: CutKiteHunterCandidate[] = [];
+  private _externalBotsScratch: ExternalFlyingBotEntry[] = [];
+  private _externalBotCallbacks = new WeakMap<
+    ManualXepeiroVisualSlot,
+    {
+      onCut: () => void;
+      onApplyPins: (
+        cruzoPin: LineCruzoPin | LineCruzoPin[] | null,
+        rabiolaPin: RabiolaSnagPin | RabiolaSnagPin[] | null,
+      ) => void;
+    }
+  >();
 
   constructor(
     scene: THREE.Scene,
@@ -1363,14 +1398,26 @@ export class KiteHunterWorldManager {
     });
 
     const elapsedTime = opts.elapsedTime ?? 0;
+    const camPos = opts.cameraPos;
+    const maxVisDistSq = 420 * 420;
     for (const v of this.visuals) {
       const s = v.sim;
-      v.root.visible = s.active;
       if (!s.active) {
+        v.root.visible = false;
         v.reelLineMesh.visible = false;
         v.humanRig.setBackKiteVisible(false);
         continue;
       }
+      if (camPos) {
+        const dx = s.x - camPos.x;
+        const dz = s.z - camPos.z;
+        if (dx * dx + dz * dz > maxVisDistSq) {
+          v.root.visible = false;
+          v.reelLineMesh.visible = false;
+          continue;
+        }
+      }
+      v.root.visible = true;
 
       v.root.position.set(s.x, s.y, s.z);
       v.root.rotation.y = s.yaw;
@@ -1458,9 +1505,6 @@ export class KiteHunterWorldManager {
   ): void {
     const s = v.sim;
     const a = v.actor;
-    a.group.position.set(s.x, s.y, s.z);
-    a.group.rotation.y = s.yaw;
-
     const kiteSim = s.kiteSim;
     const kp = kiteSim?.kite ?? null;
     const isLaunchingKite =
@@ -1469,6 +1513,21 @@ export class KiteHunterWorldManager {
       kp?.mode === 'stowed';
     const isFlyingKite =
       (s.state === 'launching' || s.state === 'flying') && kp?.mode === 'flying';
+
+    if (cameraPos && !isFlyingKite && !isLaunchingKite && s.state !== 'recovering') {
+      const dx = s.x - cameraPos.x;
+      const dz = s.z - cameraPos.z;
+      if (dx * dx + dz * dz > 420 * 420) {
+        a.group.visible = false;
+        v.reelLineMesh.visible = false;
+        v.wasFlyingKite = false;
+        this.hideSlotKiteVisuals(v);
+        return;
+      }
+    }
+    a.group.visible = true;
+    a.group.position.set(s.x, s.y, s.z);
+    a.group.rotation.y = s.yaw;
     const showCarretilha = Boolean(
       kiteSim && (s.state === 'launching' || s.state === 'flying') && !a.bikeVisual,
     );
@@ -1860,35 +1919,11 @@ export class KiteHunterWorldManager {
     return out;
   }
 
-  public getExternalFlyingBots(): Array<{
-    botId: string;
-    name: string;
-    sim: BotSimState;
-    line: KitePhysicalLine;
-    rabiola: KiteRabiola | null;
-    kite: BrazilianKiteInstance;
-    lineStartNode: number;
-    onCut: () => void;
-    onApplyPins: (
-      cruzoPin: LineCruzoPin | LineCruzoPin[] | null,
-      rabiolaPin: RabiolaSnagPin | RabiolaSnagPin[] | null,
-    ) => void;
-  }> {
-    const out: Array<{
-      botId: string;
-      name: string;
-      sim: BotSimState;
-      line: KitePhysicalLine;
-      rabiola: KiteRabiola | null;
-      kite: BrazilianKiteInstance;
-      lineStartNode: number;
-      onCut: () => void;
-      onApplyPins: (
-        cruzoPin: LineCruzoPin | LineCruzoPin[] | null,
-        rabiolaPin: RabiolaSnagPin | RabiolaSnagPin[] | null,
-      ) => void;
-    }> = [];
-    for (const v of this.manualVisuals) {
+  public getExternalFlyingBots(): ExternalFlyingBotEntry[] {
+    const out = this._externalBotsScratch;
+    out.length = 0;
+    for (let i = 0; i < this.manualVisuals.length; i++) {
+      const v = this.manualVisuals[i];
       const ks = v.sim.kiteSim;
       if (
         ks &&
@@ -1897,6 +1932,24 @@ export class KiteHunterWorldManager {
         v.line.sim.initialized &&
         v.kite
       ) {
+        let cb = this._externalBotCallbacks.get(v);
+        if (!cb) {
+          cb = {
+            onCut: () => {
+              v.wasFlyingKite = false;
+              v.lastCruzoPin = null;
+              v.lastRabiolaPin = null;
+              if (v.kite) v.kite.group.visible = false;
+              if (v.cabrestoMesh) v.cabrestoMesh.visible = false;
+              v.rabiola?.setVisible(false);
+            },
+            onApplyPins: (cruzoPin, rabiolaPin) => {
+              v.lastCruzoPin = cruzoPin;
+              v.lastRabiolaPin = rabiolaPin;
+            },
+          };
+          this._externalBotCallbacks.set(v, cb);
+        }
         out.push({
           botId: v.sim.id,
           name: ks.name,
@@ -1905,18 +1958,8 @@ export class KiteHunterWorldManager {
           rabiola: v.rabiola,
           kite: v.kite,
           lineStartNode: v.lineStartNode,
-          onCut: () => {
-            v.wasFlyingKite = false;
-            v.lastCruzoPin = null;
-            v.lastRabiolaPin = null;
-            if (v.kite) v.kite.group.visible = false;
-            if (v.cabrestoMesh) v.cabrestoMesh.visible = false;
-            v.rabiola?.setVisible(false);
-          },
-          onApplyPins: (cruzoPin, rabiolaPin) => {
-            v.lastCruzoPin = cruzoPin;
-            v.lastRabiolaPin = rabiolaPin;
-          },
+          onCut: cb.onCut,
+          onApplyPins: cb.onApplyPins,
         });
       }
     }

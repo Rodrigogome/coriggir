@@ -799,6 +799,7 @@ export class PipaoRabioludoWorldManager {
     let visibleClumps = 0;
     let visibleTriangles = 0;
 
+    const fastCull = !shadowChanged && !densityChanged;
     for (let i = 0; i < this.chunks.length; i++) {
       const ch = this.chunks[i];
       if (shadowChanged) {
@@ -813,6 +814,13 @@ export class PipaoRabioludoWorldManager {
 
       const dx = ch.cx - focusX;
       const dz = ch.cz - focusZ;
+      const maxAxisDist = maxDistM + ch.horizRadius;
+      if (fastCull && (Math.abs(dx) > maxAxisDist || Math.abs(dz) > maxAxisDist)) {
+        ch.lod0.visible = false;
+        ch.lod1.visible = false;
+        ch.lod2.visible = false;
+        continue;
+      }
       const centerDist = Math.hypot(dx, dz);
       const edgeDist = Math.max(0, centerDist - ch.horizRadius);
 
