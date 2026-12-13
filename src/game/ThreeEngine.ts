@@ -7182,6 +7182,7 @@ export class ThreeEngine {
                     return res.collided ? res : null;
                   }
                 : null,
+              obstacleResolver: obsIdx ? obsIdx.rabiolaResolver : null,
             },
             this.tourTime,
             dt,
@@ -7745,6 +7746,7 @@ export class ThreeEngine {
             boxColliders: this.worldData.boxColliders,
             cylinderColliders: this.worldData.cylinderColliders,
             colliderQuery: this.colliderQuery,
+            obstacleIndex: this.obstacleIndex,
             onCutKiteCollected: (cutId) => {
               this.botManager?.markCutKiteCollected(cutId);
             },
@@ -8217,6 +8219,7 @@ export class ThreeEngine {
               rabiolaNodeCount: rabReady ? this.rabiola!.getSpineCount() : 0,
               rabiolaMeters: rabLenMeters,
               groundHeightFn: surfaceHeightAt,
+              ignoreRabiolaTreeSnag: true,
             });
             if (snagHit) {
               applyObstacleSnagToFlyingKite(this.kitePhysics, snagHit, surfaceHeightAt);
@@ -8314,6 +8317,7 @@ export class ThreeEngine {
           cylinderColliders: this.worldData.cylinderColliders,
           colliderQuery: this.colliderQuery,
           cameraPos: this.camera.position,
+          obstacleIndex: this.obstacleIndex,
           onCutKiteCollected: (cutId) => {
             this.botManager?.markCutKiteCollected(cutId);
           },
@@ -8389,6 +8393,7 @@ export class ThreeEngine {
             boxColliders: this.worldData.boxColliders,
             cylinderColliders: this.worldData.cylinderColliders,
             colliderQuery: this.colliderQuery,
+            obstacleIndex: this.obstacleIndex,
             onCutKiteCollected: (cutId) => {
               this.botManager?.markCutKiteCollected(cutId);
             },

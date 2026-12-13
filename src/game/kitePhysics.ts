@@ -1310,7 +1310,8 @@ export function stepKitePhysics(
   if (letOutDelta > 0) {
     kite.letOutSlack = Math.min(0.75, kite.letOutSlack + letOutDelta * 1.15);
   } else {
-    kite.letOutSlack = Math.max(0, kite.letOutSlack - dt * 1.45);
+    const slackRecoveryRate = input.isPulling ? 3.8 : 1.45;
+    kite.letOutSlack = Math.max(0, kite.letOutSlack - dt * slackRecoveryRate);
   }
 
   kite.desbiquePulse = Math.max(0, kite.desbiquePulse - dt * 2.0);

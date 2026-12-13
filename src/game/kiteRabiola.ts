@@ -15,6 +15,7 @@ import {
   type RibbonParticleChain,
   type TailKiteState,
   type TailMultiSplitResult,
+  type TailObstacleResolver,
   type TailSnagPin,
   type TailSplitResult,
   type Vec3Like,
@@ -35,6 +36,7 @@ export {
   type TailKiteState,
   type TailLodDistances,
   type TailMultiSplitResult,
+  type TailObstacleResolver,
   type TailQualityTier,
   type TailSnagPin,
   type TailSplitResult,
@@ -128,6 +130,7 @@ export interface RabiolaWindState {
   voadaSpinDir?: number;
   cameraPos?: { x: number; y: number; z: number };
   solidObstacleResolver?: ((x: number, y: number, z: number) => Vec3Like | null) | null;
+  obstacleResolver?: TailObstacleResolver | null;
 }
 
 export interface RabiolaConfig extends TailConfigOptions {
@@ -376,6 +379,7 @@ export class KiteRabiola {
     ks.voadaEmboloIntensity = wind.voadaEmboloIntensity;
     ks.voadaSpinDir = wind.voadaSpinDir;
     ks.solidObstacleResolver = wind.solidObstacleResolver ?? null;
+    ks.obstacleResolver = wind.obstacleResolver ?? null;
     ks.elapsedTime = elapsedTime;
 
     this._windVecScratch.x = wind.windX;
@@ -403,6 +407,7 @@ export class KiteRabiola {
     skipVisualUpload = false,
     snagPin: RabiolaSnagPin | readonly RabiolaSnagPin[] | null = null,
     solidObstacleResolver?: ((x: number, y: number, z: number) => Vec3Like | null) | null,
+    obstacleResolver?: TailObstacleResolver | null,
   ): boolean {
     this.tail.physics.setFreeFallMode(true);
     const anchor = this._freeFallAnchorScratch;
@@ -412,6 +417,7 @@ export class KiteRabiola {
     const ks = this._freeFallStateScratch;
     ks.tailAnchorWorld = anchor;
     ks.solidObstacleResolver = solidObstacleResolver ?? null;
+    ks.obstacleResolver = obstacleResolver ?? null;
     ks.elapsedTime = elapsedTime;
     const maxHeightAboveGround = updateTail(
       this.tail,
@@ -498,6 +504,7 @@ export class DetachedRabiolaEntity {
     skipVisualUpload = false,
     snagPin: RabiolaSnagPin | readonly RabiolaSnagPin[] | null = null,
     solidObstacleResolver?: ((x: number, y: number, z: number) => Vec3Like | null) | null,
+    obstacleResolver?: TailObstacleResolver | null,
   ): void {
     if (this.unhookableRemainingSec > 0) {
       this.unhookableRemainingSec = Math.max(0, this.unhookableRemainingSec - dt);
@@ -521,6 +528,7 @@ export class DetachedRabiolaEntity {
       skipVisualUpload,
       snagPin,
       solidObstacleResolver,
+      obstacleResolver,
     );
     if (!snagPin && landed) {
       this.hasLanded = true;

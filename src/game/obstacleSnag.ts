@@ -1,4 +1,9 @@
 import type { PowerWireSpan } from './kiteLine';
+import type {
+  TailObstacleContactOut,
+  TailObstacleResolver,
+  TailObstacleSegmentOut,
+} from './TailPhysics';
 import type { HouseSpec, PoleSpec, TreeSpec, WallSpec, WorldPropSpec } from './types';
 
 export type ObstacleSnagKind =
@@ -60,6 +65,32 @@ export interface ObstacleSphere {
   y: number;
   z: number;
   radius: number;
+  radiusY?: number;
+}
+
+export interface RabiolaClearanceResult {
+  collided: boolean;
+  x: number;
+  y: number;
+  z: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  softContact: boolean;
+}
+
+export interface RabiolaSegmentClearanceResult {
+  collided: boolean;
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  softContact: boolean;
 }
 
 export interface ObstacleHouseEntry {
@@ -363,7 +394,7 @@ export function buildPalmCapsules(
       bx: crownW.x + dirX * midR,
       by: midY,
       bz: crownW.z + dirZ * midR,
-      radius: 0.36 * scale,
+      radius: 0.22 * scale,
     });
     frondCapsules.push({
       id: tree.id,
@@ -377,7 +408,7 @@ export function buildPalmCapsules(
       bx: crownW.x + dirX * tipR,
       by: tipY,
       bz: crownW.z + dirZ * tipR,
-      radius: 0.34 * scale,
+      radius: 0.18 * scale,
     });
   }
 
@@ -388,9 +419,10 @@ export function buildPalmCapsules(
     solid: false,
     resistance: 0.95,
     x: crownW.x,
-    y: crownW.y + 0.15 * scale,
+    y: crownW.y - 0.08 * scale,
     z: crownW.z,
-    radius: 2.35 * scale,
+    radius: 2.15 * scale,
+    radiusY: 1.18 * scale,
   };
 
   return { trunkCapsules, frondCapsules, crownSphere };
@@ -454,11 +486,13 @@ export function buildBroadleafTreePrimitives(
     });
   }
 
-  // Main canopy + 3 sub-foliage puffs matching tree bough tips
+  // Main canopy + lateral foliage clusters matching `buildInstancedTrees` / `createLeafClusterGeo` in builders.ts
   const canopyCenterY =
-    baseY + (tree.kind === 'mango' ? 4.45 : 4.25) * scale;
+    baseY + (tree.kind === 'mango' ? 3.56 : 3.48) * scale;
   const canopyRadius =
-    (tree.kind === 'mango' ? 2.55 : 2.32) * scale;
+    (tree.kind === 'mango' ? 1.85 : 1.72) * scale;
+  const canopyRadiusY =
+    (tree.kind === 'mango' ? 1.38 : 1.32) * scale;
   const canopy: ObstacleSphere[] = [
     {
       id: tree.id,
@@ -470,6 +504,7 @@ export function buildBroadleafTreePrimitives(
       y: canopyCenterY,
       z: tree.z,
       radius: canopyRadius,
+      radiusY: canopyRadiusY,
     },
     {
       id: tree.id,
@@ -477,10 +512,11 @@ export function buildBroadleafTreePrimitives(
       partLabel: 'folhagem lateral',
       solid: false,
       resistance: 0.78,
-      x: tree.x + (0.85 * cosY + 0.32 * sinY) * scale,
-      y: baseY + 3.65 * scale,
-      z: tree.z + (-0.85 * sinY + 0.32 * cosY) * scale,
-      radius: 1.55 * scale,
+      x: tree.x + (0.94 * cosY + 0.42 * sinY) * scale,
+      y: baseY + 3.12 * scale,
+      z: tree.z + (-0.94 * sinY + 0.42 * cosY) * scale,
+      radius: 1.12 * scale,
+      radiusY: 0.94 * scale,
     },
     {
       id: tree.id,
@@ -488,10 +524,23 @@ export function buildBroadleafTreePrimitives(
       partLabel: 'folhagem lateral',
       solid: false,
       resistance: 0.78,
-      x: tree.x + (-0.78 * cosY - 0.34 * sinY) * scale,
-      y: baseY + 3.55 * scale,
-      z: tree.z + (0.78 * sinY - 0.34 * cosY) * scale,
-      radius: 1.48 * scale,
+      x: tree.x + (-0.88 * cosY - 0.36 * sinY) * scale,
+      y: baseY + 3.08 * scale,
+      z: tree.z + (0.88 * sinY - 0.36 * cosY) * scale,
+      radius: 1.14 * scale,
+      radiusY: 0.94 * scale,
+    },
+    {
+      id: tree.id,
+      kind: 'tree_canopy',
+      partLabel: 'folhagem superior',
+      solid: false,
+      resistance: 0.78,
+      x: tree.x + (-0.24 * cosY + 0.32 * sinY) * scale,
+      y: baseY + 4.02 * scale,
+      z: tree.z + (0.24 * sinY + 0.32 * cosY) * scale,
+      radius: 1.02 * scale,
+      radiusY: 0.86 * scale,
     },
   ];
 
@@ -514,6 +563,66 @@ export class WorldObstacleSnagIndex {
   public readonly spheres: ObstacleSphere[] = [];
   public readonly boxes: ObstacleOrientedBox[] = [];
   public readonly houses: ObstacleHouseEntry[] = [];
+  public readonly rabiolaResolver: TailObstacleResolver = {
+    resolvePoint: (
+      x: number,
+      y: number,
+      z: number,
+      prevX: number,
+      prevY: number,
+      prevZ: number,
+      radius: number,
+      out: TailObstacleContactOut,
+      skipSoftCanopy = false,
+    ): boolean =>
+      this.resolveRabiolaPointClearance(
+        x,
+        y,
+        z,
+        radius,
+        prevX,
+        prevY,
+        prevZ,
+        out as RabiolaClearanceResult,
+        skipSoftCanopy,
+      ).collided,
+    resolveSegment: (
+      ax: number,
+      ay: number,
+      az: number,
+      bx: number,
+      by: number,
+      bz: number,
+      pax: number,
+      pay: number,
+      paz: number,
+      pbx: number,
+      pby: number,
+      pbz: number,
+      radius: number,
+      lockA: boolean,
+      out: TailObstacleSegmentOut,
+      skipSoftCanopy = false,
+    ): boolean =>
+      this.resolveRabiolaSegmentClearance(
+        ax,
+        ay,
+        az,
+        bx,
+        by,
+        bz,
+        radius,
+        pax,
+        pay,
+        paz,
+        pbx,
+        pby,
+        pbz,
+        lockA,
+        out as RabiolaSegmentClearanceResult,
+        skipSoftCanopy,
+      ).collided,
+  };
 
   constructor(input: ObstacleIndexInput) {
     const groundFn = input.groundHeightFn ?? (() => 0);
@@ -1551,6 +1660,7 @@ export class WorldObstacleSnagIndex {
     trailingCount?: number;
     trailingNodeCount?: number;
     skipTreeCanopy?: boolean;
+    ignoreRabiolaTreeSnag?: boolean;
     groundHeightFn?: (x: number, z: number) => number;
   }): ObstacleSnagHit | null {
     const kiteX = params.x ?? params.kiteX ?? 0;
@@ -1770,17 +1880,25 @@ export class WorldObstacleSnagIndex {
       for (let i = 0; i < this._qSpheres.length; i++) {
         const s = this._qSpheres[i];
         if (params.skipTreeCanopy && (s.kind === 'tree_canopy' || s.kind === 'palm')) continue;
+        const rx = s.radius + ptRadius * 0.6;
+        const ry = (s.radiusY ?? s.radius) + ptRadius * 0.6;
         const dx = pt.x - s.x;
         const dy = pt.y - s.y;
         const dz = pt.z - s.z;
-        const dSq = dx * dx + dy * dy + dz * dz;
-        const reach = s.radius + ptRadius * 0.6;
-        if (dSq <= reach * reach) {
-          const dist = Math.sqrt(dSq);
-          const inv = dist > 1e-4 ? 1 / dist : 1;
-          const nx = dist > 1e-4 ? dx * inv : 0;
-          const ny = dist > 1e-4 ? dy * inv : 1;
-          const nz = dist > 1e-4 ? dz * inv : 0;
+        const eX = dx / rx;
+        const eY = dy / ry;
+        const eZ = dz / rx;
+        const eSq = eX * eX + eY * eY + eZ * eZ;
+        if (eSq <= 1.0) {
+          const eLen = Math.sqrt(eSq);
+          const d = Math.hypot(dx, dy, dz);
+          const inv = d > 1e-4 ? 1 / d : 1;
+          const nx = d > 1e-4 ? dx * inv : 0;
+          const ny = d > 1e-4 ? dy * inv : 1;
+          const nz = d > 1e-4 ? dz * inv : 0;
+          const surfRx = s.radius;
+          const surfRy = s.radiusY ?? s.radius;
+          const clampedScale = eLen > 1 ? 1 / eLen : 1;
           registerHit(
             {
               snagKind: s.kind,
@@ -1788,9 +1906,9 @@ export class WorldObstacleSnagIndex {
               obstacleId: s.id,
               partLabel: s.partLabel,
               contactPoint: {
-                x: s.x + nx * Math.min(dist, s.radius),
-                y: s.y + ny * Math.min(dist, s.radius),
-                z: s.z + nz * Math.min(dist, s.radius),
+                x: s.x + dx * clampedScale,
+                y: s.y + dy * clampedScale,
+                z: s.z + dz * clampedScale,
               },
               normal: { x: nx, y: ny, z: nz },
               tangent: { x: -nz, y: 0, z: nx },
@@ -1799,13 +1917,13 @@ export class WorldObstacleSnagIndex {
               lineParamU: 0,
               solidPushOut: s.solid
                 ? {
-                    x: s.x + nx * (s.radius + 0.16),
-                    y: s.y + ny * (s.radius + 0.16),
-                    z: s.z + nz * (s.radius + 0.16),
+                    x: s.x + nx * (surfRx + 0.16),
+                    y: s.y + ny * (surfRy + 0.16),
+                    z: s.z + nz * (surfRx + 0.16),
                   }
                 : null,
             },
-            Math.max(0, dist - s.radius * 0.6),
+            Math.max(0, (eLen - 0.6) * Math.min(surfRx, surfRy)),
             s.solid ? 0.08 : 0.34,
           );
         }
@@ -1837,6 +1955,12 @@ export class WorldObstacleSnagIndex {
             c.kind === 'wall' ||
             c.kind === 'balcony_eave' ||
             c.kind === 'prop'
+          ) {
+            continue;
+          }
+          if (
+            params.ignoreRabiolaTreeSnag &&
+            (c.kind === 'tree_branch' || c.kind === 'palm' || c.kind === 'tree_canopy')
           ) {
             continue;
           }
@@ -1988,6 +2112,633 @@ export class WorldObstacleSnagIndex {
     }
 
     return { x, y, z, collided };
+  }
+
+  /**
+   * Resolves a rabiola node against solid structures PLUS tree trunks, branches, palm fronds, and canopies
+   * with swept anti-flip/anti-teleport protection so nodes slide smoothly over the contour.
+   */
+  public resolveRabiolaPointClearance(
+    px: number,
+    py: number,
+    pz: number,
+    radius = 0.06,
+    prevX = px,
+    prevY = py,
+    prevZ = pz,
+    out?: RabiolaClearanceResult,
+    skipSoftCanopy = false,
+  ): RabiolaClearanceResult {
+    const res = out ?? {
+      collided: false,
+      x: px,
+      y: py,
+      z: pz,
+      nx: 0,
+      ny: 1,
+      nz: 0,
+      softContact: false,
+    };
+    const qPad = 3.8;
+    this.queryNearbyBucketUnion(
+      px - qPad,
+      px + qPad,
+      pz - qPad,
+      pz + qPad,
+      this._qWires,
+      this._qCaps,
+      this._qSpheres,
+      this._qBoxes,
+      this._qHouses,
+    );
+
+    let x = px;
+    let y = py;
+    let z = pz;
+    let collided = false;
+    let softContact = false;
+    let accNx = 0;
+    let accNy = 0;
+    let accNz = 0;
+    const hasPrev =
+      Math.abs(px - prevX) + Math.abs(py - prevY) + Math.abs(pz - prevZ) > 1e-6;
+
+    // 1. Soft foliage first (tree canopies, palm crowns) capped across all overlapping lobes to <= 0.08m/step
+    if (!skipSoftCanopy) {
+      let softAccum = 0;
+      const softBudget = 0.08;
+      for (let i = 0; i < this._qSpheres.length; i++) {
+        if (softAccum >= softBudget) break;
+        const s = this._qSpheres[i];
+        if (s.solid || (s.kind !== 'tree_canopy' && s.kind !== 'palm')) continue;
+        const rx = s.radius + radius;
+        const ry = (s.radiusY ?? s.radius) + radius;
+        const dx = x - s.x;
+        const dy = y - s.y;
+        const dz = z - s.z;
+        let ex = dx / rx;
+        let ey = dy / ry;
+        let ez = dz / rx;
+        const eSq = ex * ex + ey * ey + ez * ez;
+        if (eSq < 1.0) {
+          let eLen = Math.sqrt(eSq);
+          if (hasPrev) {
+            const pex = (prevX - s.x) / rx;
+            const pey = (prevY - s.y) / ry;
+            const pez = (prevZ - s.z) / rx;
+            const peSq = pex * pex + pey * pey + pez * pez;
+            if (peSq > 1e-6 && (ex * pex + ey * pey + ez * pez < 0 || eLen < 0.15)) {
+              const peLen = Math.sqrt(peSq);
+              ex = pex / peLen;
+              ey = pey / peLen;
+              ez = pez / peLen;
+              eLen = 0.01;
+            }
+          }
+          let dirX = 0;
+          let dirY = 1;
+          let dirZ = 0;
+          if (eLen > 1e-4) {
+            const invE = 1 / eLen;
+            dirX = ex * invE;
+            dirY = ey * invE;
+            dirZ = ez * invE;
+          }
+          const surfX = s.x + dirX * rx;
+          const surfY = s.y + dirY * ry;
+          const surfZ = s.z + dirZ * rx;
+          const pushX = surfX - x;
+          const pushY = surfY - y;
+          const pushZ = surfZ - z;
+          const pushLen = Math.hypot(pushX, pushY, pushZ);
+          if (pushLen > 1e-5) {
+            const remain = softBudget - softAccum;
+            const stepScale = pushLen > remain ? remain / pushLen : 1;
+            x += pushX * stepScale;
+            y += pushY * stepScale;
+            z += pushZ * stepScale;
+            softAccum += pushLen * stepScale;
+            const gx = (dirX * rx) / (rx * rx);
+            const gy = (dirY * ry) / (ry * ry);
+            const gz = (dirZ * rx) / (rx * rx);
+            const gLen = Math.hypot(gx, gy, gz) || 1;
+            accNx += gx / gLen;
+            accNy += gy / gLen;
+            accNz += gz / gLen;
+            collided = true;
+            softContact = true;
+          }
+        }
+      }
+    }
+
+    // 2. Capsules: soft palm fronds first, then wooden tree trunks/branches and solid structures
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < this._qCaps.length; i++) {
+        const c = this._qCaps[i];
+        const isTreeLimb = c.kind === 'tree_branch' || c.kind === 'palm';
+        if (!c.solid && !isTreeLimb) continue;
+        const isWoodOrSolid = c.solid || c.kind === 'tree_branch';
+        if ((pass === 0 && isWoodOrSolid) || (pass === 1 && !isWoodOrSolid)) continue;
+        const cp = closestPointOnSegment(x, y, z, c.ax, c.ay, c.az, c.bx, c.by, c.bz);
+        const minDist = c.radius + radius;
+        if (cp.distSq < minDist * minDist) {
+          let dirX = x - cp.x;
+          let dirY = y - cp.y;
+          let dirZ = z - cp.z;
+          const d = Math.sqrt(dirX * dirX + dirY * dirY + dirZ * dirZ);
+
+          // Swept side check: never flip/teleport a particle across a branch/trunk axis
+          if (hasPrev) {
+            const pCp = closestPointOnSegment(prevX, prevY, prevZ, c.ax, c.ay, c.az, c.bx, c.by, c.bz);
+            const pdx = prevX - pCp.x;
+            const pdy = prevY - pCp.y;
+            const pdz = prevZ - pCp.z;
+            const pLen = Math.hypot(pdx, pdy, pdz);
+            if (pLen > 1e-4 && (dirX * pdx + dirY * pdy + dirZ * pdz < 0 || d <= 1e-4)) {
+              dirX = pdx / pLen;
+              dirY = pdy / pLen;
+              dirZ = pdz / pLen;
+              x = cp.x + dirX * minDist;
+              y = cp.y + dirY * minDist;
+              z = cp.z + dirZ * minDist;
+              accNx += dirX;
+              accNy += dirY;
+              accNz += dirZ;
+              collided = true;
+              if (!isWoodOrSolid) softContact = true;
+              continue;
+            }
+          }
+
+          if (d > 1e-4) {
+            const inv = 1 / d;
+            const nx = dirX * inv;
+            const ny = dirY * inv;
+            const nz = dirZ * inv;
+            const push = minDist - d;
+            // Full clearance for trunks, wooden branches & solid poles; soft glide on palm fronds
+            const stepPush = isWoodOrSolid ? push : Math.min(push, 0.24);
+            x += nx * stepPush;
+            y += ny * stepPush;
+            z += nz * stepPush;
+            accNx += nx;
+            accNy += ny;
+            accNz += nz;
+          } else {
+            const ax = c.bx - c.ax;
+            const ay = c.by - c.ay;
+            const az = c.bz - c.az;
+            const aLen = Math.hypot(ax, ay, az) || 1;
+            const ux = ax / aLen;
+            const uy = ay / aLen;
+            const uz = az / aLen;
+            const rx = Math.abs(ux) < 0.8 ? 1 : 0;
+            const ry = Math.abs(ux) < 0.8 ? 0 : 1;
+            let px_ = -uz * ry;
+            let py_ = uz * rx;
+            let pz_ = ux * ry - uy * rx;
+            const pLen = Math.hypot(px_, py_, pz_) || 1;
+            px_ /= pLen;
+            py_ /= pLen;
+            pz_ /= pLen;
+            x = cp.x + px_ * minDist;
+            y = cp.y + py_ * minDist;
+            z = cp.z + pz_ * minDist;
+            accNx += px_;
+            accNy += py_;
+            accNz += pz_;
+          }
+          collided = true;
+          if (!isWoodOrSolid) softContact = true;
+        }
+      }
+    }
+
+    // 3. Houses, solid boxes & solid spheres
+    for (let i = 0; i < this._qHouses.length; i++) {
+      const hHit = this.evaluateHouseSurfaceAtPoint(this._qHouses[i], x, y, z, radius);
+      if (hHit && hHit.solidPushOut && hHit.distSq < radius * radius) {
+        x = hHit.solidPushOut.x;
+        y = hHit.solidPushOut.y;
+        z = hHit.solidPushOut.z;
+        accNx += hHit.normal.x;
+        accNy += hHit.normal.y;
+        accNz += hHit.normal.z;
+        collided = true;
+      }
+    }
+
+    for (let i = 0; i < this._qBoxes.length; i++) {
+      const box = this._qBoxes[i];
+      if (!box.solid) continue;
+      const bHit = this.evaluateOrientedBoxAtPoint(box, x, y, z, radius);
+      if (bHit && bHit.solidPushOut && bHit.distSq < radius * radius) {
+        x = bHit.solidPushOut.x;
+        y = bHit.solidPushOut.y;
+        z = bHit.solidPushOut.z;
+        accNx += bHit.normal.x;
+        accNy += bHit.normal.y;
+        accNz += bHit.normal.z;
+        collided = true;
+      }
+    }
+
+    for (let i = 0; i < this._qSpheres.length; i++) {
+      const s = this._qSpheres[i];
+      if (!s.solid) continue;
+      const rx = s.radius + radius;
+      const ry = (s.radiusY ?? s.radius) + radius;
+      const dx = x - s.x;
+      const dy = y - s.y;
+      const dz = z - s.z;
+      const ex = dx / rx;
+      const ey = dy / ry;
+      const ez = dz / rx;
+      const eSq = ex * ex + ey * ey + ez * ez;
+      if (eSq < 1.0) {
+        const eLen = Math.sqrt(eSq);
+        let dirX = 0;
+        let dirY = 1;
+        let dirZ = 0;
+        if (eLen > 1e-4) {
+          const invE = 1 / eLen;
+          dirX = ex * invE;
+          dirY = ey * invE;
+          dirZ = ez * invE;
+        }
+        x = s.x + dirX * rx;
+        y = s.y + dirY * ry;
+        z = s.z + dirZ * rx;
+        const gx = (dirX * rx) / (rx * rx);
+        const gy = (dirY * ry) / (ry * ry);
+        const gz = (dirZ * rx) / (rx * rx);
+        const gLen = Math.hypot(gx, gy, gz) || 1;
+        accNx += gx / gLen;
+        accNy += gy / gLen;
+        accNz += gz / gLen;
+        collided = true;
+      }
+    }
+
+    const nLen = Math.hypot(accNx, accNy, accNz);
+    res.collided = collided;
+    res.x = x;
+    res.y = y;
+    res.z = z;
+    res.nx = nLen > 1e-5 ? accNx / nLen : 0;
+    res.ny = nLen > 1e-5 ? accNy / nLen : 1;
+    res.nz = nLen > 1e-5 ? accNz / nLen : 0;
+    res.softContact = softContact;
+    return res;
+  }
+
+  /**
+   * Resolves a rabiola cord/ribbon segment (A->B) continuously against solid trunks, branches, poles, and canopies
+   * so segments never clip visually through tree geometry.
+   */
+  public resolveRabiolaSegmentClearance(
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+    radius = 0.05,
+    pax = ax,
+    pay = ay,
+    paz = az,
+    pbx = bx,
+    pby = by,
+    pbz = bz,
+    lockA = false,
+    out?: RabiolaSegmentClearanceResult,
+    skipSoftCanopy = false,
+  ): RabiolaSegmentClearanceResult {
+    const res = out ?? {
+      collided: false,
+      ax,
+      ay,
+      az,
+      bx,
+      by,
+      bz,
+      nx: 0,
+      ny: 1,
+      nz: 0,
+      softContact: false,
+    };
+
+    const minX = Math.min(ax, bx) - 2.8;
+    const maxX = Math.max(ax, bx) + 2.8;
+    const minZ = Math.min(az, bz) - 2.8;
+    const maxZ = Math.max(az, bz) + 2.8;
+    this.queryNearbyBucketUnion(
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+      this._qWires,
+      this._qCaps,
+      this._qSpheres,
+      this._qBoxes,
+      this._qHouses,
+    );
+
+    let curAx = ax;
+    let curAy = ay;
+    let curAz = az;
+    let curBx = bx;
+    let curBy = by;
+    let curBz = bz;
+    let collided = false;
+    let softContact = false;
+    let accNx = 0;
+    let accNy = 0;
+    let accNz = 0;
+
+    const hasPrev =
+      Math.abs(ax - pax) +
+        Math.abs(ay - pay) +
+        Math.abs(az - paz) +
+        Math.abs(bx - pbx) +
+        Math.abs(by - pby) +
+        Math.abs(bz - pbz) >
+      1e-6;
+
+    // 1. Segment vs Canopies / Solid Spheres FIRST (soft canopies capped to <= 0.08m total across lobes)
+    let segSoftAccum = 0;
+    const segSoftBudget = 0.08;
+    for (let i = 0; i < this._qSpheres.length; i++) {
+      const s = this._qSpheres[i];
+      const isCanopy = s.kind === 'tree_canopy' || s.kind === 'palm';
+      if (!s.solid && (!isCanopy || skipSoftCanopy)) continue;
+      if (!s.solid && segSoftAccum >= segSoftBudget) continue;
+
+      const rx = s.radius + radius;
+      const ry = (s.radiusY ?? s.radius) + radius;
+      const invRx = 1 / rx;
+      const invRy = 1 / ry;
+      const eAx = (curAx - s.x) * invRx;
+      const eAy = (curAy - s.y) * invRy;
+      const eAz = (curAz - s.z) * invRx;
+      const eBx = (curBx - s.x) * invRx;
+      const eBy = (curBy - s.y) * invRy;
+      const eBz = (curBz - s.z) * invRx;
+      const edx = eBx - eAx;
+      const edy = eBy - eAy;
+      const edz = eBz - eAz;
+      const eLenSq = edx * edx + edy * edy + edz * edz;
+      const u =
+        eLenSq > 1e-8
+          ? clamp(-(eAx * edx + eAy * edy + eAz * edz) / eLenSq, 0, 1)
+          : 0;
+      let px = eAx + edx * u;
+      let py = eAy + edy * u;
+      let pz = eAz + edz * u;
+      const rSq = px * px + py * py + pz * pz;
+      if (rSq < 1.0) {
+        let rLen = Math.sqrt(rSq);
+        if (hasPrev && !s.solid) {
+          const pAx = (pax - s.x) * invRx;
+          const pAy = (pay - s.y) * invRy;
+          const pAz = (paz - s.z) * invRx;
+          const pBx = (pbx - s.x) * invRx;
+          const pBy = (pby - s.y) * invRy;
+          const pBz = (pbz - s.z) * invRx;
+          const pedx = pBx - pAx;
+          const pedy = pBy - pAy;
+          const pedz = pBz - pAz;
+          const peLenSq = pedx * pedx + pedy * pedy + pedz * pedz;
+          const pu =
+            peLenSq > 1e-8
+              ? clamp(-(pAx * pedx + pAy * pedy + pAz * pedz) / peLenSq, 0, 1)
+              : 0;
+          const ppx = pAx + pedx * pu;
+          const ppy = pAy + pedy * pu;
+          const ppz = pAz + pedz * pu;
+          const prSq = ppx * ppx + ppy * ppy + ppz * ppz;
+          if (prSq > 1e-6 && (px * ppx + py * ppy + pz * ppz < 0 || rLen < 0.15)) {
+            const prLen = Math.sqrt(prSq);
+            px = ppx / prLen;
+            py = ppy / prLen;
+            pz = ppz / prLen;
+            rLen = 0.01;
+          }
+        }
+        let enx = 0;
+        let eny = 1;
+        let enz = 0;
+        if (rLen > 1e-4) {
+          const invR = 1 / rLen;
+          enx = px * invR;
+          eny = py * invR;
+          enz = pz * invR;
+        }
+        const surfX = s.x + enx * rx;
+        const surfY = s.y + eny * ry;
+        const surfZ = s.z + enz * rx;
+        const curWorldX = curAx + (curBx - curAx) * u;
+        const curWorldY = curAy + (curBy - curAy) * u;
+        const curWorldZ = curAz + (curBz - curAz) * u;
+        const dispX = surfX - curWorldX;
+        const dispY = surfY - curWorldY;
+        const dispZ = surfZ - curWorldZ;
+        const dispLen = Math.hypot(dispX, dispY, dispZ);
+        if (dispLen > 1e-5) {
+          const maxPush = s.solid ? dispLen : segSoftBudget - segSoftAccum;
+          const sc = dispLen > maxPush ? maxPush / dispLen : 1;
+          const wA = lockA ? 0 : 1 - u;
+          const wB = u;
+          const wSumSq = wA * wA + wB * wB;
+          if (wSumSq > 1e-6) {
+            const sA = Math.min(1.05, wA / wSumSq);
+            const sB = Math.min(1.05, wB / wSumSq);
+            curAx += dispX * sc * sA;
+            curAy += dispY * sc * sA;
+            curAz += dispZ * sc * sA;
+            curBx += dispX * sc * sB;
+            curBy += dispY * sc * sB;
+            curBz += dispZ * sc * sB;
+            if (!s.solid) segSoftAccum += dispLen * sc;
+            const gx = (enx * rx) / (rx * rx);
+            const gy = (eny * ry) / (ry * ry);
+            const gz = (enz * rx) / (rx * rx);
+            const gLen = Math.hypot(gx, gy, gz) || 1;
+            accNx += gx / gLen;
+            accNy += gy / gLen;
+            accNz += gz / gLen;
+            collided = true;
+            if (!s.solid) softContact = true;
+          }
+        }
+      }
+    }
+
+    // 2. Segment vs Capsules (soft palm fronds first, then wooden tree trunks/branches and solid poles with full clearance)
+    for (let pass = 0; pass < 2; pass++) {
+      const innerPasses = pass === 1 ? 2 : 1;
+      for (let sub = 0; sub < innerPasses; sub++) {
+        for (let i = 0; i < this._qCaps.length; i++) {
+          const c = this._qCaps[i];
+          const isTreeLimb = c.kind === 'tree_branch' || c.kind === 'palm';
+          if (!c.solid && !isTreeLimb) continue;
+          const isWoodOrSolid = c.solid || c.kind === 'tree_branch';
+          if ((pass === 0 && isWoodOrSolid) || (pass === 1 && !isWoodOrSolid)) continue;
+
+          const minDist = c.radius + radius;
+          let pair = closestSegmentPair(
+            curAx,
+            curAy,
+            curAz,
+            curBx,
+            curBy,
+            curBz,
+            c.ax,
+            c.ay,
+            c.az,
+            c.bx,
+            c.by,
+            c.bz,
+          );
+          if (pair.distSq >= minDist * minDist) continue;
+
+          let dx = pair.ptA.x - pair.ptB.x;
+          let dy = pair.ptA.y - pair.ptB.y;
+          let dz = pair.ptA.z - pair.ptB.z;
+          let d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+          if (hasPrev && sub === 0) {
+            const prevPair = closestSegmentPair(
+              pax,
+              pay,
+              paz,
+              pbx,
+              pby,
+              pbz,
+              c.ax,
+              c.ay,
+              c.az,
+              c.bx,
+              c.by,
+              c.bz,
+            );
+            const pdx = prevPair.ptA.x - prevPair.ptB.x;
+            const pdy = prevPair.ptA.y - prevPair.ptB.y;
+            const pdz = prevPair.ptA.z - prevPair.ptB.z;
+            const pdLen = Math.hypot(pdx, pdy, pdz);
+            if (pdLen > 1e-4 && (dx * pdx + dy * pdy + dz * pdz < 0 || d <= 1e-4)) {
+              const pnx = pdx / pdLen;
+              const pny = pdy / pdLen;
+              const pnz = pdz / pdLen;
+              const push = minDist + d;
+              const maxStepPush = isWoodOrSolid ? Math.min(push, 0.28) : Math.min(push, 0.22);
+              const wA = lockA ? 0 : 1 - pair.tA;
+              const wB = pair.tA;
+              const wSumSq = wA * wA + wB * wB;
+              if (wSumSq > 1e-6) {
+                const maxScale = 1.05;
+                const sA = Math.min(maxScale, wA / wSumSq);
+                const sB = Math.min(maxScale, wB / wSumSq);
+                curAx += pnx * maxStepPush * sA;
+                curAy += pny * maxStepPush * sA;
+                curAz += pnz * maxStepPush * sA;
+                curBx += pnx * maxStepPush * sB;
+                curBy += pny * maxStepPush * sB;
+                curBz += pnz * maxStepPush * sB;
+                accNx += pnx;
+                accNy += pny;
+                accNz += pnz;
+                collided = true;
+                if (!isWoodOrSolid) softContact = true;
+                // Re-measure segment distance after anti-flip shift for wooden/solid capsules
+                if (!isWoodOrSolid) continue;
+                pair = closestSegmentPair(
+                  curAx,
+                  curAy,
+                  curAz,
+                  curBx,
+                  curBy,
+                  curBz,
+                  c.ax,
+                  c.ay,
+                  c.az,
+                  c.bx,
+                  c.by,
+                  c.bz,
+                );
+                if (pair.distSq >= minDist * minDist) continue;
+                dx = pair.ptA.x - pair.ptB.x;
+                dy = pair.ptA.y - pair.ptB.y;
+                dz = pair.ptA.z - pair.ptB.z;
+                d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+              }
+            }
+          }
+
+          let nx = 0;
+          let ny = 1;
+          let nz = 0;
+          if (d > 1e-4) {
+            nx = dx / d;
+            ny = dy / d;
+            nz = dz / d;
+          } else {
+            const cax = c.bx - c.ax;
+            const cay = c.by - c.ay;
+            const caz = c.bz - c.az;
+            const cLen = Math.hypot(cax, cay, caz) || 1;
+            const ux = cax / cLen;
+            const uy = cay / cLen;
+            const uz = caz / cLen;
+            const rx = Math.abs(ux) < 0.8 ? 1 : 0;
+            const ry = Math.abs(ux) < 0.8 ? 0 : 1;
+            nx = -uz * ry;
+            ny = uz * rx;
+            nz = ux * ry - uy * rx;
+            const nL = Math.hypot(nx, ny, nz) || 1;
+            nx /= nL;
+            ny /= nL;
+            nz /= nL;
+          }
+          const push = minDist - d;
+          const stepPush = isWoodOrSolid ? Math.min(push, 0.28) : Math.min(push, 0.22);
+          const wA = lockA ? 0 : 1 - pair.tA;
+          const wB = pair.tA;
+          const wSumSq = wA * wA + wB * wB;
+          if (wSumSq > 1e-6 && stepPush > 1e-5) {
+            const maxScale = 1.05;
+            const sA = Math.min(maxScale, wA / wSumSq);
+            const sB = Math.min(maxScale, wB / wSumSq);
+            curAx += nx * stepPush * sA;
+            curAy += ny * stepPush * sA;
+            curAz += nz * stepPush * sA;
+            curBx += nx * stepPush * sB;
+            curBy += ny * stepPush * sB;
+            curBz += nz * stepPush * sB;
+            accNx += nx;
+            accNy += ny;
+            accNz += nz;
+            collided = true;
+            if (!isWoodOrSolid) softContact = true;
+          }
+        }
+      }
+    }
+
+    const nLen = Math.hypot(accNx, accNy, accNz);
+    res.collided = collided;
+    res.ax = curAx;
+    res.ay = curAy;
+    res.az = curAz;
+    res.bx = curBx;
+    res.by = curBy;
+    res.bz = curBz;
+    res.nx = nLen > 1e-5 ? accNx / nLen : 0;
+    res.ny = nLen > 1e-5 ? accNy / nLen : 1;
+    res.nz = nLen > 1e-5 ? accNz / nLen : 0;
+    res.softContact = softContact;
+    return res;
   }
 
   /**

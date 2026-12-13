@@ -445,8 +445,8 @@ test('Full 3D Bot vs Bot & Player vs Bot simulation across all 6 kite types exec
     const scene = new THREE.Scene();
     const mgr = new KiteBotWorldManager(scene, placements.length, false, {
       manualPlacements: placements,
-      combatIntensity: 'extremo',
     });
+    mgr.setCombatIntensity('extremo');
     for (let i = 0; i < mgr.bots.length; i++) {
       const b = mgr.bots[i];
       b.sim.launchPhaseActive = false;
@@ -485,13 +485,13 @@ test('Full 3D Bot vs Bot & Player vs Bot simulation across all 6 kite types exec
       // Player actively fights in the center with periodic pulls & lateral tenteios
       const pPull = i % 24 < 10;
       const pSide: -1 | 0 | 1 = i % 48 < 24 ? 1 : -1;
+      playerKite.desbiqueSide = pSide;
       stepKitePhysics(
         playerKite,
         player,
         {
           isPulling: pPull,
           isSpinning: !pPull && Math.abs(playerKite.bicoAngle) < 0.85,
-          spinDirection: pSide,
           reelInSteps: 0,
           letOutSteps: 0,
         },
@@ -542,7 +542,9 @@ test('Full 3D Bot vs Bot & Player vs Bot simulation across all 6 kite types exec
         undefined,
         null,
         true,
-        { playerModelId: 'raia_veloster', playerKiteScale: 2.2 },
+        undefined,
+        'raia_veloster',
+        2.2,
       );
 
       if (res.cruzoResult.playerCut) {
@@ -588,3 +590,126 @@ test('Full 3D Bot vs Bot & Player vs Bot simulation across all 6 kite types exec
     console.warn = prevWarn;
   }
 });
+
+test('Bots predict fast-closing desbique threats, defend without feeding slack in cruzo, and exploit tilted bicoAngle opponents', () => {
+  const rng = makeSeededRng(1212);
+
+  // 1. Fast-closing opponent gliding in desbique (isPulling=false) triggers proactive evasion, and active cruzo avoids slack soltar_linha
+  const specDef = createBotFromPreset('aleatorio', 0, 80, 0);
+  specDef.modelId = 'raia_veloster';
+  specDef.randomModel = false;
+  const [defender] = createBotSimsFromPlacements([specDef], rng);
+  defender.combatStyle = 'defensivo_esquivo';
+  defender.launchPhaseActive = false;
+  launchKite(defender.kite, defender.player, 62);
+  defender.kite.lineLength = 62;
+  defender.kite.targetLineLength = 62;
+  defender.kite.x = 0;
+  defender.kite.y = 35;
+  defender.kite.z = 122;
+  defender.kite.bicoAngle = 0.55;
+  defender.kite.tension = 0.52;
+
+  let sawPredictiveEvade = false;
+  let dumpedSlackInCruzo = false;
+  for (let tick = 0; tick < 90; tick++) {
+    const t = tick * (1 / 30);
+    const inCruzo = tick >= 45 && tick < 70;
+    const oppX = 3.2 - tick * 0.08;
+    const oppZ = defender.kite.z + 1.0;
+    stepBotSim(defender, t, 1 / 30, inCruzo, flatGround, [], rng, {
+      opponents: [
+        {
+          id: 'attacker-desbique',
+          kiteX: oppX,
+          kiteY: defender.kite.y,
+          kiteZ: oppZ,
+          kiteVx: -4.8,
+          kiteVy: 0,
+          kiteVz: -0.4,
+          lineLength: 62,
+          lineId: 'linha-krypton-x',
+          isPulling: false,
+          desbiqueActive: true,
+          bicoAngle: 0.92,
+          tension: 0.48,
+          inCruzoWithMe: inCruzo,
+          playerX: defender.player.x + 8,
+          playerY: defender.player.y,
+          playerZ: defender.player.z,
+        },
+      ],
+      cruzoOpponentIds: inCruzo ? new Set(['attacker-desbique']) : undefined,
+      cruzoHintsByBotId: inCruzo
+        ? new Map([
+            [
+              defender.id,
+              {
+                contactPoint: { x: defender.kite.x + 0.3, y: defender.kite.y - 2, z: defender.kite.z - 2 },
+                oppLineDir: { x: -0.15, y: 0.52, z: 0.84 },
+                selfCutDamage: 0.58,
+                oppCutDamage: 0.14,
+              },
+            ],
+          ])
+        : undefined,
+    });
+
+    if (defender.aiMode === 'defending_evade') sawPredictiveEvade = true;
+    if (inCruzo && defender.aiMode === 'defending_evade' && defender.combatSubMode === 'soltar_linha') {
+      dumpedSlackInCruzo = true;
+    }
+  }
+
+  assert.equal(sawPredictiveEvade, true, 'Bot must proactively evade a fast-closing desbique threat');
+  assert.equal(dumpedSlackInCruzo, false, 'Defending bot inside active cruzo must not dump slack into soltar_linha');
+
+  // 2. Opponent tilted steeply (|bicoAngle| > 1.15) is recognized as vulnerable and punished with attacking_cruzo + puxao
+  const specAtk = createBotFromPreset('aleatorio', 0, 80, 0);
+  specAtk.modelId = 'raia_veloster';
+  specAtk.randomModel = false;
+  const [attacker] = createBotSimsFromPlacements([specAtk], makeSeededRng(1313));
+  attacker.combatStyle = 'agressivo_cacador';
+  attacker.launchPhaseActive = false;
+  launchKite(attacker.kite, attacker.player, 62);
+  attacker.kite.lineLength = 62;
+  attacker.kite.targetLineLength = 62;
+  attacker.kite.x = -2;
+  attacker.kite.y = 36;
+  attacker.kite.z = 122;
+  attacker.kite.bicoAngle = 0.52;
+  attacker.kite.tension = 0.55;
+
+  let sawVulnPunish = false;
+  for (let tick = 0; tick < 60; tick++) {
+    const t = tick * (1 / 30);
+    stepBotSim(attacker, t, 1 / 30, false, flatGround, [], rng, {
+      opponents: [
+        {
+          id: 'tilted-opp',
+          kiteX: attacker.kite.x + 4.5,
+          kiteY: attacker.kite.y - 1.2,
+          kiteZ: attacker.kite.z + 1.0,
+          kiteVx: 0.4,
+          kiteVy: -2.4,
+          kiteVz: 0.2,
+          lineLength: 62,
+          lineId: 'linha-comum',
+          isPulling: false,
+          bicoAngle: 1.48,
+          tension: 0.34,
+          inCruzoWithMe: false,
+          playerX: attacker.player.x + 12,
+          playerY: attacker.player.y,
+          playerZ: attacker.player.z,
+        },
+      ],
+    });
+    if (attacker.aiMode === 'attacking_cruzo' && attacker.kite.isPulling) {
+      sawVulnPunish = true;
+    }
+  }
+
+  assert.equal(sawVulnPunish, true, 'Aggressive bot should exploit steeply tilted / diving opponent with attacking_cruzo pulls');
+});
+

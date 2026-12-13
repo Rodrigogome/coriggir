@@ -580,8 +580,8 @@ export function computeLineDuelRates(input: LineDuelRateInput): LineDuelRates {
 
   // Pulling saws faster against the opposing line; an over-taut stationary target stretches thinner
   const playerAttack =
-    (input.playerPulling ? 1.52 : 0.78) *
-    (0.72 + tensionClampP * 0.56) *
+    (input.playerPulling ? 1.54 : 0.78) *
+    (0.72 + tensionClampP * 0.58) *
     slideFactor *
     angleFactor *
     pDirGain *
@@ -589,8 +589,8 @@ export function computeLineDuelRates(input: LineDuelRateInput): LineDuelRates {
     pModel.maneuverCutMult *
     (0.75 + pModel.tensionAuthority * 0.25);
   const botAttack =
-    (input.botPulling ? 1.38 : 0.72) *
-    (0.72 + tensionClampB * 0.52) *
+    (input.botPulling ? 1.44 : 0.75) *
+    (0.72 + tensionClampB * 0.56) *
     slideFactor *
     angleFactor *
     bDirGain *
@@ -606,18 +606,18 @@ export function computeLineDuelRates(input: LineDuelRateInput): LineDuelRates {
   const pOffense = Math.pow(pSpec.cutPower * pSpec.frictionGrip, 0.56);
   const bOffense = Math.pow(bSpec.cutPower * bSpec.frictionGrip, 0.56);
 
-  const baseRate = 0.44; // Crisp physics-based cuts (~0.65s - 2.1s depending on line type, pull, angle & speed)
+  const baseRate = 0.50; // Crisp physics-based cuts (~0.55s - 1.85s depending on line type, pull, angle & speed)
   const botDurability = Math.max(
     0.32,
     Math.pow(bSpec.durability, 0.72) * bThickRes * bModel.resistanceMult * (input.botDurabilityMult ?? 1.0),
   );
   const playerDurability = Math.max(
-    0.38,
+    0.36,
     Math.pow(pSpec.durability, 0.72) * pThickRes * pModel.resistanceMult,
   );
 
   const botDamagePerSec = (baseRate * pOffense * playerAttack) / botDurability;
-  const playerDamagePerSec = (baseRate * 0.92 * bOffense * botAttack) / playerDurability;
+  const playerDamagePerSec = (baseRate * 0.95 * bOffense * botAttack) / playerDurability;
 
   return {
     botDamagePerSec,

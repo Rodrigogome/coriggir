@@ -990,7 +990,7 @@ export function stepCruzoSystem(
           matchInfo = m;
           cruzo.breakGraceTimer = 0;
         }
-      } else if ((cruzo.breakGraceTimer ?? 0) < 0.14 && (cruzo.contactElapsedSec ?? 0) > 0.04) {
+      } else if ((cruzo.breakGraceTimer ?? 0) < 0.22 && (cruzo.contactElapsedSec ?? 0) > 0.04) {
         // Brief break hysteresis prevents sub-frame oscillation or fast sweep drop-off
         const mGrace = findClosestPolylineCrossing(
           playerLinePos,
@@ -1325,11 +1325,11 @@ export function stepCruzoSystem(
       playerKite.tension >= 0.22 &&
       matched.botKite.tension >= 0.22);
   const strongPullPlayer =
-    (playerKite.isPulling && playerKite.letOutSlack <= 0.14 && playerKite.tension >= 0.36) ||
-    (cruzo.relativeSlideSpeed >= 2.2 && playerKite.letOutSlack <= 0.06 && playerKite.tension >= 0.56);
+    (playerKite.isPulling && playerKite.letOutSlack <= 0.22 && playerKite.tension >= 0.30) ||
+    (cruzo.relativeSlideSpeed >= 2.2 && playerKite.letOutSlack <= 0.08 && playerKite.tension >= 0.54);
   const strongPullBot =
-    (matched.botKite.isPulling && matched.botKite.letOutSlack <= 0.14 && matched.botKite.tension >= 0.36) ||
-    (cruzo.relativeSlideSpeed >= 2.2 && matched.botKite.letOutSlack <= 0.06 && matched.botKite.tension >= 0.56);
+    (matched.botKite.isPulling && matched.botKite.letOutSlack <= 0.22 && matched.botKite.tension >= 0.30) ||
+    (cruzo.relativeSlideSpeed >= 2.2 && matched.botKite.letOutSlack <= 0.08 && matched.botKite.tension >= 0.54);
   const passiveWearCap = 0.84;
 
   if (hasValidContact && hasValidContest) {

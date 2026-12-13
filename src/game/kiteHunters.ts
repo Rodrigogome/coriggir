@@ -24,6 +24,7 @@ import type { KitePhysicsState } from './kitePhysics';
 import { KiteRabiola, type RabiolaSnagPin } from './kiteRabiola';
 import { buildManualXepeiroActor, type ManualXepeiroActor } from './manualNpcVisuals';
 import type { MarimbaCharacterObstacle } from './marimbaPhysics';
+import type { WorldObstacleSnagIndex } from './obstacleSnag';
 import { resolvePlayerCollision } from './physics';
 import type {
   BoxCollider,
@@ -1280,6 +1281,7 @@ export class KiteHunterWorldManager {
       cylinderColliders?: CylinderCollider[];
       colliderQuery?: ColliderQueryFn;
       cameraPos?: { x: number; y: number; z: number };
+      obstacleIndex?: WorldObstacleSnagIndex | null;
       onCutKiteCollected?: (cutId: string, hunter: HunterBotSim | ManualXepeiroSim) => void;
     },
   ): string[] {
@@ -1344,6 +1346,7 @@ export class KiteHunterWorldManager {
           opts.cylinderColliders,
           opts.colliderQuery,
           opts.cameraPos,
+          opts.obstacleIndex,
         );
       }
       return collected;
@@ -1451,6 +1454,7 @@ export class KiteHunterWorldManager {
     cylinderColliders?: CylinderCollider[],
     colliderQuery?: ColliderQueryFn,
     cameraPos?: { x: number; y: number; z: number },
+    obstacleIndex?: WorldObstacleSnagIndex | null,
   ): void {
     const s = v.sim;
     const a = v.actor;
@@ -1666,6 +1670,7 @@ export class KiteHunterWorldManager {
                   kiteFaceNormal: { x: faceNx, y: faceNy, z: faceNz },
                   kiteClearanceRadius: 0.58,
                   cameraPos,
+                  obstacleResolver: obstacleIndex ? obstacleIndex.rabiolaResolver : null,
                 },
                 elapsedTime,
                 dt,
