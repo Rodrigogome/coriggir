@@ -82,12 +82,15 @@ import {
   VARETA_SHOP_CATALOG,
   type BambooId,
 } from '../game/shopCatalog';
+import { isKiteModelAllowedInMap } from '../game/mapPartition';
+import type { PlayableMapId } from '../game/types';
 import { ColorPickerField } from './ColorPickerField';
 import { KitePreview3D } from './KitePreview3D';
 import { KiteThumbnail } from './KiteThumbnail';
 
 export interface ShopModalProps {
   inventory: InventoryState;
+  activeMapId?: PlayableMapId;
   onBuyKite: (modelId: KiteModelId) => BuyKiteResult;
   onBuySeda: (sedaId: string) => BuySedaResult;
   onApplySedaToKite: (instanceId: string, sedaId: string) => ApplySedaResult;
@@ -161,7 +164,6 @@ type SedaPreviewShape =
   | 'tradicional'
   | 'pipao'
   | 'raia'
-  | 'raia_azul'
   | 'raia_veloster'
   | 'flechinha'
   | 'peixinho';
@@ -179,7 +181,6 @@ const SEDA_PREVIEW_SHAPES: Array<{ id: SedaPreviewShape; label: string }> = [
   { id: 'peixinho', label: 'Peixinho' },
   { id: 'flechinha', label: 'Flechinha' },
   { id: 'raia', label: 'Raia Verde' },
-  { id: 'raia_azul', label: 'Raia Azul' },
   { id: 'raia_veloster', label: 'Raia Veloster' },
   { id: 'tradicional', label: 'Pipa Tradicional' },
   { id: 'pipao', label: 'Pipão' },
@@ -187,6 +188,7 @@ const SEDA_PREVIEW_SHAPES: Array<{ id: SedaPreviewShape; label: string }> = [
 
 export const ShopModal: React.FC<ShopModalProps> = ({
   inventory,
+  activeMapId,
   onBuyKite,
   onBuySeda,
   onApplySedaToKite,
@@ -235,9 +237,48 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   } | null>(null);
   const [sellConfirmTarget, setSellConfirmTarget] = useState<OwnedKiteItem | null>(null);
 
+  const isCanavialCommonOnly = activeMapId === 'pipao_rabioludo';
+
+  const allowedOwnedKites = useMemo(
+    () =>
+      isCanavialCommonOnly
+        ? inventory.kites.filter((k) => isKiteModelAllowedInMap(k.modelId, activeMapId))
+        : inventory.kites,
+    [inventory.kites, isCanavialCommonOnly, activeMapId],
+  );
+
+  const visibleSedaPreviewShapes = useMemo(
+    () =>
+      isCanavialCommonOnly
+        ? SEDA_PREVIEW_SHAPES.filter(
+            (s) => s.id === 'auto' || s.id === 'tradicional' || s.id === 'pipao',
+          )
+        : SEDA_PREVIEW_SHAPES,
+    [isCanavialCommonOnly],
+  );
+
+  const buyableCatalogOrder = useMemo(
+    () =>
+      SHOP_CATALOG_ORDER.filter((m) => isKiteModelAllowedInMap(m, activeMapId)),
+    [activeMapId],
+  );
+
   const [editingInstanceId, setEditingInstanceId] = useState<string>(() => {
+    const firstAllowed = isCanavialCommonOnly
+      ? inventory.kites.find((k) => isKiteModelAllowedInMap(k.modelId, activeMapId))
+      : null;
     return (
-      inventory.equippedKiteInstanceId ??
+      (isCanavialCommonOnly &&
+      inventory.equippedKiteInstanceId &&
+      inventory.kites.some(
+        (k) =>
+          k.instanceId === inventory.equippedKiteInstanceId &&
+          isKiteModelAllowedInMap(k.modelId, activeMapId),
+      )
+        ? inventory.equippedKiteInstanceId
+        : !isCanavialCommonOnly
+        ? inventory.equippedKiteInstanceId
+        : firstAllowed?.instanceId) ??
       inventory.kites[0]?.instanceId ??
       'starter-peixinho-1'
     );
@@ -245,10 +286,12 @@ export const ShopModal: React.FC<ShopModalProps> = ({
 
   const editingItem = useMemo(
     () =>
+      allowedOwnedKites.find((k) => k.instanceId === editingInstanceId) ??
+      allowedOwnedKites[0] ??
       inventory.kites.find((k) => k.instanceId === editingInstanceId) ??
       inventory.kites[0] ??
       null,
-    [inventory.kites, editingInstanceId],
+    [allowedOwnedKites, inventory.kites, editingInstanceId],
   );
 
   const [selectedStick, setSelectedStick] = useState<StickId>('spine');
@@ -256,7 +299,8 @@ export const ShopModal: React.FC<ShopModalProps> = ({
 
   const [history, setHistory] = useState<UndoRedoHistory<KiteCustomizationConfig>>(() => {
     const startCfg =
-      editingItem?.customization ?? createDefaultCustomizationForModel('peixinho');
+      editingItem?.customization ??
+      createDefaultCustomizationForModel(isCanavialCommonOnly ? 'tradicional' : 'peixinho');
     return {
       past: [],
       present: cloneCustomization(startCfg),
@@ -1104,7 +1148,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                   Pipa ativa para visualizar/aplicar:
                 </span>
                 <div className="flex flex-wrap gap-1.5">
-                  {inventory.kites.map((k) => (
+                  {allowedOwnedKites.map((k) => (
                     <button
                       key={k.instanceId}
                       type="button"
@@ -1119,6 +1163,11 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                       {k.name}
                     </button>
                   ))}
+                  {isCanavialCommonOnly && allowedOwnedKites.length === 0 && (
+                    <span className="text-xs font-bold text-[#FACC15]">
+                      Compre um Pipão (Pipa Clássica) na aba Inventário para usar no Canavial.
+                    </span>
+                  )}
                 </div>
               </div>
             )}
@@ -1172,12 +1221,12 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                     })}
                   </div>
 
-                  {/* 5-Model 3D Preview Silhouette Selector */}
+                  {/* Model 3D Preview Silhouette Selector */}
                   <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#1E3048]">
                     <span className="text-[11px] font-bold text-[#94A3B8] mr-1">
                       Testar forma na prévia 3D:
                     </span>
-                    {SEDA_PREVIEW_SHAPES.map((m) => {
+                    {visibleSedaPreviewShapes.map((m) => {
                       const active = sedaPreviewShape === m.id;
                       return (
                         <button
@@ -1211,6 +1260,8 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                         ? sedaPreviewShape === 'pipao'
                           ? 'tradicional'
                           : sedaPreviewShape
+                        : isCanavialCommonOnly
+                        ? 'tradicional'
                         : editingItem?.modelId ?? 'peixinho';
 
                     return (
@@ -3814,10 +3865,18 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                             ) : (
                               <button
                                 type="button"
+                                disabled={!isKiteModelAllowedInMap(kite.modelId, activeMapId)}
+                                title={
+                                  !isKiteModelAllowedInMap(kite.modelId, activeMapId)
+                                    ? 'No Canavial de Canas só são permitidas pipas comuns (Pipão)'
+                                    : undefined
+                                }
                                 onClick={() => onEquipKite(kite.instanceId)}
-                                className="px-2.5 py-1 rounded-lg bg-[#0284C7] hover:bg-[#0EA5E9] text-[11px] font-bold text-white cursor-pointer"
+                                className="px-2.5 py-1 rounded-lg bg-[#0284C7] hover:bg-[#0EA5E9] disabled:bg-[#1E293B] disabled:text-[#64748B] text-[11px] font-bold text-white cursor-pointer disabled:cursor-not-allowed"
                               >
-                                Equipar
+                                {!isKiteModelAllowedInMap(kite.modelId, activeMapId)
+                                  ? 'Só Pipão'
+                                  : 'Equipar'}
                               </button>
                             )}
                             <button
@@ -3845,7 +3904,9 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                 <div className="rounded-xl p-3 bg-[#101C2E] border border-[#38BDF8]/50 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-xs font-black uppercase tracking-wider text-[#38BDF8]">
-                      Comprar Pipas & Raias Prontas
+                      {isCanavialCommonOnly
+                        ? 'Comprar Pipão (Pipa Comum · Canavial)'
+                        : 'Comprar Pipas & Raias Prontas'}
                     </h3>
                     <span className="text-[11px] text-[#94A3B8]">
                       {inventory.kites.length} / {inventory.maxSlots} espaços
@@ -3853,7 +3914,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {SHOP_CATALOG_ORDER.map((modelId) => {
+                    {buyableCatalogOrder.map((modelId) => {
                       const spec = KITE_CATALOG[modelId];
                       const ownedCount = inventory.kites.filter(
                         (k) => k.modelId === modelId,

@@ -225,7 +225,6 @@ const KITE_MODEL_FLIGHT_TUNING: Record<KiteModelId, ModelFlightTuning> = {
   peixinho: { liftMult: 0.99, dragMult: 0.97, lateralMult: 1.08, thrustMult: 1.02, maxSpeedMult: 1.02 },
   flechinha: { liftMult: 0.97, dragMult: 0.96, lateralMult: 1.10, thrustMult: 1.05, maxSpeedMult: 1.04 },
   raia: { liftMult: 1.0, dragMult: 0.95, lateralMult: 1.14, thrustMult: 1.05, maxSpeedMult: 1.04 },
-  raia_azul: { liftMult: 1.0, dragMult: 0.94, lateralMult: 1.16, thrustMult: 1.06, maxSpeedMult: 1.05 },
   raia_veloster: { liftMult: 0.97, dragMult: 0.90, lateralMult: 1.24, thrustMult: 1.12, maxSpeedMult: 1.09 },
 };
 
@@ -409,8 +408,8 @@ export function resolveKitePhysicalBalanceProfile(
     };
   }
 
-  if (modelId === 'raia' || modelId === 'raia_azul' || modelId === 'raia_veloster') {
-    const agility = modelId === 'raia_veloster' ? 1.16 : modelId === 'raia_azul' ? 1.07 : 1.0;
+  if (modelId === 'raia' || modelId === 'raia_veloster') {
+    const agility = modelId === 'raia_veloster' ? 1.16 : 1.0;
     const inertia = clamp(0.78 / Math.sqrt(agility) * (0.88 + frameMass * 0.16), 0.64, 0.98);
     return {
       massInertia: inertia,

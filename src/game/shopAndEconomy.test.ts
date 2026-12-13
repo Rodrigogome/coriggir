@@ -458,7 +458,8 @@ test('Lines cover 4 quality tiers with real balanced duel differences and 3D tub
   assert.ok(fullScale > lowScale);
   spool.dispose();
 
-  assert.ok(SHOP_CATALOG_ORDER.includes('raia_azul'));
+  assert.equal(SHOP_CATALOG_ORDER.includes('raia_azul' as never), false);
+  assert.ok(SHOP_CATALOG_ORDER.includes('raia'));
   assert.ok(SHOP_CATALOG_ORDER.includes('raia_veloster'));
 });
 

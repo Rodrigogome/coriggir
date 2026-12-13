@@ -729,7 +729,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         <div
           data-testid="car-enter-prompt"
           className={`fixed ${
-            hud.nearShopCounter || hud.nearBikeShopCounter || hud.nearBambooShopCounter || hud.nearCarSpawner
+            hud.nearShopCounter || hud.nearF10KiteStall || hud.nearBikeShopCounter || hud.nearBambooShopCounter || hud.nearCarSpawner
               ? 'bottom-28'
               : 'bottom-16'
           } left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#162230]/95 border-2 border-[#EAB308] text-[#FFFBEB] text-sm font-black tracking-wide shadow-[0_8px_20px_rgba(0,0,0,0.5)] whitespace-nowrap`}
@@ -740,7 +740,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       )}
 
       {/* Neighborhood Free Car Spawner Prompt */}
-      {hud.nearCarSpawner && !hud.isDrivingCar && !hud.nearShopCounter && !hud.nearBikeShopCounter && !hud.nearBambooShopCounter && (
+      {hud.nearCarSpawner && !hud.isDrivingCar && !hud.nearShopCounter && !hud.nearF10KiteStall && !hud.nearBikeShopCounter && !hud.nearBambooShopCounter && (
         <div
           data-testid="car-spawner-prompt"
           className="fixed bottom-16 left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#162230]/95 border-2 border-[#4ADE80] text-[#FFFBEB] text-sm font-black tracking-wide shadow-[0_8px_20px_rgba(0,0,0,0.5)] whitespace-nowrap"
@@ -768,6 +768,17 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             : hud.nearBikeShopCounter
             ? 'para abrir a Bicicletaria'
             : 'para interagir'}
+        </div>
+      )}
+
+      {/* F10 Editor Stall Shop Prompt */}
+      {hud.nearF10KiteStall && !hud.nearShopCounter && !hud.nearBikeShopCounter && !hud.nearBambooShopCounter && (
+        <div
+          data-testid="f10-stall-shop-prompt"
+          className="fixed bottom-16 left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#162230]/95 border-2 border-[#FACC15] text-[#FFFBEB] text-sm font-black tracking-wide shadow-[0_8px_20px_rgba(0,0,0,0.5)] whitespace-nowrap"
+        >
+          <span className="px-1.5 py-0.5 mr-1.5 rounded bg-[#FACC15] text-[#131E29]">[G]</span>
+          ABRIR LOJA
         </div>
       )}
 

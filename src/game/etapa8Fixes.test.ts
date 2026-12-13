@@ -97,7 +97,7 @@ test('ETAPA 8: all kite models including pipao_latao descend naturally in Canavi
   const models: Array<{ label: string; modelId: KiteModelId; isLatao?: boolean }> = [
     { label: 'pipao_latao', modelId: 'tradicional', isLatao: true },
     { label: 'tradicional', modelId: 'tradicional' },
-    { label: 'raia_azul', modelId: 'raia_azul' },
+    { label: 'raia', modelId: 'raia' },
     { label: 'peixinho', modelId: 'peixinho' },
     { label: 'flechinha', modelId: 'flechinha' },
   ];
@@ -116,7 +116,7 @@ test('ETAPA 8: all kite models including pipao_latao descend naturally in Canavi
       ? lataoSim.customization
       : createDefaultCustomizationForModel(entry.modelId);
     const kiteScale = lataoSim ? lataoSim.kiteScale : 2.1;
-    const rabiolaMeters = entry.modelId === 'raia_azul' ? 0 : entry.isLatao ? 9 : 5;
+    const rabiolaMeters = entry.modelId === 'raia' ? 0 : entry.isLatao ? 9 : 5;
 
     const cut: CutKiteEntityState = {
       cutId: `canavial-${entry.label}-${fastEmbalo ? 'fast' : 'hover'}`,

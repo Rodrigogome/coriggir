@@ -96,6 +96,7 @@ const INITIAL_HUD: HudSnapshot = {
   bicoAngleDeg: 5,
   lineSlackM: 0,
   nearShopCounter: false,
+  nearF10KiteStall: false,
   isZooming: false,
   zoomMultiplier: 1,
   rigPalmRollDeg: -6,
@@ -928,6 +929,10 @@ export default function App() {
             tool.rotationY,
           ),
         );
+        if (engineRef.current?.getActiveMapId() === 'pipao_rabioludo') {
+          spec.modelId = 'tradicional';
+          spec.randomModel = false;
+        }
         current.bots = [...(current.bots ?? []), spec];
         newSel = { kind: 'bot', id: spec.id };
       } else if (tool.entityKind === 'xepeiro') {
@@ -940,6 +945,12 @@ export default function App() {
             tool.rotationY,
           ),
         );
+        if (engineRef.current?.getActiveMapId() === 'pipao_rabioludo') {
+          const role = spec.role ?? (spec.transport === 'foot' ? 'hibrido' : 'xepeiro');
+          if (spec.modelId !== undefined || role !== 'xepeiro') {
+            spec.modelId = 'tradicional';
+          }
+        }
         current.xepeiros = [...(current.xepeiros ?? []), spec];
         newSel = { kind: 'xepeiro', id: spec.id };
       } else if (tool.entityKind === 'collector_bot') {
@@ -1460,6 +1471,7 @@ export default function App() {
               kiteMode={hud.kiteMode}
               canCollect={hud.canCollect}
               nearShopCounter={hud.nearShopCounter}
+              nearF10KiteStall={Boolean(hud.nearF10KiteStall)}
               nearBikeShopCounter={hud.nearBikeShopCounter}
               nearCarSpawner={hud.nearCarSpawner}
               nearPlayerCar={hud.nearPlayerCar}
@@ -1540,6 +1552,7 @@ export default function App() {
       {phase === 'inventory' && (
         <InventoryModal
           inventory={inventory}
+          activeMapId={selectedMapId}
           onEquipKite={(instanceId) => engineRef.current?.equipKiteById(instanceId)}
           onUnequipKite={() => engineRef.current?.unequipCurrentKite()}
           onEquipGear={(gearId) => engineRef.current?.equipGearById(gearId)}
@@ -1584,6 +1597,7 @@ export default function App() {
       {phase === 'shop' && (
         <ShopModal
           inventory={inventory}
+          activeMapId={selectedMapId}
           onBuyKite={(modelId) => {
             if (!engineRef.current) {
               return {

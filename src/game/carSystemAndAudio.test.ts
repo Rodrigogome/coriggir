@@ -760,7 +760,7 @@ test('4 & 5. Desbique and Puxao with Raia, Peixinho, Flechinha, and Raia Veloste
   assert.equal(fs.existsSync(desbiqueAsset), true, `Missing ${desbiqueAsset}`);
   assert.equal(fs.existsSync(puxaoAsset), true, `Missing ${puxaoAsset}`);
 
-  const raiaModels = ['raia', 'raia_azul', 'peixinho', 'flechinha', 'raia_veloster'] as const;
+  const raiaModels = ['raia', 'peixinho', 'flechinha', 'raia_veloster'] as const;
   for (const modelId of raiaModels) {
     assert.equal(resolveKiteAudioCategory(modelId), 'pipa', `Expected ${modelId} -> pipa`);
 

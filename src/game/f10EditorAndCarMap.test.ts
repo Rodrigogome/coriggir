@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { generateBotKiteBundle } from './botKiteRandomizer.ts';
+import { createBotSimsFromPlacements } from './kiteBots.ts';
+import { createManualHunterSims } from './kiteHunters.ts';
+import { loadSavedInventory } from './kiteInventory.ts';
 import {
+  createBotFromPreset,
   createPropFromPreset,
   deleteEntityFromMap,
   duplicateEntityInMap,
@@ -13,8 +18,10 @@ import {
 } from './mapEditor.ts';
 import {
   filterWorldMapForMap,
+  isKiteModelAllowedInMap,
   isPlayerCarEnabledOnMap,
   mergeMapEditsIntoFullDocument,
+  resolveMapAllowedKiteModel,
 } from './mapPartition.ts';
 import type { WorldPropKind } from './types.ts';
 import { buildCollidersFromWorldMap, buildDefaultWorldMap } from './worldLayout.ts';
@@ -181,4 +188,185 @@ test('Drivable player car is disabled in Bairro + Favela and Festival, and kept 
   assert.equal(isPlayerCarEnabledOnMap('bairro_livre'), false);
   assert.equal(isPlayerCarEnabledOnMap('festival'), false);
   assert.equal(isPlayerCarEnabledOnMap('pipao_rabioludo'), true);
+});
+
+test('Canavial de Canas allows only pipa comum (tradicional) across bots, xepeiros, map filtering, and player checks while preserving Bairro & Festival', () => {
+  const blockedInCanavial = ['raia', 'peixinho', 'raia_veloster', 'flechinha'] as const;
+  assert.equal(isKiteModelAllowedInMap('tradicional', 'pipao_rabioludo'), true);
+  assert.equal(resolveMapAllowedKiteModel('raia', 'pipao_rabioludo'), 'tradicional');
+  for (const blocked of blockedInCanavial) {
+    assert.equal(isKiteModelAllowedInMap(blocked, 'pipao_rabioludo'), false);
+    assert.equal(isKiteModelAllowedInMap(blocked, 'bairro_livre'), true);
+    assert.equal(isKiteModelAllowedInMap(blocked, 'festival'), true);
+  }
+
+  // Bot randomization & placement in Canavial always resolve to tradicional even when non-common or randomModel=true
+  for (const blocked of blockedInCanavial) {
+    const bundle = generateBotKiteBundle({
+      mapId: 'pipao_rabioludo',
+      spec: {
+        modelId: blocked,
+        randomModel: true,
+        x: 900,
+        z: 1950,
+      },
+    });
+    assert.equal(bundle.modelId, 'tradicional');
+    assert.equal(bundle.customization.modelId, 'tradicional');
+
+    const botPlacement = createBotFromPreset('aleatorio', 920, 1960, 0);
+    botPlacement.id = `pipao-test-bot-${blocked}`;
+    botPlacement.modelId = blocked;
+    botPlacement.randomModel = true;
+    const [sim] = createBotSimsFromPlacements([botPlacement]);
+    assert.equal(sim.modelId, 'tradicional');
+    assert.equal(sim.customization.modelId, 'tradicional');
+  }
+
+  // Manual xepeiro in Canavial also forces tradicional
+  const [canavialHunter] = createManualHunterSims([
+    {
+      id: 'pipao-xep-1',
+      name: 'XepCanavial',
+      presetKey: 'manual_hibrido',
+      transport: 'foot',
+      role: 'empinar',
+      x: 940,
+      z: 1940,
+      rotationY: 0,
+      shirtHex: '#ef4444',
+      shortsHex: '#0f172a',
+      capHex: '#ffffff',
+      skinHex: '#c68b59',
+      modelId: 'raia_veloster',
+    },
+  ]);
+  assert.equal(canavialHunter.kiteSim?.modelId, 'tradicional');
+
+  // Bairro + Favela hunter keeps requested non-common model
+  const [bairroHunter] = createManualHunterSims([
+    {
+      id: 'bairro-xep-1',
+      name: 'XepBairro',
+      presetKey: 'manual_hibrido',
+      transport: 'foot',
+      role: 'empinar',
+      x: 10,
+      z: 60,
+      rotationY: 0,
+      shirtHex: '#ef4444',
+      shortsHex: '#0f172a',
+      capHex: '#ffffff',
+      skinHex: '#c68b59',
+      modelId: 'raia_veloster',
+    },
+  ]);
+  assert.equal(bairroHunter.kiteSim?.modelId, 'raia_veloster');
+
+  // filterWorldMapForMap normalizes Canavial bots/xepeiros without altering Bairro or Festival
+  const doc = buildDefaultWorldMap();
+  const cBot = createBotFromPreset('pipao_latao', 960, 1980, 0);
+  cBot.id = 'pipao-dirty-bot';
+  cBot.modelId = 'peixinho';
+  cBot.randomModel = true;
+  const fBot = createBotFromPreset('aleatorio', 0, 2900, 0);
+  fBot.id = 'fest-peixinho-bot';
+  fBot.modelId = 'peixinho';
+  fBot.randomModel = false;
+  doc.bots = [...(doc.bots ?? []), cBot, fBot];
+
+  const canavialFiltered = filterWorldMapForMap(doc, 'pipao_rabioludo');
+  const filteredCBot = canavialFiltered.bots?.find((b) => b.id === 'pipao-dirty-bot');
+  assert.ok(filteredCBot);
+  assert.equal(filteredCBot.modelId, 'tradicional');
+  assert.equal(filteredCBot.randomModel, false);
+
+  const festivalFiltered = filterWorldMapForMap(doc, 'festival');
+  const filteredFBot = festivalFiltered.bots?.find((b) => b.id === 'fest-peixinho-bot');
+  assert.ok(filteredFBot);
+  assert.equal(filteredFBot.modelId, 'peixinho');
+});
+
+test('Legacy raia_azul entries in saved maps and inventory are safely sanitized without errors', () => {
+  const doc = buildDefaultWorldMap();
+  const legacyRaw = JSON.parse(JSON.stringify(doc)) as Record<string, unknown> & {
+    bots: Array<Record<string, unknown>>;
+    xepeiros: Array<Record<string, unknown>>;
+  };
+  legacyRaw.bots.push({
+    id: 'legacy-azul-bot',
+    name: 'LegacyAzul',
+    presetKey: 'aleatorio',
+    x: 0,
+    z: 2900,
+    rotationY: 0,
+    shirtHex: '#2563eb',
+    shortsHex: '#111827',
+    capHex: '#ffffff',
+    skinHex: '#c68b59',
+    modelId: 'raia_azul',
+    kiteName: 'Raia Azul',
+  });
+  legacyRaw.xepeiros.push({
+    id: 'legacy-azul-xep',
+    name: 'LegacyXep',
+    presetKey: 'manual_hibrido',
+    transport: 'foot',
+    role: 'empinar',
+    x: 12,
+    z: 2910,
+    rotationY: 0,
+    shirtHex: '#2563eb',
+    shortsHex: '#111827',
+    capHex: '#ffffff',
+    skinHex: '#c68b59',
+    modelId: 'raia_azul',
+  });
+
+  const validated = validateWorldMapDocument(legacyRaw);
+  assert.ok(validated);
+  const migratedBot = validated.bots?.find((b) => b.id === 'legacy-azul-bot');
+  const migratedXep = validated.xepeiros?.find((x) => x.id === 'legacy-azul-xep');
+  assert.ok(migratedBot && migratedBot.modelId !== ('raia_azul' as string));
+  assert.ok(migratedXep && migratedXep.modelId !== ('raia_azul' as string));
+
+  // Legacy localStorage inventory containing raia_azul drops it cleanly without throwing
+  const prevStorage = (globalThis as { localStorage?: Storage }).localStorage;
+  const mockStore = new Map<string, string>([
+    [
+      'rei_da_pipa_inventory_v2',
+      JSON.stringify({
+        coins: 200,
+        kites: [
+          { instanceId: 'old-azul', modelId: 'raia_azul', name: 'Raia Azul', extraRabiolaMeters: 0 },
+          { instanceId: 'ok-peixinho', modelId: 'peixinho', name: 'Peixinho', extraRabiolaMeters: 0 },
+        ],
+        equippedKiteInstanceId: 'old-azul',
+      }),
+    ],
+  ]);
+  (globalThis as { localStorage?: Storage }).localStorage = {
+    getItem: (k: string) => mockStore.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mockStore.set(k, v);
+    },
+    removeItem: (k: string) => {
+      mockStore.delete(k);
+    },
+    clear: () => mockStore.clear(),
+    key: () => null,
+    length: mockStore.size,
+  };
+  try {
+    const inv = loadSavedInventory();
+    assert.equal(inv.kites.some((k) => (k.modelId as string) === 'raia_azul'), false);
+    assert.equal(inv.kites.some((k) => k.instanceId === 'ok-peixinho'), true);
+    assert.equal(inv.equippedKiteInstanceId, null);
+  } finally {
+    if (prevStorage) {
+      (globalThis as { localStorage?: Storage }).localStorage = prevStorage;
+    } else {
+      delete (globalThis as { localStorage?: Storage }).localStorage;
+    }
+  }
 });

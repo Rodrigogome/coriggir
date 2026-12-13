@@ -1,12 +1,18 @@
 import * as THREE from 'three';
 import type { SharedBuilderResources } from './builders';
-import { buildBrazilianKite } from './kiteModel';
-import { buildTubinhoSpool3D } from './tubinhoModel';
+import {
+  buildCatalogCarretilhaDisplayItem,
+  buildCatalogKiteDisplayItem,
+  buildCatalogLineDisplayItem,
+  buildShopExpositionPlan,
+  resolveShopDisplayCatalog,
+  type ShopDisplayCatalogSource,
+} from './shopExposition';
 import {
   naturalizeArchitecturalColor,
   naturalizeFabricColor,
 } from './materialShaders';
-import type { BoxCollider, PlayerState } from './types';
+import type { BoxCollider, PlayerState, WorldPropSpec } from './types';
 
 export const KITE_SHOP_BOUNDS = {
   minX: -26.5,
@@ -61,6 +67,54 @@ export function isNearShopCounter(
   }
 
   return false;
+}
+
+export function findNearestKiteStall(
+  player: Pick<PlayerState, 'x' | 'z'> & { y?: number },
+  props: readonly WorldPropSpec[],
+  groundHeightAt?: (x: number, z: number) => number,
+): WorldPropSpec | null {
+  let best: WorldPropSpec | null = null;
+  let bestDist = Infinity;
+
+  for (const pr of props) {
+    if (pr.kind !== 'kite_stall') continue;
+    const scale = Math.max(0.25, Number.isFinite(pr.scale) ? pr.scale : 1);
+    const stallY = pr.baseY ?? (groundHeightAt ? groundHeightAt(pr.x, pr.z) : player.y ?? 0);
+    if (
+      player.y !== undefined &&
+      Math.abs(player.y - stallY) > Math.max(2.8, 3.0 * scale)
+    ) {
+      continue;
+    }
+
+    const dx = player.x - pr.x;
+    const dz = player.z - pr.z;
+    const cos = Math.cos(pr.rotationY);
+    const sin = Math.sin(pr.rotationY);
+    // Inverse of world transform: wx = pr.x + (lx * cos + lz * sin) * scale, wz = pr.z + (-lx * sin + lz * cos) * scale
+    const lx = (dx * cos - dz * sin) / scale;
+    const lz = (dx * sin + dz * cos) / scale;
+
+    const clampedX = Math.max(-2.1, Math.min(2.1, lx));
+    const clampedZ = Math.max(-1.15, Math.min(1.25, lz));
+    const dist = Math.hypot((lx - clampedX) * scale, (lz - clampedZ) * scale);
+    const maxInteractDist = Math.max(2.75, 2.5 * Math.min(2.0, scale));
+    if (dist <= maxInteractDist && dist < bestDist) {
+      bestDist = dist;
+      best = pr;
+    }
+  }
+
+  return best;
+}
+
+export function isNearKiteStall(
+  player: Pick<PlayerState, 'x' | 'z'> & { y?: number },
+  props: readonly WorldPropSpec[],
+  groundHeightAt?: (x: number, z: number) => number,
+): boolean {
+  return findNearestKiteStall(player, props, groundHeightAt) !== null;
 }
 
 function buildSingleShopColliders(
@@ -208,202 +262,16 @@ function createCheckeredTileTexture(maxAnisotropy: number): THREE.CanvasTexture 
   return tex;
 }
 
-/**
- * Real 3D Peixinho (Pixinho) kite model: curved upper bamboo arch + vertical spine + triangular silk.
- */
-function buildPeixinho3D(
-  colorHex: number,
-  stripeHex: number,
-  bambooMat: THREE.Material,
-  scale = 0.55,
-  disposables: Array<{ dispose: () => void }>,
-): THREE.Group {
-  const g = new THREE.Group();
-
-  const silkGeo = new THREE.BufferGeometry();
-  const verts = new Float32Array([
-    0, 0.26 * scale, 0.01 * scale,
-    -0.25 * scale, 0.06 * scale, -0.025 * scale,
-    0.25 * scale, 0.06 * scale, -0.025 * scale,
-    0, -0.30 * scale, 0,
-  ]);
-  const indices = [0, 1, 3, 0, 3, 2];
-  silkGeo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
-  silkGeo.setIndex(indices);
-  silkGeo.computeVertexNormals();
-
-  const silkMat = new THREE.MeshStandardMaterial({
-    color: colorHex,
-    roughness: 0.62,
-    side: THREE.DoubleSide,
-  });
-  const silkMesh = new THREE.Mesh(silkGeo, silkMat);
-  g.add(silkMesh);
-
-  // Decorative diagonal stripe
-  const stripeGeo = new THREE.PlaneGeometry(0.24 * scale, 0.06 * scale);
-  const stripeMat = new THREE.MeshStandardMaterial({
-    color: stripeHex,
-    roughness: 0.6,
-    side: THREE.DoubleSide,
-  });
-  const stripe = new THREE.Mesh(stripeGeo, stripeMat);
-  stripe.position.set(0, -0.02 * scale, 0.01 * scale);
-  stripe.rotation.z = 0.28;
-  g.add(stripe);
-
-  // Spine stick
-  const spineGeo = new THREE.CylinderGeometry(0.005 * scale, 0.005 * scale, 0.58 * scale, 6);
-  const spine = new THREE.Mesh(spineGeo, bambooMat);
-  spine.position.set(0, -0.02 * scale, -0.006 * scale);
-  g.add(spine);
-
-  // Bowed arch rod across top wings
-  const bowCurve = new THREE.QuadraticBezierCurve3(
-    new THREE.Vector3(-0.25 * scale, 0.06 * scale, -0.025 * scale),
-    new THREE.Vector3(0, 0.28 * scale, 0.012 * scale),
-    new THREE.Vector3(0.25 * scale, 0.06 * scale, -0.025 * scale),
-  );
-  const bowGeo = new THREE.TubeGeometry(bowCurve, 12, 0.004 * scale, 6, false);
-  const bow = new THREE.Mesh(bowGeo, bambooMat);
-  g.add(bow);
-
-  disposables.push(silkGeo, silkMat, stripeGeo, stripeMat, spineGeo, bowGeo);
-  return g;
-}
-
-/**
- * Real 3D Raia (sem rabiola) model: crisp diamond silhouette with arched cross-rod and no tail.
- */
-function buildRaia3D(
-  topColor: number,
-  botColor: number,
-  bambooMat: THREE.Material,
-  scale = 0.56,
-  disposables: Array<{ dispose: () => void }>,
-): THREE.Group {
-  const g = new THREE.Group();
-
-  const topGeo = new THREE.BufferGeometry();
-  topGeo.setAttribute(
-    'position',
-    new THREE.Float32BufferAttribute(
-      [
-        0, 0.28 * scale, 0,
-        -0.27 * scale, 0.02 * scale, -0.025 * scale,
-        0.27 * scale, 0.02 * scale, -0.025 * scale,
-      ],
-      3,
-    ),
-  );
-  topGeo.computeVertexNormals();
-  const topMat = new THREE.MeshStandardMaterial({
-    color: topColor,
-    roughness: 0.6,
-    side: THREE.DoubleSide,
-  });
-  g.add(new THREE.Mesh(topGeo, topMat));
-
-  const botGeo = new THREE.BufferGeometry();
-  botGeo.setAttribute(
-    'position',
-    new THREE.Float32BufferAttribute(
-      [
-        -0.27 * scale, 0.02 * scale, -0.025 * scale,
-        0, -0.28 * scale, 0,
-        0.27 * scale, 0.02 * scale, -0.025 * scale,
-      ],
-      3,
-    ),
-  );
-  botGeo.computeVertexNormals();
-  const botMat = new THREE.MeshStandardMaterial({
-    color: botColor,
-    roughness: 0.6,
-    side: THREE.DoubleSide,
-  });
-  g.add(new THREE.Mesh(botGeo, botMat));
-
-  const spineGeo = new THREE.CylinderGeometry(0.0045 * scale, 0.0045 * scale, 0.56 * scale, 6);
-  const spine = new THREE.Mesh(spineGeo, bambooMat);
-  spine.position.z = -0.006 * scale;
-  g.add(spine);
-
-  const archCurve = new THREE.QuadraticBezierCurve3(
-    new THREE.Vector3(-0.27 * scale, 0.02 * scale, -0.025 * scale),
-    new THREE.Vector3(0, 0.09 * scale, 0.01 * scale),
-    new THREE.Vector3(0.27 * scale, 0.02 * scale, -0.025 * scale),
-  );
-  const archGeo = new THREE.TubeGeometry(archCurve, 10, 0.004 * scale, 6, false);
-  g.add(new THREE.Mesh(archGeo, bambooMat));
-
-  disposables.push(topGeo, topMat, botGeo, botMat, spineGeo, archGeo);
-  return g;
-}
-
-/**
- * Real 3D Carretilha (Brazilian kite line reel) with rim flanges, wound spool, and handle pegs.
- */
-function buildCarretilha3D(
-  rimColor: number,
-  lineColor: number,
-  woodMat: THREE.Material,
-  disposables: Array<{ dispose: () => void }>,
-): THREE.Group {
-  const g = new THREE.Group();
-
-  const rimGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.022, 16);
-  const coreGeo = new THREE.CylinderGeometry(0.125, 0.125, 0.09, 14);
-  const hubGeo = new THREE.CylinderGeometry(0.035, 0.035, 0.15, 8);
-  const pegGeo = new THREE.CylinderGeometry(0.016, 0.016, 0.055, 6);
-
-  const rimMat = new THREE.MeshStandardMaterial({
-    color: rimColor,
-    roughness: 0.35,
-    metalness: 0.15,
-  });
-  const lineMat = new THREE.MeshStandardMaterial({
-    color: lineColor,
-    roughness: 0.72,
-  });
-
-  const rimL = new THREE.Mesh(rimGeo, rimMat);
-  rimL.position.y = -0.052;
-  const rimR = new THREE.Mesh(rimGeo, rimMat);
-  rimR.position.y = 0.052;
-  const spool = new THREE.Mesh(coreGeo, lineMat);
-  const hub = new THREE.Mesh(hubGeo, woodMat);
-  const peg = new THREE.Mesh(pegGeo, woodMat);
-  peg.position.set(0.105, 0.075, 0);
-
-  g.add(rimL, rimR, spool, hub, peg);
-  g.rotation.x = Math.PI / 2;
-
-  disposables.push(rimGeo, coreGeo, hubGeo, pegGeo, rimMat, lineMat);
-  return g;
-}
-
-/**
- * Real 3D Line Spool / Tube (Tubinho de Linha).
- */
-function buildLineSpool3D(
-  lineColor: number,
-  capColor: number,
-  disposables: Array<{ dispose: () => void }>,
-): THREE.Group {
-  const tubinho = buildTubinhoSpool3D({
-    colorHex: lineColor,
-    plasticColorHex: capColor,
-    thicknessMm: 0.34,
-    tier: 'intermediaria',
-    scale: 1.55,
-    woundFillRatio: 0.9,
-    radialSegments: 16,
-    disposables,
-  });
-  // Tube height = 0.136 * 1.55 = ~0.211m; raise half-height so base rim sits flush on counter/shelf
-  tubinho.group.position.y = 0.106;
-  return tubinho.group;
+function spreadPositions(center: number, span: number, count: number): number[] {
+  if (count <= 0) return [];
+  if (count === 1) return [center];
+  const out: number[] = [];
+  const start = center - span * 0.5;
+  const step = span / (count - 1);
+  for (let i = 0; i < count; i++) {
+    out.push(start + i * step);
+  }
+  return out;
 }
 
 function buildShopVendorNpc(
@@ -516,6 +384,7 @@ export interface KiteShopBuildResult {
 export function buildKiteShopBuilding(
   res: SharedBuilderResources,
   castShadows: boolean,
+  catalogSource?: ShopDisplayCatalogSource,
 ): KiteShopBuildResult {
   const group = new THREE.Group();
   group.name = 'kite_shop_seu_ze';
@@ -572,11 +441,6 @@ export function buildKiteShopBuilding(
     roughness: 0.56,
     metalness: 0.06,
   });
-  const bambooMat = new THREE.MeshStandardMaterial({
-    color: 0xc4a472,
-    map: res.textures.woodMap,
-    roughness: 0.78,
-  });
   const shelfMat = new THREE.MeshStandardMaterial({
     color: 0x9b724b,
     map: res.textures.woodMap,
@@ -598,7 +462,6 @@ export function buildKiteShopBuilding(
     intWallMat,
     counterWoodMat,
     counterTopMat,
-    bambooMat,
     shelfMat,
     shutterMat,
   );
@@ -759,22 +622,69 @@ export function buildKiteShopBuilding(
   counterTop.position.set(cntX, floorY + KITE_SHOP_COUNTER.height - 0.03, cntZ);
   group.add(counterTop);
 
-  // Counter front badge / small display items on counter (Carretilha + Line cones + Mini Pipa)
-  const counterKite = buildBrazilianKite({ scale: 0.72, maxAnisotropy: maxAniso });
-  counterKite.group.position.set(cntX + 0.18, floorY + KITE_SHOP_COUNTER.height + 0.26, cntZ - 1.35);
-  counterKite.group.rotation.set(-0.35, Math.PI * 0.45, 0.08);
-  group.add(counterKite.group);
-  disposables.push(counterKite);
+  const counterSurfaceY = floorY + KITE_SHOP_COUNTER.height + 0.015;
+  const displayPlan = buildShopExpositionPlan(resolveShopDisplayCatalog(catalogSource));
+  const expositionGroup = new THREE.Group();
+  expositionGroup.name = 'shop_catalog_exposition';
+  group.add(expositionGroup);
 
-  const counterReel = buildCarretilha3D(0xef4444, 0xf8fafc, counterWoodMat, disposables);
-  counterReel.position.set(cntX + 0.12, floorY + KITE_SHOP_COUNTER.height + 0.17, cntZ + 0.35);
-  counterReel.rotation.z = 0.4;
-  group.add(counterReel);
+  const addDisplayStand = (x: number, surfaceY: number, z: number, rotY: number) => {
+    const base = new THREE.Mesh(res.unitBoxGeo, shelfMat);
+    base.scale.set(0.14, 0.012, 0.14);
+    base.position.set(x, surfaceY + 0.006, z);
+    base.rotation.y = rotY;
+    expositionGroup.add(base);
+  };
 
-  [0x22c55e, 0xfacc15, 0x3b82f6].forEach((col, i) => {
-    const spool = buildLineSpool3D(col, 0x0f172a, disposables);
-    spool.position.set(cntX - 0.05, floorY + KITE_SHOP_COUNTER.height, cntZ + 1.15 + i * 0.26);
-    group.add(spool);
+  // Counter Showcase: Hero Kite + Armação + Featured Carretilhas + Tiered Line Spools
+  const counterKiteZPositions = spreadPositions(cntZ - 1.32, 0.78, displayPlan.counterKites.length);
+  displayPlan.counterKites.forEach((kSpec, i) => {
+    const kite = buildCatalogKiteDisplayItem({
+      spec: kSpec,
+      scale: kSpec.frameOnly ? 0.68 : 0.74,
+      maxAnisotropy: maxAniso,
+      castShadow: castShadows,
+    });
+    const kz = counterKiteZPositions[i] ?? cntZ - 1.35;
+    kite.group.position.set(cntX + 0.18, counterSurfaceY + 0.24, kz);
+    kite.group.rotation.order = 'YXZ';
+    kite.group.rotation.set(-0.22, Math.PI * 0.45, kSpec.frameOnly ? -0.06 : 0.06);
+    expositionGroup.add(kite.group);
+    disposables.push(kite);
+  });
+
+  const counterCarZPositions = spreadPositions(cntZ + 0.25, 0.56, displayPlan.counterCarretilhas.length);
+  displayPlan.counterCarretilhas.forEach((carSpec, i) => {
+    const built = buildCatalogCarretilhaDisplayItem({
+      item: carSpec,
+      scale: 1.24,
+      disposables,
+    });
+    const czPos = counterCarZPositions[i] ?? cntZ + 0.25;
+    const rotY = -0.35 + i * 0.55;
+    addDisplayStand(cntX + 0.14, counterSurfaceY, czPos, rotY);
+    built.instance.group.position.set(
+      cntX + 0.14,
+      counterSurfaceY + 0.010 + built.outerRadius,
+      czPos,
+    );
+    built.instance.group.rotation.y = rotY;
+    expositionGroup.add(built.instance.group);
+  });
+
+  const counterLineZPositions = spreadPositions(cntZ + 1.68, 0.92, displayPlan.counterLines.length);
+  displayPlan.counterLines.forEach((lineSpec, i) => {
+    const spool = buildCatalogLineDisplayItem({
+      spec: lineSpec,
+      scale: 1.52,
+      disposables,
+    });
+    spool.instance.group.position.set(
+      cntX + 0.02 + (i % 2 === 0 ? 0.06 : -0.06),
+      counterSurfaceY + spool.halfHeight,
+      counterLineZPositions[i] ?? cntZ + 1.5,
+    );
+    expositionGroup.add(spool.instance.group);
   });
 
   // 6. Wall Shelves (North, South, and Back Wall behind Counter)
@@ -799,126 +709,235 @@ export function buildKiteShopBuilding(
     group.add(rack);
   };
 
-  buildShelfUnit(cx + 0.25, minZ + wallT + 0.28, 7.0, true);
-  buildShelfUnit(cx + 0.25, maxZ - wallT - 0.28, 7.0, true);
-  buildShelfUnit(minX + wallT + 0.28, cz, 6.8, false);
+  const northRackX = cx + 0.25;
+  const northRackZ = minZ + wallT + 0.28;
+  const southRackZ = maxZ - wallT - 0.28;
+  const backRackX = minX + wallT + 0.28;
 
-  // 7. Exposed 3D Products on Shelves & Hanging from Ceiling!
-  // 7a. North Shelf: Carretilhas (bottom & middle) + Linhas de várias cores e tipos (top & middle)
-  const reelColors = [0xef4444, 0x3b82f6, 0xeab308, 0x8b5cf6, 0x10b981, 0xf97316];
-  const lineColors = [0xf8fafc, 0x22c55e, 0xfacc15, 0xef4444, 0xa855f7, 0x38bdf8, 0xf43f5e, 0xfb923c];
+  buildShelfUnit(northRackX, northRackZ, 7.0, true);
+  buildShelfUnit(northRackX, southRackZ, 7.0, true);
+  buildShelfUnit(backRackX, cz, 6.8, false);
 
-  reelColors.forEach((rc, i) => {
-    const reel = buildCarretilha3D(rc, lineColors[i % lineColors.length], counterWoodMat, disposables);
-    reel.position.set(minX + 2.2 + i * 1.12, floorY + 0.84, minZ + wallT + 0.28);
-    reel.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.25;
-    group.add(reel);
-  });
+  const bottomPlankTopY = floorY + 0.68;
+  const middlePlankTopY = floorY + 1.38;
+  const topPlankTopY = floorY + 2.08;
 
-  lineColors.forEach((lc, i) => {
-    const spoolA = buildLineSpool3D(lc, 0x1e293b, disposables);
-    spoolA.position.set(minX + 2.0 + i * 0.85, floorY + 1.38, minZ + wallT + 0.26);
-    group.add(spoolA);
-
-    const spoolB = buildLineSpool3D(lineColors[(i + 3) % lineColors.length], 0xfacc15, disposables);
-    spoolB.position.set(minX + 2.0 + i * 0.85, floorY + 2.08, minZ + wallT + 0.26);
-    group.add(spoolB);
-  });
-
-  // 7b. South Shelf: Peixinhos (Pixinhos) + Raias sem rabiola + Carretilhas
-  const peixinhoSpecs = [
-    { c: 0xfacc15, s: 0xef4444 },
-    { c: 0x38bdf8, s: 0xfde047 },
-    { c: 0xf43f5e, s: 0xf8fafc },
-    { c: 0x4ade80, s: 0x7c3aed },
-  ];
-  peixinhoSpecs.forEach((ps, i) => {
-    const px = buildPeixinho3D(ps.c, ps.s, bambooMat, 0.85, disposables);
-    px.position.set(minX + 2.4 + i * 1.65, floorY + 1.66, maxZ - wallT - 0.24);
-    px.rotation.y = Math.PI; // face into room
-    px.rotation.x = -0.18;
-    group.add(px);
-  });
-
-  const raiaSpecs = [
-    { top: 0xef4444, bot: 0xfacc15 },
-    { top: 0x2563eb, bot: 0xf8fafc },
-    { top: 0x7c3aed, bot: 0x22c55e },
-    { top: 0xf97316, bot: 0x0f172a },
-  ];
-  raiaSpecs.forEach((rs, i) => {
-    const raia = buildRaia3D(rs.top, rs.bot, bambooMat, 0.85, disposables);
-    raia.position.set(minX + 2.5 + i * 1.65, floorY + 2.36, maxZ - wallT - 0.24);
-    raia.rotation.y = Math.PI;
-    raia.rotation.x = -0.14;
-    group.add(raia);
-  });
-
-  reelColors.slice(0, 5).forEach((rc, i) => {
-    const reel = buildCarretilha3D(rc, lineColors[(i + 2) % lineColors.length], counterWoodMat, disposables);
-    reel.position.set(minX + 2.5 + i * 1.35, floorY + 0.84, maxZ - wallT - 0.28);
-    group.add(reel);
-  });
-
-  // 7c. Back Wall behind Counter: Traditional 3D Pipas & Frame-only Armação + Line Packs
-  [-2.3, -0.8, 0.8, 2.3].forEach((dz, i) => {
-    const wallKite = buildBrazilianKite({
-      scale: 1.05,
-      maxAnisotropy: maxAniso,
-      frameOnly: i === 2,
+  // 7. Exposed Real Catalog 3D Products on Shelves, Walls & Hanging from Ceiling!
+  // 7a. North Shelf (facing +Z): Real Carretilhas (bottom & top) + All Real Line Tubinhos (middle)
+  const northBottomX = spreadPositions(northRackX, 5.8, displayPlan.northCarretilhasBottom.length);
+  displayPlan.northCarretilhasBottom.forEach((carSpec, i) => {
+    const built = buildCatalogCarretilhaDisplayItem({
+      item: carSpec,
+      scale: 1.24,
+      disposables,
     });
-    wallKite.group.position.set(minX + wallT + 0.34, floorY + 2.48, cz + dz);
-    wallKite.group.rotation.y = Math.PI / 2;
-    wallKite.group.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.08;
-    group.add(wallKite.group);
-    disposables.push(wallKite);
+    const xPos = northBottomX[i] ?? northRackX;
+    const rotY = -Math.PI / 2 + (i % 2 === 0 ? 0.22 : -0.18);
+    addDisplayStand(xPos, bottomPlankTopY, northRackZ, rotY);
+    built.instance.group.position.set(
+      xPos,
+      bottomPlankTopY + 0.010 + built.outerRadius,
+      northRackZ,
+    );
+    built.instance.group.rotation.y = rotY;
+    expositionGroup.add(built.instance.group);
   });
 
-  lineColors.slice(0, 6).forEach((lc, i) => {
-    const sp = buildLineSpool3D(lc, 0xf8fafc, disposables);
-    sp.position.set(minX + wallT + 0.28, floorY + 1.38, cz - 2.4 + i * 0.96);
-    group.add(sp);
+  const northLinesX = spreadPositions(northRackX, 6.0, displayPlan.northLinesMiddle.length);
+  displayPlan.northLinesMiddle.forEach((lineSpec, i) => {
+    const spool = buildCatalogLineDisplayItem({
+      spec: lineSpec,
+      scale: 1.48,
+      disposables,
+    });
+    spool.instance.group.position.set(
+      northLinesX[i] ?? northRackX,
+      middlePlankTopY + spool.halfHeight,
+      northRackZ + (i % 2 === 0 ? 0.04 : -0.04),
+    );
+    expositionGroup.add(spool.instance.group);
   });
 
-  // 7d. Hanging Decorative Kites from Shop Ceiling (Pipas Tradicionais, Pixinhos, Raias)
-  const hangingSpots = [
-    { kind: 'pipa', x: cx + 1.85, z: cz - 2.3, y: ceilingY - 0.95, rotY: 0.7 },
-    { kind: 'pipa', x: cx + 2.45, z: cz + 2.3, y: ceilingY - 0.88, rotY: -0.6 },
-    { kind: 'pixinho', x: cx + 0.15, z: cz - 2.9, y: ceilingY - 0.98, rotY: 0.3 },
-    { kind: 'raia', x: cx + 0.25, z: cz + 2.9, y: ceilingY - 0.94, rotY: -0.4 },
-    { kind: 'pipa-frame', x: cx - 2.95, z: cz, y: ceilingY - 0.75, rotY: Math.PI / 2 },
+  const northTopX = spreadPositions(northRackX, 5.7, displayPlan.northCarretilhasTop.length);
+  displayPlan.northCarretilhasTop.forEach((carSpec, i) => {
+    const built = buildCatalogCarretilhaDisplayItem({
+      item: carSpec,
+      scale: 1.18,
+      disposables,
+    });
+    const xPos = northTopX[i] ?? northRackX;
+    const rotY = -Math.PI / 2 + (i % 2 === 0 ? -0.18 : 0.20);
+    addDisplayStand(xPos, topPlankTopY, northRackZ, rotY);
+    built.instance.group.position.set(
+      xPos,
+      topPlankTopY + 0.010 + built.outerRadius,
+      northRackZ,
+    );
+    built.instance.group.rotation.y = rotY;
+    expositionGroup.add(built.instance.group);
+  });
+
+  // Upper North Wall above Shelf: Real Kites with SEDA_CATALOG prints
+  const northWallX = spreadPositions(northRackX, 5.7, displayPlan.northWallKites.length);
+  displayPlan.northWallKites.forEach((kSpec, i) => {
+    const kite = buildCatalogKiteDisplayItem({
+      spec: kSpec,
+      scale: 0.90,
+      maxAnisotropy: maxAniso,
+      castShadow: castShadows,
+    });
+    kite.group.position.set(northWallX[i] ?? northRackX, floorY + 3.12, minZ + wallT + 0.18);
+    kite.group.rotation.order = 'YXZ';
+    kite.group.rotation.set(-0.08, 0, (i % 2 === 0 ? 1 : -1) * 0.05);
+    expositionGroup.add(kite.group);
+    disposables.push(kite);
+  });
+
+  // 7b. South Shelf (facing -Z): Carretilhas (bottom) + Official Kite Models (middle) + Sedas Showcase (top & upper wall)
+  const southBottomX = spreadPositions(northRackX, 5.6, displayPlan.southCarretilhasBottom.length);
+  displayPlan.southCarretilhasBottom.forEach((carSpec, i) => {
+    const built = buildCatalogCarretilhaDisplayItem({
+      item: carSpec,
+      scale: 1.20,
+      disposables,
+    });
+    const xPos = southBottomX[i] ?? northRackX;
+    const rotY = Math.PI / 2 + (i % 2 === 0 ? -0.22 : 0.18);
+    addDisplayStand(xPos, bottomPlankTopY, southRackZ, rotY);
+    built.instance.group.position.set(
+      xPos,
+      bottomPlankTopY + 0.010 + built.outerRadius,
+      southRackZ,
+    );
+    built.instance.group.rotation.y = rotY;
+    expositionGroup.add(built.instance.group);
+  });
+
+  const southMiddleX = spreadPositions(northRackX, 5.6, displayPlan.southKitesMiddle.length);
+  displayPlan.southKitesMiddle.forEach((kSpec, i) => {
+    const kite = buildCatalogKiteDisplayItem({
+      spec: kSpec,
+      scale: 0.84,
+      maxAnisotropy: maxAniso,
+      castShadow: castShadows,
+    });
+    kite.group.position.set(southMiddleX[i] ?? northRackX, middlePlankTopY + 0.27, southRackZ);
+    kite.group.rotation.order = 'YXZ';
+    kite.group.rotation.set(-0.14, Math.PI, 0);
+    expositionGroup.add(kite.group);
+    disposables.push(kite);
+  });
+
+  const southTopX = spreadPositions(northRackX, 5.6, displayPlan.southKitesTop.length);
+  displayPlan.southKitesTop.forEach((kSpec, i) => {
+    const kite = buildCatalogKiteDisplayItem({
+      spec: kSpec,
+      scale: 0.90,
+      maxAnisotropy: maxAniso,
+      castShadow: castShadows,
+    });
+    kite.group.position.set(southTopX[i] ?? northRackX, topPlankTopY + 0.29, southRackZ);
+    kite.group.rotation.order = 'YXZ';
+    kite.group.rotation.set(-0.14, Math.PI, (i % 2 === 0 ? 1 : -1) * 0.04);
+    expositionGroup.add(kite.group);
+    disposables.push(kite);
+  });
+
+  const southWallX = spreadPositions(northRackX, 5.7, displayPlan.southWallKites.length);
+  displayPlan.southWallKites.forEach((kSpec, i) => {
+    const kite = buildCatalogKiteDisplayItem({
+      spec: kSpec,
+      scale: 0.90,
+      maxAnisotropy: maxAniso,
+      castShadow: castShadows,
+    });
+    kite.group.position.set(southWallX[i] ?? northRackX, floorY + 3.12, maxZ - wallT - 0.18);
+    kite.group.rotation.order = 'YXZ';
+    kite.group.rotation.set(-0.08, Math.PI, (i % 2 === 0 ? -1 : 1) * 0.05);
+    expositionGroup.add(kite.group);
+    disposables.push(kite);
+  });
+
+  // 7c. Back Wall behind Counter (facing +X directly toward entrance): Hero Carretilhas, Lines & Kites
+  const backCarZ = spreadPositions(cz, 2.5, displayPlan.backCarretilhasMiddle.length);
+  displayPlan.backCarretilhasMiddle.forEach((carSpec, i) => {
+    const built = buildCatalogCarretilhaDisplayItem({
+      item: carSpec,
+      scale: 1.22,
+      disposables,
+    });
+    const zPos = backCarZ[i] ?? cz;
+    const rotY = i % 2 === 0 ? 0.18 : -0.18;
+    addDisplayStand(backRackX, middlePlankTopY, zPos, rotY);
+    built.instance.group.position.set(
+      backRackX,
+      middlePlankTopY + 0.010 + built.outerRadius,
+      zPos,
+    );
+    built.instance.group.rotation.y = rotY;
+    expositionGroup.add(built.instance.group);
+  });
+
+  const backLineSideSlots = [cz - 2.65, cz - 2.15, cz + 2.15, cz + 2.65];
+  displayPlan.backLinesMiddle.forEach((lineSpec, i) => {
+    const spool = buildCatalogLineDisplayItem({
+      spec: lineSpec,
+      scale: 1.52,
+      disposables,
+    });
+    spool.instance.group.position.set(
+      backRackX + (i % 2 === 0 ? 0.04 : -0.04),
+      middlePlankTopY + spool.halfHeight,
+      backLineSideSlots[i % backLineSideSlots.length],
+    );
+    expositionGroup.add(spool.instance.group);
+  });
+
+  const backWallKiteZ = spreadPositions(cz, 5.2, displayPlan.backWallKites.length);
+  displayPlan.backWallKites.forEach((kSpec, i) => {
+    const kite = buildCatalogKiteDisplayItem({
+      spec: kSpec,
+      scale: 1.0,
+      maxAnisotropy: maxAniso,
+      castShadow: castShadows,
+    });
+    kite.group.position.set(minX + wallT + 0.34, floorY + 2.62, backWallKiteZ[i] ?? cz);
+    kite.group.rotation.order = 'YXZ';
+    kite.group.rotation.set(-0.10, Math.PI / 2, (i % 2 === 0 ? 1 : -1) * 0.06);
+    expositionGroup.add(kite.group);
+    disposables.push(kite);
+  });
+
+  // 7d. Hanging Real Catalog Kites from Shop Ceiling
+  const ceilingHangingAnchors = [
+    { x: cx + 1.85, z: cz - 2.25, y: ceilingY - 0.94, rotY: 0.65 },
+    { x: cx + 2.35, z: cz + 2.25, y: ceilingY - 0.88, rotY: -0.58 },
+    { x: cx + 0.25, z: cz - 2.75, y: ceilingY - 0.98, rotY: 0.32 },
+    { x: cx + 0.30, z: cz + 2.75, y: ceilingY - 0.92, rotY: -0.38 },
+    { x: cx - 1.25, z: cz - 1.55, y: ceilingY - 0.86, rotY: Math.PI * 0.42 },
+    { x: cx - 1.25, z: cz + 1.55, y: ceilingY - 0.90, rotY: Math.PI * 0.58 },
   ] as const;
 
-  for (const hs of hangingSpots) {
-    // Hanging string
+  displayPlan.ceilingKites.forEach((kSpec, i) => {
+    const hs = ceilingHangingAnchors[i % ceilingHangingAnchors.length];
     const strGeo = new THREE.CylinderGeometry(0.006, 0.006, ceilingY - hs.y, 4);
     const strMesh = new THREE.Mesh(strGeo, res.darkSteelMat);
     strMesh.position.set(hs.x, (ceilingY + hs.y) * 0.5, hs.z);
-    group.add(strMesh);
+    expositionGroup.add(strMesh);
     disposables.push(strGeo);
 
-    if (hs.kind === 'pipa' || hs.kind === 'pipa-frame') {
-      const k = buildBrazilianKite({
-        scale: 0.92,
-        maxAnisotropy: maxAniso,
-        frameOnly: hs.kind === 'pipa-frame',
-      });
-      k.group.position.set(hs.x, hs.y, hs.z);
-      k.group.rotation.set(0.18, hs.rotY, 0.06);
-      group.add(k.group);
-      disposables.push(k);
-    } else if (hs.kind === 'pixinho') {
-      const p = buildPeixinho3D(0xfacc15, 0x7c3aed, bambooMat, 1.05, disposables);
-      p.position.set(hs.x, hs.y, hs.z);
-      p.rotation.set(0.15, hs.rotY, -0.05);
-      group.add(p);
-    } else {
-      const r = buildRaia3D(0xef4444, 0x38bdf8, bambooMat, 1.05, disposables);
-      r.position.set(hs.x, hs.y, hs.z);
-      r.rotation.set(0.15, hs.rotY, 0.05);
-      group.add(r);
-    }
-  }
+    const k = buildCatalogKiteDisplayItem({
+      spec: kSpec,
+      scale: 0.94,
+      maxAnisotropy: maxAniso,
+      castShadow: castShadows,
+    });
+    k.group.position.set(hs.x, hs.y, hs.z);
+    k.group.rotation.order = 'YXZ';
+    k.group.rotation.set(0.16, hs.rotY, (i % 2 === 0 ? 1 : -1) * 0.06);
+    expositionGroup.add(k.group);
+    disposables.push(k);
+  });
 
   const vendorHeads: THREE.Object3D[] = [];
   const seuZe = buildShopVendorNpc(

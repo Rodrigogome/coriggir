@@ -1,5 +1,13 @@
 import * as THREE from 'three';
-import type { WorldPropSpec } from './types';
+import {
+  buildCatalogCarretilhaDisplayItem,
+  buildCatalogKiteDisplayItem,
+  buildCatalogLineDisplayItem,
+  buildStallExpositionPlan,
+  resolveShopDisplayCatalog,
+} from './shopExposition';
+import { classifyEntityToMapZone } from './mapPartition';
+import type { PlayableMapId, WorldPropSpec } from './types';
 
 export interface FestivalPropBuildContext {
   unitBoxGeo: THREE.BoxGeometry;
@@ -9,6 +17,7 @@ export interface FestivalPropBuildContext {
   disposables: Array<{ dispose: () => void }>;
   castShadows: boolean;
   cache: Map<string, unknown>;
+  mapId?: PlayableMapId;
 }
 
 function getOrCreate<T>(
@@ -41,7 +50,10 @@ function createCanvasTexture(
   draw: (c: CanvasRenderingContext2D, w: number, h: number) => void,
   repeatX = 1,
   repeatY = 1,
-): THREE.CanvasTexture {
+): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
   return getOrCreate(ctx, `tex:${cacheKey}`, () => {
     const canvas = document.createElement('canvas');
     canvas.width = width;
@@ -117,91 +129,6 @@ function getSphereGeo(
   );
 }
 
-function addMiniKite(
-  parent: THREE.Group,
-  ctx: FestivalPropBuildContext,
-  x: number,
-  y: number,
-  z: number,
-  rotZ: number,
-  rotY: number,
-  colorHex: string,
-  accentHex: string,
-  scale = 1,
-  variant: 'pipa' | 'raia' = 'pipa',
-): void {
-  const kGrp = new THREE.Group();
-  kGrp.position.set(x, y, z);
-  kGrp.rotation.set(0, rotY, rotZ);
-  kGrp.scale.setScalar(scale);
-
-  const silkMat = getStdMaterial(ctx, `silk-${colorHex}`, {
-    color: colorHex,
-    roughness: 0.58,
-    metalness: 0.02,
-    side: THREE.DoubleSide,
-  });
-  const accMat = getStdMaterial(ctx, `silk-${accentHex}`, {
-    color: accentHex,
-    roughness: 0.58,
-    metalness: 0.02,
-    side: THREE.DoubleSide,
-  });
-  const stickMat = getStdMaterial(ctx, 'bamboo-stick', {
-    color: '#d6b47a',
-    roughness: 0.82,
-  });
-
-  const silkGeo = getOrCreate(ctx, `geo:minikite-${variant}`, () => {
-    const shape = new THREE.Shape();
-    if (variant === 'raia') {
-      shape.moveTo(0, 0.24);
-      shape.lineTo(0.22, 0.02);
-      shape.lineTo(0, -0.24);
-      shape.lineTo(-0.22, 0.02);
-      shape.closePath();
-    } else {
-      shape.moveTo(0, 0.27);
-      shape.lineTo(0.20, 0.07);
-      shape.lineTo(0.11, -0.25);
-      shape.lineTo(-0.11, -0.25);
-      shape.lineTo(-0.20, 0.07);
-      shape.closePath();
-    }
-    return new THREE.ShapeGeometry(shape);
-  });
-
-  const body = new THREE.Mesh(silkGeo, silkMat);
-  kGrp.add(body);
-
-  // Two-tone center stripe / diamond accent
-  const badge = new THREE.Mesh(ctx.unitBoxGeo, accMat);
-  badge.scale.set(0.12, 0.14, 0.012);
-  badge.position.set(0, 0.03, 0.005);
-  badge.rotation.z = Math.PI * 0.25;
-  kGrp.add(badge);
-
-  // Crossed bamboo sticks
-  const vStick = new THREE.Mesh(ctx.unitBoxGeo, stickMat);
-  vStick.scale.set(0.014, 0.52, 0.014);
-  vStick.position.set(0, 0, -0.006);
-  kGrp.add(vStick);
-
-  const hStick = new THREE.Mesh(ctx.unitBoxGeo, stickMat);
-  hStick.scale.set(0.38, 0.014, 0.014);
-  hStick.position.set(0, 0.06, -0.006);
-  kGrp.add(hStick);
-
-  // Tail ribbon
-  if (variant === 'pipa') {
-    const tail = new THREE.Mesh(ctx.unitBoxGeo, accMat);
-    tail.scale.set(0.022, 0.28, 0.01);
-    tail.position.set(0, -0.39, 0);
-    kGrp.add(tail);
-  }
-
-  parent.add(kGrp);
-}
 
 /**
  * 1. Barraca de Loja de Pipas (Lojas e barracas)
@@ -236,7 +163,7 @@ function buildKiteStall(
     },
   );
   const canopyMat = getStdMaterial(ctx, `kite-canopy-mat-${accentHex}`, {
-    map: canopyTex,
+    ...(canopyTex ? { map: canopyTex } : { color: accentHex }),
     roughness: 0.78,
     metalness: 0.02,
     side: THREE.DoubleSide,
@@ -272,7 +199,7 @@ function buildKiteStall(
     },
   );
   const signMat = getStdMaterial(ctx, `kite-sign-mat-${accentHex}`, {
-    map: signTex,
+    ...(signTex ? { map: signTex } : { color: '#0f172a' }),
     roughness: 0.48,
     metalness: 0.06,
   });
@@ -379,27 +306,43 @@ function buildKiteStall(
   backShelf.position.set(0, 0.92, -0.78);
   grp.add(backShelf);
 
-  // Colorful spools / carretéis + rabiola rolls placed on the service counter
-  const spoolGeo = getCylGeo(ctx, 'counter-spool', 0.10, 0.10, 0.16, 12);
-  const spoolFlangeGeo = getCylGeo(ctx, 'counter-spool-flange', 0.135, 0.135, 0.024, 12);
-  const spoolColors = ['#ef4444', '#facc15', '#22c55e', '#38bdf8', '#a855f7'];
-  for (let i = 0; i < 5; i++) {
-    const sx = -1.45 + i * 0.34;
-    const sz = 0.80 + (i % 2 === 0 ? 0.12 : -0.10);
-    const spMat = getStdMaterial(ctx, `spool-line-${spoolColors[i]}`, {
-      color: spoolColors[i],
-      roughness: 0.42,
-      metalness: 0.12,
+  // Real catalog exposition: Tubinhos de linha & Carretilhas on the counter, plus real Pipas hanging
+  const isCanavialCommonOnly =
+    ctx.mapId === 'pipao_rabioludo' ||
+    classifyEntityToMapZone(pr.x, pr.z, pr.id) === 'pipao_rabioludo';
+  const stallPlan = buildStallExpositionPlan(
+    resolveShopDisplayCatalog(
+      isCanavialCommonOnly ? { kiteOrder: ['tradicional'] } : undefined,
+    ),
+  );
+
+  const counterTopSurfaceY = 1.02;
+  stallPlan.counterLines.slice(0, 4).forEach((lineSpec, i) => {
+    const spool = buildCatalogLineDisplayItem({
+      spec: lineSpec,
+      scale: 1.38,
+      disposables: ctx.disposables,
     });
-    const core = new THREE.Mesh(spoolGeo, spMat);
-    core.position.set(sx, 1.10, sz);
-    grp.add(core);
-    for (const fy of [1.03, 1.17]) {
-      const fl = new THREE.Mesh(spoolFlangeGeo, woodDarkMat);
-      fl.position.set(sx, fy, sz);
-      grp.add(fl);
-    }
-  }
+    const sx = -1.62 + i * 0.28;
+    const sz = 0.80 + (i % 2 === 0 ? 0.08 : -0.08);
+    spool.instance.group.position.set(sx, counterTopSurfaceY + spool.halfHeight, sz);
+    grp.add(spool.instance.group);
+  });
+
+  stallPlan.counterCarretilhas.forEach((carSpec, i) => {
+    const built = buildCatalogCarretilhaDisplayItem({
+      item: carSpec,
+      scale: 1.15,
+      disposables: ctx.disposables,
+    });
+    built.instance.group.position.set(
+      -0.12 + i * 0.58,
+      counterTopSurfaceY + built.outerRadius,
+      0.82,
+    );
+    built.instance.group.rotation.y = -Math.PI / 2 + (i === 0 ? 0.25 : -0.22);
+    grp.add(built.instance.group);
+  });
 
   // Stacked kite bundle box on right end of counter
   const bundleBox = new THREE.Mesh(ctx.unitBoxGeo, woodDarkMat);
@@ -407,36 +350,67 @@ function buildKiteStall(
   bundleBox.position.set(1.38, 1.11, 0.82);
   grp.add(bundleBox);
 
-  // Hanging colorful exposed kites along front overhead rail & back display board!
-  const kiteShowcase: Array<{
-    x: number;
-    y: number;
-    z: number;
-    rz: number;
-    ry: number;
-    c1: string;
-    c2: string;
-    s: number;
-    v: 'pipa' | 'raia';
-  }> = [
-    // Front hanging kites under awning (facing customers)
-    { x: -1.55, y: 1.82, z: 1.18, rz: 0.08, ry: 0.05, c1: '#ef4444', c2: '#facc15', s: 1.05, v: 'pipa' },
-    { x: -1.05, y: 1.74, z: 1.18, rz: -0.09, ry: -0.04, c1: '#22c55e', c2: '#ffffff', s: 1.0, v: 'raia' },
-    { x: 1.05, y: 1.76, z: 1.18, rz: 0.10, ry: 0.04, c1: '#3b82f6', c2: '#facc15', s: 1.0, v: 'raia' },
-    { x: 1.55, y: 1.82, z: 1.18, rz: -0.07, ry: -0.05, c1: '#f97316', c2: '#0f172a', s: 1.05, v: 'pipa' },
-    // Back display wall kites (bright visible gallery inside booth)
-    { x: -1.35, y: 1.98, z: -0.98, rz: 0.05, ry: 0, c1: '#eab308', c2: '#16a34a', s: 1.18, v: 'pipa' },
-    { x: -0.45, y: 1.98, z: -0.98, rz: -0.06, ry: 0, c1: '#ec4899', c2: '#fef08a', s: 1.15, v: 'raia' },
-    { x: 0.45, y: 1.98, z: -0.98, rz: 0.04, ry: 0, c1: '#06b6d4', c2: '#ffffff', s: 1.18, v: 'pipa' },
-    { x: 1.35, y: 1.98, z: -0.98, rz: -0.05, ry: 0, c1: '#dc2626', c2: '#f8fafc', s: 1.15, v: 'raia' },
-    // Side hanging kites
-    { x: -1.96, y: 1.72, z: 0.05, rz: 0.06, ry: Math.PI / 2, c1: '#a855f7', c2: '#facc15', s: 1.0, v: 'pipa' },
-    { x: 1.96, y: 1.72, z: 0.05, rz: -0.06, ry: -Math.PI / 2, c1: '#16a34a', c2: '#facc15', s: 1.0, v: 'pipa' },
+  // Hanging real catalog kites along front overhead rail, back display board & sides
+  const frontSlots = [
+    { x: -1.55, y: 1.82, z: 1.18, rz: 0.08, ry: 0.05 },
+    { x: -1.05, y: 1.74, z: 1.18, rz: -0.09, ry: -0.04 },
+    { x: 1.05, y: 1.76, z: 1.18, rz: 0.10, ry: 0.04 },
+    { x: 1.55, y: 1.82, z: 1.18, rz: -0.07, ry: -0.05 },
   ];
+  stallPlan.frontHangingKites.forEach((kSpec, i) => {
+    const slot = frontSlots[i % frontSlots.length];
+    const kite = buildCatalogKiteDisplayItem({
+      spec: kSpec,
+      scale: 0.78,
+      maxAnisotropy: 4,
+      castShadow: ctx.castShadows,
+    });
+    kite.group.position.set(slot.x, slot.y, slot.z);
+    kite.group.rotation.order = 'YXZ';
+    kite.group.rotation.set(0, slot.ry, slot.rz);
+    grp.add(kite.group);
+    ctx.disposables.push(kite);
+  });
 
-  for (const k of kiteShowcase) {
-    addMiniKite(grp, ctx, k.x, k.y, k.z, k.rz, k.ry, k.c1, k.c2, k.s, k.v);
-  }
+  const backSlots = [
+    { x: -1.35, y: 1.94, z: -0.96, rz: 0.05 },
+    { x: -0.45, y: 1.94, z: -0.96, rz: -0.06 },
+    { x: 0.45, y: 1.94, z: -0.96, rz: 0.04 },
+    { x: 1.35, y: 1.94, z: -0.96, rz: -0.05 },
+  ];
+  stallPlan.backWallKites.forEach((kSpec, i) => {
+    const slot = backSlots[i % backSlots.length];
+    const kite = buildCatalogKiteDisplayItem({
+      spec: kSpec,
+      scale: 0.86,
+      maxAnisotropy: 4,
+      castShadow: ctx.castShadows,
+    });
+    kite.group.position.set(slot.x, slot.y, slot.z);
+    kite.group.rotation.order = 'YXZ';
+    kite.group.rotation.set(-0.08, 0, slot.rz);
+    grp.add(kite.group);
+    ctx.disposables.push(kite);
+  });
+
+  const sideSlots = [
+    { x: -1.94, y: 1.72, z: 0.05, rz: 0.06, ry: -Math.PI / 2 },
+    { x: 1.94, y: 1.72, z: 0.05, rz: -0.06, ry: Math.PI / 2 },
+  ];
+  stallPlan.sideHangingKites.forEach((kSpec, i) => {
+    const slot = sideSlots[i % sideSlots.length];
+    const kite = buildCatalogKiteDisplayItem({
+      spec: kSpec,
+      scale: 0.76,
+      maxAnisotropy: 4,
+      castShadow: ctx.castShadows,
+    });
+    kite.group.position.set(slot.x, slot.y, slot.z);
+    kite.group.rotation.order = 'YXZ';
+    kite.group.rotation.set(0, slot.ry, slot.rz);
+    grp.add(kite.group);
+    ctx.disposables.push(kite);
+  });
 
   return grp;
 }
@@ -615,7 +589,7 @@ function buildFestivalBanner(
     },
   );
   const bannerMat = getStdMaterial(ctx, `fest-banner-mat-${colorHex}`, {
-    map: bannerTex,
+    ...(bannerTex ? { map: bannerTex } : { color: colorHex }),
     roughness: 0.58,
     side: THREE.DoubleSide,
   });
@@ -712,7 +686,7 @@ function buildFestivalSign(ctx: FestivalPropBuildContext): THREE.Group {
       c.fillText(b.text, w * 0.5, h * 0.52);
     });
     const mat = getStdMaterial(ctx, `sign-board-mat-${i}`, {
-      map: tex,
+      ...(tex ? { map: tex } : { color: b.bg }),
       roughness: 0.5,
     });
     const plank = new THREE.Mesh(ctx.unitBoxGeo, mat);

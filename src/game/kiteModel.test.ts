@@ -282,7 +282,7 @@ test('Blue mini-kite ornament is exclusive to classic Pipa, mounts directly on b
   assert.equal(normalizeNoseOrnament({ modelId: 'coroa_pontas' as never }, 'tradicional').modelId, 'none');
 
   // Exclusivity: non-tradicional models never normalize or render nose ornaments
-  for (const blockedModel of ['raia', 'peixinho', 'raia_veloster', 'flechinha', 'raia_azul'] as const) {
+  for (const blockedModel of ['raia', 'peixinho', 'raia_veloster', 'flechinha'] as const) {
     assert.equal(
       normalizeNoseOrnament({ modelId: 'pipinha_diamante', colorHex: '#1d4ed8' }, blockedModel).modelId,
       'none',

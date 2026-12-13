@@ -1851,11 +1851,17 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
                     </select>
                   </div>
                   <div>
-                    {selectedBot.presetKey === 'pipao_latao' ? (
+                    {selectedBot.presetKey === 'pipao_latao' || activeMapId === 'pipao_rabioludo' ? (
                       <div className="rounded bg-[#162230] border border-[#EAB308]/40 px-2 py-1.5 text-[11px]">
-                        <div className="font-bold text-[#FACC15]">Modelo: Pipão Latão (Tradicional Grande)</div>
+                        <div className="font-bold text-[#FACC15]">
+                          {selectedBot.presetKey === 'pipao_latao'
+                            ? 'Modelo: Pipão Latão (Tradicional Grande)'
+                            : 'Canavial de Canas: apenas Pipa Comum / Pipão'}
+                        </div>
                         <div className="text-[10px] text-[#CBD5E1]">
-                          Varetas de bambu/fibra com variação realista · Escala {((selectedBot.kiteScale ?? 2.68)).toFixed(2)}x
+                          {selectedBot.presetKey === 'pipao_latao'
+                            ? `Varetas de bambu/fibra com variação realista · Escala ${(selectedBot.kiteScale ?? 2.68).toFixed(2)}x`
+                            : 'Neste mapa só é permitido usar pipão (pipa comum).'}
                         </div>
                       </div>
                     ) : (
@@ -1900,7 +1906,6 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
                               <option value="flechinha">Flechinha</option>
                               <option value="peixinho">Peixinho</option>
                               <option value="raia">Raia Verde</option>
-                              <option value="raia_azul">Raia Azul</option>
                               <option value="raia_veloster">Raia Veloster</option>
                               <option value="tradicional">Pipa Clássica</option>
                             </select>
@@ -2319,23 +2324,35 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
                         Modelo da Pipa
                       </label>
                       <select
-                        value={selectedXepeiro.modelId ?? 'peixinho'}
+                        value={
+                          activeMapId === 'pipao_rabioludo'
+                            ? 'tradicional'
+                            : selectedXepeiro.modelId ?? 'peixinho'
+                        }
                         onChange={(e) =>
                           updateSelectedEntity(
                             (d) => (d.xepeiros ?? []).find((x) => x.id === selectedXepeiro.id),
                             (x) => {
-                              x.modelId = e.target.value as BotPlacementSpec['modelId'];
+                              x.modelId =
+                                activeMapId === 'pipao_rabioludo'
+                                  ? 'tradicional'
+                                  : (e.target.value as BotPlacementSpec['modelId']);
                             },
                           )
                         }
                         className="w-full px-2 py-1 rounded bg-[#162230] border border-[#334155] text-white"
                       >
-                        <option value="peixinho">Peixinho</option>
-                        <option value="flechinha">Flechinha</option>
-                        <option value="raia">Raia Verde</option>
-                        <option value="raia_azul">Raia Azul</option>
-                        <option value="raia_veloster">Raia Veloster</option>
-                        <option value="tradicional">Pipa Clássica</option>
+                        {activeMapId === 'pipao_rabioludo' ? (
+                          <option value="tradicional">Pipa Clássica / Pipão</option>
+                        ) : (
+                          <>
+                            <option value="peixinho">Peixinho</option>
+                            <option value="flechinha">Flechinha</option>
+                            <option value="raia">Raia Verde</option>
+                            <option value="raia_veloster">Raia Veloster</option>
+                            <option value="tradicional">Pipa Clássica</option>
+                          </>
+                        )}
                       </select>
                     </div>
                   )}

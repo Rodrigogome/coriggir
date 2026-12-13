@@ -408,7 +408,7 @@ test('7. Recuperação progressiva de pipas avoadas e presas em árvores (sem te
   const snaggedFk: ForestKiteState = {
     id: 'fk-tree-1',
     name: 'Raia da Mata',
-    modelId: 'raia_azul',
+    modelId: 'raia',
     colorHex: '#2563eb',
     accentHex: '#facc15',
     x: 0,

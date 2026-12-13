@@ -14,6 +14,7 @@ interface MobileControlsProps {
   kiteMode: KiteFlightMode;
   canCollect: boolean;
   nearShopCounter: boolean;
+  nearF10KiteStall?: boolean;
   nearBikeShopCounter?: boolean;
   nearCarSpawner?: boolean;
   nearPlayerCar?: boolean;
@@ -59,6 +60,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   kiteMode,
   canCollect,
   nearShopCounter,
+  nearF10KiteStall = false,
   nearBikeShopCounter = false,
   nearCarSpawner = false,
   nearPlayerCar = false,
@@ -754,7 +756,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             AMARRAR LINHA
           </button>
         )}
-        {(nearShopCounter || nearBikeShopCounter || nearCarSpawner) && (
+        {(nearShopCounter || nearF10KiteStall || nearBikeShopCounter || nearCarSpawner) && (
           <button
             type="button"
             data-testid="mobile-shop-interact"
@@ -763,9 +765,11 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
           >
             {nearBikeShopCounter
               ? 'BICICLETARIA'
-              : nearShopCounter
-                ? 'LOJA'
-                : 'GARAGEM CARRO'}
+              : nearF10KiteStall && !nearShopCounter
+                ? 'ABRIR LOJA'
+                : nearShopCounter
+                  ? 'LOJA'
+                  : 'GARAGEM CARRO'}
           </button>
         )}
         {(nearPlayerCar || isDrivingCar) && onToggleCar && (

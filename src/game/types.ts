@@ -349,6 +349,7 @@ export interface HudSnapshot {
   bicoAngleDeg: number;
   lineSlackM: number;
   nearShopCounter: boolean;
+  nearF10KiteStall?: boolean;
   isZooming: boolean;
   zoomMultiplier?: number;
   rigPalmRollDeg: number;

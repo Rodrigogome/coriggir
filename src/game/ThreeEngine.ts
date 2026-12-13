@@ -187,6 +187,7 @@ import {
 import { WorldObstacleSnagIndex } from './obstacleSnag';
 import {
   buildKiteShopBuilding,
+  isNearKiteStall,
   isNearShopCounter,
 } from './kiteShopWorld';
 import {
@@ -248,6 +249,7 @@ import {
   getMapCarSpawnerAnchor,
   getMapEditorCameraBounds,
   getMapPlayableBounds,
+  isKiteModelAllowedInMap,
   isPlayerCarEnabledOnMap,
   isTerrainChunkInMap,
   mergeMapEditsIntoFullDocument,
@@ -1772,6 +1774,10 @@ export class ThreeEngine {
     this.unloadActiveMap();
     this.activeMapId = mapId;
     this.activeMapLoaded = mapId;
+    const equipped = getEquippedKite(this.inventoryState);
+    if (equipped && !isKiteModelAllowedInMap(equipped.modelId, mapId)) {
+      this.unequipCurrentKite();
+    }
     this.applyScopedMapToWorldData(mapId);
     this.buildTerrainChunksForMap(mapId);
     this.buildMapExclusiveLandmarksAndManagers(mapId);
@@ -2396,7 +2402,12 @@ export class ThreeEngine {
       }
 
       if (propsByBand[b].length > 0) {
-        const propsLayer = buildWorldProps(propsByBand[b], res, this.castShadows);
+        const propsLayer = buildWorldProps(
+          propsByBand[b],
+          res,
+          this.castShadows,
+          this.activeMapId,
+        );
         bandGroup.add(propsLayer.group);
         this.editableDisposables.push(propsLayer);
       }
@@ -2891,6 +2902,10 @@ export class ThreeEngine {
 
     if (kind === 'bot') {
       const spec = createBotFromPreset(preset, 0, 0, 0, 0);
+      if (this.activeMapId === 'pipao_rabioludo') {
+        spec.modelId = 'tradicional';
+        spec.randomModel = false;
+      }
       const actor = buildManualBotActor(spec, { isPreview: true });
       grp.add(actor.group);
       this.editorPreviewDisposables.push(actor);
@@ -2899,6 +2914,12 @@ export class ThreeEngine {
 
     if (kind === 'xepeiro') {
       const spec = createXepeiroFromPreset(preset, 0, 0, 0, 0);
+      if (this.activeMapId === 'pipao_rabioludo') {
+        const role = spec.role ?? (spec.transport === 'foot' ? 'hibrido' : 'xepeiro');
+        if (spec.modelId !== undefined || role !== 'xepeiro') {
+          spec.modelId = 'tradicional';
+        }
+      }
       const actor = buildManualXepeiroActor(spec, { isPreview: true });
       grp.add(actor.group);
       this.editorPreviewDisposables.push(actor);
@@ -3745,6 +3766,14 @@ export class ThreeEngine {
       this.pushHudSnapshot(true);
       return;
     }
+    if (!isKiteModelAllowedInMap(equipped.modelId, this.activeMapId)) {
+      this.setKiteHint(
+        'No Canavial de Canas só é permitido usar Pipão (pipa comum)! Troque no Inventário [I].',
+        3.4,
+      );
+      this.pushHudSnapshot(true);
+      return;
+    }
     if (this.kitePhysics.mode === 'lost' && this.physicalLine?.sim.isRetracting) {
       this.setKiteHint('Aguarde recolher a linha restante...', 1.8);
       this.pushHudSnapshot(true);
@@ -4041,7 +4070,7 @@ export class ThreeEngine {
           this.playerCarState.speed = 0;
           this.exitPointerLock();
           this.callbacks.onOpenBambooShop();
-        } else if (isNearShopCounter(this.player)) {
+        } else if (isNearShopCounter(this.player) || this.isNearF10KiteStall()) {
           this.bikeRideState.isRiding = false;
           this.bikeRideState.speedMps = 0;
           this.exitPointerLock();
@@ -5590,6 +5619,13 @@ export class ThreeEngine {
   }
 
   public buyKite(modelId: KiteModelId): BuyKiteResult {
+    if (!isKiteModelAllowedInMap(modelId, this.activeMapId)) {
+      return {
+        state: cloneInventoryState(this.inventoryState),
+        boughtItem: null,
+        error: 'No Canavial de Canas só estão disponíveis modelos de Pipão (pipa comum).',
+      };
+    }
     const res = buyKiteFromShop(this.inventoryState, modelId);
     if (!res.error && res.boughtItem) {
       this.inventoryState = res.state;
@@ -5601,6 +5637,15 @@ export class ThreeEngine {
   }
 
   public equipKiteById(instanceId: string): void {
+    const targetItem = this.inventoryState.kites.find((k) => k.instanceId === instanceId);
+    if (targetItem && !isKiteModelAllowedInMap(targetItem.modelId, this.activeMapId)) {
+      this.setKiteHint(
+        'No Canavial de Canas só são permitidas pipas comuns (Pipão).',
+        3.0,
+      );
+      this.pushHudSnapshot(true);
+      return;
+    }
     this.recoveredVoada = null;
     const eqLineSpec = getLineTypeSpec(this.inventoryState.equippedLinhaId);
     const eqBaseStock = getLineRemainingStockMeters(this.inventoryState, eqLineSpec.id);
@@ -6631,6 +6676,11 @@ export class ThreeEngine {
     }
   }
 
+  private isNearF10KiteStall(): boolean {
+    if (this.isDrivingCar) return false;
+    return isNearKiteStall(this.player, this.worldData.mapDoc.props, surfaceHeightAt);
+  }
+
   public triggerTouchShopInteract(): void {
     if (this.phase !== 'playing') return;
     if (isNearBikeShopCounter(this.player)) {
@@ -6649,7 +6699,7 @@ export class ThreeEngine {
       this.callbacks.onOpenBambooShop();
       return;
     }
-    if (isNearShopCounter(this.player)) {
+    if (isNearShopCounter(this.player) || this.isNearF10KiteStall()) {
       this.bikeRideState.isRiding = false;
       this.bikeRideState.speedMps = 0;
       this.exitPointerLock();
@@ -6687,6 +6737,7 @@ export class ThreeEngine {
     const bicoAngleDeg = Math.round((this.kitePhysics.bicoAngle * 180) / Math.PI);
     const lineSlackM = Math.round(this.kitePhysics.desbiqueSlack * 100) / 100;
     const nearShopCounter = isNearShopCounter(this.player);
+    const nearF10KiteStall = this.isNearF10KiteStall();
     const zoomMultiplier = Math.round(this.cameraZoom.currentZoom * 100) / 100;
     const isZooming = zoomMultiplier > 1.02;
     const rigSnap = this.firstPersonRig?.getSnapshot();
@@ -6878,7 +6929,7 @@ export class ThreeEngine {
 
     const lineSegSig = lineSegments.map((s) => `${s.label}:${s.colorHex}:${s.lengthMeters}`).join(',');
     const fpsVal = this.settings.showFps ? this.currentFps : undefined;
-    const key = `${zone}|${compass.deg}|${alt}|${this.player.isGrounded}|${this.player.isSprinting}|${this.touchSprintActive}|${this.pointerLocked}|${this.cameraMode}|${this.kitePhysics.mode}|${lineLen}|${maxLineLength}|${spooledLineRemainingMeters}|${tensionPct}|${this.kitePhysics.windSpeedKmh}|${kiteAlt}|${canCollect}|${hint}|${this.kitePhysics.isPulling}|${this.spinToggled}|${this.kitePhysics.desbiqueActive}|${bicoAngleDeg}|${lineSlackM}|${nearShopCounter}|${nearBikeShopCounter}|${nearBambooShopCounter}|${nearCarSpawner}|${nearPlayerCar}|${isDrivingCar}|${carSpeedKmh}|${carSeatIndex}|${carGear}|${Math.round(carRpm / 100)}|${carColorHex}|${equippedBambooId}|${bambooSwingActive}|${bambooTouchingKiteName}|${bambooUntanglePct}|${bambooLineTautInBranches}|${bambooBlockedKind}|${bambooInFoliage}|${forestKiteHint}|${recoveredForestKitesCount}|${equippedMarimba?.instanceId ?? 'none'}|${marimbaPhase}|${marimbaChargePct}|${marimbaDeployedM}|${marimbaHookedKiteName ?? ''}|${marimbaUntanglePct}|${isZooming}|${zoomMultiplier}|${rigPalmRollDeg}|${rigCupped}|${rigZoomDropY}|${rigReelBlend}|${equippedKiteName}|${equippedKiteModelId}|${isHoldingRecoveredLine}|${recoveredKiteName}|${recoveredLineTied}|${isTyingKnot}|${lineSegSig}|${equippedHasRabiola}|${equippedRabiolaMeters}|${coins}|${ownedBikesCount}|${equippedBikeName}|${isRidingBike}|${bikeSpeedKmh}|${activeBairroHunters}|${activeFavelaHunters}|${cutRewardCoins}|${cutRewardMessage}|${carretilhaSpec?.id ?? 'none'}|${manivelaSpec?.id ?? 'none'}|${lineSpec.id}|${fpsVal ?? ''}`;
+    const key = `${zone}|${compass.deg}|${alt}|${this.player.isGrounded}|${this.player.isSprinting}|${this.touchSprintActive}|${this.pointerLocked}|${this.cameraMode}|${this.kitePhysics.mode}|${lineLen}|${maxLineLength}|${spooledLineRemainingMeters}|${tensionPct}|${this.kitePhysics.windSpeedKmh}|${kiteAlt}|${canCollect}|${hint}|${this.kitePhysics.isPulling}|${this.spinToggled}|${this.kitePhysics.desbiqueActive}|${bicoAngleDeg}|${lineSlackM}|${nearShopCounter}|${nearF10KiteStall}|${nearBikeShopCounter}|${nearBambooShopCounter}|${nearCarSpawner}|${nearPlayerCar}|${isDrivingCar}|${carSpeedKmh}|${carSeatIndex}|${carGear}|${Math.round(carRpm / 100)}|${carColorHex}|${equippedBambooId}|${bambooSwingActive}|${bambooTouchingKiteName}|${bambooUntanglePct}|${bambooLineTautInBranches}|${bambooBlockedKind}|${bambooInFoliage}|${forestKiteHint}|${recoveredForestKitesCount}|${equippedMarimba?.instanceId ?? 'none'}|${marimbaPhase}|${marimbaChargePct}|${marimbaDeployedM}|${marimbaHookedKiteName ?? ''}|${marimbaUntanglePct}|${isZooming}|${zoomMultiplier}|${rigPalmRollDeg}|${rigCupped}|${rigZoomDropY}|${rigReelBlend}|${equippedKiteName}|${equippedKiteModelId}|${isHoldingRecoveredLine}|${recoveredKiteName}|${recoveredLineTied}|${isTyingKnot}|${lineSegSig}|${equippedHasRabiola}|${equippedRabiolaMeters}|${coins}|${ownedBikesCount}|${equippedBikeName}|${isRidingBike}|${bikeSpeedKmh}|${activeBairroHunters}|${activeFavelaHunters}|${cutRewardCoins}|${cutRewardMessage}|${carretilhaSpec?.id ?? 'none'}|${manivelaSpec?.id ?? 'none'}|${lineSpec.id}|${fpsVal ?? ''}`;
     if (!force && key === this.lastHudKey) return;
     this.lastHudKey = key;
 
@@ -6903,6 +6954,7 @@ export class ThreeEngine {
       bicoAngleDeg,
       lineSlackM,
       nearShopCounter,
+      nearF10KiteStall,
       isZooming,
       zoomMultiplier,
       rigPalmRollDeg,

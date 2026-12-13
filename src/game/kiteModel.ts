@@ -186,7 +186,6 @@ const sharedBambooTextureCache = new Map<string, THREE.CanvasTexture>();
 const sharedSilkMapsCache = new Map<number, SilkSurfaceMaps>();
 const sharedClassicSilkTexCache = new Map<number, THREE.CanvasTexture>();
 const sharedPeixinhoSilkTexCache = new Map<number, THREE.CanvasTexture>();
-const sharedRaiaAzulSilkTexCache = new Map<number, THREE.CanvasTexture>();
 const sharedRaiaVelosterSilkTexCache = new Map<number, THREE.CanvasTexture>();
 const sharedProceduralSilkTexCache = new Map<string, THREE.CanvasTexture>();
 const MAX_PROCEDURAL_SILK_CACHE = 64;
@@ -1008,28 +1007,6 @@ export const VARIANT_KITE_SPECS: Record<VariantModelId, VariantKiteDimensions> =
     hasCenterSpliceTape: false,
     hasRabiola: false,
   },
-  // Raia Azul (Foto de Referência): losango simétrico tradicional de 4 pontas, plástico azul brilhante com pontas expostas, sem rabiola
-  raia_azul: {
-    yTop: 0.30,
-    yBot: -0.30,
-    yWaist: 0.0,
-    halfW: 0.29,
-    bowDepth: 0,
-    archHeight: 0.165,
-    upperConvex: 0.017,
-    lowerTaperPow: 1.0,
-    spineRadius: 0.0022,
-    archRadius: 0.0018,
-    spineColor: 0x38bdf8,
-    archColor: 0x38bdf8,
-    archCrossTopFrac: 0.248,
-    archEdgeEndFrac: 0.75,
-    archCrossHandleFrac: 0.49,
-    archEdgeApproachFrac: 0.29,
-    archOverSpine: true,
-    hasCenterSpliceTape: false,
-    hasRabiola: false,
-  },
   // Raia Veloster: asa delta esportiva agressiva com cauda afiada, sem rabiola
   raia_veloster: {
     yTop: 0.29,
@@ -1296,66 +1273,6 @@ function createPeixinhoClassicTexture(maxAnisotropy: number): THREE.CanvasTextur
   tex.anisotropy = maxAnisotropy;
   tex.needsUpdate = true;
   sharedPeixinhoSilkTexCache.set(maxAnisotropy, tex);
-  return tex;
-}
-
-/**
- * Generates glossy royal-blue stretched film silk for Raia Azul (matching Reference Photo 1, zero fake sticks painted).
- */
-function createRaiaAzulClassicTexture(maxAnisotropy: number): THREE.CanvasTexture | null {
-  if (typeof document === 'undefined') return null;
-  const cached = sharedRaiaAzulSilkTexCache.get(maxAnisotropy);
-  if (cached) return cached;
-
-  const size = 512;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-
-  const baseGrad = ctx.createLinearGradient(0, 0, size, size);
-  baseGrad.addColorStop(0, '#2563eb');
-  baseGrad.addColorStop(0.5, '#1d4ed8');
-  baseGrad.addColorStop(1, '#1e40af');
-  ctx.fillStyle = baseGrad;
-  ctx.fillRect(0, 0, size, size);
-
-  // Diagonal glossy plastic sheen matching Reference Photo 1
-  const sheen = ctx.createRadialGradient(size * 0.42, size * 0.34, size * 0.04, size * 0.46, size * 0.42, size * 0.56);
-  sheen.addColorStop(0, 'rgba(147, 197, 253, 0.42)');
-  sheen.addColorStop(0.42, 'rgba(96, 165, 250, 0.16)');
-  sheen.addColorStop(1, 'rgba(30, 58, 138, 0.12)');
-  ctx.fillStyle = sheen;
-  ctx.fillRect(0, 0, size, size);
-
-  // Subtle corner tension crinkle shading & cyan perimeter rim glow
-  ctx.strokeStyle = 'rgba(125, 211, 252, 0.28)';
-  ctx.lineWidth = 6;
-  ctx.strokeRect(3, 3, size - 6, size - 6);
-
-  const imgData = ctx.getImageData(0, 0, size, size);
-  const pxData = imgData.data;
-  for (let py = 0; py < size; py++) {
-    for (let px = 0; px < size; px++) {
-      const idx = (py * size + px) * 4;
-      const tensionWave =
-        Math.sin((px - py) * 0.09) * 3.5 +
-        Math.cos(px * 0.45 + py * 0.25) * 1.6;
-      pxData[idx] = Math.max(0, Math.min(255, pxData[idx] + tensionWave));
-      pxData[idx + 1] = Math.max(0, Math.min(255, pxData[idx + 1] + tensionWave));
-      pxData[idx + 2] = Math.max(0, Math.min(255, pxData[idx + 2] + tensionWave));
-    }
-  }
-  ctx.putImageData(imgData, 0, 0);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.anisotropy = maxAnisotropy;
-  tex.needsUpdate = true;
-  sharedRaiaAzulSilkTexCache.set(maxAnisotropy, tex);
   return tex;
 }
 
@@ -1644,8 +1561,6 @@ function buildVariantKite(
   const defaultBase =
     modelId === 'raia'
       ? '#59c800'
-      : modelId === 'raia_azul'
-      ? '#1d4ed8'
       : modelId === 'raia_veloster'
       ? '#dc2626'
       : modelId === 'flechinha'
@@ -1663,9 +1578,6 @@ function buildVariantKite(
     } else if (config.useClassicSilk) {
       if (modelId === 'peixinho') {
         silkTex = createPeixinhoClassicTexture(maxAnisotropy);
-        silkTexShared = true;
-      } else if (modelId === 'raia_azul') {
-        silkTex = createRaiaAzulClassicTexture(maxAnisotropy);
         silkTexShared = true;
       } else if (modelId === 'raia_veloster') {
         silkTex = createRaiaVelosterClassicTexture(maxAnisotropy);
@@ -1701,8 +1613,6 @@ function buildVariantKite(
 
   const silkRoughness = isLuminousSilk
     ? 0.26
-    : modelId === 'raia_azul'
-    ? 0.28
     : modelId === 'raia_veloster'
     ? 0.34
     : modelId === 'peixinho'
@@ -1710,8 +1620,6 @@ function buildVariantKite(
     : 0.46;
   const silkMetalness = isLuminousSilk
     ? 0.24
-    : modelId === 'raia_azul'
-    ? 0.14
     : modelId === 'raia_veloster'
     ? 0.08
     : 0.02;

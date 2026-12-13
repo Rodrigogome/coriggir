@@ -35,7 +35,7 @@ function makeSeededRng(seed = 8080): () => number {
   };
 }
 
-test('Multiple simultaneous bots receive diverse reference patterns, solid silks, colors, and all 7 kite categories', () => {
+test('Multiple simultaneous bots receive diverse reference patterns, solid silks, colors, and all 6 kite categories', () => {
   const rng = makeSeededRng(20261208);
   const placements = Array.from({ length: 42 }, (_, idx) => {
     const bot = createBotFromPreset('aleatorio', -80 + idx * 6, 40 + (idx % 5) * 12, 0);
@@ -50,7 +50,6 @@ test('Multiple simultaneous bots receive diverse reference patterns, solid silks
   const seenModels = new Set(sims.map((s) => s.modelId));
   assert.equal(seenModels.has('tradicional'), true, 'Expected Pipa tradicional / Pipão');
   assert.equal(seenModels.has('raia'), true, 'Expected Raia Verde');
-  assert.equal(seenModels.has('raia_azul'), true, 'Expected Raia Azul');
   assert.equal(seenModels.has('raia_veloster'), true, 'Expected Raia Veloster');
   assert.equal(seenModels.has('flechinha'), true, 'Expected Flechinha');
   assert.equal(seenModels.has('peixinho'), true, 'Expected Peixinho');
@@ -157,7 +156,6 @@ test('All reference silk patterns fit 3D geometry & SVG thumbnails cleanly acros
     'tradicional',
     'pipao',
     'raia',
-    'raia_azul',
     'raia_veloster',
     'flechinha',
     'peixinho',

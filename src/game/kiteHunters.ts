@@ -23,6 +23,7 @@ import { buildBrazilianKite, type BrazilianKiteInstance } from './kiteModel';
 import type { KitePhysicsState } from './kitePhysics';
 import { KiteRabiola, type RabiolaSnagPin } from './kiteRabiola';
 import { buildManualXepeiroActor, type ManualXepeiroActor } from './manualNpcVisuals';
+import { classifyEntityToMapZone } from './mapPartition';
 import type { MarimbaCharacterObstacle } from './marimbaPhysics';
 import type { WorldObstacleSnagIndex } from './obstacleSnag';
 import { resolvePlayerCollision } from './physics';
@@ -683,7 +684,11 @@ export function createManualHunterSims(
 
     let kiteSim: BotSimState | null = null;
     if (role === 'empinar' || role === 'hibrido') {
-      const modelId = spec.modelId ?? (idx % 2 === 0 ? 'peixinho' : 'flechinha');
+      const isCanavialSpec =
+        classifyEntityToMapZone(spec.x, spec.z, spec.id) === 'pipao_rabioludo';
+      const modelId = isCanavialSpec
+        ? 'tradicional'
+        : spec.modelId ?? (idx % 2 === 0 ? 'peixinho' : 'flechinha');
       const [built] = createBotSimsFromPlacements(
         [
           {
@@ -699,7 +704,7 @@ export function createManualHunterSims(
             capHex: spec.capHex,
             skinHex: spec.skinHex,
             modelId,
-            kiteName: `${modelId === 'raia' ? 'Raia' : modelId === 'peixinho' ? 'Peixinho' : modelId === 'flechinha' ? 'Flechinha' : 'Pipa'} do ${spec.name}`,
+            kiteName: `${modelId === 'raia' ? 'Raia' : modelId === 'raia_veloster' ? 'Raia Veloster' : modelId === 'peixinho' ? 'Peixinho' : modelId === 'flechinha' ? 'Flechinha' : 'Pipa'} do ${spec.name}`,
             targetLineLength: spec.targetLineLength ?? 82,
             carretilhaVariantId: spec.carretilhaVariantId ?? 'metal-azul',
           },

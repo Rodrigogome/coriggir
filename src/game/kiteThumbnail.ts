@@ -632,7 +632,7 @@ export function buildKiteThumbnailSvg(
     </svg>`;
   }
 
-  // Variant models: peixinho, raia, raia_azul, raia_veloster, flechinha (NO sticks on front!)
+  // Variant models: peixinho, raia, raia_veloster, flechinha (NO sticks on front!)
   const spec = VARIANT_KITE_SPECS[modelId];
   const raiaLayout = isTwoStickEditableModel(modelId)
     ? computeRaiaLayout(customization.frame, modelId)
@@ -668,8 +668,6 @@ export function buildKiteThumbnailSvg(
   const defColor =
     modelId === 'raia'
       ? '#59c800'
-      : modelId === 'raia_azul'
-      ? '#1d4ed8'
       : modelId === 'raia_veloster'
       ? '#dc2626'
       : modelId === 'flechinha'
@@ -688,9 +686,6 @@ export function buildKiteThumbnailSvg(
       silkContent += `<polygon points="${cx.toFixed(1)},${(minY + (maxY - minY) * 0.48).toFixed(1)} ${(cx + vHalfW * scale * 0.42).toFixed(1)},${(cy - vYWaist * scale).toFixed(1)} ${cx.toFixed(1)},${(minY + (maxY - minY) * 0.72).toFixed(1)} ${(cx - vHalfW * scale * 0.42).toFixed(1)},${(cy - vYWaist * scale).toFixed(1)}" fill="#facc15"/>`;
     } else {
       silkContent = `<rect x="${minX.toFixed(1)}" y="${minY.toFixed(1)}" width="${(maxX - minX).toFixed(1)}" height="${(maxY - minY).toFixed(1)}" fill="${defColor}"/>`;
-      if (modelId === 'raia_azul') {
-        silkContent += `<polygon points="${cx.toFixed(1)},${minY.toFixed(1)} ${maxX.toFixed(1)},${(cy - vYWaist * scale).toFixed(1)} ${cx.toFixed(1)},${maxY.toFixed(1)}" fill="rgba(147,197,253,0.22)"/>`;
-      }
     }
   } else if (customization.silkPatternId && getSedaSpecById(customization.silkPatternId)) {
     silkContent = renderSedaPatternSvgOverlay(
@@ -727,7 +722,7 @@ export function buildKiteThumbnailSvg(
     ${tailSvg}
     ${tipNubsSvg}
     <g clip-path="url(#${clipId})">${silkContent}</g>
-    <polygon points="${polyPts}" fill="none" stroke="${modelId === 'raia_azul' ? '#38BDF8' : 'rgba(15,23,42,0.45)'}" stroke-width="${modelId === 'raia_azul' ? '1.3' : '1.2'}"/>
+    <polygon points="${polyPts}" fill="none" stroke="rgba(15,23,42,0.45)" stroke-width="1.2"/>
   </svg>`;
 }
 

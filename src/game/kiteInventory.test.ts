@@ -16,6 +16,7 @@ import {
   getNextRabiolaMeters,
   KITE_CATALOG,
   kiteHasRabiola,
+  SHOP_CATALOG_ORDER,
   unequipCarretilha,
   unequipKite,
   updateOwnedKiteCustomization,
@@ -173,11 +174,14 @@ test('Raia allows customizing its exact 2 rods (finish, colors, thickness, downw
   assert.notEqual(saved.customization.frame.bicoSizeCm, 28);
 });
 
-test('Raia Azul & Raia Veloster support 2-rod offsetY customization, forbid nose ornaments, build 2-stick 3D, and fly distinctly', () => {
+test('Raia & Raia Veloster support 2-rod offsetY customization, forbid nose ornaments, build 2-stick 3D, and fly distinctly', () => {
+  assert.equal('raia_azul' in KITE_CATALOG, false);
+  assert.equal(SHOP_CATALOG_ORDER.includes('raia_azul' as never), false);
+
   let inv = creditCoins(createInitialInventoryState(), 300);
-  inv = buyKiteFromShop(inv, 'raia_azul', 'azul-1').state;
+  inv = buyKiteFromShop(inv, 'raia', 'raia-1').state;
   inv = buyKiteFromShop(inv, 'raia_veloster', 'veloster-1').state;
-  assert.equal(kiteHasRabiola('raia_azul'), false);
+  assert.equal(kiteHasRabiola('raia'), false);
   assert.equal(kiteHasRabiola('raia_veloster'), false);
 
   const editedVeloster = createDefaultCustomizationForModel('raia_veloster');
@@ -189,21 +193,21 @@ test('Raia Azul & Raia Veloster support 2-rod offsetY customization, forbid nose
   assert.equal(savedVeloster.customization.frame.upper.offsetY, 0.045);
   assert.equal(savedVeloster.customization.noseOrnament?.modelId, 'none');
 
-  const azulBuilt = buildBrazilianKite({
+  const raiaBuilt = buildBrazilianKite({
     scale: 2.1,
-    customization: createDefaultCustomizationForModel('raia_azul'),
+    customization: createDefaultCustomizationForModel('raia'),
   });
   const velosterBuilt = buildBrazilianKite({
     scale: 2.1,
     customization: savedVeloster.customization,
   });
-  assert.equal(azulBuilt.stickMeshes.length, 2);
+  assert.equal(raiaBuilt.stickMeshes.length, 2);
   assert.equal(velosterBuilt.stickMeshes.length, 2);
   assert.equal(
     velosterBuilt.group.children.some((c) => c.name === 'kite_nose_ornament_pipinha_diamante'),
     false,
   );
-  azulBuilt.dispose();
+  raiaBuilt.dispose();
   velosterBuilt.dispose();
 
   const p = {

@@ -13,7 +13,6 @@ import {
   normalizeNoseOrnament,
   type KiteCustomizationConfig,
   type KiteModelId,
-  RAIA_AZUL_DEFAULT_ARCH_CM,
   RAIA_DEFAULT_ARCH_CM,
   RAIA_DEFAULT_SPINE_CM,
   RAIA_DEFAULT_UPPER_CM,
@@ -111,19 +110,6 @@ export const KITE_CATALOG: Record<KiteModelId, KiteCatalogSpec> = {
     maxExtraRabiolaMeters: 0,
     frameEditable: false,
   },
-  raia_azul: {
-    modelId: 'raia_azul',
-    name: 'Raia Azul',
-    category: 'raias',
-    price: 35,
-    imageUrl: '/assets/aistudio/raia_verde_c219ed18.webp',
-    description:
-      'Raia azul brilhante com varetas azuis claras e pontas levemente expostas, sem rabiola.',
-    hasRabiola: false,
-    baseRabiolaMeters: 0,
-    maxExtraRabiolaMeters: 0,
-    frameEditable: false,
-  },
   raia_veloster: {
     modelId: 'raia_veloster',
     name: 'Raia Veloster',
@@ -167,7 +153,6 @@ export const KITE_CATALOG: Record<KiteModelId, KiteCatalogSpec> = {
 
 export const SHOP_CATALOG_ORDER: KiteModelId[] = [
   'raia',
-  'raia_azul',
   'raia_veloster',
   'peixinho',
   'flechinha',
@@ -947,8 +932,6 @@ export function updateOwnedKiteCustomization(
     const defArch =
       target.modelId === 'raia_veloster'
         ? RAIA_VELOSTER_DEFAULT_ARCH_CM
-        : target.modelId === 'raia_azul'
-        ? RAIA_AZUL_DEFAULT_ARCH_CM
         : RAIA_DEFAULT_ARCH_CM;
     const rawSpineLen = Number(cloned.frame.spine?.lengthCm ?? defSpine);
     const rawUpperLen = Number(cloned.frame.upper?.lengthCm ?? defUpper);
@@ -1585,8 +1568,6 @@ export function loadSavedInventory(): InventoryState {
                       const defArch =
                         k.modelId === 'raia_veloster'
                           ? RAIA_VELOSTER_DEFAULT_ARCH_CM
-                          : k.modelId === 'raia_azul'
-                          ? RAIA_AZUL_DEFAULT_ARCH_CM
                           : RAIA_DEFAULT_ARCH_CM;
                       const rawOffsetY = Number(
                         rawCustom.frame.upper?.offsetY ?? baseCustom.frame.upper.offsetY ?? 0,

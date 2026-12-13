@@ -486,7 +486,6 @@ export function getKiteModelCombatProfile(
         hasRabiola: false,
       };
     case 'raia':
-    case 'raia_azul':
       return {
         tensionAuthority: 0.98,
         resistanceMult: 0.94,

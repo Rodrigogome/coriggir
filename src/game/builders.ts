@@ -15,6 +15,7 @@ import {
 import type { ProceduralTextureSet } from './textures';
 import type {
   HouseSpec,
+  PlayableMapId,
   PoleSpec,
   RoadSegmentSpec,
   TreeSpec,
@@ -1945,6 +1946,7 @@ export function buildWorldProps(
   props: WorldPropSpec[],
   res: SharedBuilderResources,
   castShadows: boolean,
+  mapId?: PlayableMapId,
 ): { group: THREE.Group; dispose: () => void } {
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
@@ -1993,6 +1995,7 @@ export function buildWorldProps(
     disposables,
     castShadows,
     cache: new Map<string, unknown>(),
+    mapId,
   };
 
   for (const pr of props) {

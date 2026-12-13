@@ -14,7 +14,8 @@ import {
 } from './kiteCustomization';
 import { KITE_CATALOG, kiteHasRabiola } from './kiteInventory';
 import { LINE_SHOP_ORDER } from './kiteLineTypes';
-import type { BotPlacementSpec } from './types';
+import { classifyEntityToMapZone } from './mapPartition';
+import type { BotPlacementSpec, PlayableMapId } from './types';
 
 import {
   BOT_SILK_PALETTES,
@@ -40,7 +41,6 @@ export type BotKiteCategory =
   | 'tradicional'
   | 'pipao'
   | 'raia'
-  | 'raia_azul'
   | 'raia_veloster'
   | 'flechinha'
   | 'peixinho';
@@ -49,7 +49,6 @@ export const ALL_BOT_KITE_CATEGORIES: readonly BotKiteCategory[] = [
   'tradicional',
   'pipao',
   'raia',
-  'raia_azul',
   'raia_veloster',
   'flechinha',
   'peixinho',
@@ -408,6 +407,7 @@ const SOLID_SILK_ROLL_CHANCE = 0.22;
  */
 export function generateBotKiteBundle(options: {
   spec?: Partial<BotPlacementSpec>;
+  mapId?: PlayableMapId;
   forcedModelId?: KiteModelId;
   forcedCategory?: BotKiteCategory;
   avoidModelId?: KiteModelId;
@@ -418,8 +418,12 @@ export function generateBotKiteBundle(options: {
   const spec = options.spec;
   const used = options.usedSignatures;
   const pipaoLatao = isPipaoLataoBot(spec);
+  const isCanavial =
+    options.mapId === 'pipao_rabioludo' ||
+    (spec !== undefined &&
+      classifyEntityToMapZone(spec.x ?? 0, spec.z ?? 0, spec.id) === 'pipao_rabioludo');
 
-  const allowRandomModel = !pipaoLatao && spec?.randomModel === true;
+  const allowRandomModel = !pipaoLatao && !isCanavial && spec?.randomModel === true;
   const allowRandomCustom = spec?.randomCustomization !== false;
   const allowRandomRods = spec?.randomRods !== false && allowRandomCustom;
   const allowRandomPattern = spec?.randomPattern !== false && allowRandomCustom;
@@ -428,6 +432,13 @@ export function generateBotKiteBundle(options: {
 
   const chooseCategory = (): BotKiteCategory => {
     if (pipaoLatao) return 'pipao';
+    if (isCanavial) {
+      if (options.forcedCategory === 'tradicional') return 'tradicional';
+      if (typeof spec?.kiteScale === 'number' && spec.kiteScale < 2.5) {
+        return 'tradicional';
+      }
+      return 'pipao';
+    }
     if (options.forcedCategory) return options.forcedCategory;
     if (options.forcedModelId) {
       if (options.forcedModelId === 'tradicional') {
@@ -441,7 +452,7 @@ export function generateBotKiteBundle(options: {
     if (!allowRandomModel && spec?.modelId) {
       return modelIdToBotCategory(spec.modelId, spec.kiteScale);
     }
-    // Livre aleatório: sorteia entre todas as 5 categorias (Pipa tradicional, Pipão, Raia, Flechinha, Peixinho)
+    // Livre aleatório: sorteia entre todas as categorias permitidas
     const pool = options.avoidModelId
       ? ALL_BOT_KITE_CATEGORIES.filter((c) => {
           const m: KiteModelId = c === 'pipao' ? 'tradicional' : c;
@@ -452,14 +463,15 @@ export function generateBotKiteBundle(options: {
   };
 
   const chosenCategory = chooseCategory();
-  const chosenModel: KiteModelId =
-    options.forcedModelId && !pipaoLatao
-      ? options.forcedModelId
-      : !allowRandomModel && spec?.modelId && !pipaoLatao && !options.forcedCategory
-      ? spec.modelId
-      : chosenCategory === 'pipao'
-      ? 'tradicional'
-      : chosenCategory;
+  const chosenModel: KiteModelId = isCanavial
+    ? 'tradicional'
+    : options.forcedModelId && !pipaoLatao
+    ? options.forcedModelId
+    : !allowRandomModel && spec?.modelId && !pipaoLatao && !options.forcedCategory
+    ? spec.modelId
+    : chosenCategory === 'pipao'
+    ? 'tradicional'
+    : chosenCategory;
   const isPipaoCat = chosenCategory === 'pipao';
 
   const resolvedScale =

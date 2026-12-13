@@ -17,6 +17,7 @@ import {
   type HumanCharacterRig,
 } from './humanCharacterRig';
 import { getLineVisualProfile } from './recoveredLine';
+import { classifyEntityToMapZone } from './mapPartition';
 import { DEFAULT_KITE_AUDIO_ATTENUATION, type KiteSpatialAudioInput } from './audio';
 import {
   attemptBambooFreeCutKite,
@@ -1077,7 +1078,6 @@ export interface BotKiteVariantSpec {
 
 const ALL_BOT_MODELS: readonly KiteModelId[] = [
   'raia',
-  'raia_azul',
   'raia_veloster',
   'peixinho',
   'flechinha',
@@ -1086,7 +1086,6 @@ const ALL_BOT_MODELS: readonly KiteModelId[] = [
 
 const BOT_MODEL_DISPLAY_NAMES: Record<KiteModelId, string> = {
   raia: 'Raia',
-  raia_azul: 'Raia Azul',
   raia_veloster: 'Raia Veloster',
   peixinho: 'Peixinho',
   flechinha: 'Flechinha',
@@ -1103,17 +1102,24 @@ export function pickNextBotKiteSpec(
 ): BotKiteVariantSpec {
   void activeOtherModels;
   const pipaoLatao = isPipaoLataoBot(placementSpec);
-  const allowRandomModel = !pipaoLatao && placementSpec?.randomModel === true;
-  const forcedModelId: KiteModelId | undefined = pipaoLatao
-    ? 'tradicional'
-    : !placementSpec
-    ? prevModelId
-    : !allowRandomModel && placementSpec.modelId
-    ? placementSpec.modelId
-    : undefined;
+  const isCanavial = Boolean(
+    placementSpec &&
+      classifyEntityToMapZone(placementSpec.x, placementSpec.z, placementSpec.id) ===
+        'pipao_rabioludo',
+  );
+  const allowRandomModel = !pipaoLatao && !isCanavial && placementSpec?.randomModel === true;
+  const forcedModelId: KiteModelId | undefined =
+    pipaoLatao || isCanavial
+      ? 'tradicional'
+      : !placementSpec
+      ? prevModelId
+      : !allowRandomModel && placementSpec.modelId
+      ? placementSpec.modelId
+      : undefined;
 
   const bundle = generateBotKiteBundle({
     spec: placementSpec,
+    mapId: isCanavial ? 'pipao_rabioludo' : undefined,
     forcedModelId,
     avoidModelId: allowRandomModel ? prevModelId : undefined,
     usedSignatures,
@@ -1190,7 +1196,6 @@ const BOT_LINE_BY_MODEL: Record<KiteModelId, string[]> = {
   flechinha: ['linha-comum', 'linha-pura-55'],
   peixinho: ['linha-comum', 'linha-encerada'],
   raia: ['linha-pura-55', 'linha-encerada'],
-  raia_azul: ['linha-pura-55', 'linha-encerada'],
   raia_veloster: ['linha-pura-55', 'linha-encerada'],
   tradicional: ['linha-encerada', 'linha-pura-55', 'linha-chilena'],
 };
@@ -1228,13 +1233,24 @@ export function createBotSimsFromPlacements(
       isSprinting: false,
     };
 
+    const isCanavialSpec =
+      classifyEntityToMapZone(spec.x, spec.z, spec.id) === 'pipao_rabioludo';
+    const effectiveSpec: BotPlacementSpec = isCanavialSpec
+      ? {
+          ...spec,
+          modelId: 'tradicional',
+          randomModel: false,
+        }
+      : spec;
+
     const bundle = generateBotKiteBundle({
-      spec,
+      spec: effectiveSpec,
+      mapId: isCanavialSpec ? 'pipao_rabioludo' : undefined,
       usedSignatures,
       rng,
     });
     const resolvedModelId = bundle.modelId;
-    const pipaoLatao = isPipaoLataoBot(spec);
+    const pipaoLatao = isPipaoLataoBot(effectiveSpec);
 
     const kite = createInitialKiteState(player);
     kite.mode = 'stowed';
@@ -1278,11 +1294,11 @@ export function createBotSimsFromPlacements(
       launchDelay: 0.08 + ((idx * 0.37) % 1.35),
       launchPhaseActive: false,
       launchProgress: 0,
-      placementSpec: spec,
+      placementSpec: effectiveSpec,
       player,
       kite,
       modelId: resolvedModelId,
-      kiteName: resolvePlacementKiteName(spec, resolvedModelId),
+      kiteName: resolvePlacementKiteName(effectiveSpec, resolvedModelId),
       kiteScale: bundle.kiteScale,
       lineId,
       rabiolaMeters,

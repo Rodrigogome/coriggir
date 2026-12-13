@@ -1,3 +1,4 @@
+import type { KiteModelId } from './kiteCustomization';
 import type {
   PlayableMapId,
   TerrainModSpec,
@@ -112,6 +113,27 @@ export function getMapEditorCameraBounds(mapId?: PlayableMapId): MapPlayableBoun
  */
 export function isPlayerCarEnabledOnMap(mapId: PlayableMapId): boolean {
   return mapId === 'pipao_rabioludo';
+}
+
+export function isKiteModelAllowedInMap(
+  modelId: KiteModelId | null | undefined,
+  mapId?: PlayableMapId,
+): boolean {
+  if (!modelId) return false;
+  if (mapId === 'pipao_rabioludo') {
+    return modelId === 'tradicional';
+  }
+  return true;
+}
+
+export function resolveMapAllowedKiteModel(
+  modelId: KiteModelId | undefined,
+  mapId?: PlayableMapId,
+): KiteModelId {
+  if (mapId === 'pipao_rabioludo') {
+    return 'tradicional';
+  }
+  return modelId ?? 'tradicional';
 }
 
 export function getMapCarSpawnerAnchor(mapId: PlayableMapId): MapCarSpawnerAnchor {
@@ -233,12 +255,41 @@ export function filterWorldMapForMap(
   const terrainMods = (fullDoc.terrainMods ?? []).filter((m) =>
     belongsTerrainModToMap(m, mapId),
   );
-  const bots = (fullDoc.bots ?? []).filter(
+  const rawBots = (fullDoc.bots ?? []).filter(
     (b) => classifyEntityToMapZone(b.x, b.z, b.id) === mapId,
   );
-  const xepeiros = (fullDoc.xepeiros ?? []).filter(
+  const bots =
+    mapId === 'pipao_rabioludo'
+      ? rawBots.map((b) => ({
+          ...b,
+          modelId: 'tradicional' as const,
+          randomModel: false,
+          ...(b.customization
+            ? {
+                customization: {
+                  ...b.customization,
+                  modelId: 'tradicional' as const,
+                },
+              }
+            : {}),
+        }))
+      : rawBots;
+  const rawXepeiros = (fullDoc.xepeiros ?? []).filter(
     (xp) => classifyEntityToMapZone(xp.x, xp.z, xp.id) === mapId,
   );
+  const xepeiros =
+    mapId === 'pipao_rabioludo'
+      ? rawXepeiros.map((xp) => {
+          const role = xp.role ?? (xp.transport === 'foot' ? 'hibrido' : 'xepeiro');
+          const needsModel = xp.modelId !== undefined || role !== 'xepeiro';
+          return needsModel
+            ? {
+                ...xp,
+                modelId: 'tradicional' as const,
+              }
+            : xp;
+        })
+      : rawXepeiros;
   const collectorBots =
     mapId === 'pipao_rabioludo'
       ? (fullDoc.collectorBots ?? []).filter(

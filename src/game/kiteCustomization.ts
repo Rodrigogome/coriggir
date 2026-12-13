@@ -163,7 +163,6 @@ export type KiteModelId =
   | 'peixinho'
   | 'raia'
   | 'flechinha'
-  | 'raia_azul'
   | 'raia_veloster';
 
 export type NoseOrnamentModelId = 'none' | 'pipinha_diamante';
@@ -355,7 +354,6 @@ export function getModelId(cfg?: Partial<KiteCustomizationConfig> | null): KiteM
     id === 'peixinho' ||
     id === 'raia' ||
     id === 'flechinha' ||
-    id === 'raia_azul' ||
     id === 'raia_veloster' ||
     id === 'tradicional'
   ) {
@@ -365,7 +363,7 @@ export function getModelId(cfg?: Partial<KiteCustomizationConfig> | null): KiteM
 }
 
 export function isTwoStickEditableModel(modelId: KiteModelId): boolean {
-  return modelId === 'raia' || modelId === 'raia_azul' || modelId === 'raia_veloster';
+  return modelId === 'raia' || modelId === 'raia_veloster';
 }
 
 export function isFrameEditableModel(modelId: KiteModelId): boolean {
@@ -422,7 +420,6 @@ export function createDefaultCustomization(): KiteCustomizationConfig {
 export const RAIA_DEFAULT_SPINE_CM = 60;
 export const RAIA_DEFAULT_UPPER_CM = 58;
 export const RAIA_DEFAULT_ARCH_CM = 7.2;
-export const RAIA_AZUL_DEFAULT_ARCH_CM = 6.2;
 export const RAIA_VELOSTER_DEFAULT_SPINE_CM = 58;
 export const RAIA_VELOSTER_DEFAULT_UPPER_CM = 64;
 export const RAIA_VELOSTER_DEFAULT_ARCH_CM = 4.6;
@@ -451,30 +448,6 @@ export function createDefaultCustomizationForModel(modelId: KiteModelId): KiteCu
       curvature: 0,
       archDownCm: RAIA_DEFAULT_ARCH_CM,
       offsetY: 0,
-    };
-  } else if (modelId === 'raia_azul') {
-    base.silkBaseColor = '#1d4ed8';
-    base.frame.presetId = 'raia_azul';
-    base.frame.spine = {
-      ...base.frame.spine,
-      lengthCm: RAIA_DEFAULT_SPINE_CM,
-      thicknessMm: 2.2,
-      curvature: 0,
-      archDownCm: 0,
-      offsetY: 0,
-    };
-    base.frame.upper = {
-      ...base.frame.upper,
-      lengthCm: RAIA_DEFAULT_UPPER_CM,
-      thicknessMm: 1.8,
-      curvature: 0,
-      archDownCm: RAIA_AZUL_DEFAULT_ARCH_CM,
-      offsetY: 0,
-    };
-    base.frame.rodStyle = {
-      finish: 'fibra_colorida',
-      spineColor: '#38bdf8',
-      upperColor: '#38bdf8',
     };
   } else if (modelId === 'raia_veloster') {
     base.silkBaseColor = '#dc2626';
@@ -644,7 +617,7 @@ export function computeFrameLayout(frame: KiteFrameConfig): ComputedFrameLayout 
 }
 
 export interface RaiaLayout {
-  modelId: 'raia' | 'raia_azul' | 'raia_veloster';
+  modelId: 'raia' | 'raia_veloster';
   spineLength: number;
   upperSpan: number;
   yTop: number;
@@ -665,7 +638,7 @@ export interface RaiaLayout {
 }
 
 /**
- * Computes exact normalized 3D coordinates for Raia Verde, Raia Azul, and Raia Veloster
+ * Computes exact normalized 3D coordinates for Raia Verde and Raia Veloster
  * (strictly 2 sticks only: central straight spine + curved upper bow).
  * Supports height offset (`upper.offsetY`) along the spine without adding a 3rd rod.
  */
@@ -673,11 +646,9 @@ export function computeRaiaLayout(
   frame?: Partial<KiteFrameConfig> | null,
   modelIdInput?: KiteModelId,
 ): RaiaLayout {
-  const raiaModel: 'raia' | 'raia_azul' | 'raia_veloster' =
-    modelIdInput === 'raia_azul' || modelIdInput === 'raia_veloster'
-      ? modelIdInput
-      : frame?.presetId === 'raia_azul'
-      ? 'raia_azul'
+  const raiaModel: 'raia' | 'raia_veloster' =
+    modelIdInput === 'raia_veloster'
+      ? 'raia_veloster'
       : frame?.presetId === 'raia_veloster'
       ? 'raia_veloster'
       : 'raia';
@@ -687,8 +658,6 @@ export function computeRaiaLayout(
   const defArch =
     raiaModel === 'raia_veloster'
       ? RAIA_VELOSTER_DEFAULT_ARCH_CM
-      : raiaModel === 'raia_azul'
-      ? RAIA_AZUL_DEFAULT_ARCH_CM
       : RAIA_DEFAULT_ARCH_CM;
 
   const rawSpine = Number(frame?.spine?.lengthCm ?? defSpine);
@@ -725,8 +694,6 @@ export function computeRaiaLayout(
   const yWaist =
     raiaModel === 'raia_veloster'
       ? 0.068 * spineScale
-      : raiaModel === 'raia_azul'
-      ? 0.0
       : 0.02 * spineScale;
   const upperRange = Math.max(0.06, yTop - yWaist);
   const archNorm = archDownCm / 9.5; // 0..1
@@ -756,12 +723,10 @@ export function computeRaiaLayout(
   const upperConvex =
     raiaModel === 'raia_veloster'
       ? 0.010 + archNorm * 0.020
-      : raiaModel === 'raia_azul'
-      ? 0.008 + archNorm * 0.016
       : 0.008 + archNorm * 0.026;
 
   const lowerTaperPow =
-    raiaModel === 'raia_veloster' ? 1.48 : raiaModel === 'raia_azul' ? 1.0 : 1.03;
+    raiaModel === 'raia_veloster' ? 1.48 : 1.03;
 
   const spineThick = clamp(Number(frame?.spine?.thicknessMm ?? 2.2) || 2.2, 1.0, 4.5);
   const archThick = clamp(Number(frame?.upper?.thicknessMm ?? 1.8) || 1.8, 1.0, 4.5);
@@ -784,7 +749,7 @@ export function computeRaiaLayout(
     lowerTaperPow,
     spineRadius: 0.0022 * (0.78 + ((spineThick - 1.0) / 3.5) * 0.46),
     archRadius: 0.0018 * (0.78 + ((archThick - 1.0) / 3.5) * 0.46),
-    exposedTipExt: raiaModel === 'raia_azul' ? 0.011 : 0,
+    exposedTipExt: 0,
   };
 }
 

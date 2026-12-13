@@ -40,10 +40,13 @@ import {
   getMarimbaSpecById,
 } from '../game/marimbaCatalog';
 import type { OwnedMarimbaItem } from '../game/kiteInventory';
+import { isKiteModelAllowedInMap } from '../game/mapPartition';
+import type { PlayableMapId } from '../game/types';
 import { KiteThumbnail } from './KiteThumbnail';
 
 interface InventoryModalProps {
   inventory: InventoryState;
+  activeMapId?: PlayableMapId;
   onEquipKite: (instanceId: string) => void;
   onUnequipKite: () => void;
   onEquipGear: (gearId: string) => void;
@@ -163,6 +166,7 @@ function renderTabIcon(tab: InventoryTabId): React.ReactNode {
 
 export const InventoryModal: React.FC<InventoryModalProps> = ({
   inventory,
+  activeMapId,
   onEquipKite,
   onUnequipKite,
   onEquipGear,
@@ -841,6 +845,16 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                           >
                             Desequipar
                           </button>
+                        ) : !isKiteModelAllowedInMap(selectedKite.modelId, activeMapId) ? (
+                          <button
+                            type="button"
+                            data-testid="inv-equip-btn"
+                            disabled
+                            title="No Canavial de Canas só são permitidas pipas comuns (Pipão)"
+                            className="px-4 py-2 rounded-lg bg-[#1E293B] text-[#94A3B8] text-xs font-black uppercase tracking-wider cursor-not-allowed"
+                          >
+                            Bloqueada no Canavial
+                          </button>
                         ) : (
                           <button
                             type="button"
@@ -856,7 +870,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                   ) : (
                     <div className="text-xs text-[#94A3B8]">
                       {activeTab === 'raias'
-                        ? 'Você ainda não possui nenhuma Raia. Visite a Loja do Seu Zé para comprar Raia Verde, Raia Azul ou Raia Veloster!'
+                        ? 'Você ainda não possui nenhuma Raia. Visite a Loja do Seu Zé para comprar Raia Verde ou Raia Veloster!'
                         : 'Nenhuma pipa encontrada nesta aba.'}
                     </div>
                   )}
