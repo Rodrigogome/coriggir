@@ -9,6 +9,12 @@ interface MapSelectModalProps {
   onBack: () => void;
 }
 
+const REGION_BADGE_STYLES: Record<PlayableMapId, string> = {
+  bairro_livre: 'text-[#FDE68A] border-[#FACC15]/35',
+  pipao_rabioludo: 'text-[#FED7AA] border-[#F97316]/40',
+  festival: 'text-[#A7F3D0] border-[#10B981]/40',
+};
+
 export const MapSelectModal: React.FC<MapSelectModalProps> = ({
   initialMapId,
   onConfirm,
@@ -22,9 +28,17 @@ export const MapSelectModal: React.FC<MapSelectModalProps> = ({
         e.preventDefault();
         onBack();
       } else if (e.code === 'ArrowLeft') {
-        setSelectedId('bairro_livre');
+        setSelectedId((prev) => {
+          const idx = MAP_DEFINITIONS.findIndex((m) => m.id === prev);
+          const nextIdx = (idx - 1 + MAP_DEFINITIONS.length) % MAP_DEFINITIONS.length;
+          return MAP_DEFINITIONS[nextIdx]?.id ?? 'bairro_livre';
+        });
       } else if (e.code === 'ArrowRight') {
-        setSelectedId('pipao_rabioludo');
+        setSelectedId((prev) => {
+          const idx = MAP_DEFINITIONS.findIndex((m) => m.id === prev);
+          const nextIdx = (idx + 1) % MAP_DEFINITIONS.length;
+          return MAP_DEFINITIONS[nextIdx]?.id ?? 'bairro_livre';
+        });
       } else if (e.code === 'Enter') {
         e.preventDefault();
         onConfirm(selectedId);
@@ -37,12 +51,12 @@ export const MapSelectModal: React.FC<MapSelectModalProps> = ({
   return (
     <div
       data-testid="map-select-modal"
-      className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-6 bg-[#06090F]/80"
+      className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-6 bg-[#06090F]/80 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label="Selecionar Mapa"
     >
-      <div className="w-full max-w-4xl rounded-xl bg-[#14171D] border-2 border-white/15 shadow-[0_24px_64px_rgba(0,0,0,0.8)] text-white overflow-hidden">
+      <div className="w-full max-w-6xl rounded-xl bg-[#14171D] border-2 border-white/15 shadow-[0_24px_64px_rgba(0,0,0,0.8)] text-white overflow-hidden my-auto">
         {/* Header */}
         <div className="flex items-center justify-between px-5 sm:px-7 py-4 bg-[#191D25] border-b border-white/10">
           <div className="flex items-center gap-3">
@@ -52,15 +66,16 @@ export const MapSelectModal: React.FC<MapSelectModalProps> = ({
             </h2>
           </div>
           <span className="hidden sm:inline text-xs font-bold uppercase tracking-wider text-[#94A3B8]">
-            Escolha a região para empinar
+            Escolha entre os 3 mapas para empinar
           </span>
         </div>
 
-        {/* Two Map Cards Only: Bairro Aberto & Pipão Rabioludo */}
-        <div className="p-4 sm:p-6 grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
+        {/* 3 Independent Maps: Bairro + Favela, Canavial de Pipão, Festival */}
+        <div className="p-4 sm:p-6 grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
           {MAP_DEFINITIONS.map((map) => {
             const isSelected = selectedId === map.id;
             const previewUrl = MAP_PREVIEW_IMAGES[map.id];
+            const badgeTone = REGION_BADGE_STYLES[map.id] ?? REGION_BADGE_STYLES.bairro_livre;
             return (
               <button
                 key={map.id}
@@ -85,7 +100,9 @@ export const MapSelectModal: React.FC<MapSelectModalProps> = ({
                     }
                   />
                   <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#090C12]/90 via-[#090C12]/35 to-transparent" />
-                  <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded bg-[#0B0F17]/80 border border-white/15 text-[11px] font-bold text-[#FDE68A]">
+                  <div
+                    className={`absolute top-2.5 left-2.5 px-2.5 py-1 rounded bg-[#0B0F17]/85 border text-[11px] font-bold ${badgeTone}`}
+                  >
                     {map.regionLabel}
                   </div>
                   {isSelected && (

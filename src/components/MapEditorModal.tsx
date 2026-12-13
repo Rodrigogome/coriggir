@@ -2,6 +2,8 @@ import React, { useRef, useState } from 'react';
 import {
   EDITOR_CATALOG,
   EDITOR_CATEGORIES,
+  getPropDisplayName,
+  supportsPropColorCustomization,
   type EditorCategoryId,
   type EditorEntityKind,
   type EditorSelection,
@@ -27,6 +29,7 @@ import type {
   CollectorBotPlacementSpec,
   CollectorVehicleKind,
   HouseSpec,
+  PlayableMapId,
   PoleSpec,
   RoadSegmentSpec,
   TerrainModSpec,
@@ -36,6 +39,7 @@ import type {
   WorldPropSpec,
   XepeiroPlacementSpec,
 } from '../game/types';
+import { getMapEditorTeleports } from '../game/mapPartition';
 import { terrainHeightAt } from '../game/worldLayout';
 
 export interface EditorToolState {
@@ -53,6 +57,7 @@ export interface EditorToolState {
 
 interface MapEditorModalProps {
   doc: WorldMapDocument;
+  activeMapId?: PlayableMapId;
   tool: EditorToolState;
   selected: EditorSelection | null;
   undoCount: number;
@@ -92,6 +97,7 @@ function radFromDeg(deg: number): number {
 
 export const MapEditorModal: React.FC<MapEditorModalProps> = ({
   doc,
+  activeMapId = 'bairro_livre',
   tool,
   selected,
   undoCount,
@@ -375,64 +381,35 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
             Editor F10 · Admin
           </span>
           <div className="flex items-center gap-1 text-[11px] font-bold">
-            <button
-              type="button"
-              onClick={() => onTeleport('bairro')}
-              className="px-2 py-1 rounded bg-[#1E2F42] hover:bg-[#293E56] border border-[#334155] cursor-pointer whitespace-nowrap"
-            >
-              Entrada
-            </button>
-            <button
-              type="button"
-              onClick={() => onTeleport('favela')}
-              className="px-2 py-1 rounded bg-[#1E2F42] hover:bg-[#293E56] border border-[#334155] cursor-pointer whitespace-nowrap"
-            >
-              Miolo
-            </button>
-            <button
-              type="button"
-              onClick={() => onTeleport('serra')}
-              className="px-2 py-1 rounded bg-[#1E2F42] hover:bg-[#293E56] border border-[#334155] cursor-pointer whitespace-nowrap"
-            >
-              Pedra Grande
-            </button>
-            <button
-              type="button"
-              onClick={() => onTeleport('estrada')}
-              className="px-2 py-1 rounded bg-[#1E2F42] hover:bg-[#293E56] border border-[#334155] cursor-pointer whitespace-nowrap"
-            >
-              Estrada
-            </button>
-            <button
-              type="button"
-              data-testid="editor-tp-festival"
-              onClick={() => onTeleport('festival')}
-              className="px-2 py-1 rounded bg-[#1E2F42] hover:bg-[#293E56] border border-[#334155] cursor-pointer whitespace-nowrap"
-            >
-              Festival
-            </button>
-            <button
-              type="button"
-              onClick={() => onTeleport('mata')}
-              className="px-2 py-1 rounded bg-[#1E2F42] hover:bg-[#293E56] border border-[#334155] cursor-pointer whitespace-nowrap"
-            >
-              Mata
-            </button>
-            <button
-              type="button"
-              data-testid="editor-tp-pipao"
-              onClick={() => onTeleport('pipao')}
-              className="px-2 py-1 rounded bg-[#1E2F42] hover:bg-[#293E56] border border-[#334155] cursor-pointer whitespace-nowrap"
-            >
-              Pipão Rabioludo
-            </button>
-            <button
-              type="button"
-              onClick={() => onTeleport('player')}
-              className="px-2 py-1 rounded bg-[#1E2F42] hover:bg-[#293E56] border border-[#334155] cursor-pointer whitespace-nowrap"
-            >
-              Jogador
-            </button>
+            {getMapEditorTeleports(activeMapId).map((tp) => {
+              const labelMap: Record<string, string> = {
+                bairro: 'Entrada',
+                favela: 'Miolo',
+                serra: 'Pedra Grande',
+                estrada: 'Estrada',
+                festival: 'Festival',
+                mata: 'Mata',
+                pipao: 'Canavial',
+                player: 'Jogador',
+              };
+              return (
+                <button
+                  key={tp}
+                  type="button"
+                  data-testid={
+                    tp === 'festival'
+                      ? 'editor-tp-festival'
+                      : tp === 'pipao'
+                        ? 'editor-tp-pipao'
+                        : undefined
+                  }
+                  onClick={() => onTeleport(tp)}
+                  className="px-2 py-1 rounded bg-[#1E2F42] hover:bg-[#293E56] border border-[#334155] cursor-pointer whitespace-nowrap"
+                >
+                  {labelMap[tp] ?? tp}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -636,6 +613,7 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
                 <div>
                   Ruas: {doc.asphaltRoads.length} · Terra: {doc.dirtRoads.length}
                 </div>
+                <div>Lojas & Decorações: {doc.props.length}</div>
                 <div>Relevos editados: {doc.terrainMods.length}</div>
                 <div>
                   Bots: {(doc.bots ?? []).length} · Xepeiros: {(doc.xepeiros ?? []).length}
@@ -829,7 +807,7 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
                         : selectedWall
                           ? `Muro (${selectedWall.style})`
                           : selectedProp
-                            ? `Objeto (${selectedProp.kind})`
+                            ? getPropDisplayName(selectedProp.kind)
                             : selectedTerrainMod
                               ? `Terreno (${selectedTerrainMod.kind})`
                               : selectedBot
@@ -1596,29 +1574,76 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
                       },
                     ),
                 )}
-                <div className="space-y-2 p-2.5 rounded-lg bg-[#0F1823] border border-[#334155]">
+                <div className="space-y-2.5 p-2.5 rounded-lg bg-[#0F1823] border border-[#334155]">
                   <div>
-                    <div className="flex justify-between text-[11px] font-bold">
-                      <span className="text-[#94A3B8]">Escala</span>
-                      <span className="text-[#FACC15]">{selectedProp.scale.toFixed(2)}x</span>
+                    <div className="flex items-center justify-between text-[11px] font-bold mb-1">
+                      <span className="text-[#94A3B8]">Escala Proporcional</span>
+                      <span className="text-[#FACC15] tabular-nums">
+                        {selectedProp.scale.toFixed(2)}x
+                      </span>
                     </div>
-                    <input
-                      type="range"
-                      min="0.5"
-                      max="2.5"
-                      step="0.05"
-                      value={selectedProp.scale}
-                      onChange={(e) =>
-                        updateSelectedEntity(
-                          (d) => d.props.find((p) => p.id === selectedProp.id),
-                          (p) => {
-                            p.scale = parseFloat(e.target.value);
-                          },
-                        )
-                      }
-                      className="w-full accent-[#EAB308]"
-                    />
+                    <div className="flex items-center gap-2">
+                      <input
+                        data-testid="prop-scale-slider"
+                        type="range"
+                        min="0.3"
+                        max="3.5"
+                        step="0.05"
+                        value={selectedProp.scale}
+                        onChange={(e) =>
+                          updateSelectedEntity(
+                            (d) => d.props.find((p) => p.id === selectedProp.id),
+                            (p) => {
+                              p.scale = Math.max(
+                                0.3,
+                                Math.min(3.5, parseFloat(e.target.value) || 1),
+                              );
+                            },
+                          )
+                        }
+                        className="flex-1 accent-[#EAB308] cursor-pointer"
+                      />
+                      <input
+                        type="number"
+                        min="0.3"
+                        max="3.5"
+                        step="0.05"
+                        value={Math.round(selectedProp.scale * 100) / 100}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          if (!Number.isFinite(v)) return;
+                          updateSelectedEntity(
+                            (d) => d.props.find((p) => p.id === selectedProp.id),
+                            (p) => {
+                              p.scale = Math.max(0.3, Math.min(3.5, v));
+                            },
+                          );
+                        }}
+                        className="w-14 px-1.5 py-1 rounded bg-[#162230] border border-[#334155] text-[11px] text-white tabular-nums"
+                      />
+                    </div>
                   </div>
+                  {supportsPropColorCustomization(selectedProp.kind) && (
+                    <div>
+                      <label className="block text-[11px] text-[#94A3B8] font-bold mb-1">
+                        Cor da Lona / Estrutura
+                      </label>
+                      <input
+                        data-testid="prop-color-input"
+                        type="color"
+                        value={selectedProp.color ?? '#dc2626'}
+                        onChange={(e) =>
+                          updateSelectedEntity(
+                            (d) => d.props.find((p) => p.id === selectedProp.id),
+                            (p) => {
+                              p.color = e.target.value;
+                            },
+                          )
+                        }
+                        className="w-full h-7 rounded bg-[#162230] border border-[#334155] cursor-pointer"
+                      />
+                    </div>
+                  )}
                 </div>
               </>
             )}

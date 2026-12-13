@@ -63,16 +63,30 @@ export const MapLoadingScreen: React.FC<MapLoadingScreenProps> = ({
         className="absolute right-[12%] sm:right-[18%] top-[10%] pointer-events-none"
       >
         <TraditionalPipaSvg
-          variant={mapId === 'pipao_rabioludo' ? 'laranja_preto' : 'azul_preto'}
+          variant={
+            mapId === 'pipao_rabioludo'
+              ? 'laranja_preto'
+              : mapId === 'festival'
+                ? 'verde_roxo'
+                : 'azul_preto'
+          }
           className="w-20 sm:w-28 h-auto drop-shadow-[0_12px_20px_rgba(0,0,0,0.6)]"
           tiltDeg={-12}
         />
       </div>
 
-      {/* Top-left Tilted Map Title + Yellow Italic Subtitle (matching Panel 5) */}
+      {/* Top-left Tilted Map Title + Yellow Italic Subtitle */}
       <div className="relative z-10 max-w-2xl px-6 sm:px-12 pt-8 sm:pt-14">
         <div className="inline-block -rotate-2">
-          <div className="text-[11px] sm:text-xs font-black uppercase tracking-[0.22em] text-[#FDE68A] mb-1 [text-shadow:0_2px_6px_rgba(0,0,0,0.95)]">
+          <div
+            className={`text-[11px] sm:text-xs font-black uppercase tracking-[0.22em] mb-1 [text-shadow:0_2px_6px_rgba(0,0,0,0.95)] ${
+              mapId === 'festival'
+                ? 'text-[#A7F3D0]'
+                : mapId === 'pipao_rabioludo'
+                  ? 'text-[#FED7AA]'
+                  : 'text-[#FDE68A]'
+            }`}
+          >
             {def.regionLabel}
           </div>
           <h1

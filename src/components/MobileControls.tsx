@@ -1,5 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { KiteFlightMode } from '../game/kitePhysics';
+import {
+  computeMobileHudWidgetRect,
+  createDefaultMobileHudConfig,
+  getWidgetIdsForHudState,
+  type MobileHudConfig,
+  type MobileHudStateKey,
+  type MobileHudWidgetId,
+} from '../game/mobileHudLayout';
+import { MobileHudWidgetView } from './MobileHudWidgetView';
 
 interface MobileControlsProps {
   kiteMode: KiteFlightMode;
@@ -11,7 +20,11 @@ interface MobileControlsProps {
   isDrivingCar?: boolean;
   hasOwnedBike?: boolean;
   isRidingBike?: boolean;
+  isPulling?: boolean;
   isSpinning?: boolean;
+  mobileSprintActive?: boolean;
+  coins?: number;
+  mobileHud?: MobileHudConfig;
   equippedBambooName?: string | null;
   equippedMarimbaName?: string | null;
   marimbaPhase?: string;
@@ -19,10 +32,14 @@ interface MobileControlsProps {
   nearbyGrabbableLineKiteName?: string | null;
   canTieRecoveredLine?: boolean;
   onMove: (x: number, y: number) => void;
+  onWalkChange?: (held: boolean) => void;
+  onSprintToggle?: () => void;
   onLook: (dx: number, dy: number) => void;
   onJumpChange: (held: boolean) => void;
   onPullChange: (held: boolean) => void;
   onReelIn: () => void;
+  onLetOut?: () => void;
+  onDesbique?: () => void;
   onCollectOrLaunch: () => void;
   onGrabTrailingLine?: () => void;
   onTieRecoveredLine?: () => void;
@@ -34,9 +51,8 @@ interface MobileControlsProps {
   onSwitchCarSeat?: () => void;
   onToggleBikeMount?: () => void;
   onOpenInventory?: () => void;
+  onOpenSettings?: () => void;
   onToggleSpin?: () => void;
-  cameraMode?: 'first_person' | 'third_person';
-  onToggleCameraMode?: () => void;
 }
 
 export const MobileControls: React.FC<MobileControlsProps> = ({
@@ -49,7 +65,11 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   isDrivingCar = false,
   hasOwnedBike = false,
   isRidingBike = false,
+  isPulling = false,
   isSpinning = false,
+  mobileSprintActive = false,
+  coins = 0,
+  mobileHud,
   equippedBambooName = null,
   equippedMarimbaName = null,
   marimbaPhase = 'idle',
@@ -57,10 +77,14 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   nearbyGrabbableLineKiteName = null,
   canTieRecoveredLine = false,
   onMove,
+  onWalkChange,
+  onSprintToggle,
   onLook,
   onJumpChange,
   onPullChange,
   onReelIn,
+  onLetOut,
+  onDesbique,
   onCollectOrLaunch,
   onGrabTrailingLine,
   onTieRecoveredLine,
@@ -72,18 +96,23 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onSwitchCarSeat,
   onToggleBikeMount,
   onOpenInventory,
+  onOpenSettings,
   onToggleSpin,
-  cameraMode = 'first_person',
-  onToggleCameraMode,
 }) => {
   const stickRef = useRef<HTMLDivElement>(null);
   const stickTouchId = useRef<number | null>(null);
-
   const lookTouchId = useRef<number | null>(null);
   const lastLookPos = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const reelHoldIntervalRef = useRef<number | null>(null);
+  const letOutHoldIntervalRef = useRef<number | null>(null);
 
   const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [walkHeld, setWalkHeld] = useState(false);
+  const [viewport, setViewport] = useState<{ width: number; height: number }>(() =>
+    typeof window !== 'undefined'
+      ? { width: window.innerWidth, height: window.innerHeight }
+      : { width: 390, height: 844 },
+  );
 
   const stopReelHold = () => {
     if (reelHoldIntervalRef.current !== null) {
@@ -92,9 +121,51 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     }
   };
 
-  useEffect(() => stopReelHold, []);
+  const stopLetOutHold = () => {
+    if (letOutHoldIntervalRef.current !== null) {
+      window.clearInterval(letOutHoldIntervalRef.current);
+      letOutHoldIntervalRef.current = null;
+    }
+  };
 
-  const MAX_MOVE_RADIUS = 26;
+  useEffect(() => {
+    const syncViewport = () => {
+      setViewport({
+        width: window.innerWidth || 390,
+        height: window.innerHeight || 844,
+      });
+    };
+    window.addEventListener('resize', syncViewport);
+    window.addEventListener('orientationchange', syncViewport);
+    return () => {
+      window.removeEventListener('resize', syncViewport);
+      window.removeEventListener('orientationchange', syncViewport);
+      stopReelHold();
+      stopLetOutHold();
+    };
+  }, []);
+
+  // Automatically clear flight-only intervals if kite lands / is stowed
+  useEffect(() => {
+    if (kiteMode !== 'flying') {
+      stopReelHold();
+      stopLetOutHold();
+    }
+  }, [kiteMode]);
+
+  const resolvedHud = mobileHud ?? createDefaultMobileHudConfig();
+  const hudState: MobileHudStateKey = kiteMode === 'flying' ? 'flying' : 'stowed';
+  const activeLayoutMap = resolvedHud[hudState];
+  const widgetIds = getWidgetIdsForHudState(hudState);
+
+  const joystickRect = computeMobileHudWidgetRect(
+    'joystick',
+    activeLayoutMap.joystick,
+    viewport.width,
+    viewport.height,
+    8,
+  );
+  const maxMoveRadius = Math.max(18, Math.round(joystickRect.width * 0.3));
 
   const updateStick = (clientX: number, clientY: number) => {
     const el = stickRef.current;
@@ -105,19 +176,489 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     let dx = clientX - cx;
     let dy = clientY - cy;
     const dist = Math.hypot(dx, dy);
-    if (dist > MAX_MOVE_RADIUS) {
-      dx = (dx / dist) * MAX_MOVE_RADIUS;
-      dy = (dy / dist) * MAX_MOVE_RADIUS;
+    if (dist > maxMoveRadius) {
+      dx = (dx / dist) * maxMoveRadius;
+      dy = (dy / dist) * maxMoveRadius;
     }
     setKnobOffset({ x: dx, y: dy });
-    onMove(dx / MAX_MOVE_RADIUS, -dy / MAX_MOVE_RADIUS);
+    onMove(dx / maxMoveRadius, -dy / maxMoveRadius);
+  };
+
+  const visualState = {
+    kiteMode,
+    canCollect,
+    isPulling,
+    isSpinning,
+    isSprintActive: mobileSprintActive,
+    isWalkHeld: walkHeld,
+    coins,
+    nearbyCutKiteName,
+    knobOffset,
+  };
+
+  const renderWidget = (widgetId: MobileHudWidgetId) => {
+    // Desbicar starts hidden and appears ONLY when Girar is active while flying
+    if (widgetId === 'desbicar' && (hudState !== 'flying' || !isSpinning)) {
+      return null;
+    }
+
+    const layout = activeLayoutMap[widgetId];
+    const rect = computeMobileHudWidgetRect(
+      widgetId,
+      layout,
+      viewport.width,
+      viewport.height,
+      8,
+    );
+
+    const commonPosStyle: React.CSSProperties = {
+      left: `${rect.left}px`,
+      top: `${rect.top}px`,
+      width: `${rect.width}px`,
+      height: `${rect.height}px`,
+      opacity: layout.opacity,
+    };
+
+    if (widgetId === 'joystick') {
+      return (
+        <div
+          key={widgetId}
+          ref={stickRef}
+          data-testid="mobile-joystick"
+          style={commonPosStyle}
+          className="fixed z-10 pointer-events-auto touch-none"
+          onTouchStart={(e) => {
+            e.stopPropagation();
+            if (stickTouchId.current !== null) return;
+            const t = e.changedTouches[0];
+            stickTouchId.current = t.identifier;
+            updateStick(t.clientX, t.clientY);
+          }}
+          onTouchMove={(e) => {
+            e.stopPropagation();
+            for (let i = 0; i < e.changedTouches.length; i++) {
+              const t = e.changedTouches[i];
+              if (t.identifier === stickTouchId.current) {
+                updateStick(t.clientX, t.clientY);
+                break;
+              }
+            }
+          }}
+          onTouchEnd={(e) => {
+            e.stopPropagation();
+            for (let i = 0; i < e.changedTouches.length; i++) {
+              if (e.changedTouches[i].identifier === stickTouchId.current) {
+                stickTouchId.current = null;
+                setKnobOffset({ x: 0, y: 0 });
+                onMove(0, 0);
+              }
+            }
+          }}
+          onTouchCancel={() => {
+            stickTouchId.current = null;
+            setKnobOffset({ x: 0, y: 0 });
+            onMove(0, 0);
+          }}
+        >
+          <MobileHudWidgetView
+            widgetId="joystick"
+            widthPx={rect.width}
+            heightPx={rect.height}
+            state={visualState}
+          />
+        </div>
+      );
+    }
+
+    if (widgetId === 'money') {
+      return (
+        <div
+          key={widgetId}
+          data-testid="mobile-money"
+          style={commonPosStyle}
+          className="fixed z-10 pointer-events-none select-none"
+        >
+          <MobileHudWidgetView
+            widgetId="money"
+            widthPx={rect.width}
+            heightPx={rect.height}
+            state={visualState}
+          />
+        </div>
+      );
+    }
+
+    if (widgetId === 'walk') {
+      return (
+        <button
+          key={widgetId}
+          type="button"
+          data-testid="mobile-walk"
+          aria-label="Andar"
+          style={commonPosStyle}
+          onTouchStart={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setWalkHeld(true);
+            onWalkChange?.(true);
+          }}
+          onTouchEnd={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setWalkHeld(false);
+            onWalkChange?.(false);
+          }}
+          onTouchCancel={() => {
+            setWalkHeld(false);
+            onWalkChange?.(false);
+          }}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            setWalkHeld(true);
+            onWalkChange?.(true);
+          }}
+          onMouseUp={() => {
+            setWalkHeld(false);
+            onWalkChange?.(false);
+          }}
+          onMouseLeave={() => {
+            if (walkHeld) {
+              setWalkHeld(false);
+              onWalkChange?.(false);
+            }
+          }}
+          className="fixed z-10 pointer-events-auto touch-none cursor-pointer"
+        >
+          <MobileHudWidgetView
+            widgetId="walk"
+            widthPx={rect.width}
+            heightPx={rect.height}
+            state={visualState}
+          />
+        </button>
+      );
+    }
+
+    if (widgetId === 'sprint') {
+      return (
+        <button
+          key={widgetId}
+          type="button"
+          data-testid="mobile-sprint"
+          aria-label="Correr mais rápido"
+          aria-pressed={mobileSprintActive}
+          style={commonPosStyle}
+          onTouchStart={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onSprintToggle?.();
+          }}
+          className="fixed z-10 pointer-events-auto touch-none cursor-pointer"
+        >
+          <MobileHudWidgetView
+            widgetId="sprint"
+            widthPx={rect.width}
+            heightPx={rect.height}
+            state={visualState}
+          />
+        </button>
+      );
+    }
+
+    if (widgetId === 'jump') {
+      return (
+        <button
+          key={widgetId}
+          type="button"
+          data-testid="mobile-jump"
+          aria-label="Pular"
+          style={commonPosStyle}
+          onTouchStart={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onJumpChange(true);
+          }}
+          onTouchEnd={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onJumpChange(false);
+          }}
+          onTouchCancel={() => onJumpChange(false)}
+          onClick={(e) => {
+            e.stopPropagation();
+            onJumpChange(true);
+            window.setTimeout(() => onJumpChange(false), 100);
+          }}
+          className="fixed z-10 pointer-events-auto touch-none cursor-pointer"
+        >
+          <MobileHudWidgetView
+            widgetId="jump"
+            widthPx={rect.width}
+            heightPx={rect.height}
+            state={visualState}
+          />
+        </button>
+      );
+    }
+
+    if (widgetId === 'inventory') {
+      return (
+        <button
+          key={widgetId}
+          type="button"
+          data-testid="mobile-inventory-btn"
+          aria-label="Abrir Inventário"
+          style={commonPosStyle}
+          onTouchStart={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenInventory?.();
+          }}
+          className="fixed z-10 pointer-events-auto touch-none cursor-pointer"
+        >
+          <MobileHudWidgetView
+            widgetId="inventory"
+            widthPx={rect.width}
+            heightPx={rect.height}
+            state={visualState}
+          />
+        </button>
+      );
+    }
+
+    if (widgetId === 'settings') {
+      return (
+        <button
+          key={widgetId}
+          type="button"
+          data-testid="mobile-settings-btn"
+          aria-label="Abrir Configurações"
+          style={commonPosStyle}
+          onTouchStart={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenSettings?.();
+          }}
+          className="fixed z-10 pointer-events-auto touch-none cursor-pointer"
+        >
+          <MobileHudWidgetView
+            widgetId="settings"
+            widthPx={rect.width}
+            heightPx={rect.height}
+            state={visualState}
+          />
+        </button>
+      );
+    }
+
+    if (widgetId === 'kiteAction') {
+      return (
+        <button
+          key={widgetId}
+          type="button"
+          data-testid="mobile-collect-launch"
+          aria-label={kiteMode === 'flying' ? 'Guardar Pipa' : 'Empinar Pipa'}
+          style={commonPosStyle}
+          onTouchStart={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onCollectOrLaunch();
+          }}
+          className="fixed z-10 pointer-events-auto touch-none cursor-pointer"
+        >
+          <MobileHudWidgetView
+            widgetId="kiteAction"
+            widthPx={rect.width}
+            heightPx={rect.height}
+            state={visualState}
+          />
+        </button>
+      );
+    }
+
+    if (widgetId === 'pull') {
+      return (
+        <button
+          key={widgetId}
+          type="button"
+          data-testid="mobile-pull"
+          aria-label="Puxar linha"
+          style={commonPosStyle}
+          onTouchStart={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onPullChange(true);
+          }}
+          onTouchEnd={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onPullChange(false);
+          }}
+          onTouchCancel={() => onPullChange(false)}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            onPullChange(true);
+          }}
+          onMouseUp={() => onPullChange(false)}
+          onMouseLeave={() => onPullChange(false)}
+          className="fixed z-10 pointer-events-auto touch-none cursor-pointer"
+        >
+          <MobileHudWidgetView
+            widgetId="pull"
+            widthPx={rect.width}
+            heightPx={rect.height}
+            state={visualState}
+          />
+        </button>
+      );
+    }
+
+    if (widgetId === 'spin') {
+      return (
+        <button
+          key={widgetId}
+          type="button"
+          data-testid="mobile-spin-toggle"
+          aria-label="Girar pipa"
+          aria-pressed={isSpinning}
+          style={commonPosStyle}
+          onTouchStart={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleSpin?.();
+          }}
+          className="fixed z-10 pointer-events-auto touch-none cursor-pointer"
+        >
+          <MobileHudWidgetView
+            widgetId="spin"
+            widthPx={rect.width}
+            heightPx={rect.height}
+            state={visualState}
+          />
+        </button>
+      );
+    }
+
+    if (widgetId === 'desbicar') {
+      return (
+        <button
+          key={widgetId}
+          type="button"
+          data-testid="mobile-desbicar"
+          aria-label="Desbicar pipa"
+          style={commonPosStyle}
+          onTouchStart={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onDesbique?.();
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onDesbique?.();
+          }}
+          className="fixed z-10 pointer-events-auto touch-none cursor-pointer"
+        >
+          <MobileHudWidgetView
+            widgetId="desbicar"
+            widthPx={rect.width}
+            heightPx={rect.height}
+            state={visualState}
+          />
+        </button>
+      );
+    }
+
+    if (widgetId === 'reel') {
+      return (
+        <button
+          key={widgetId}
+          type="button"
+          data-testid="mobile-reel-in"
+          aria-label="Enrolar linha"
+          style={commonPosStyle}
+          onTouchStart={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onReelIn();
+            stopReelHold();
+            reelHoldIntervalRef.current = window.setInterval(onReelIn, 90);
+          }}
+          onTouchEnd={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            stopReelHold();
+          }}
+          onTouchCancel={stopReelHold}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            onReelIn();
+            stopReelHold();
+            reelHoldIntervalRef.current = window.setInterval(onReelIn, 90);
+          }}
+          onMouseUp={stopReelHold}
+          onMouseLeave={stopReelHold}
+          className="fixed z-10 pointer-events-auto touch-none cursor-pointer"
+        >
+          <MobileHudWidgetView
+            widgetId="reel"
+            widthPx={rect.width}
+            heightPx={rect.height}
+            state={visualState}
+          />
+        </button>
+      );
+    }
+
+    // descarregar
+    return (
+      <button
+        key={widgetId}
+        type="button"
+        data-testid="mobile-descarregar"
+        aria-label="Descarregar linha"
+        style={commonPosStyle}
+        onTouchStart={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onLetOut?.();
+          stopLetOutHold();
+          letOutHoldIntervalRef.current = window.setInterval(() => onLetOut?.(), 90);
+        }}
+        onTouchEnd={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          stopLetOutHold();
+        }}
+        onTouchCancel={stopLetOutHold}
+        onMouseDown={(e) => {
+          e.stopPropagation();
+          onLetOut?.();
+          stopLetOutHold();
+          letOutHoldIntervalRef.current = window.setInterval(() => onLetOut?.(), 90);
+        }}
+        onMouseUp={stopLetOutHold}
+        onMouseLeave={stopLetOutHold}
+        className="fixed z-10 pointer-events-auto touch-none cursor-pointer"
+      >
+        <MobileHudWidgetView
+          widgetId="descarregar"
+          widthPx={rect.width}
+          heightPx={rect.height}
+          state={visualState}
+        />
+      </button>
+    );
   };
 
   return (
-    <div className="fixed inset-0 z-15 pointer-events-none select-none">
-      {/* Upper/Center Touch-Drag Camera Look Zone */}
+    <div
+      data-testid="mobile-controls"
+      data-hud-state={hudState}
+      className="fixed inset-0 z-15 pointer-events-none select-none"
+    >
+      {/* Full-viewport Touch-Drag Camera Look Zone behind customizable controls */}
       <div
-        className="fixed top-16 right-0 bottom-52 left-1/3 pointer-events-auto touch-none"
+        className="fixed inset-0 z-0 pointer-events-auto touch-none"
         onTouchStart={(e) => {
           if (lookTouchId.current !== null) return;
           const t = e.changedTouches[0];
@@ -148,294 +689,123 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         }}
       />
 
-      {/* Bottom-Left Virtual Movement Analog Stick */}
-      <div
-        ref={stickRef}
-        data-testid="mobile-joystick"
-        className="fixed bottom-4 left-3 w-20 h-20 rounded-full bg-[#162230]/75 border-2 border-[#EAB308]/80 pointer-events-auto touch-none flex items-center justify-center shadow-lg"
-        onTouchStart={(e) => {
-          if (stickTouchId.current !== null) return;
-          const t = e.changedTouches[0];
-          stickTouchId.current = t.identifier;
-          updateStick(t.clientX, t.clientY);
-        }}
-        onTouchMove={(e) => {
-          for (let i = 0; i < e.changedTouches.length; i++) {
-            const t = e.changedTouches[i];
-            if (t.identifier === stickTouchId.current) {
-              updateStick(t.clientX, t.clientY);
-              break;
-            }
-          }
-        }}
-        onTouchEnd={(e) => {
-          for (let i = 0; i < e.changedTouches.length; i++) {
-            if (e.changedTouches[i].identifier === stickTouchId.current) {
-              stickTouchId.current = null;
-              setKnobOffset({ x: 0, y: 0 });
-              onMove(0, 0);
-            }
-          }
-        }}
-        onTouchCancel={() => {
-          stickTouchId.current = null;
-          setKnobOffset({ x: 0, y: 0 });
-          onMove(0, 0);
-        }}
-      >
-        <div
-          className="w-8 h-8 rounded-full bg-[#EAB308] border-2 border-[#131E29] shadow-md"
-          style={{
-            transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)`,
-          }}
-        />
-      </div>
-
-      {/* Bottom-Right Kite & Jump Action Cluster (Solto = Desbique, Segurar PUXAR = Puxão) */}
-      <div className="fixed bottom-4 right-3 flex items-end gap-2 pointer-events-auto">
-        <div className="flex flex-col gap-1.5">
-          {equippedMarimbaName &&
-            onMarimbaPressStart &&
-            onMarimbaPressEnd &&
-            kiteMode !== 'flying' &&
-            !isRidingBike &&
-            !isDrivingCar && (
-              <button
-                type="button"
-                data-testid="mobile-marimba-btn"
-                onTouchStart={(e) => {
-                  e.preventDefault();
-                  onMarimbaPressStart();
-                }}
-                onTouchEnd={(e) => {
-                  e.preventDefault();
-                  onMarimbaPressEnd();
-                }}
-                onTouchCancel={onMarimbaPressEnd}
-                onMouseDown={onMarimbaPressStart}
-                onMouseUp={onMarimbaPressEnd}
-                className="w-full h-9 rounded-lg bg-[#F59E0B] active:bg-[#FBBF24] border-2 border-[#131E29] text-[#131E29] font-black text-[11px] tracking-wide shadow-md touch-none"
-              >
-                {marimbaPhase === 'charging'
-                  ? 'SOLTAR MARIMBA!'
-                  : marimbaPhase === 'flying' ||
-                      marimbaPhase === 'snagged_target' ||
-                      marimbaPhase === 'reeling'
-                    ? 'RECOLHER MARIMBA (H)'
-                    : 'ARREMESSAR MARIMBA (H)'}
-              </button>
-            )}
-          {equippedBambooName && onBambooPoke && kiteMode !== 'flying' && !isRidingBike && (
+      {/* Contextual Action Dock (shops, vehicles, marimba, bamboo, loose lines) */}
+      <div className="fixed left-3 top-[186px] z-10 flex flex-col gap-1.5 max-w-[180px] pointer-events-auto">
+        {equippedMarimbaName &&
+          onMarimbaPressStart &&
+          onMarimbaPressEnd &&
+          kiteMode !== 'flying' &&
+          !isRidingBike &&
+          !isDrivingCar && (
             <button
               type="button"
-              data-testid="mobile-bamboo-poke-btn"
-              onClick={onBambooPoke}
-              className="w-full h-9 rounded-lg bg-[#65A30D] active:bg-[#84CC16] border-2 border-[#131E29] text-[#052E16] font-black text-[11px] tracking-wide shadow-md touch-none"
-            >
-              CUTUCAR BAMBU (F)
-            </button>
-          )}
-          {nearbyGrabbableLineKiteName && onGrabTrailingLine && (
-            <button
-              type="button"
-              data-testid="mobile-grab-line-btn"
-              onClick={onGrabTrailingLine}
-              className="w-full h-9 rounded-lg bg-[#38BDF8] active:bg-[#7DD3FC] border-2 border-[#131E29] text-[#082F49] font-black text-[11px] tracking-wide shadow-md touch-none"
-            >
-              PEGAR LINHA (T)
-            </button>
-          )}
-          {canTieRecoveredLine && onTieRecoveredLine && (
-            <button
-              type="button"
-              data-testid="mobile-tie-line-btn"
-              onClick={onTieRecoveredLine}
-              className="w-full h-9 rounded-lg bg-[#FACC15] active:bg-[#FDE047] border-2 border-[#131E29] text-[#131E29] font-black text-[11px] tracking-wide shadow-md touch-none"
-            >
-              AMARRAR LINHA (B)
-            </button>
-          )}
-          {(nearShopCounter || nearBikeShopCounter || nearCarSpawner) && (
-            <button
-              type="button"
-              data-testid="mobile-shop-interact"
-              onClick={onOpenShop}
-              className="w-full h-9 rounded-lg bg-[#EAB308] active:bg-[#FACC15] border-2 border-[#131E29] text-[#131E29] font-black text-[11px] tracking-wide shadow-md touch-none"
-            >
-              {nearBikeShopCounter
-                ? 'BICICLETARIA (G)'
-                : nearShopCounter
-                ? 'LOJA (G)'
-                : 'GARAGEM CARRO (G)'}
-            </button>
-          )}
-          {(nearPlayerCar || isDrivingCar) && onToggleCar && (
-            <button
-              type="button"
-              data-testid="mobile-car-toggle-btn"
-              onClick={onToggleCar}
-              className={`w-full h-8 rounded-lg border-2 border-[#131E29] font-black text-[10px] tracking-wide shadow-md touch-none ${
-                isDrivingCar
-                  ? 'bg-[#EF4444] text-white'
-                  : 'bg-[#FACC15] text-[#131E29]'
-              }`}
-            >
-              {isDrivingCar ? 'SAIR DO CARRO (V)' : 'ENTRAR NO CARRO (V)'}
-            </button>
-          )}
-          {isDrivingCar && onSwitchCarSeat && (
-            <button
-              type="button"
-              data-testid="mobile-car-seat-btn"
-              onClick={onSwitchCarSeat}
-              className="w-full h-8 rounded-lg bg-[#38BDF8] active:bg-[#7DD3FC] border-2 border-[#131E29] text-[#082F49] font-black text-[10px] tracking-wide shadow-md touch-none"
-            >
-              TROCAR BANCO (G)
-            </button>
-          )}
-          {hasOwnedBike && onToggleBikeMount && (
-            <button
-              type="button"
-              data-testid="mobile-bike-toggle-btn"
-              onClick={onToggleBikeMount}
-              className={`w-full h-8 rounded-lg border-2 border-[#131E29] font-black text-[10px] tracking-wide shadow-md touch-none ${
-                isRidingBike
-                  ? 'bg-[#EF4444] text-white'
-                  : 'bg-[#38BDF8] text-[#082F49]'
-              }`}
-            >
-              {isRidingBike ? 'DESCER BIKE (B)' : 'BICICLETA (B)'}
-            </button>
-          )}
-          {onOpenInventory && (
-            <button
-              type="button"
-              data-testid="mobile-inventory-btn"
-              onClick={onOpenInventory}
-              className="w-full h-8 rounded-lg bg-[#0B84FF] active:bg-[#38BDF8] border-2 border-[#131E29] text-white font-black text-[10px] tracking-wide shadow-md touch-none"
-            >
-              INVENTÁRIO (I)
-            </button>
-          )}
-          {onToggleCameraMode && (
-            <button
-              type="button"
-              data-testid="mobile-camera-btn"
-              onClick={onToggleCameraMode}
-              className="w-full h-8 rounded-lg bg-[#162230]/90 active:bg-[#1E2F42] border-2 border-[#38BDF8]/80 text-[#7DD3FC] font-black text-[10px] tracking-wide shadow-md touch-none"
-            >
-              {cameraMode === 'third_person' ? 'CÂMERA: 3ª PESSOA' : 'CÂMERA: 1ª PESSOA'}
-            </button>
-          )}
-          <div className="flex gap-1.5">
-            <button
-              type="button"
-              data-testid="mobile-collect-launch"
-              onClick={onCollectOrLaunch}
-              className={`w-16 h-9 rounded-lg border-2 border-[#131E29] font-black text-[10px] tracking-wide shadow-md touch-none ${
-                nearbyCutKiteName
-                  ? 'bg-[#4ADE80] text-[#052E16]'
-                  : kiteMode === 'stowed'
-                  ? 'bg-[#22C55E] text-[#052E16]'
-                  : kiteMode === 'lost'
-                  ? 'bg-[#7F1D1D] text-[#FECACA]'
-                  : canCollect
-                  ? 'bg-[#FACC15] text-[#131E29]'
-                  : 'bg-[#1E2F42]/90 text-[#CBD5E1] border-[#64748B]'
-              }`}
-            >
-              {nearbyCutKiteName
-                ? 'PEGAR PIPA'
-                : kiteMode === 'stowed'
-                ? 'LANÇAR'
-                : kiteMode === 'lost'
-                ? 'PERDIDA'
-                : 'PEGAR'}
-            </button>
-
-            <button
-              type="button"
-              aria-label="Pular"
-              data-testid="mobile-jump"
+              data-testid="mobile-marimba-btn"
               onTouchStart={(e) => {
                 e.preventDefault();
-                onJumpChange(true);
+                e.stopPropagation();
+                onMarimbaPressStart();
               }}
               onTouchEnd={(e) => {
                 e.preventDefault();
-                onJumpChange(false);
+                e.stopPropagation();
+                onMarimbaPressEnd();
               }}
-              onTouchCancel={() => onJumpChange(false)}
-              onClick={() => {
-                onJumpChange(true);
-                window.setTimeout(() => onJumpChange(false), 100);
-              }}
-              className="w-16 h-9 rounded-lg bg-[#162230]/90 active:bg-[#1E2F42] border-2 border-[#EAB308]/80 text-[#FACC15] font-black text-[10px] tracking-wide shadow-md touch-none"
+              onTouchCancel={onMarimbaPressEnd}
+              onMouseDown={onMarimbaPressStart}
+              onMouseUp={onMarimbaPressEnd}
+              className="px-3 h-9 rounded-lg bg-[#F59E0B] active:bg-[#FBBF24] border-2 border-[#131E29] text-[#131E29] font-black text-[11px] tracking-wide shadow-md touch-none cursor-pointer"
             >
-              PULAR
+              {marimbaPhase === 'charging'
+                ? 'SOLTAR MARIMBA!'
+                : marimbaPhase === 'flying' ||
+                    marimbaPhase === 'snagged_target' ||
+                    marimbaPhase === 'reeling'
+                  ? 'RECOLHER MARIMBA'
+                  : 'ARREMESSAR MARIMBA'}
             </button>
-          </div>
-
-          <div className="flex gap-1.5">
-            {onToggleSpin && kiteMode === 'flying' && (
-              <button
-                type="button"
-                data-testid="mobile-spin-toggle"
-                onClick={onToggleSpin}
-                className={`w-16 h-10 rounded-xl border-2 border-[#131E29] font-black text-[10px] leading-tight shadow-md touch-none ${
-                  isSpinning
-                    ? 'bg-[#38BDF8] text-[#082F49]'
-                    : 'bg-[#162230]/90 text-[#FDE68A] border-[#EAB308]/80'
-                }`}
-              >
-                {isSpinning ? 'PARAR' : 'GIRAR'}
-              </button>
-            )}
-            <button
-              type="button"
-              data-testid="mobile-reel-in"
-              onTouchStart={(e) => {
-                e.preventDefault();
-                onReelIn();
-                stopReelHold();
-                reelHoldIntervalRef.current = window.setInterval(onReelIn, 90);
-              }}
-              onTouchEnd={(e) => {
-                e.preventDefault();
-                stopReelHold();
-              }}
-              onTouchCancel={stopReelHold}
-              onClick={() => {
-                if (reelHoldIntervalRef.current === null) onReelIn();
-              }}
-              className="flex-1 h-10 px-2 rounded-xl bg-[#162230]/90 active:bg-[#1E2F42] border-2 border-[#38BDF8]/80 text-[#BAE6FD] font-black text-[10px] leading-tight shadow-md touch-none"
-            >
-              RECOLHER LINHA
-            </button>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          data-testid="mobile-pull"
-          onTouchStart={(e) => {
-            e.preventDefault();
-            onPullChange(true);
-          }}
-          onTouchEnd={(e) => {
-            e.preventDefault();
-            onPullChange(false);
-          }}
-          onTouchCancel={() => onPullChange(false)}
-          onMouseDown={() => onPullChange(true)}
-          onMouseUp={() => onPullChange(false)}
-          onMouseLeave={() => onPullChange(false)}
-          className="w-24 h-[82px] rounded-xl bg-[#22C55E] active:bg-[#4ADE80] border-2 border-[#131E29] text-[#052E16] font-black text-xs leading-tight tracking-wide shadow-md touch-none flex flex-col items-center justify-center"
-        >
-          <span>PUXAR</span>
-          <span className="text-[9px] font-bold opacity-85">SOLTAR=DESBIQUE</span>
-        </button>
+          )}
+        {equippedBambooName && onBambooPoke && kiteMode !== 'flying' && !isRidingBike && (
+          <button
+            type="button"
+            data-testid="mobile-bamboo-poke-btn"
+            onClick={onBambooPoke}
+            className="px-3 h-9 rounded-lg bg-[#65A30D] active:bg-[#84CC16] border-2 border-[#131E29] text-[#052E16] font-black text-[11px] tracking-wide shadow-md touch-none cursor-pointer"
+          >
+            CUTUCAR BAMBU
+          </button>
+        )}
+        {nearbyGrabbableLineKiteName && onGrabTrailingLine && (
+          <button
+            type="button"
+            data-testid="mobile-grab-line-btn"
+            onClick={onGrabTrailingLine}
+            className="px-3 h-9 rounded-lg bg-[#38BDF8] active:bg-[#7DD3FC] border-2 border-[#131E29] text-[#082F49] font-black text-[11px] tracking-wide shadow-md touch-none cursor-pointer"
+          >
+            PEGAR LINHA
+          </button>
+        )}
+        {canTieRecoveredLine && onTieRecoveredLine && (
+          <button
+            type="button"
+            data-testid="mobile-tie-line-btn"
+            onClick={onTieRecoveredLine}
+            className="px-3 h-9 rounded-lg bg-[#FACC15] active:bg-[#FDE047] border-2 border-[#131E29] text-[#131E29] font-black text-[11px] tracking-wide shadow-md touch-none cursor-pointer"
+          >
+            AMARRAR LINHA
+          </button>
+        )}
+        {(nearShopCounter || nearBikeShopCounter || nearCarSpawner) && (
+          <button
+            type="button"
+            data-testid="mobile-shop-interact"
+            onClick={onOpenShop}
+            className="px-3 h-9 rounded-lg bg-[#EAB308] active:bg-[#FACC15] border-2 border-[#131E29] text-[#131E29] font-black text-[11px] tracking-wide shadow-md touch-none cursor-pointer"
+          >
+            {nearBikeShopCounter
+              ? 'BICICLETARIA'
+              : nearShopCounter
+                ? 'LOJA'
+                : 'GARAGEM CARRO'}
+          </button>
+        )}
+        {(nearPlayerCar || isDrivingCar) && onToggleCar && (
+          <button
+            type="button"
+            data-testid="mobile-car-toggle-btn"
+            onClick={onToggleCar}
+            className={`px-3 h-8 rounded-lg border-2 border-[#131E29] font-black text-[10px] tracking-wide shadow-md touch-none cursor-pointer ${
+              isDrivingCar ? 'bg-[#EF4444] text-white' : 'bg-[#FACC15] text-[#131E29]'
+            }`}
+          >
+            {isDrivingCar ? 'SAIR DO CARRO' : 'ENTRAR NO CARRO'}
+          </button>
+        )}
+        {isDrivingCar && onSwitchCarSeat && (
+          <button
+            type="button"
+            data-testid="mobile-car-seat-btn"
+            onClick={onSwitchCarSeat}
+            className="px-3 h-8 rounded-lg bg-[#38BDF8] active:bg-[#7DD3FC] border-2 border-[#131E29] text-[#082F49] font-black text-[10px] tracking-wide shadow-md touch-none cursor-pointer"
+          >
+            TROCAR BANCO
+          </button>
+        )}
+        {hasOwnedBike && onToggleBikeMount && (
+          <button
+            type="button"
+            data-testid="mobile-bike-toggle-btn"
+            onClick={onToggleBikeMount}
+            className={`px-3 h-8 rounded-lg border-2 border-[#131E29] font-black text-[10px] tracking-wide shadow-md touch-none cursor-pointer ${
+              isRidingBike ? 'bg-[#EF4444] text-white' : 'bg-[#38BDF8] text-[#082F49]'
+            }`}
+          >
+            {isRidingBike ? 'DESCER BIKE' : 'SUBIR NA BIKE'}
+          </button>
+        )}
       </div>
+
+      {/* Customizable HUD Controls for Active State */}
+      {widgetIds.map((widgetId) => renderWidget(widgetId))}
     </div>
   );
 };

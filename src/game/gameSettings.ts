@@ -1,3 +1,7 @@
+import {
+  createDefaultMobileHudConfig,
+  sanitizeMobileHudConfig,
+} from './mobileHudLayout';
 import type {
   GameSettings,
   GraphicsQuality,
@@ -595,6 +599,7 @@ export function createDefaultGameSettings(): GameSettings {
     reducedParticles: false,
     showFps: false,
     keybinds: { ...DEFAULT_KEYBINDS },
+    mobileHud: createDefaultMobileHudConfig(),
   };
 }
 
@@ -711,6 +716,7 @@ export function sanitizeGameSettings(raw: unknown): GameSettings {
       zoomIn: validCode(rawKb.zoomIn, def.keybinds.zoomIn),
       zoomOut: validCode(rawKb.zoomOut, def.keybinds.zoomOut),
     },
+    mobileHud: sanitizeMobileHudConfig(obj.mobileHud),
   };
 }
 
@@ -843,22 +849,22 @@ export interface PlayableMapDefinition {
 export const MAP_DEFINITIONS: readonly PlayableMapDefinition[] = [
   {
     id: 'bairro_livre',
-    name: 'Bairro Aberto',
-    subtitle: 'Empine nas lajes, ruas e campinho do bairro!',
-    regionLabel: 'Comunidade · Morro · Festival',
+    name: 'Bairro + Favela',
+    subtitle: 'Empine nas lajes do morro, ruas e campinho do bairro!',
+    regionLabel: 'Comunidade · Morro · Campinho',
     description:
-      'Mundo aberto completo do Bairro Aberto com campinho, lojas, favela, festival de pipas e estradas.',
+      'Bairro e favela completos com lajes do morro, campinho do alto, lojas de pipa e bicicleta e ruas movimentadas.',
     tips: [
       'Dica: Use a tecla E para lançar sua pipa no céu!',
       'Dica: Suba nas lajes do morro para pegar vento mais forte e visão livre!',
       'Dica: Visite a loja do Seu Zé no largo para personalizar seda e varetas!',
       'Dica: Segure o botão esquerdo do mouse para dar puxão e desbique!',
-      'Dica: Pegue o carro amarelo com V para explorar o bairro até o Festival!',
+      'Dica: Pegue o carro com V na garagem grátis do bairro para passear pelas ruas!',
     ],
   },
   {
     id: 'pipao_rabioludo',
-    name: 'Pipão Rabioludo',
+    name: 'Canavial de Pipão',
     subtitle: 'Entre no canavial e encontre os pipões perdidos!',
     regionLabel: 'Área Aberta · Estradas de Terra · Canavial Gigante',
     description:
@@ -868,7 +874,22 @@ export const MAP_DEFINITIONS: readonly PlayableMapDefinition[] = [
       'Dica: Acompanhe a direção do vento ao cortar um pipão para achar onde ele caiu na cana!',
       'Dica: Os carros circulam pelas estradas de terra e carreadores; explore o canavial a pé!',
       'Dica: Use o zoom [Q/X] para observar os pipões cruzando acima da plantação!',
-      'Dica: Equipe um bambu na Barraca do Bambu se quiser alcançar pipas presas no alto!',
+      'Dica: Equipe um bambu na Barraca do Bambu no Festival para alcançar pipas presas no alto!',
+    ],
+  },
+  {
+    id: 'festival',
+    name: 'Festival',
+    subtitle: 'Solte pipa no festival aberto entre barracas e mata!',
+    regionLabel: 'Estacionamento · Barracas · Mata Fechada',
+    description:
+      'Arena de festival em campo aberto com estacionamento, barracas, público, Barraca de Bambu e trilha na mata.',
+    tips: [
+      'Dica: Visite a Barraca de Bambu na alameda sul para comprar bambus e marimbas!',
+      'Dica: Entre na trilha da mata para recuperar pipas presas nos galhos com o bambu [F] ou marimba [H]!',
+      'Dica: Use o Editor F10 para posicionar bots no Festival e criar grandes combates no céu!',
+      'Dica: Pegue o carro grátis na entrada do estacionamento com [V] para percorrer toda a arena!',
+      'Dica: Segure o botão esquerdo do mouse para dar puxão e use o direito para girar no desbique!',
     ],
   },
 ];
@@ -884,6 +905,7 @@ export const INITIAL_LOADING_TIPS: readonly string[] = [
 export const MAP_PREVIEW_IMAGES: Record<PlayableMapId, string> = {
   bairro_livre: '/assets/aistudio/Captura_de_tela_2026-12-07_180206_cb794eb5.png',
   pipao_rabioludo: '/assets/aistudio/Captura_de_tela_2026-12-07_180249_b66de914.png',
+  festival: '/assets/aistudio/Captura_de_tela_2026-12-13_094823_348a59ff.png',
 };
 
 export const LOBBY_BACKGROUND_IMAGE =
@@ -905,6 +927,14 @@ export function getMapSpawnPoint(mapId: PlayableMapId): MapSpawnPoint {
       z: 2088,
       yaw: -Math.PI / 2,
       pitch: 0.04,
+    };
+  }
+  if (mapId === 'festival') {
+    return {
+      x: 0,
+      z: 2718,
+      yaw: Math.PI,
+      pitch: 0.08,
     };
   }
   return {

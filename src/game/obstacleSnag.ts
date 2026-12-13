@@ -1279,6 +1279,72 @@ export class WorldObstacleSnagIndex {
         sinY,
         tiltX: 0,
       });
+    } else if (prop.kind === 'kite_stall' || prop.kind === 'support_tent' || prop.kind === 'festival_gazebo') {
+      const hw = prop.kind === 'kite_stall' ? 2.25 : prop.kind === 'festival_gazebo' ? 1.7 : 1.72;
+      const hd = prop.kind === 'kite_stall' ? 1.42 : prop.kind === 'festival_gazebo' ? 1.7 : 1.25;
+      const hh = prop.kind === 'festival_gazebo' ? 1.55 : 1.38;
+      this.pushBox({
+        id: prop.id,
+        kind: 'prop',
+        partLabel: prop.kind === 'kite_stall' ? 'barraca de pipas' : 'barraca/tenda',
+        solid: true,
+        resistance: 0.92,
+        cx: prop.x,
+        cy: baseY + hh * sc,
+        cz: prop.z,
+        halfW: hw * sc,
+        halfH: hh * sc,
+        halfD: hd * sc,
+        cosY,
+        sinY,
+        tiltX: 0,
+      });
+    } else if (
+      prop.kind === 'festival_banner' ||
+      prop.kind === 'festival_flags' ||
+      prop.kind === 'decorative_lights'
+    ) {
+      const span = prop.kind === 'festival_banner' ? 2.9 : prop.kind === 'festival_flags' ? 2.8 : 2.6;
+      const label =
+        prop.kind === 'festival_banner'
+          ? 'faixa do festival'
+          : prop.kind === 'festival_flags'
+            ? 'bandeirinhas'
+            : 'varal de luzes';
+      this.pushCapsule({
+        id: prop.id,
+        kind: 'prop',
+        partLabel: label,
+        solid: true,
+        resistance: 0.85,
+        ax: prop.x - cosY * span * sc,
+        ay: baseY + 3.05 * sc,
+        az: prop.z + sinY * span * sc,
+        bx: prop.x + cosY * span * sc,
+        by: baseY + 3.05 * sc,
+        bz: prop.z - sinY * span * sc,
+        radius: 0.24 * sc,
+      });
+    } else if (
+      prop.kind === 'speaker_stack' ||
+      prop.kind === 'festival_spotlight' ||
+      prop.kind === 'festival_sign'
+    ) {
+      const topH = prop.kind === 'festival_spotlight' ? 2.9 : prop.kind === 'festival_sign' ? 2.4 : 1.85;
+      this.pushCapsule({
+        id: prop.id,
+        kind: 'prop',
+        partLabel: 'estrutura do festival',
+        solid: true,
+        resistance: 0.88,
+        ax: prop.x,
+        ay: baseY,
+        az: prop.z,
+        bx: prop.x,
+        by: baseY + topH * sc,
+        bz: prop.z,
+        radius: 0.45 * sc,
+      });
     }
   }
 

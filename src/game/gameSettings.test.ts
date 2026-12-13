@@ -119,14 +119,24 @@ test('Target pixel ratio caps safely for software GL and resolution presets', ()
   assert.equal(computeTargetPixelRatio('nativa', 'alta', 1440, 900, 2, false), 2);
 });
 
-test('Map definitions contain strictly Bairro Aberto and Pipão Rabioludo with clean assets and valid spawns', () => {
-  assert.equal(MAP_DEFINITIONS.length, 2);
+test('Map definitions contain Bairro + Favela, Canavial de Pipão, and Festival with clean assets and valid spawns', () => {
+  assert.equal(MAP_DEFINITIONS.length, 3);
   assert.deepEqual(
     MAP_DEFINITIONS.map((m) => m.id),
-    ['bairro_livre', 'pipao_rabioludo'],
+    ['bairro_livre', 'pipao_rabioludo', 'festival'],
   );
   assert.ok(MAP_PREVIEW_IMAGES.bairro_livre.startsWith('/assets/'));
   assert.ok(MAP_PREVIEW_IMAGES.pipao_rabioludo.startsWith('/assets/'));
+  assert.equal(
+    MAP_PREVIEW_IMAGES.festival,
+    '/assets/aistudio/Captura_de_tela_2026-12-13_094823_348a59ff.png',
+  );
+  assert.ok(
+    fs.existsSync(
+      path.join(process.cwd(), 'public', MAP_PREVIEW_IMAGES.festival.replace(/^\//, '')),
+    ),
+    'Festival preview image file must exist inside public/',
+  );
   assert.ok(!MAP_PREVIEW_IMAGES.bairro_livre.includes('bairro_c7fb36da'));
   assert.equal(
     LOBBY_BACKGROUND_IMAGE,
@@ -139,13 +149,16 @@ test('Map definitions contain strictly Bairro Aberto and Pipão Rabioludo with c
   assert.ok(INITIAL_LOADING_TIPS.length >= 3);
 
   const bairro = getMapDefinition('bairro_livre');
-  assert.equal(bairro.name, 'Bairro Aberto');
-  assert.ok(bairro.description.includes('Bairro Aberto'));
+  assert.equal(bairro.name, 'Bairro + Favela');
   assert.ok(bairro.tips.length >= 3);
 
   const pipao = getMapDefinition('pipao_rabioludo');
-  assert.equal(pipao.name, 'Pipão Rabioludo');
+  assert.equal(pipao.name, 'Canavial de Pipão');
   assert.ok(pipao.tips.length >= 3);
+
+  const festival = getMapDefinition('festival');
+  assert.equal(festival.name, 'Festival');
+  assert.ok(festival.tips.length >= 3);
 
   const bairroSpawn = getMapSpawnPoint('bairro_livre');
   assert.equal(bairroSpawn.x, 2.0);
@@ -160,6 +173,10 @@ test('Map definitions contain strictly Bairro Aberto and Pipão Rabioludo with c
     pipaoSpawn.z >= ARENA_PIPAO_BOUNDS.minZ && pipaoSpawn.z <= ARENA_PIPAO_BOUNDS.maxZ,
     'Pipão spawn Z must land inside open Arena clearing',
   );
+
+  const festivalSpawn = getMapSpawnPoint('festival');
+  assert.equal(festivalSpawn.x, 0);
+  assert.equal(festivalSpawn.z, 2718);
 });
 
 test('Key code formatter produces clean Brazilian labels', () => {

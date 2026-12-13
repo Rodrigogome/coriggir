@@ -22,8 +22,8 @@ import {
 import { buildDefaultWorldMap } from './worldLayout.ts';
 import { validateWorldMapDocument } from './worldMapData.ts';
 
-test('EDITOR_CATEGORIES covers all 10 required editor categories including Bots and Xepeiros', () => {
-  assert.equal(EDITOR_CATEGORIES.length, 10);
+test('EDITOR_CATEGORIES covers all 14 organized editor categories including shops, festival decorations, Bots and Xepeiros', () => {
+  assert.equal(EDITOR_CATEGORIES.length, 14);
   const labels = EDITOR_CATEGORIES.map((c) => c.label);
   for (const required of [
     'Casas',
@@ -33,9 +33,13 @@ test('EDITOR_CATEGORIES covers all 10 required editor categories including Bots 
     'Postes e fios',
     'Muros e calçadas',
     'Terrenos e montanhas',
+    'Lojas e barracas',
+    'Decoração do Festival',
+    'Móveis e estruturas',
+    'Iluminação',
+    'Objetos diversos',
     'Bots',
     'Xepeiros',
-    'Outros objetos',
   ]) {
     assert.ok(labels.includes(required), `Missing category: ${required}`);
     const catId = EDITOR_CATEGORIES.find((c) => c.label === required)!.id;

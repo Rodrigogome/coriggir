@@ -8,6 +8,7 @@ import {
   Monitor,
   RotateCcw,
   Settings,
+  SlidersHorizontal,
   Volume2,
   X,
   Check,
@@ -22,12 +23,15 @@ import {
   SHADOW_OPTIONS,
   SKY_TIME_OPTIONS,
 } from '../game/gameSettings';
+import { cloneMobileHudConfig } from '../game/mobileHudLayout';
 import type { GameSettings, KeyBindingsConfig } from '../game/types';
+import { MobileHudCustomizer } from './MobileHudCustomizer';
 
 export type SettingsTabId =
   | 'graficos'
   | 'audio'
   | 'controles'
+  | 'hud'
   | 'sensibilidade'
   | 'outras';
 
@@ -36,6 +40,8 @@ interface SettingsModalProps {
   onApply: (next: GameSettings) => void;
   onClose: () => void;
   onAudioPreview?: (draft: GameSettings) => void;
+  onSaveImmediate?: (next: GameSettings) => void;
+  initialTab?: SettingsTabId;
 }
 
 const TABS: ReadonlyArray<{
@@ -46,6 +52,7 @@ const TABS: ReadonlyArray<{
   { id: 'graficos', label: 'Gráficos', Icon: Monitor },
   { id: 'audio', label: 'Áudio', Icon: Volume2 },
   { id: 'controles', label: 'Controles', Icon: Gamepad2 },
+  { id: 'hud', label: 'Personalizar HUD', Icon: SlidersHorizontal },
   { id: 'sensibilidade', label: 'Sensibilidade', Icon: Crosshair },
   { id: 'outras', label: 'Outras Opções', Icon: List },
 ];
@@ -66,11 +73,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onApply,
   onClose,
   onAudioPreview,
+  onSaveImmediate,
+  initialTab = 'graficos',
 }) => {
-  const [activeTab, setActiveTab] = useState<SettingsTabId>('graficos');
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
   const [draft, setDraft] = useState<GameSettings>(() => ({
     ...settings,
     keybinds: { ...settings.keybinds },
+    mobileHud: cloneMobileHudConfig(settings.mobileHud),
   }));
   const [capturingKey, setCapturingKey] = useState<keyof KeyBindingsConfig | null>(null);
   const [deviceProfile] = useState(() => detectDeviceProfile());
@@ -79,6 +89,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setDraft({
       ...settings,
       keybinds: { ...settings.keybinds },
+      mobileHud: cloneMobileHudConfig(settings.mobileHud),
     });
   }, [settings]);
 
@@ -721,6 +732,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 </div>
               </div>
+            )}
+
+            {activeTab === 'hud' && (
+              <MobileHudCustomizer
+                value={draft.mobileHud}
+                onChange={(nextMobileHud) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    mobileHud: nextMobileHud,
+                  }))
+                }
+                onSaveNow={(nextMobileHud) => {
+                  const nextDraft = {
+                    ...draft,
+                    mobileHud: nextMobileHud,
+                  };
+                  setDraft(nextDraft);
+                  if (onSaveImmediate) {
+                    onSaveImmediate(nextDraft);
+                  } else {
+                    onApply(nextDraft);
+                  }
+                }}
+              />
             )}
 
             {activeTab === 'outras' && (

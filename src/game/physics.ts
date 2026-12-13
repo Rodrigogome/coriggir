@@ -92,6 +92,7 @@ export function resolveHorizontalCollisions(
   cylinderColliders: CylinderCollider[],
   radius: number = PLAYER_RADIUS,
   height: number = PLAYER_HEIGHT,
+  worldBounds: { minX: number; maxX: number; minZ: number; maxZ: number } = WORLD_BOUNDS,
 ): { x: number; z: number } {
   let rx = x;
   let rz = z;
@@ -154,9 +155,9 @@ export function resolveHorizontalCollisions(
       }
     }
 
-    // Clamp to playable neighborhood perimeter
-    rx = Math.max(WORLD_BOUNDS.minX + r, Math.min(WORLD_BOUNDS.maxX - r, rx));
-    rz = Math.max(WORLD_BOUNDS.minZ + r, Math.min(WORLD_BOUNDS.maxZ - r, rz));
+    // Clamp to playable map perimeter
+    rx = Math.max(worldBounds.minX + r, Math.min(worldBounds.maxX - r, rx));
+    rz = Math.max(worldBounds.minZ + r, Math.min(worldBounds.maxZ - r, rz));
   }
 
   return { x: rx, z: rz };
@@ -170,8 +171,18 @@ export function resolvePlayerCollision(
   height: number,
   boxColliders: BoxCollider[],
   cylinderColliders: CylinderCollider[],
+  worldBounds: { minX: number; maxX: number; minZ: number; maxZ: number } = WORLD_BOUNDS,
 ): { x: number; z: number } {
-  return resolveHorizontalCollisions(x, z, y, boxColliders, cylinderColliders, radius, height);
+  return resolveHorizontalCollisions(
+    x,
+    z,
+    y,
+    boxColliders,
+    cylinderColliders,
+    radius,
+    height,
+    worldBounds,
+  );
 }
 
 export interface StepResult {
@@ -186,6 +197,7 @@ export function stepPlayer(
   dt: number,
   boxColliders: BoxCollider[],
   cylinderColliders: CylinderCollider[],
+  worldBounds: { minX: number; maxX: number; minZ: number; maxZ: number } = WORLD_BOUNDS,
 ): StepResult {
   const clampedDt = Math.min(dt, 0.05);
   let justJumped = false;
@@ -349,6 +361,9 @@ export function stepPlayer(
     player.y,
     boxColliders,
     cylinderColliders,
+    PLAYER_RADIUS,
+    PLAYER_HEIGHT,
+    worldBounds,
   );
 
   const movedDist = Math.hypot(resolved.x - player.x, resolved.z - player.z);

@@ -4,6 +4,7 @@ import type {
   HouseSpec,
   HouseStyleVariant,
   LadderSide,
+  PlayableMapId,
   PoleSpec,
   RoadSegmentSpec,
   RoofStyle,
@@ -1826,7 +1827,10 @@ export function buildDefaultWorldMap(): WorldMapDocument {
   }
 }
 
-export function buildCollidersFromWorldMap(doc: WorldMapDocument): {
+export function buildCollidersFromWorldMap(
+  doc: WorldMapDocument,
+  mapId?: PlayableMapId,
+): {
   boxColliders: BoxCollider[];
   cylinderColliders: CylinderCollider[];
 } {
@@ -1920,12 +1924,13 @@ export function buildCollidersFromWorldMap(doc: WorldMapDocument): {
     });
   }
 
-  // Relocated Walkable Kite Shops (Seu Zé + Pipas da Laje), Bike Shop & Barraca de Bambu
-  boxColliders.push(
-    ...getShopColliders(),
-    ...getBikeShopColliders(),
-    ...getBambooShopColliders().boxes,
-  );
+  // Fixed map-scoped shop colliders (Bairro Kite Shop + Bike Shop in bairro_livre, Barraca de Bambu in festival)
+  if (!mapId || mapId === 'bairro_livre') {
+    boxColliders.push(...getShopColliders(), ...getBikeShopColliders());
+  }
+  if (!mapId || mapId === 'festival') {
+    boxColliders.push(...getBambooShopColliders().boxes);
+  }
 
   // Masonry & Retaining Walls (split around gates so players walk through)
   for (const w of doc.walls) {
@@ -2027,6 +2032,114 @@ export function buildCollidersFromWorldMap(doc: WorldMapDocument): {
         minY: py,
         maxY: py + 2.2 * pr.scale,
       });
+    } else if (pr.kind === 'kite_stall') {
+      const cos = Math.cos(pr.rotationY);
+      const sin = Math.sin(pr.rotationY);
+      const extX = (Math.abs(cos) * 2.1 + Math.abs(sin) * 1.15) * pr.scale;
+      const extZ = (Math.abs(sin) * 2.1 + Math.abs(cos) * 1.15) * pr.scale;
+      boxColliders.push({
+        id: `col-${pr.id}`,
+        minX: pr.x - extX,
+        maxX: pr.x + extX,
+        minZ: pr.z - extZ,
+        maxZ: pr.z + extZ,
+        minY: py,
+        maxY: py + 2.65 * pr.scale,
+      });
+    } else if (pr.kind === 'support_tent') {
+      const cos = Math.cos(pr.rotationY);
+      const sin = Math.sin(pr.rotationY);
+      const extX = (Math.abs(cos) * 1.65 + Math.abs(sin) * 1.1) * pr.scale;
+      const extZ = (Math.abs(sin) * 1.65 + Math.abs(cos) * 1.1) * pr.scale;
+      boxColliders.push({
+        id: `col-${pr.id}`,
+        minX: pr.x - extX,
+        maxX: pr.x + extX,
+        minZ: pr.z - extZ,
+        maxZ: pr.z + extZ,
+        minY: py,
+        maxY: py + 2.5 * pr.scale,
+      });
+    } else if (pr.kind === 'festival_gazebo') {
+      const cos = Math.cos(pr.rotationY);
+      const sin = Math.sin(pr.rotationY);
+      for (const [lx, lz] of [
+        [-1.6, -1.6],
+        [1.6, -1.6],
+        [-1.6, 1.6],
+        [1.6, 1.6],
+      ]) {
+        const wx = pr.x + (lx * cos + lz * sin) * pr.scale;
+        const wz = pr.z + (-lx * sin + lz * cos) * pr.scale;
+        cylinderColliders.push({
+          id: `col-${pr.id}-${lx}-${lz}`,
+          x: wx,
+          z: wz,
+          radius: 0.14 * pr.scale,
+          minY: py,
+          maxY: py + 2.3 * pr.scale,
+        });
+      }
+    } else if (pr.kind === 'festival_flags' || pr.kind === 'festival_banner' || pr.kind === 'decorative_lights') {
+      const span = pr.kind === 'festival_banner' ? 2.9 : pr.kind === 'festival_flags' ? 2.8 : 2.6;
+      const cos = Math.cos(pr.rotationY);
+      const sin = Math.sin(pr.rotationY);
+      for (const side of [-1, 1]) {
+        cylinderColliders.push({
+          id: `col-${pr.id}-${side}`,
+          x: pr.x + cos * side * span * pr.scale,
+          z: pr.z - sin * side * span * pr.scale,
+          radius: 0.14 * pr.scale,
+          minY: py,
+          maxY: py + 3.4 * pr.scale,
+        });
+      }
+    } else if (pr.kind === 'festival_table_chairs') {
+      cylinderColliders.push({
+        id: `col-${pr.id}`,
+        x: pr.x,
+        z: pr.z,
+        radius: 1.05 * pr.scale,
+        minY: py,
+        maxY: py + 0.9 * pr.scale,
+      });
+    } else if (pr.kind === 'festival_barrier') {
+      const cos = Math.cos(pr.rotationY);
+      const sin = Math.sin(pr.rotationY);
+      const extX = (Math.abs(cos) * 1.42 + Math.abs(sin) * 0.25) * pr.scale;
+      const extZ = (Math.abs(sin) * 1.42 + Math.abs(cos) * 0.25) * pr.scale;
+      boxColliders.push({
+        id: `col-${pr.id}`,
+        minX: pr.x - extX,
+        maxX: pr.x + extX,
+        minZ: pr.z - extZ,
+        maxZ: pr.z + extZ,
+        minY: py,
+        maxY: py + 1.12 * pr.scale,
+      });
+    } else if (pr.kind === 'speaker_stack' || pr.kind === 'decorative_drums') {
+      cylinderColliders.push({
+        id: `col-${pr.id}`,
+        x: pr.x,
+        z: pr.z,
+        radius: 0.65 * pr.scale,
+        minY: py,
+        maxY: py + (pr.kind === 'speaker_stack' ? 1.85 : 0.95) * pr.scale,
+      });
+    } else if (
+      pr.kind === 'festival_sign' ||
+      pr.kind === 'festival_balloons' ||
+      pr.kind === 'festival_spotlight' ||
+      pr.kind === 'trash_bin'
+    ) {
+      cylinderColliders.push({
+        id: `col-${pr.id}`,
+        x: pr.x,
+        z: pr.z,
+        radius: 0.38 * pr.scale,
+        minY: py,
+        maxY: py + 2.2 * pr.scale,
+      });
     }
   }
 
@@ -2083,7 +2196,10 @@ export function buildCollidersFromWorldMap(doc: WorldMapDocument): {
   return { boxColliders, cylinderColliders };
 }
 
-export function buildNeighborhoodData(mapDoc?: WorldMapDocument): {
+export function buildNeighborhoodData(
+  mapDoc?: WorldMapDocument,
+  mapId?: PlayableMapId,
+): {
   mapDoc: WorldMapDocument;
   houses: HouseSpec[];
   trees: TreeSpec[];
@@ -2094,7 +2210,7 @@ export function buildNeighborhoodData(mapDoc?: WorldMapDocument): {
 } {
   const doc = mapDoc ? cloneWorldMapDocument(mapDoc) : buildDefaultWorldMap();
   setActiveWorldMap(doc);
-  const { boxColliders, cylinderColliders } = buildCollidersFromWorldMap(doc);
+  const { boxColliders, cylinderColliders } = buildCollidersFromWorldMap(doc, mapId);
   return {
     mapDoc: doc,
     houses: doc.houses,

@@ -23,6 +23,10 @@ import type {
   WorldPropSpec,
 } from './types';
 import { surfaceHeightAt, terrainHeightAt } from './worldLayout';
+import {
+  buildFestivalOrShopPropGroup,
+  type FestivalPropBuildContext,
+} from './festivalPropsBuilder';
 
 export interface SharedBuilderResources {
   textures: ProceduralTextureSet;
@@ -1981,6 +1985,15 @@ export function buildWorldProps(
 
   const q = new THREE.Quaternion();
   const yAxis = new THREE.Vector3(0, 1, 0);
+  const festivalPropCtx: FestivalPropBuildContext = {
+    unitBoxGeo: res.unitBoxGeo,
+    darkSteelMat: res.darkSteelMat,
+    woodBenchMat: res.woodBenchMat,
+    concreteMat: res.concreteMat,
+    disposables,
+    castShadows,
+    cache: new Map<string, unknown>(),
+  };
 
   for (const pr of props) {
     const baseY = pr.baseY ?? surfaceHeightAt(pr.x, pr.z);
@@ -2110,6 +2123,14 @@ export function buildWorldProps(
         new THREE.Vector3(0.55 * pr.scale, 1.0 * pr.scale, 0.55 * pr.scale),
       );
       binItems.push({ matrix: mat });
+    } else {
+      const festivalProp = buildFestivalOrShopPropGroup(pr, festivalPropCtx);
+      if (festivalProp) {
+        festivalProp.position.set(pr.x, baseY, pr.z);
+        festivalProp.rotation.y = pr.rotationY;
+        festivalProp.scale.setScalar(pr.scale);
+        group.add(festivalProp);
+      }
     }
   }
 

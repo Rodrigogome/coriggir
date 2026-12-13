@@ -243,6 +243,15 @@ import {
   isPipaoRabioludoDomain,
 } from './pipaoRabioludoLayout';
 import { PipaoRabioludoWorldManager } from './pipaoRabioludoWorld';
+import {
+  filterWorldMapForMap,
+  getMapCarSpawnerAnchor,
+  getMapEditorCameraBounds,
+  getMapPlayableBounds,
+  isPlayerCarEnabledOnMap,
+  isTerrainChunkInMap,
+  mergeMapEditsIntoFullDocument,
+} from './mapPartition';
 import { LOBBY_SHOWCASE_ORIGIN, LobbyShowcaseDiorama } from './lobbyShowcase';
 import {
   applyObstacleSnagToFlyingKite,
@@ -349,6 +358,7 @@ import {
   createTreeFromPreset,
   createWallFromPreset,
   createXepeiroFromPreset,
+  getPropBoundingDimensions,
   type EditorEntityKind,
   type EditorSelection,
 } from './mapEditor';
@@ -457,10 +467,15 @@ export class ThreeEngine {
 
   private phase: GamePhase = 'initial_loading';
   private activeMapId: PlayableMapId = 'bairro_livre';
+  private activeMapLoaded: PlayableMapId | null = null;
   private settings: GameSettings = createDefaultGameSettings();
   private player: PlayerState;
   private bikeRideState: BikeRideState = createInitialBikeRideState();
-  private worldData = buildNeighborhoodData();
+  private fullWorldDoc: WorldMapDocument = buildDefaultWorldMap();
+  private worldData = buildNeighborhoodData(
+    filterWorldMapForMap(this.fullWorldDoc, 'bairro_livre'),
+    'bairro_livre',
+  );
   private colliderGrid = buildColliderSpatialGrid(
     this.worldData.boxColliders,
     this.worldData.cylinderColliders,
@@ -475,7 +490,9 @@ export class ThreeEngine {
   private isApplyingAutoQuality = false;
   private inventoryState: InventoryState = loadSavedInventory();
   private kiteCustomization: KiteCustomizationConfig = createDefaultCustomization();
+  private textures: ReturnType<typeof createProceduralTextures> | null = null;
   private sharedRes: SharedBuilderResources | null = null;
+  private terrainMat: THREE.Material | null = null;
   private terrainChunks: Array<{
     mesh: THREE.Mesh;
     geo: THREE.PlaneGeometry;
@@ -488,6 +505,8 @@ export class ThreeEngine {
   private terrainChunkMeshes: THREE.Mesh[] = [];
   private readonly _chunkFrustum = new THREE.Frustum();
   private readonly _chunkFrustumMatrix = new THREE.Matrix4();
+  private mapExclusiveGroup: THREE.Group | null = null;
+  private mapExclusiveDisposables: Array<{ dispose: () => void }> = [];
   private editableWorldGroup: THREE.Group | null = null;
   private editableBandGroups: Array<{
     group: THREE.Group;
@@ -702,9 +721,12 @@ export class ThreeEngine {
   // Mobile / virtual touch input
   private touchMoveX = 0; // -1..1
   private touchMoveY = 0; // -1..1 (positive = forward)
+  private touchWalkHeld = false;
+  private touchSprintActive = false;
   private touchJumpQueued = false;
   private touchJumpHeld = false;
   private touchPullHeld = false;
+  private touchDesbiqueStage: 'idle' | 'arm' | 'release' = 'idle';
 
   // Loop & timing
   private frameId = 0;
@@ -755,7 +777,21 @@ export class ThreeEngine {
     this.player = createInitialPlayerState();
     this.callbacks.onInitProgress?.(12, 'Inicializando motor 3D e áudio...');
     if (typeof window !== 'undefined') {
-      const atParam = new URLSearchParams(window.location.search).get('at');
+      const searchParams = new URLSearchParams(window.location.search);
+      const mapParam = searchParams.get('map');
+      const atParam = searchParams.get('at');
+      if (
+        !atParam &&
+        (mapParam === 'festival' || mapParam === 'pipao_rabioludo' || mapParam === 'bairro_livre')
+      ) {
+        this.activeMapId = mapParam;
+        const spawn = getMapSpawnPoint(mapParam);
+        this.player.x = spawn.x;
+        this.player.z = spawn.z;
+        this.player.yaw = spawn.yaw;
+        this.player.pitch = spawn.pitch;
+        this.player.y = surfaceHeightAt(spawn.x, spawn.z);
+      }
       if (atParam === 'shopdoor') {
         this.player.x = -13.5;
         this.player.z = 68.0;
@@ -830,18 +866,21 @@ export class ThreeEngine {
         this.player.pitch = 0.04;
         this.player.y = surfaceHeightAt(rx, 1290);
       } else if (atParam === 'festival') {
+        this.activeMapId = 'festival';
         this.player.x = 0;
         this.player.z = 2718;
         this.player.yaw = Math.PI;
         this.player.pitch = 0.08;
         this.player.y = surfaceHeightAt(0, 2718);
       } else if (atParam === 'bambushop') {
+        this.activeMapId = 'festival';
         this.player.x = BAMBOO_SHOP_ANCHOR.x;
         this.player.z = BAMBOO_SHOP_ANCHOR.z - 5.2;
         this.player.yaw = Math.PI; // Facing South (+Z) directly at Barraca de Bambu!
         this.player.pitch = 0.04;
         this.player.y = surfaceHeightAt(BAMBOO_SHOP_ANCHOR.x, BAMBOO_SHOP_ANCHOR.z - 5.2);
       } else if (atParam === 'mata') {
+        this.activeMapId = 'festival';
         this.player.x = 0;
         this.player.z = 3270;
         this.player.yaw = Math.PI;
@@ -1155,12 +1194,13 @@ export class ThreeEngine {
     this.maxAnisotropy = maxAniso;
     const textures = createProceduralTextures(maxAniso);
     const res = createSharedResources(textures);
+    this.textures = textures;
     this.sharedRes = res;
     const castShadows = !this.isSoftwareGl;
     this.castShadows = castShadows;
     const disposables: Array<{ dispose: () => void }> = [];
 
-    // 1. Chunked Continuous Terrain Grid (4 cols x 13 rows covering X in [-560, 560], Z in [-520, 3120])
+    // Shared Terrain Material (individual map chunks are allocated/disposed per selected map)
     textures.terrainDetailMap.repeat.set(24, 24);
     textures.terrainBumpMap.repeat.set(24, 24);
 
@@ -1179,164 +1219,27 @@ export class ThreeEngine {
       textures.rockNormal,
       textures.rockRoughness,
     );
+    this.terrainMat = terrainMat;
     disposables.push(terrainMat);
 
-    this.terrainChunks = [];
-    this.terrainChunkMeshes = [];
-    const chunkSize = 280;
-    const uniformSegs = this.isSoftwareGl ? 20 : 35; // Exact divisors of 280m (14m / 8m)
-    const morroSegs = uniformSegs * 2; // 7m / 4m high-res grid for central Morro & Pedra Grande cliffs
-    const addTerrainChunk = (
-      cx: number,
-      cz: number,
-      row: number,
-      col: number,
-      segs: number,
-    ) => {
-      const chunkGeo = new THREE.PlaneGeometry(chunkSize, chunkSize, segs, segs);
-      chunkGeo.rotateX(-Math.PI / 2);
-      chunkGeo.translate(cx, 0, cz);
-      const chunkMesh = new THREE.Mesh(chunkGeo, terrainMat);
-      chunkMesh.receiveShadow = true;
-      this.scene.add(chunkMesh);
-      this.terrainChunks.push({ mesh: chunkMesh, geo: chunkGeo, cx, cz, row, col, segs });
-      this.terrainChunkMeshes.push(chunkMesh);
-      disposables.push(chunkGeo);
-    };
-
-    // Complete 16x14 terrain grid (X: -560..3360, Z: -520..3960), 2x denser on central Morro + Pedra Grande
-    for (let row = 0; row < 16; row++) {
-      const cz = -380 + row * chunkSize;
-      for (let col = 0; col <= 13; col++) {
-        const cx = -420 + col * chunkSize;
-        const isMorroCenter = (row === 0 || row === 1) && (col === 1 || col === 2);
-        addTerrainChunk(cx, cz, row, col, isMorroCenter ? morroSegs : uniformSegs);
-      }
-    }
-    this.updateTerrainGeometryVerticesAndColors();
-
-    // Zebra Crosswalk at Largo da Entrada exit onto Avenida da Comunidade (seated on terrain + asphalt lift)
-    const stripeMat = new THREE.MeshStandardMaterial({
-      color: 0xe6e4dc,
-      roughness: 0.84,
-      envMapIntensity: 0.30,
-    });
-    const stripeGeo = new THREE.PlaneGeometry(0.62, 2.6);
-    stripeGeo.rotateX(-Math.PI / 2);
-    for (let s = 0; s < 5; s++) {
-      const sx = -0.3 + s * 1.15;
-      const stripe = new THREE.Mesh(stripeGeo, stripeMat);
-      stripe.position.set(sx, terrainHeightAt(sx, 51.2) + 0.165, 51.2);
-      this.scene.add(stripe);
-    }
-    disposables.push(stripeGeo, stripeMat);
-
-    // Campinho do Alto Dirt Soccer Field (y = 48.0m — goals come from editable doc.props!)
-    const campW = CAMPINHO_BOUNDS.maxX - CAMPINHO_BOUNDS.minX;
-    const campD = CAMPINHO_BOUNDS.maxZ - CAMPINHO_BOUNDS.minZ;
-    const campGeo = new THREE.PlaneGeometry(campW, campD);
-    campGeo.rotateX(-Math.PI / 2);
-    const campMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: textures.dirtPitchMap,
-      normalMap: textures.dirtPitchNormal,
-      normalScale: new THREE.Vector2(0.85, 0.85),
-      roughness: 0.96,
-      metalness: 0.0,
-      envMapIntensity: 0.26,
-    });
-    const campMesh = new THREE.Mesh(campGeo, campMat);
-    campMesh.position.set(
-      (CAMPINHO_BOUNDS.minX + CAMPINHO_BOUNDS.maxX) / 2,
-      48.03,
-      (CAMPINHO_BOUNDS.minZ + CAMPINHO_BOUNDS.maxZ) / 2,
-    );
-    campMesh.receiveShadow = true;
-    this.scene.add(campMesh);
-    disposables.push(campGeo, campMat);
-
-    // 8. Fixed Shops (Bairro Kite Shop, Bike Shop, Barraca de Bambu)
-    const bairroShop = buildKiteShopBuilding(res, castShadows);
-    this.scene.add(bairroShop.group);
-    this.vendorHeadRefs.push(...bairroShop.vendorHeads);
-    disposables.push(bairroShop);
-
-    const bikeShopGroup = buildBikeShopBuilding(castShadows, res);
-    this.bikeShopGroup = bikeShopGroup;
-    this.scene.add(bikeShopGroup);
-    disposables.push({
-      dispose: () => {
-        const geos = new Set<THREE.BufferGeometry>();
-        const mats = new Set<THREE.Material>();
-        bikeShopGroup.traverse((obj) => {
-          if ((obj as THREE.Mesh).isMesh) {
-            const m = obj as THREE.Mesh;
-            if (m.geometry) geos.add(m.geometry);
-            if (Array.isArray(m.material)) {
-              m.material.forEach((mat) => mats.add(mat));
-            } else if (m.material) {
-              mats.add(m.material);
-            }
-          }
-        });
-        geos.forEach((g) => g.dispose());
-        mats.forEach((mat) => {
-          if (mat instanceof THREE.MeshBasicMaterial && mat.map) {
-            mat.map.dispose();
-          }
-          mat.dispose();
-        });
-      },
-    });
-
-    const bambooShopGroup = buildBambooShopBuilding(BAMBOO_SHOP_BOUNDS.baseY);
-    this.bambooShopGroup = bambooShopGroup;
-    this.scene.add(bambooShopGroup);
-    disposables.push({
-      dispose: () => {
-        bambooShopGroup.traverse((obj) => {
-          if ((obj as THREE.Mesh).isMesh) {
-            const m = obj as THREE.Mesh;
-            m.geometry.dispose();
-            if (Array.isArray(m.material)) {
-              m.material.forEach((mat) => mat.dispose());
-            } else {
-              m.material.dispose();
-            }
-          }
-        });
-      },
-    });
-
-    // Autonomous Bairro Traffic + Player Drivable Car
-    this.trafficManager = new BairroTrafficManager(surfaceHeightAt);
-    this.scene.add(this.trafficManager.root);
-
+    // Persistent Shared Player Car Visual (preserved across engine; visible & active ONLY in Canavial de Pipão)
     this.playerCarState = createInitialPlayerCarState(surfaceHeightAt);
     this.playerCarVisual = new PlayerCarVisual(this.playerCarColorHex);
     this.playerCarVisual.sync(this.playerCarState, this.isDrivingCar);
+    this.playerCarVisual.group.visible = isPlayerCarEnabledOnMap(this.activeMapId);
     this.scene.add(this.playerCarVisual.group);
-    this.carSpawnerMarker = buildCarSpawnerMarker(surfaceHeightAt, PLAYER_CAR_SPAWN);
-    this.scene.add(this.carSpawnerMarker.group);
 
-    // Festival de Pipas + Mata Undergrowth & Forest Lost/Snagged Kites
-    this.festivalWorld = new FestivalWorldManager(terrainHeightAt);
-    this.scene.add(this.festivalWorld.root);
+    // Persistent Empty Containers for Map-Exclusive Landmarks, Editable World & Editor NPCs
+    this.mapExclusiveGroup = new THREE.Group();
+    this.mapExclusiveGroup.name = 'map-exclusive-landmarks';
+    this.scene.add(this.mapExclusiveGroup);
 
-    this.forestKiteManager = new ForestKiteManager(this.worldData.trees, terrainHeightAt);
-    this.scene.add(this.forestKiteManager.root);
-
-    this.pipaoWorld = new PipaoRabioludoWorldManager(terrainHeightAt, this.isSoftwareGl);
-    this.scene.add(this.pipaoWorld.root);
-
-    // 9. Editable Open-World Layer (Roads, Dirt Roads, Sidewalks, Houses, Walls, Props, Poles, Wires, Trees)
     this.editableWorldGroup = new THREE.Group();
     this.scene.add(this.editableWorldGroup);
     this.editorNpcsGroup = new THREE.Group();
     this.scene.add(this.editorNpcsGroup);
-    this.rebuildEditableWorldLayers(true);
 
-    // 10. Editor 3D Preview & Selection Gizmos (only visible when phase === 'editor')
+    // Shared Editor 3D Preview & Selection Gizmos (only visible when phase === 'editor')
     const selectGeo = new THREE.BoxGeometry(1, 1, 1);
     const selectMat = new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
@@ -1380,59 +1283,7 @@ export class ThreeEngine {
     this.editorPreviewGroup.visible = false;
     this.scene.add(this.editorPreviewGroup);
 
-    // 10b. Granite Cliff Boulders (trunked hillside trees come from world-map doc.trees; trunkless bush blobs removed)
-    const terrainNormalY = (tx: number, tz: number): number => {
-      const dx = (terrainHeightAt(tx + 2, tz) - terrainHeightAt(tx - 2, tz)) / 4;
-      const dz = (terrainHeightAt(tx, tz + 2) - terrainHeightAt(tx, tz - 2)) / 4;
-      return 1 / Math.hypot(dx, 1, dz);
-    };
-
-    // Granite cliff boulders grounded firmly along Pedra Grande rocky base talus & ledges
-    const cliffRockGeo = createSculptedRockGeo(1.85, 37);
-    const cliffRockMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: textures.rockMap,
-      normalMap: textures.rockNormal,
-      normalScale: new THREE.Vector2(1.0, 1.0),
-      roughness: 0.93,
-      roughnessMap: textures.rockRoughness,
-      metalness: 0.01,
-      envMapIntensity: 0.34,
-    });
-    const cliffRockPlacements: Array<{ x: number; y: number; z: number; s: number; idx: number }> = [];
-    const cliffRockTarget = this.isSoftwareGl ? 48 : 96;
-    for (let i = 0; i < cliffRockTarget * 3 && cliffRockPlacements.length < cliffRockTarget; i++) {
-      const rx = ((i * 89) % 360) - 180 + Math.sin(i * 2.1) * 9;
-      const rz = -194 - ((i * 37) % 32);
-      const ny = terrainNormalY(rx, rz);
-      const ry = terrainHeightAt(rx, rz);
-      if (ny < 0.56 || ry > 74) continue;
-      const rs = 0.85 + ((i * 17) % 7) * 0.2;
-      cliffRockPlacements.push({ x: rx, y: ry - rs * 0.56, z: rz, s: rs, idx: i });
-    }
-    if (cliffRockPlacements.length > 0) {
-      const cliffRocks = new THREE.InstancedMesh(cliffRockGeo, cliffRockMat, cliffRockPlacements.length);
-      const rockDummy = new THREE.Object3D();
-      const rockTint = new THREE.Color();
-      for (let i = 0; i < cliffRockPlacements.length; i++) {
-        const rp = cliffRockPlacements[i];
-        rockDummy.position.set(rp.x, rp.y, rp.z);
-        rockDummy.rotation.set((rp.idx * 0.7) % 0.8, (rp.idx * 1.9) % 6.28, (rp.idx * 0.5) % 0.7);
-        rockDummy.scale.set(rp.s * 1.45, rp.s * 0.78, rp.s * 1.25);
-        rockDummy.updateMatrix();
-        cliffRocks.setMatrixAt(i, rockDummy.matrix);
-        rockTint.setHSL(0.08 + (i % 4) * 0.01, 0.08 + (i % 3) * 0.025, 0.38 + (i % 6) * 0.045);
-        cliffRocks.setColorAt(i, rockTint);
-      }
-      cliffRocks.computeBoundingSphere();
-      this.scene.add(cliffRocks);
-      disposables.push(cliffRockGeo, cliffRockMat);
-    } else {
-      cliffRockGeo.dispose();
-      cliffRockMat.dispose();
-    }
-
-    // 11. Subtle Floating Afternoon Dust / Breeze Particles (world-wrapped around player/focus)
+    // Shared Floating Afternoon Dust / Breeze Particles
     const moteCount = 128;
     const positions = new Float32Array(moteCount * 3);
     for (let i = 0; i < moteCount; i++) {
@@ -1476,7 +1327,7 @@ export class ThreeEngine {
       ? cloneCustomization(equippedAtInit.customization)
       : createDefaultCustomization();
 
-    // 12. Brazilian 3D Pipa (scale 2.2) + Long Rabiola + 37-node Physical Line (supports 1000m) + Cabresto
+    // Shared Player 3D Pipa + Rabiola + 37-node Line + Cabresto + Rigs + Marimba
     this.kite = buildBrazilianKite({
       scale: 2.2,
       maxAnisotropy: maxAniso,
@@ -1563,37 +1414,15 @@ export class ThreeEngine {
     this.scene.add(this.lobbyShowcase.root);
 
     this.disposeSceneAssets = () => {
+      this.unloadActiveMap();
       disposables.forEach((d) => d.dispose());
-      this.editableDisposables.forEach((d) => d.dispose());
-      this.editableDisposables = [];
-      this.editorNpcDisposables.forEach((d) => d.dispose());
-      this.editorNpcDisposables = [];
       this.editorPreviewDisposables.forEach((d) => d.dispose());
       this.editorPreviewDisposables = [];
-      this.manualBotActors = [];
-      this.manualXepeiroActors = [];
-      this.manualCollectorActors = [];
-      this.trafficManager?.dispose();
-      this.trafficManager = null;
       this.playerCarVisual?.dispose();
       this.playerCarVisual = null;
-      this.carSpawnerMarker?.dispose();
-      this.carSpawnerMarker = null;
-      this.festivalWorld?.dispose();
-      this.festivalWorld = null;
-      this.forestKiteManager?.dispose();
-      this.forestKiteManager = null;
-      this.pipaoWorld?.dispose();
-      this.pipaoWorld = null;
       this.lobbyShowcase?.dispose();
       this.lobbyShowcase = null;
-      this.terrainChunks = [];
-      this.terrainChunkMeshes = [];
-      this.editableFoliageMeshes = [];
-      this.editableMicroDetailMeshes = [];
-      this.bikeShopGroup = null;
-      this.bambooShopGroup = null;
-      this.disposeLiveNpcManagers();
+      this.terrainMat = null;
       this.skyDomeDispose?.();
       this.skyDomeMesh = null;
       this.skyDomeMat = null;
@@ -1619,7 +1448,334 @@ export class ThreeEngine {
       this.marimbaTipSig = '';
       res.dispose();
       textures.dispose();
+      this.sharedRes = null;
+      this.textures = null;
     };
+  }
+
+  public unloadActiveMap(): void {
+    // 1. Dispose & remove terrain chunks belonging to the previous map
+    for (let i = 0; i < this.terrainChunks.length; i++) {
+      const chunk = this.terrainChunks[i];
+      this.scene.remove(chunk.mesh);
+      chunk.geo.dispose();
+    }
+    this.terrainChunks = [];
+    this.terrainChunkMeshes = [];
+
+    // 2. Dispose & remove map-exclusive fixed buildings/landmarks (crosswalk, campinho, shops, cliff rocks, car spawner)
+    if (this.mapExclusiveGroup) {
+      while (this.mapExclusiveGroup.children.length > 0) {
+        this.mapExclusiveGroup.remove(this.mapExclusiveGroup.children[0]);
+      }
+    }
+    this.mapExclusiveDisposables.forEach((d) => d.dispose());
+    this.mapExclusiveDisposables = [];
+    this.carSpawnerMarker?.dispose();
+    this.carSpawnerMarker = null;
+    this.bikeShopGroup = null;
+    this.bambooShopGroup = null;
+    this.vendorHeadRefs = [];
+
+    // 3. Dispose & clear editable open-world bands/meshes/wires/palms
+    if (this.editableWorldGroup) {
+      while (this.editableWorldGroup.children.length > 0) {
+        this.editableWorldGroup.remove(this.editableWorldGroup.children[0]);
+      }
+    }
+    this.editableDisposables.forEach((d) => d.dispose());
+    this.editableDisposables = [];
+    this.editableBandGroups = [];
+    this.editableFoliageMeshes = [];
+    this.editableMicroDetailMeshes = [];
+    this.editableStaticSig = '';
+    this.powerWireSpans = [];
+    this.palmCrowns = [];
+
+    // 4. Dispose editor NPC preview actors
+    if (this.editorNpcsGroup) {
+      while (this.editorNpcsGroup.children.length > 0) {
+        this.editorNpcsGroup.remove(this.editorNpcsGroup.children[0]);
+      }
+    }
+    this.editorNpcDisposables.forEach((d) => d.dispose());
+    this.editorNpcDisposables = [];
+    this.manualBotActors = [];
+    this.manualXepeiroActors = [];
+    this.manualCollectorActors = [];
+    this.editorNpcSig = '';
+
+    // 5. Dispose map-specific world managers & live NPCs
+    if (this.trafficManager) {
+      this.scene.remove(this.trafficManager.root);
+      this.trafficManager.dispose();
+      this.trafficManager = null;
+    }
+    if (this.festivalWorld) {
+      this.scene.remove(this.festivalWorld.root);
+      this.festivalWorld.dispose();
+      this.festivalWorld = null;
+    }
+    if (this.forestKiteManager) {
+      this.scene.remove(this.forestKiteManager.root);
+      this.forestKiteManager.dispose();
+      this.forestKiteManager = null;
+    }
+    if (this.pipaoWorld) {
+      this.scene.remove(this.pipaoWorld.root);
+      this.pipaoWorld.dispose();
+      this.pipaoWorld = null;
+    }
+    this.disposeLiveNpcManagers();
+
+    // 6. Reset runtime gameplay/collision state for clean isolation
+    this.obstacleIndex = null;
+    this.collectedCutIdsGuard.clear();
+    this.isDrivingCar = false;
+    this.bikeRideState = createInitialBikeRideState();
+    this.kitePhysics.mode = 'stowed';
+    this.recoveredVoada = null;
+    if (this.playerCarVisual) {
+      this.playerCarVisual.group.visible = false;
+    }
+    this.activeMapLoaded = null;
+    this.renderer.renderLists.dispose();
+  }
+
+  private buildTerrainChunksForMap(mapId: PlayableMapId): void {
+    if (!this.terrainMat) return;
+    for (let i = 0; i < this.terrainChunks.length; i++) {
+      this.scene.remove(this.terrainChunks[i].mesh);
+      this.terrainChunks[i].geo.dispose();
+    }
+    this.terrainChunks = [];
+    this.terrainChunkMeshes = [];
+
+    const chunkSize = 280;
+    const uniformSegs = this.isSoftwareGl ? 20 : 35; // Exact divisors of 280m (14m / 8m)
+    const morroSegs = uniformSegs * 2; // High-res grid for Morro & Pedra Grande cliffs
+    for (let row = 0; row < 16; row++) {
+      const cz = -380 + row * chunkSize;
+      for (let col = 0; col <= 13; col++) {
+        if (!isTerrainChunkInMap(row, col, mapId)) continue;
+        const cx = -420 + col * chunkSize;
+        const isMorroCenter =
+          mapId === 'bairro_livre' && (row === 0 || row === 1) && (col === 1 || col === 2);
+        const segs = isMorroCenter ? morroSegs : uniformSegs;
+        const chunkGeo = new THREE.PlaneGeometry(chunkSize, chunkSize, segs, segs);
+        chunkGeo.rotateX(-Math.PI / 2);
+        chunkGeo.translate(cx, 0, cz);
+        const chunkMesh = new THREE.Mesh(chunkGeo, this.terrainMat);
+        chunkMesh.receiveShadow = true;
+        this.scene.add(chunkMesh);
+        this.terrainChunks.push({ mesh: chunkMesh, geo: chunkGeo, cx, cz, row, col, segs });
+        this.terrainChunkMeshes.push(chunkMesh);
+      }
+    }
+    this.updateTerrainGeometryVerticesAndColors();
+  }
+
+  private buildMapExclusiveLandmarksAndManagers(mapId: PlayableMapId): void {
+    const res = this.sharedRes;
+    const textures = this.textures;
+    const exclGroup = this.mapExclusiveGroup;
+    if (!res || !textures || !exclGroup) return;
+
+    // 1. Active Map Free Car Spawner Marker (exclusively in Canavial de Pipão)
+    if (isPlayerCarEnabledOnMap(mapId)) {
+      const spawnerAnchor = getMapCarSpawnerAnchor(mapId);
+      this.carSpawnerMarker = buildCarSpawnerMarker(surfaceHeightAt, spawnerAnchor);
+      exclGroup.add(this.carSpawnerMarker.group);
+    }
+
+    if (mapId === 'bairro_livre') {
+      // Zebra Crosswalk at Largo da Entrada exit onto Avenida da Comunidade
+      const stripeMat = new THREE.MeshStandardMaterial({
+        color: 0xe6e4dc,
+        roughness: 0.84,
+        envMapIntensity: 0.30,
+      });
+      const stripeGeo = new THREE.PlaneGeometry(0.62, 2.6);
+      stripeGeo.rotateX(-Math.PI / 2);
+      for (let s = 0; s < 5; s++) {
+        const sx = -0.3 + s * 1.15;
+        const stripe = new THREE.Mesh(stripeGeo, stripeMat);
+        stripe.position.set(sx, terrainHeightAt(sx, 51.2) + 0.165, 51.2);
+        exclGroup.add(stripe);
+      }
+      this.mapExclusiveDisposables.push(stripeGeo, stripeMat);
+
+      // Campinho do Alto Dirt Soccer Field (y = 48.0m)
+      const campW = CAMPINHO_BOUNDS.maxX - CAMPINHO_BOUNDS.minX;
+      const campD = CAMPINHO_BOUNDS.maxZ - CAMPINHO_BOUNDS.minZ;
+      const campGeo = new THREE.PlaneGeometry(campW, campD);
+      campGeo.rotateX(-Math.PI / 2);
+      const campMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: textures.dirtPitchMap,
+        normalMap: textures.dirtPitchNormal,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughness: 0.96,
+        metalness: 0.0,
+        envMapIntensity: 0.26,
+      });
+      const campMesh = new THREE.Mesh(campGeo, campMat);
+      campMesh.position.set(
+        (CAMPINHO_BOUNDS.minX + CAMPINHO_BOUNDS.maxX) / 2,
+        48.03,
+        (CAMPINHO_BOUNDS.minZ + CAMPINHO_BOUNDS.maxZ) / 2,
+      );
+      campMesh.receiveShadow = true;
+      exclGroup.add(campMesh);
+      this.mapExclusiveDisposables.push(campGeo, campMat);
+
+      // Fixed Bairro Kite Shop + Bike Shop
+      const bairroShop = buildKiteShopBuilding(res, this.castShadows);
+      exclGroup.add(bairroShop.group);
+      this.vendorHeadRefs.push(...bairroShop.vendorHeads);
+      this.mapExclusiveDisposables.push(bairroShop);
+
+      const bikeShopGroup = buildBikeShopBuilding(this.castShadows, res);
+      this.bikeShopGroup = bikeShopGroup;
+      exclGroup.add(bikeShopGroup);
+      this.mapExclusiveDisposables.push({
+        dispose: () => {
+          const geos = new Set<THREE.BufferGeometry>();
+          const mats = new Set<THREE.Material>();
+          bikeShopGroup.traverse((obj) => {
+            if ((obj as THREE.Mesh).isMesh) {
+              const m = obj as THREE.Mesh;
+              if (m.geometry) geos.add(m.geometry);
+              if (Array.isArray(m.material)) {
+                m.material.forEach((mat) => mats.add(mat));
+              } else if (m.material) {
+                mats.add(m.material);
+              }
+            }
+          });
+          geos.forEach((g) => g.dispose());
+          mats.forEach((mat) => {
+            if (mat instanceof THREE.MeshBasicMaterial && mat.map) {
+              mat.map.dispose();
+            }
+            mat.dispose();
+          });
+        },
+      });
+
+      // Pedra Grande Granite Cliff Boulders (Favela hillside)
+      const terrainNormalY = (tx: number, tz: number): number => {
+        const dx = (terrainHeightAt(tx + 2, tz) - terrainHeightAt(tx - 2, tz)) / 4;
+        const dz = (terrainHeightAt(tx, tz + 2) - terrainHeightAt(tx, tz - 2)) / 4;
+        return 1 / Math.hypot(dx, 1, dz);
+      };
+      const cliffRockGeo = createSculptedRockGeo(1.85, 37);
+      const cliffRockMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: textures.rockMap,
+        normalMap: textures.rockNormal,
+        normalScale: new THREE.Vector2(1.0, 1.0),
+        roughness: 0.93,
+        roughnessMap: textures.rockRoughness,
+        metalness: 0.01,
+        envMapIntensity: 0.34,
+      });
+      const cliffRockPlacements: Array<{ x: number; y: number; z: number; s: number; idx: number }> = [];
+      const cliffRockTarget = this.isSoftwareGl ? 48 : 96;
+      for (let i = 0; i < cliffRockTarget * 3 && cliffRockPlacements.length < cliffRockTarget; i++) {
+        const rx = ((i * 89) % 360) - 180 + Math.sin(i * 2.1) * 9;
+        const rz = -194 - ((i * 37) % 32);
+        const ny = terrainNormalY(rx, rz);
+        const ry = terrainHeightAt(rx, rz);
+        if (ny < 0.56 || ry > 74) continue;
+        const rs = 0.85 + ((i * 17) % 7) * 0.2;
+        cliffRockPlacements.push({ x: rx, y: ry - rs * 0.56, z: rz, s: rs, idx: i });
+      }
+      if (cliffRockPlacements.length > 0) {
+        const cliffRocks = new THREE.InstancedMesh(cliffRockGeo, cliffRockMat, cliffRockPlacements.length);
+        const rockDummy = new THREE.Object3D();
+        const rockTint = new THREE.Color();
+        for (let i = 0; i < cliffRockPlacements.length; i++) {
+          const rp = cliffRockPlacements[i];
+          rockDummy.position.set(rp.x, rp.y, rp.z);
+          rockDummy.rotation.set((rp.idx * 0.7) % 0.8, (rp.idx * 1.9) % 6.28, (rp.idx * 0.5) % 0.7);
+          rockDummy.scale.set(rp.s * 1.45, rp.s * 0.78, rp.s * 1.25);
+          rockDummy.updateMatrix();
+          cliffRocks.setMatrixAt(i, rockDummy.matrix);
+          rockTint.setHSL(0.08 + (i % 4) * 0.01, 0.08 + (i % 3) * 0.025, 0.38 + (i % 6) * 0.045);
+          cliffRocks.setColorAt(i, rockTint);
+        }
+        cliffRocks.computeBoundingSphere();
+        exclGroup.add(cliffRocks);
+        this.mapExclusiveDisposables.push(cliffRockGeo, cliffRockMat);
+      } else {
+        cliffRockGeo.dispose();
+        cliffRockMat.dispose();
+      }
+
+      // Autonomous Bairro Traffic
+      this.trafficManager = new BairroTrafficManager(surfaceHeightAt);
+      this.scene.add(this.trafficManager.root);
+    } else if (mapId === 'festival') {
+      // Barraca de Bambu + Festival Grounds + Mata Undergrowth + Snagged Forest Kites
+      const bambooShopGroup = buildBambooShopBuilding(BAMBOO_SHOP_BOUNDS.baseY);
+      this.bambooShopGroup = bambooShopGroup;
+      exclGroup.add(bambooShopGroup);
+      this.mapExclusiveDisposables.push({
+        dispose: () => {
+          bambooShopGroup.traverse((obj) => {
+            if ((obj as THREE.Mesh).isMesh) {
+              const m = obj as THREE.Mesh;
+              m.geometry.dispose();
+              if (Array.isArray(m.material)) {
+                m.material.forEach((mat) => mat.dispose());
+              } else {
+                m.material.dispose();
+              }
+            }
+          });
+        },
+      });
+
+      this.festivalWorld = new FestivalWorldManager(terrainHeightAt, {
+        includePlantations: false,
+      });
+      this.scene.add(this.festivalWorld.root);
+
+      this.forestKiteManager = new ForestKiteManager(this.worldData.trees, terrainHeightAt);
+      this.scene.add(this.forestKiteManager.root);
+    } else if (mapId === 'pipao_rabioludo') {
+      // Canavial de Pipão Sugarcane & Arena
+      this.pipaoWorld = new PipaoRabioludoWorldManager(terrainHeightAt, this.isSoftwareGl);
+      this.scene.add(this.pipaoWorld.root);
+    }
+  }
+
+  private applyScopedMapToWorldData(mapId: PlayableMapId): void {
+    const scopedDoc = filterWorldMapForMap(this.fullWorldDoc, mapId);
+    setActiveWorldMap(scopedDoc);
+    const { boxColliders, cylinderColliders } = buildCollidersFromWorldMap(scopedDoc, mapId);
+    this.worldData = {
+      mapDoc: scopedDoc,
+      houses: scopedDoc.houses,
+      trees: scopedDoc.trees,
+      poles: scopedDoc.poles,
+      wireLinks: scopedDoc.wireLinks.map((w) => [w.fromPoleId, w.toPoleId]),
+      boxColliders,
+      cylinderColliders,
+    };
+    this.colliderGrid = buildColliderSpatialGrid(boxColliders, cylinderColliders, 14);
+    this.colliderQuery = createColliderQuery(this.colliderGrid);
+  }
+
+  private loadMapWorldResources(mapId: PlayableMapId): void {
+    this.unloadActiveMap();
+    this.activeMapId = mapId;
+    this.activeMapLoaded = mapId;
+    this.applyScopedMapToWorldData(mapId);
+    this.buildTerrainChunksForMap(mapId);
+    this.buildMapExclusiveLandmarksAndManagers(mapId);
+    this.rebuildEditableWorldLayers(true);
   }
 
   private updateTerrainGeometryVerticesAndColors(): void {
@@ -1883,10 +2039,13 @@ export class ThreeEngine {
     }
     if (this.bikeShopGroup) {
       this.bikeShopGroup.visible =
-        focusX < 620 && (isEditor ? focusZ < 1100 : focusZ < 760);
+        this.activeMapId === 'bairro_livre' &&
+        focusX < 620 &&
+        (isEditor ? focusZ < 1100 : focusZ < 760);
     }
     if (this.bambooShopGroup) {
       this.bambooShopGroup.visible =
+        this.activeMapId === 'festival' &&
         focusX < 620 &&
         (isEditor ? focusZ >= FESTIVAL_Z_START - 1250 : focusZ >= FESTIVAL_Z_START - 680);
     }
@@ -1949,7 +2108,7 @@ export class ThreeEngine {
       .map((w) => `${w.id}:${w.x.toFixed(2)},${(w.baseY ?? 0).toFixed(2)},${w.z.toFixed(2)},${w.length.toFixed(2)},${w.height.toFixed(2)},${w.rotationY.toFixed(2)},${w.style},${w.color},${w.hasGate ? 1 : 0}`)
       .join(';');
     const propSig = doc.props
-      .map((p) => `${p.id}:${p.kind},${p.x.toFixed(2)},${(p.baseY ?? 0).toFixed(2)},${p.z.toFixed(2)},${p.rotationY.toFixed(2)},${p.scale.toFixed(2)}`)
+      .map((p) => `${p.id}:${p.kind},${p.x.toFixed(2)},${(p.baseY ?? 0).toFixed(2)},${p.z.toFixed(2)},${p.rotationY.toFixed(2)},${p.scale.toFixed(2)},${p.color ?? ''}`)
       .join(';');
     const tmSig = doc.terrainMods
       .map((m) => `${m.id}:${m.kind},${m.x.toFixed(1)},${m.z.toFixed(1)},${m.radius.toFixed(1)},${m.heightDelta.toFixed(1)},${(m.targetY ?? 0).toFixed(1)}`)
@@ -2242,7 +2401,7 @@ export class ThreeEngine {
         this.editableDisposables.push(propsLayer);
       }
 
-      if (b === 0) {
+      if (b === 0 && this.activeMapId === 'bairro_livre') {
         const laddersLayer = buildWoodenLadders(WOODEN_LADDERS, res, this.castShadows);
         bandGroup.add(laddersLayer.group);
         this.editableDisposables.push(laddersLayer);
@@ -2409,7 +2568,7 @@ export class ThreeEngine {
 
   private async loadSavedWorldFromServer(): Promise<void> {
     try {
-      this.callbacks.onInitProgress?.(86, 'Carregando dados do bairro e festival...');
+      this.callbacks.onInitProgress?.(86, 'Carregando dados dos mapas...');
       const resp = await fetch('/api/map');
       if (this.disposed) return;
       if (resp.ok) {
@@ -2421,7 +2580,7 @@ export class ThreeEngine {
         if (validated) {
           const upgraded = upgradeLegacyPipaoMapEntries(validated, buildDefaultWorldMap());
           saveWorldMapLocalCache(upgraded);
-          this.applyWorldMapDocument(upgraded, true);
+          this.loadFullWorldMapDocument(upgraded);
           this.callbacks.onInitProgress?.(100, 'Tudo pronto para entrar no lobby!');
           return;
         }
@@ -2433,7 +2592,7 @@ export class ThreeEngine {
     const cached = loadWorldMapLocalCache();
     if (cached) {
       const upgraded = upgradeLegacyPipaoMapEntries(cached, buildDefaultWorldMap());
-      this.applyWorldMapDocument(upgraded, true);
+      this.loadFullWorldMapDocument(upgraded);
     }
     this.callbacks.onInitProgress?.(100, 'Tudo pronto para entrar no lobby!');
   }
@@ -2446,8 +2605,34 @@ export class ThreeEngine {
     return cloneWorldMapDocument(this.worldData.mapDoc);
   }
 
+  public getFullWorldMapDocument(): WorldMapDocument {
+    return mergeMapEditsIntoFullDocument(
+      this.fullWorldDoc,
+      this.worldData.mapDoc,
+      this.activeMapId,
+    );
+  }
+
   public updateWorldMapSavedAt(savedAt: string): void {
+    this.fullWorldDoc.savedAt = savedAt;
     this.worldData.mapDoc.savedAt = savedAt;
+  }
+
+  public loadFullWorldMapDocument(fullDoc: WorldMapDocument): void {
+    this.fullWorldDoc = cloneWorldMapDocument(fullDoc);
+    if (this.activeMapLoaded !== null) {
+      this.applyScopedDocToLoadedScene(
+        filterWorldMapForMap(this.fullWorldDoc, this.activeMapLoaded),
+        true,
+      );
+    } else {
+      const scoped = filterWorldMapForMap(this.fullWorldDoc, this.activeMapId);
+      setActiveWorldMap(scoped);
+      this.worldData = {
+        ...this.worldData,
+        mapDoc: scoped,
+      };
+    }
   }
 
   public applyWorldMapDocument(
@@ -2455,12 +2640,28 @@ export class ThreeEngine {
     rebuildTerrain = true,
   ): void {
     const cloned = cloneWorldMapDocument(nextDoc);
+    this.fullWorldDoc = mergeMapEditsIntoFullDocument(
+      this.fullWorldDoc,
+      cloned,
+      this.activeMapId,
+    );
+    const scoped = filterWorldMapForMap(this.fullWorldDoc, this.activeMapId);
+    this.applyScopedDocToLoadedScene(scoped, rebuildTerrain);
+  }
+
+  private applyScopedDocToLoadedScene(
+    cloned: WorldMapDocument,
+    rebuildTerrain = true,
+  ): void {
     setActiveWorldMap(cloned);
     const nextStaticSig = this.computeStaticWorldSignature(cloned);
     const staticChanged = rebuildTerrain || nextStaticSig !== this.editableStaticSig;
 
     if (staticChanged) {
-      const { boxColliders, cylinderColliders } = buildCollidersFromWorldMap(cloned);
+      const { boxColliders, cylinderColliders } = buildCollidersFromWorldMap(
+        cloned,
+        this.activeMapId,
+      );
       this.worldData = {
         mapDoc: cloned,
         houses: cloned.houses,
@@ -2596,8 +2797,9 @@ export class ThreeEngine {
     }
     const fx = -Math.sin(this.editorCam.yaw);
     const fz = -Math.cos(this.editorCam.yaw);
-    const x = Math.max(-400, Math.min(2760, this.editorCam.x + fx * 24));
-    const z = Math.max(-380, Math.min(3700, this.editorCam.z + fz * 24));
+    const edBounds = getMapEditorCameraBounds(this.activeMapId);
+    const x = Math.max(edBounds.minX, Math.min(edBounds.maxX, this.editorCam.x + fx * 24));
+    const z = Math.max(edBounds.minZ, Math.min(edBounds.maxZ, this.editorCam.z + fz * 24));
     return { x, y: surfaceHeightAt(x, z), z };
   }
 
@@ -2614,8 +2816,9 @@ export class ThreeEngine {
     const wLen = Math.hypot(wind.windX, wind.windZ) || 1;
     const wx = wind.windX / wLen;
     const wz = wind.windZ / wLen;
-    const obsX = Math.max(-400, Math.min(2760, centerX - wx * 22));
-    const obsZ = Math.max(-380, Math.min(3700, centerZ - wz * 22));
+    const pBounds = getMapPlayableBounds(this.activeMapId);
+    const obsX = Math.max(pBounds.minX + 4, Math.min(pBounds.maxX - 4, centerX - wx * 22));
+    const obsZ = Math.max(pBounds.minZ + 4, Math.min(pBounds.maxZ - 4, centerZ - wz * 22));
     const obsY = surfaceHeightAt(obsX, obsZ);
 
     this.player.x = obsX;
@@ -2647,8 +2850,9 @@ export class ThreeEngine {
       const hits = this.raycaster.intersectObjects(this.terrainChunkMeshes, false);
       if (hits.length > 0) {
         const pt = hits[0].point;
-        const cx = Math.max(-540, Math.min(2900, pt.x));
-        const cz = Math.max(-500, Math.min(3860, pt.z));
+        const edBounds = getMapEditorCameraBounds(this.activeMapId);
+        const cx = Math.max(edBounds.minX, Math.min(edBounds.maxX, pt.x));
+        const cz = Math.max(edBounds.minZ, Math.min(edBounds.maxZ, pt.z));
         return {
           x: cx,
           y: Math.max(pt.y, surfaceHeightAt(cx, cz)),
@@ -2759,9 +2963,10 @@ export class ThreeEngine {
       yOffset = h * 0.5;
     } else if (kind === 'prop') {
       const spec = createPropFromPreset(preset, 0, 0, 0, 0);
-      w = spec.width ?? (spec.kind === 'soccer_goal' ? 5.2 : spec.kind === 'water_tower' ? 3.2 : 3.0);
-      d = spec.length ?? (spec.kind === 'soccer_goal' ? 1.8 : 2.2);
-      h = spec.kind === 'water_tower' ? 9.5 : spec.kind === 'soccer_field' ? 0.25 : 2.2;
+      const dims = getPropBoundingDimensions(spec);
+      w = dims.width;
+      d = dims.depth;
+      h = dims.height;
       yOffset = h * 0.5;
     }
 
@@ -2922,11 +3127,12 @@ export class ThreeEngine {
         const pr = doc.props.find((item) => item.id === sel.id);
         if (pr) {
           found = true;
+          const dims = getPropBoundingDimensions(pr);
           sx = pr.x;
           sz = pr.z;
-          sw = pr.width ?? 3.6 * pr.scale;
-          sd = pr.length ?? 3.6 * pr.scale;
-          sh = pr.kind === 'water_tower' ? 10.5 * pr.scale : 2.6 * pr.scale;
+          sw = dims.width;
+          sd = dims.depth;
+          sh = dims.height;
           sy = (pr.baseY ?? surfaceHeightAt(pr.x, pr.z)) + sh * 0.5;
           srot = pr.rotationY;
         }
@@ -4264,9 +4470,12 @@ export class ThreeEngine {
     this.letOutAccum = 0;
     this.touchMoveX = 0;
     this.touchMoveY = 0;
+    this.touchWalkHeld = false;
+    this.touchSprintActive = false;
     this.touchJumpQueued = false;
     this.touchJumpHeld = false;
     this.touchPullHeld = false;
+    this.touchDesbiqueStage = 'idle';
   }
 
   public exitPointerLock(): void {
@@ -4313,8 +4522,9 @@ export class ThreeEngine {
     if (this.bikeShopGroup && inShowcase) this.bikeShopGroup.visible = false;
     if (this.bambooShopGroup && inShowcase) this.bambooShopGroup.visible = false;
     if (this.trafficManager) this.trafficManager.root.visible = !inShowcase;
-    if (this.playerCarVisual) this.playerCarVisual.group.visible = !inShowcase;
-    if (this.carSpawnerMarker) this.carSpawnerMarker.group.visible = !inShowcase;
+    const carEnabled = isPlayerCarEnabledOnMap(this.activeMapId);
+    if (this.playerCarVisual) this.playerCarVisual.group.visible = !inShowcase && carEnabled;
+    if (this.carSpawnerMarker) this.carSpawnerMarker.group.visible = !inShowcase && carEnabled;
     if (this.festivalWorld) this.festivalWorld.root.visible = !inShowcase;
     if (this.forestKiteManager) this.forestKiteManager.root.visible = !inShowcase;
     if (this.pipaoWorld) this.pipaoWorld.root.visible = !inShowcase;
@@ -4461,47 +4671,55 @@ export class ThreeEngine {
     onProgress: (pct: number, detail: string) => void,
   ): Promise<void> {
     const def = getMapDefinition(mapId);
-    const waitYield = (ms = 65) =>
+    const waitYield = (ms = 55) =>
       new Promise<void>((resolve) => {
         window.setTimeout(resolve, ms);
       });
 
     if (this.disposed) return;
-    onProgress(12, `Preparando terreno de ${def.name}...`);
+    onProgress(10, `Liberando mapa anterior e preparando ${def.name}...`);
+    this.unloadActiveMap();
     this.activeMapId = mapId;
-    this.resetPlayerPosition(mapId);
-    await waitYield(75);
+    this.activeMapLoaded = mapId;
+    this.applyScopedMapToWorldData(mapId);
+    await waitYield(50);
     if (this.disposed) return;
 
-    onProgress(38, 'Carregando regiões, caminhos e relevo...');
+    onProgress(32, `Gerando terreno e relevo exclusivo de ${def.name}...`);
+    this.buildTerrainChunksForMap(mapId);
+    this.resetPlayerPosition(mapId);
+    await waitYield(55);
+    if (this.disposed) return;
+
+    onProgress(
+      62,
+      mapId === 'pipao_rabioludo'
+        ? 'Carregando canavial, estradas de terra e arena aberta...'
+        : mapId === 'festival'
+          ? 'Montando estacionamento, barracas, Barraca de Bambu e mata...'
+          : 'Carregando bairro, campinho do alto, favela e morro...',
+    );
+    this.buildMapExclusiveLandmarksAndManagers(mapId);
+    this.rebuildEditableWorldLayers(true);
     this.updateWorldZoneProximityVisibility(this.player.x, this.player.z);
     for (const chunk of this.terrainChunks) {
       chunk.mesh.visible =
         Math.hypot(chunk.cx - this.player.x, chunk.cz - this.player.z) < 2450;
     }
-    await waitYield(75);
-    if (this.disposed) return;
-
-    onProgress(
-      64,
-      mapId === 'pipao_rabioludo'
-        ? 'Posicionando canavial, estradas de terra e área aberta...'
-        : 'Organizando bairro, campinho, morro e festival...',
-    );
     this.pipaoWorld?.update(this.tourTime, this.player.x, this.player.z, true);
-    this.festivalWorld?.update(this.tourTime, this.player.z);
+    this.festivalWorld?.update(this.tourTime, this.player.z, { playerX: this.player.x });
     this.trafficManager?.update(0.016, this.player.x, this.player.z);
-    await waitYield(80);
+    await waitYield(60);
     if (this.disposed) return;
 
     onProgress(86, 'Sincronizando pipeiros, vento e shaders...');
-    this.syncLiveNpcManagers(false);
+    this.syncLiveNpcManagers(true);
     this.syncCameraForPhase();
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
     this.renderFrame();
-    await waitYield(70);
+    await waitYield(55);
     if (this.disposed) return;
 
     onProgress(100, 'Tudo pronto!');
@@ -4518,6 +4736,18 @@ export class ThreeEngine {
       this.cameraCrouchOffsetY = 0;
     }
     if (nextPhase === 'playing') {
+      if (this.activeMapLoaded !== this.activeMapId) {
+        this.loadMapWorldResources(this.activeMapId);
+        this.playerCarState = {
+          ...this.playerCarState,
+          ...getMapCarSpawnerAnchor(this.activeMapId),
+          y: surfaceHeightAt(
+            getMapCarSpawnerAnchor(this.activeMapId).x,
+            getMapCarSpawnerAnchor(this.activeMapId).z,
+          ),
+        };
+        this.playerCarVisual?.sync(this.playerCarState, false);
+      }
       this.clearInputs();
       this.audio.unlock();
       if (this.editorNpcsGroup) {
@@ -4548,6 +4778,9 @@ export class ThreeEngine {
       this.renderFrame();
       this.pushHudSnapshot(true);
     } else if (nextPhase === 'editor') {
+      if (this.activeMapLoaded !== this.activeMapId) {
+        this.loadMapWorldResources(this.activeMapId);
+      }
       this.exitPointerLock();
       this.clearInputs();
       this.audio.pauseAmbience();
@@ -4601,7 +4834,9 @@ export class ThreeEngine {
         this.editorNpcsGroup.visible = false;
       }
       if (!this.isLobbyShowcasePhase(nextPhase)) {
-        this.syncLiveNpcManagers(false);
+        if (this.activeMapLoaded === this.activeMapId) {
+          this.syncLiveNpcManagers(false);
+        }
         if (prevPhase === 'editor') {
           this.updateWorldZoneProximityVisibility(this.player.x, this.player.z);
         }
@@ -4628,6 +4863,12 @@ export class ThreeEngine {
       const t = this.tourTime * 0.12;
       _vecA.set(780 + Math.sin(t) * 24, 34 + Math.sin(t * 0.9) * 3, 2065 + Math.cos(t * 0.7) * 20);
       _vecB.set(1120, 18, 2088);
+      this.camera.position.copy(_vecA);
+      this.camera.lookAt(_vecB);
+    } else if (this.phase === 'map_loading' && this.activeMapId === 'festival') {
+      const t = this.tourTime * 0.12;
+      _vecA.set(Math.sin(t) * 22, 44 + Math.sin(t * 0.8) * 3, 2675 + Math.cos(t * 0.6) * 14);
+      _vecB.set(0, 12, 2940);
       this.camera.position.copy(_vecA);
       this.camera.lookAt(_vecB);
     } else if (this.isLobbyShowcasePhase(this.phase)) {
@@ -4916,14 +5157,21 @@ export class ThreeEngine {
     this.carHeadLeanZ = 0;
     this.carGearboxState = createInitialCarGearboxState();
     this.bikeRideState = createInitialBikeRideState();
-    this.playerCarState = createInitialPlayerCarState(surfaceHeightAt);
-    if (targetMap === 'pipao_rabioludo') {
-      this.playerCarState.x = 816;
-      this.playerCarState.z = 1948;
-      this.playerCarState.yaw = -Math.PI / 2;
-      this.playerCarState.y = surfaceHeightAt(816, 1948);
-    }
+    const carAnchor = getMapCarSpawnerAnchor(targetMap);
+    this.playerCarState = {
+      x: carAnchor.x,
+      y: surfaceHeightAt(carAnchor.x, carAnchor.z),
+      z: carAnchor.z,
+      yaw: carAnchor.yaw,
+      speed: 0,
+      steerAngle: 0,
+      wheelSpin: 0,
+    };
     this.playerCarVisual?.sync(this.playerCarState, false);
+    if (this.playerCarVisual) {
+      this.playerCarVisual.group.visible =
+        !this.isLobbyShowcasePhase(this.phase) && isPlayerCarEnabledOnMap(targetMap);
+    }
 
     const spawn = getMapSpawnPoint(targetMap);
     this.player = createInitialPlayerState();
@@ -5123,6 +5371,26 @@ export class ThreeEngine {
     this.touchMoveY = y;
   }
 
+  public setTouchWalk(held: boolean): void {
+    this.touchWalkHeld = held;
+    if (held) {
+      this.touchSprintActive = false;
+      this.pushHudSnapshot(true);
+    }
+  }
+
+  public setTouchSprint(active: boolean): void {
+    this.touchSprintActive = active;
+    if (active) {
+      this.touchWalkHeld = false;
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  public toggleTouchSprint(): void {
+    this.setTouchSprint(!this.touchSprintActive);
+  }
+
   public triggerTouchJump(held: boolean): void {
     if (held && !this.touchJumpHeld) {
       this.touchJumpQueued = true;
@@ -5139,6 +5407,7 @@ export class ThreeEngine {
   public setTouchPull(held: boolean): void {
     if (held) {
       this.audio.unlock();
+      this.touchDesbiqueStage = 'idle';
       this.kiteInputAudio.onPressStart(this.kitePhysics.mode === 'flying');
     } else {
       this.kiteInputAudio.onPressEnd(this.kitePhysics.mode === 'flying');
@@ -5153,11 +5422,24 @@ export class ThreeEngine {
     this.pushHudSnapshot(true);
   }
 
+  public triggerTouchDesbique(): void {
+    if (this.phase !== 'playing' || this.kitePhysics.mode !== 'flying') return;
+    this.audio.unlock();
+    this.touchDesbiqueStage = 'arm';
+  }
+
   public triggerTouchReelIn(): void {
     if (this.phase !== 'playing' || this.kitePhysics.mode !== 'flying') return;
     this.audio.unlock();
     this.reelInAccum += 1.0;
     this.reelInHoldTimer = 0.28;
+  }
+
+  public triggerTouchLetOut(steps = 1.0): void {
+    if (this.phase !== 'playing' || this.kitePhysics.mode !== 'flying') return;
+    this.audio.unlock();
+    this.autoCollectingKite = false;
+    this.letOutAccum += Math.max(0.4, steps);
   }
 
   public triggerTouchCollectOrLaunch(): void {
@@ -5806,12 +6088,11 @@ export class ThreeEngine {
   }
 
   private getCarSpawnerAnchor(): { x: number; z: number; yaw: number } {
-    return this.activeMapId === 'pipao_rabioludo'
-      ? { x: 816, z: 1948, yaw: -Math.PI / 2 }
-      : PLAYER_CAR_SPAWN;
+    return getMapCarSpawnerAnchor(this.activeMapId);
   }
 
   private isNearCarSpawner(): boolean {
+    if (!isPlayerCarEnabledOnMap(this.activeMapId)) return false;
     if (this.isDrivingCar) return false;
     const anchor = this.getCarSpawnerAnchor();
     return Math.hypot(this.player.x - anchor.x, this.player.z - anchor.z) <= 8.0;
@@ -5822,6 +6103,7 @@ export class ThreeEngine {
   }
 
   public spawnPlayerCarWithColor(colorHex: string): void {
+    if (!isPlayerCarEnabledOnMap(this.activeMapId)) return;
     if (this.isDrivingCar) {
       this.isDrivingCar = false;
       this.playerCarState.speed = 0;
@@ -5851,12 +6133,16 @@ export class ThreeEngine {
     };
     this.playerCarVisual?.setBodyColor(colorHex);
     this.playerCarVisual?.sync(this.playerCarState, false);
+    if (this.playerCarVisual) {
+      this.playerCarVisual.group.visible = true;
+    }
     this.setKiteHint('Novo VW Gol G2 spawnado grátis na área! [V] Entrar · 4 lugares.', 3.2);
     this.renderFrame();
     this.pushHudSnapshot(true);
   }
 
   public switchCarSeat(targetIndex?: number): void {
+    if (!isPlayerCarEnabledOnMap(this.activeMapId)) return;
     if (!this.isDrivingCar || this.phase !== 'playing') return;
     if (typeof targetIndex === 'number' && Number.isFinite(targetIndex)) {
       this.activeCarSeatIndex = ((Math.trunc(targetIndex) % CAR_SEAT_COUNT) + CAR_SEAT_COUNT) % CAR_SEAT_COUNT;
@@ -5879,6 +6165,7 @@ export class ThreeEngine {
 
   public togglePlayerCar(): void {
     if (this.phase !== 'playing') return;
+    if (!isPlayerCarEnabledOnMap(this.activeMapId)) return;
     if (this.isDrivingCar) {
       const seat = getCarSeatSpec(this.activeCarSeatIndex);
       this.isDrivingCar = false;
@@ -6528,12 +6815,16 @@ export class ThreeEngine {
     const cutRewardCoins = this.cutRewardBannerTimer > 0 ? this.cutRewardBannerCoins : null;
     const cutRewardMessage = this.cutRewardBannerTimer > 0 ? this.cutRewardBannerText : null;
     const nearBambooShopCounter = isNearBambooShopCounter(this.player.x, this.player.z, this.player.y);
-    const carDist = Math.hypot(
-      this.player.x - this.playerCarState.x,
-      this.player.z - this.playerCarState.z,
-    );
-    const nearPlayerCar = !this.isDrivingCar && carDist <= PLAYER_CAR_CONSTANTS.mountDistanceM;
-    const isDrivingCar = this.isDrivingCar;
+    const carEnabled = isPlayerCarEnabledOnMap(this.activeMapId);
+    const carDist = carEnabled
+      ? Math.hypot(
+          this.player.x - this.playerCarState.x,
+          this.player.z - this.playerCarState.z,
+        )
+      : Infinity;
+    const nearPlayerCar =
+      carEnabled && !this.isDrivingCar && carDist <= PLAYER_CAR_CONSTANTS.mountDistanceM;
+    const isDrivingCar = carEnabled && this.isDrivingCar;
     const carSpeedKmh = isDrivingCar
       ? Math.round(Math.abs(this.playerCarState.speed) * 3.6 * 10) / 10
       : 0;
@@ -6544,7 +6835,7 @@ export class ThreeEngine {
     const carGear = isDrivingCar ? this.carGearboxState.gear : 0;
     const carRpm = isDrivingCar ? Math.round(this.carGearboxState.rpm) : 820;
     const carColorHex = this.playerCarColorHex;
-    const nearCarSpawner = this.isNearCarSpawner();
+    const nearCarSpawner = carEnabled && this.isNearCarSpawner();
     const equippedBamboo = getEquippedBambooSpec(this.inventoryState);
     const equippedBambooId = equippedBamboo?.id ?? null;
     const equippedBambooName = equippedBamboo?.name ?? null;
@@ -6587,7 +6878,7 @@ export class ThreeEngine {
 
     const lineSegSig = lineSegments.map((s) => `${s.label}:${s.colorHex}:${s.lengthMeters}`).join(',');
     const fpsVal = this.settings.showFps ? this.currentFps : undefined;
-    const key = `${zone}|${compass.deg}|${alt}|${this.player.isGrounded}|${this.player.isSprinting}|${this.pointerLocked}|${this.cameraMode}|${this.kitePhysics.mode}|${lineLen}|${maxLineLength}|${spooledLineRemainingMeters}|${tensionPct}|${this.kitePhysics.windSpeedKmh}|${kiteAlt}|${canCollect}|${hint}|${this.kitePhysics.isPulling}|${this.spinToggled}|${this.kitePhysics.desbiqueActive}|${bicoAngleDeg}|${lineSlackM}|${nearShopCounter}|${nearBikeShopCounter}|${nearBambooShopCounter}|${nearCarSpawner}|${nearPlayerCar}|${isDrivingCar}|${carSpeedKmh}|${carSeatIndex}|${carGear}|${Math.round(carRpm / 100)}|${carColorHex}|${equippedBambooId}|${bambooSwingActive}|${bambooTouchingKiteName}|${bambooUntanglePct}|${bambooLineTautInBranches}|${bambooBlockedKind}|${bambooInFoliage}|${forestKiteHint}|${recoveredForestKitesCount}|${equippedMarimba?.instanceId ?? 'none'}|${marimbaPhase}|${marimbaChargePct}|${marimbaDeployedM}|${marimbaHookedKiteName ?? ''}|${marimbaUntanglePct}|${isZooming}|${zoomMultiplier}|${rigPalmRollDeg}|${rigCupped}|${rigZoomDropY}|${rigReelBlend}|${equippedKiteName}|${equippedKiteModelId}|${isHoldingRecoveredLine}|${recoveredKiteName}|${recoveredLineTied}|${isTyingKnot}|${lineSegSig}|${equippedHasRabiola}|${equippedRabiolaMeters}|${coins}|${ownedBikesCount}|${equippedBikeName}|${isRidingBike}|${bikeSpeedKmh}|${activeBairroHunters}|${activeFavelaHunters}|${cutRewardCoins}|${cutRewardMessage}|${carretilhaSpec?.id ?? 'none'}|${manivelaSpec?.id ?? 'none'}|${lineSpec.id}|${fpsVal ?? ''}`;
+    const key = `${zone}|${compass.deg}|${alt}|${this.player.isGrounded}|${this.player.isSprinting}|${this.touchSprintActive}|${this.pointerLocked}|${this.cameraMode}|${this.kitePhysics.mode}|${lineLen}|${maxLineLength}|${spooledLineRemainingMeters}|${tensionPct}|${this.kitePhysics.windSpeedKmh}|${kiteAlt}|${canCollect}|${hint}|${this.kitePhysics.isPulling}|${this.spinToggled}|${this.kitePhysics.desbiqueActive}|${bicoAngleDeg}|${lineSlackM}|${nearShopCounter}|${nearBikeShopCounter}|${nearBambooShopCounter}|${nearCarSpawner}|${nearPlayerCar}|${isDrivingCar}|${carSpeedKmh}|${carSeatIndex}|${carGear}|${Math.round(carRpm / 100)}|${carColorHex}|${equippedBambooId}|${bambooSwingActive}|${bambooTouchingKiteName}|${bambooUntanglePct}|${bambooLineTautInBranches}|${bambooBlockedKind}|${bambooInFoliage}|${forestKiteHint}|${recoveredForestKitesCount}|${equippedMarimba?.instanceId ?? 'none'}|${marimbaPhase}|${marimbaChargePct}|${marimbaDeployedM}|${marimbaHookedKiteName ?? ''}|${marimbaUntanglePct}|${isZooming}|${zoomMultiplier}|${rigPalmRollDeg}|${rigCupped}|${rigZoomDropY}|${rigReelBlend}|${equippedKiteName}|${equippedKiteModelId}|${isHoldingRecoveredLine}|${recoveredKiteName}|${recoveredLineTied}|${isTyingKnot}|${lineSegSig}|${equippedHasRabiola}|${equippedRabiolaMeters}|${coins}|${ownedBikesCount}|${equippedBikeName}|${isRidingBike}|${bikeSpeedKmh}|${activeBairroHunters}|${activeFavelaHunters}|${cutRewardCoins}|${cutRewardMessage}|${carretilhaSpec?.id ?? 'none'}|${manivelaSpec?.id ?? 'none'}|${lineSpec.id}|${fpsVal ?? ''}`;
     if (!force && key === this.lastHudKey) return;
     this.lastHudKey = key;
 
@@ -6695,6 +6986,7 @@ export class ThreeEngine {
       marimbaHookedKiteName,
       marimbaUntanglePct,
       cameraMode: this.cameraMode,
+      mobileSprintActive: this.touchSprintActive,
       fps: fpsVal,
     });
   }
@@ -7641,7 +7933,9 @@ export class ThreeEngine {
           ? this.editorCam.x
           : this.phase === 'map_loading' && this.activeMapId === 'pipao_rabioludo'
             ? ARENA_PIPAO_BOUNDS.centerX
-            : this.player.x;
+            : this.phase === 'map_loading' && this.activeMapId === 'festival'
+              ? 0
+              : this.player.x;
       const activeFocusY =
         this.phase === 'editor' ? this.editorCam.y : this.player.y;
       const activeFocusZ =
@@ -7649,7 +7943,9 @@ export class ThreeEngine {
           ? this.editorCam.z
           : this.phase === 'map_loading' && this.activeMapId === 'pipao_rabioludo'
             ? ARENA_PIPAO_BOUNDS.centerZ
-            : this.player.z;
+            : this.phase === 'map_loading' && this.activeMapId === 'festival'
+              ? 2860
+              : this.player.z;
 
       const worldWind = evaluateWindFieldAt(activeFocusX, activeFocusZ, this.tourTime);
       const windMag = Math.hypot(worldWind.windX, worldWind.windZ) || 1;
@@ -7819,10 +8115,15 @@ export class ThreeEngine {
         (this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight') ? 1 : 0) -
         (this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft') ? 1 : 0);
 
-      const fwd = Math.max(-1, Math.min(1, kFwd + this.touchMoveY));
+      const fwd = Math.max(
+        -1,
+        Math.min(1, kFwd + this.touchMoveY + (this.touchWalkHeld ? 1 : 0)),
+      );
       const str = Math.max(-1, Math.min(1, kStr + this.touchMoveX));
       const sprint =
-        this.heldKeys.has('ShiftLeft') || this.heldKeys.has('ShiftRight');
+        this.heldKeys.has('ShiftLeft') ||
+        this.heldKeys.has('ShiftRight') ||
+        (!this.touchWalkHeld && this.touchSprintActive);
       const jumpPressed = this.jumpQueued || this.touchJumpQueued;
       const jumpHeld = this.heldKeys.has('Space') || this.touchJumpHeld;
 
@@ -7984,6 +8285,7 @@ export class ThreeEngine {
         this.cameraCrouchOffsetY = 0;
       }
 
+      const activeBounds = getMapPlayableBounds(this.activeMapId);
       if (this.groundPickupAnim) {
         this.playerCarVisual?.sync(this.playerCarState, false);
         this.updatePlayingCamera(dt, 0, 0);
@@ -8001,6 +8303,7 @@ export class ThreeEngine {
           this.worldData.boxColliders,
           this.worldData.cylinderColliders,
           this.carGearboxState,
+          activeBounds,
         );
         stepCarGearbox(
           this.carGearboxState,
@@ -8040,7 +8343,7 @@ export class ThreeEngine {
           surfaceHeightAt,
           boxColliders: this.worldData.boxColliders,
           cylinderColliders: this.worldData.cylinderColliders,
-          worldBounds: WORLD_BOUNDS,
+          worldBounds: activeBounds,
         });
         this.player.x = bikeRes.x;
         this.player.y = bikeRes.y;
@@ -8070,6 +8373,7 @@ export class ThreeEngine {
           dt,
           this.worldData.boxColliders,
           this.worldData.cylinderColliders,
+          activeBounds,
         );
 
         if (stepRes.justJumped) this.audio.playJump();
@@ -8088,7 +8392,18 @@ export class ThreeEngine {
       }
 
       // Direct control: LMB/PUXAR pressed = Puxão, released = Desbique
-      const isPulling = this.lmbDown || this.touchPullHeld;
+      let isPulling = this.lmbDown || this.touchPullHeld;
+      if (this.kitePhysics.mode !== 'flying') {
+        this.touchDesbiqueStage = 'idle';
+      } else if (this.touchDesbiqueStage === 'arm') {
+        isPulling = true;
+        this.kiteInputAudio.onPressStart(true);
+        this.touchDesbiqueStage = 'release';
+      } else if (this.touchDesbiqueStage === 'release') {
+        isPulling = false;
+        this.kiteInputAudio.onPressEnd(true);
+        this.touchDesbiqueStage = 'idle';
+      }
 
       const wasPulling = this.kitePhysics.isPulling;
       const wasSpinning = this.kitePhysics.isSpinning;
@@ -8838,13 +9153,14 @@ export class ThreeEngine {
         const rx = cosY;
         const rz = -sinY;
 
+        const edBounds = getMapEditorCameraBounds(this.activeMapId);
         this.editorCam.x = Math.max(
-          -620,
-          Math.min(2980, this.editorCam.x + (fx * kFwd + rx * kStr) * speed * dt),
+          edBounds.minX,
+          Math.min(edBounds.maxX, this.editorCam.x + (fx * kFwd + rx * kStr) * speed * dt),
         );
         this.editorCam.z = Math.max(
-          -520,
-          Math.min(3860, this.editorCam.z + (fz * kFwd + rz * kStr) * speed * dt),
+          edBounds.minZ,
+          Math.min(edBounds.maxZ, this.editorCam.z + (fz * kFwd + rz * kStr) * speed * dt),
         );
         const minY = terrainHeightAt(this.editorCam.x, this.editorCam.z) + 1.4;
         this.editorCam.y = Math.max(
@@ -8871,13 +9187,17 @@ export class ThreeEngine {
           ? this.editorCam.x
           : this.phase === 'map_loading' && this.activeMapId === 'pipao_rabioludo'
             ? ARENA_PIPAO_BOUNDS.centerX
-            : this.player.x;
+            : this.phase === 'map_loading' && this.activeMapId === 'festival'
+              ? 0
+              : this.player.x;
       const cullFocusZ =
         this.phase === 'editor'
           ? this.editorCam.z
           : this.phase === 'map_loading' && this.activeMapId === 'pipao_rabioludo'
             ? ARENA_PIPAO_BOUNDS.centerZ
-            : this.player.z;
+            : this.phase === 'map_loading' && this.activeMapId === 'festival'
+              ? 2860
+              : this.player.z;
       this.updateWorldCullingForCurrentCamera(cullFocusX, cullFocusZ);
     }
 

@@ -51,6 +51,7 @@ import {
   UndoStack,
   type EditorSelection,
 } from './game/mapEditor';
+import { isPlayerCarEnabledOnMap } from './game/mapPartition';
 import { ThreeEngine } from './game/ThreeEngine';
 import { DEFAULT_PLAYER_CAR_COLOR } from './game/trafficCars';
 import { buildBotConfrontationPlacements } from './game/kiteBots';
@@ -162,8 +163,15 @@ function checkAutostart(): boolean {
 
 function getInitialMapIdFromUrl(): PlayableMapId {
   if (typeof window === 'undefined') return 'bairro_livre';
-  const atParam = new URLSearchParams(window.location.search).get('at') ?? '';
-  return atParam.startsWith('pipao_') ? 'pipao_rabioludo' : 'bairro_livre';
+  const params = new URLSearchParams(window.location.search);
+  const mapParam = params.get('map');
+  if (mapParam === 'festival' || mapParam === 'pipao_rabioludo' || mapParam === 'bairro_livre') {
+    return mapParam;
+  }
+  const atParam = params.get('at') ?? '';
+  if (atParam.startsWith('pipao_')) return 'pipao_rabioludo';
+  if (atParam === 'festival' || atParam === 'bambushop' || atParam === 'mata') return 'festival';
+  return 'bairro_livre';
 }
 
 function detectTouchLayout(): boolean {
@@ -201,6 +209,7 @@ export default function App() {
   );
   const [lobbyModal, setLobbyModal] = useState<LobbyModalKind>('none');
   const [pauseSettingsOpen, setPauseSettingsOpen] = useState(false);
+  const [pauseSettingsDirectFromHud, setPauseSettingsDirectFromHud] = useState(false);
   const [selectedMapId, setSelectedMapId] = useState<PlayableMapId>(
     getInitialMapIdFromUrl,
   );
@@ -519,7 +528,7 @@ export default function App() {
   }, [commitEditorDoc, flashEditorStatus]);
 
   const executeSaveMapWithToken = useCallback(
-    async (token: string, mapSnapshot: WorldMapDocument) => {
+    async (token: string, fullMapSnapshot: WorldMapDocument) => {
       setEditorSaving(true);
       try {
         const resp = await fetch('/api/map', {
@@ -528,7 +537,7 @@ export default function App() {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({ map: mapSnapshot }),
+          body: JSON.stringify({ map: fullMapSnapshot }),
         });
         if (resp.status === 401) {
           setAdminToken(null);
@@ -548,16 +557,16 @@ export default function App() {
           return;
         }
         const savedAt = data.savedAt ?? new Date().toISOString();
-        const persistedDoc = cloneWorldMapDocument({
-          ...mapSnapshot,
+        const persistedFullDoc = cloneWorldMapDocument({
+          ...fullMapSnapshot,
           savedAt,
         });
-        saveWorldMapLocalCache(persistedDoc);
+        saveWorldMapLocalCache(persistedFullDoc);
         engineRef.current?.updateWorldMapSavedAt(savedAt);
-        setEditorDoc(persistedDoc);
+        setEditorDoc(engineRef.current?.getWorldMapDocument() ?? persistedFullDoc);
         flashEditorStatus('Mapa salvo permanentemente no servidor!');
       } catch {
-        saveWorldMapLocalCache(mapSnapshot);
+        saveWorldMapLocalCache(fullMapSnapshot);
         flashEditorStatus('Servidor offline; salvo no cache local.');
       } finally {
         setEditorSaving(false);
@@ -586,7 +595,8 @@ export default function App() {
       setPhase('editor');
       if (pendingSaveAfterAuthRef.current) {
         pendingSaveAfterAuthRef.current = false;
-        void executeSaveMapWithToken(token, cloneWorldMapDocument(doc));
+        const fullDoc = engineRef.current?.getFullWorldMapDocument() ?? cloneWorldMapDocument(doc);
+        void executeSaveMapWithToken(token, fullDoc);
       }
     },
     [executeSaveMapWithToken],
@@ -823,33 +833,49 @@ export default function App() {
       let newSel: EditorSelection | null = null;
       let rebuildTerrain = false;
 
+      const tagForActiveMap = <T extends { id: string }>(spec: T): T => {
+        if (
+          engineRef.current?.getActiveMapId() === 'pipao_rabioludo' &&
+          !spec.id.toLowerCase().includes('pipao')
+        ) {
+          spec.id = `pipao-${spec.id}`;
+        }
+        return spec;
+      };
+
       if (tool.entityKind === 'house') {
-        const spec = createHouseFromPreset(
-          tool.presetKey,
-          x,
-          z,
-          groundY,
-          tool.rotationY,
+        const spec = tagForActiveMap(
+          createHouseFromPreset(
+            tool.presetKey,
+            x,
+            z,
+            groundY,
+            tool.rotationY,
+          ),
         );
         current.houses.push(spec);
         newSel = { kind: 'house', id: spec.id };
       } else if (tool.entityKind === 'tree') {
-        const spec = createTreeFromPreset(
-          tool.presetKey,
-          x,
-          z,
-          groundY,
-          tool.rotationY,
+        const spec = tagForActiveMap(
+          createTreeFromPreset(
+            tool.presetKey,
+            x,
+            z,
+            groundY,
+            tool.rotationY,
+          ),
         );
         current.trees.push(spec);
         newSel = { kind: 'tree', id: spec.id };
       } else if (tool.entityKind === 'pole') {
-        const spec = createPoleFromPreset(
-          tool.presetKey,
-          x,
-          z,
-          groundY,
-          tool.rotationY,
+        const spec = tagForActiveMap(
+          createPoleFromPreset(
+            tool.presetKey,
+            x,
+            z,
+            groundY,
+            tool.rotationY,
+          ),
         );
         current.poles.push(spec);
         newSel = { kind: 'pole', id: spec.id };
@@ -865,66 +891,79 @@ export default function App() {
           groundY,
           tool.rotationY,
         );
+        tagForActiveMap(spec);
         current[bucket].push(spec);
         newSel = { kind: tool.entityKind, id: spec.id };
       } else if (tool.entityKind === 'wall') {
-        const spec = createWallFromPreset(
-          tool.presetKey,
-          x,
-          z,
-          groundY,
-          tool.rotationY,
+        const spec = tagForActiveMap(
+          createWallFromPreset(
+            tool.presetKey,
+            x,
+            z,
+            groundY,
+            tool.rotationY,
+          ),
         );
         current.walls.push(spec);
         newSel = { kind: 'wall', id: spec.id };
       } else if (tool.entityKind === 'prop') {
-        const spec = createPropFromPreset(
-          tool.presetKey,
-          x,
-          z,
-          walkableY,
-          tool.rotationY,
+        const spec = tagForActiveMap(
+          createPropFromPreset(
+            tool.presetKey,
+            x,
+            z,
+            walkableY,
+            tool.rotationY,
+          ),
         );
         current.props.push(spec);
         newSel = { kind: 'prop', id: spec.id };
       } else if (tool.entityKind === 'bot') {
-        const spec = createBotFromPreset(
-          tool.presetKey,
-          x,
-          z,
-          walkableY,
-          tool.rotationY,
+        const spec = tagForActiveMap(
+          createBotFromPreset(
+            tool.presetKey,
+            x,
+            z,
+            walkableY,
+            tool.rotationY,
+          ),
         );
         current.bots = [...(current.bots ?? []), spec];
         newSel = { kind: 'bot', id: spec.id };
       } else if (tool.entityKind === 'xepeiro') {
-        const spec = createXepeiroFromPreset(
-          tool.presetKey,
-          x,
-          z,
-          walkableY,
-          tool.rotationY,
+        const spec = tagForActiveMap(
+          createXepeiroFromPreset(
+            tool.presetKey,
+            x,
+            z,
+            walkableY,
+            tool.rotationY,
+          ),
         );
         current.xepeiros = [...(current.xepeiros ?? []), spec];
         newSel = { kind: 'xepeiro', id: spec.id };
       } else if (tool.entityKind === 'collector_bot') {
-        const spec = createCollectorBotFromPreset(
-          tool.presetKey,
-          x,
-          z,
-          groundY,
-          tool.rotationY,
+        const spec = tagForActiveMap(
+          createCollectorBotFromPreset(
+            tool.presetKey,
+            x,
+            z,
+            groundY,
+            tool.rotationY,
+          ),
         );
         current.collectorBots = [...(current.collectorBots ?? []), spec];
         newSel = { kind: 'collector_bot', id: spec.id };
       } else if (tool.entityKind === 'terrain') {
-        const mod = createTerrainModFromPreset(
-          tool.presetKey,
-          x,
-          z,
-          groundY,
-          tool.brushRadius,
-          tool.brushHeight,
+        const mod = tagForActiveMap(
+          createTerrainModFromPreset(
+            tool.presetKey,
+            x,
+            z,
+            groundY,
+            tool.brushRadius,
+            tool.brushHeight,
+          ),
         );
         current.terrainMods.push(mod);
         newSel = { kind: 'terrain', id: mod.id };
@@ -1023,8 +1062,8 @@ export default function App() {
   }, [phase, handleUndo, handleDeleteSelected]);
 
   const handleSaveMap = useCallback(async () => {
-    const current = engineRef.current?.getWorldMapDocument();
-    if (!current) {
+    const fullDoc = engineRef.current?.getFullWorldMapDocument();
+    if (!fullDoc) {
       flashEditorStatus('Mapa ainda está carregando.');
       return;
     }
@@ -1035,7 +1074,7 @@ export default function App() {
       flashEditorStatus('Autentique-se como administrador para salvar o mapa.');
       return;
     }
-    await executeSaveMapWithToken(token, cloneWorldMapDocument(current));
+    await executeSaveMapWithToken(token, fullDoc);
   }, [executeSaveMapWithToken, flashEditorStatus]);
 
   const handleResetMap = useCallback(async () => {
@@ -1059,14 +1098,16 @@ export default function App() {
       setUndoCount(0);
       setEditorSelection(null);
       const fresh = buildDefaultWorldMap();
-      commitEditorDoc(fresh, { rebuildTerrain: true });
+      engineRef.current?.loadFullWorldMapDocument(fresh);
+      const scoped = engineRef.current?.getWorldMapDocument() ?? fresh;
+      setEditorDoc(scoped);
       flashEditorStatus('Mapa restaurado para o padrão completo!');
     } catch {
       flashEditorStatus('Falha ao restaurar o mapa no servidor.');
     } finally {
       setEditorSaving(false);
     }
-  }, [commitEditorDoc, flashEditorStatus]);
+  }, [flashEditorStatus]);
 
   const handleImportJson = useCallback(
     (jsonText: string) => {
@@ -1079,10 +1120,18 @@ export default function App() {
         }
         const current = engineRef.current?.getWorldMapDocument();
         setEditorSelection(null);
-        commitEditorDoc(validated, {
-          pushUndoFrom: current,
-          rebuildTerrain: true,
-        });
+        const hasMultipleRegions =
+          validated.houses.some((h) => h.z >= 2450) ||
+          validated.trees.some((t) => t.x > 520) && validated.houses.some((h) => h.z < 605);
+        if (hasMultipleRegions) {
+          engineRef.current?.loadFullWorldMapDocument(validated);
+          setEditorDoc(engineRef.current?.getWorldMapDocument() ?? validated);
+        } else {
+          commitEditorDoc(validated, {
+            pushUndoFrom: current,
+            rebuildTerrain: true,
+          });
+        }
         flashEditorStatus('Mapa importado! Clique em Salvar Mapa para gravar.');
       } catch {
         flashEditorStatus('Erro ao ler o arquivo JSON.');
@@ -1140,8 +1189,10 @@ export default function App() {
   }, []);
 
   const handleOpenCarSpawner = useCallback(() => {
+    const activeMap = engineRef.current?.getActiveMapId() ?? selectedMapId;
+    if (!isPlayerCarEnabledOnMap(activeMap)) return;
     setPhase((prev) => (prev === 'playing' ? 'car_spawner' : prev));
-  }, []);
+  }, [selectedMapId]);
 
   const handleOpenInventory = useCallback(() => {
     if (engineRef.current) {
@@ -1236,8 +1287,17 @@ export default function App() {
       document.activeElement.blur();
     }
     setPauseSettingsOpen(false);
+    setPauseSettingsDirectFromHud(false);
     document.body.dataset.state = 'playing';
     setPhase('playing');
+  }, []);
+
+  const handleOpenSettingsFromHud = useCallback(() => {
+    engineRef.current?.exitPointerLock();
+    setPauseSettingsDirectFromHud(true);
+    setPauseSettingsOpen(true);
+    document.body.dataset.state = 'paused';
+    setPhase('paused');
   }, []);
 
   const handleResetPosition = useCallback(() => {
@@ -1248,13 +1308,13 @@ export default function App() {
   }, [selectedMapId]);
 
   const handleReturnLobby = useCallback(() => {
-    engineRef.current?.resetPlayerPosition(selectedMapId);
+    engineRef.current?.unloadActiveMap();
     setPauseSettingsOpen(false);
     setLobbyModal('none');
     document.body.dataset.state = 'lobby';
     lobbyMusic.sync('lobby', settings);
     setPhase('lobby');
-  }, [selectedMapId, settings]);
+  }, [settings]);
 
   const handleExitGame = useCallback(() => {
     setLobbyModal('none');
@@ -1311,6 +1371,7 @@ export default function App() {
             <SettingsModal
               settings={settings}
               onApply={(next) => setSettings(next)}
+              onSaveImmediate={(next) => setSettings(next)}
               onAudioPreview={(preview) => lobbyMusic.sync(phase, preview)}
               onClose={() => {
                 lobbyMusic.sync(phase, settings);
@@ -1405,7 +1466,11 @@ export default function App() {
               isDrivingCar={hud.isDrivingCar}
               hasOwnedBike={hud.ownedBikesCount > 0}
               isRidingBike={hud.isRidingBike}
+              isPulling={hud.isPulling}
               isSpinning={hud.isSpinning}
+              mobileSprintActive={Boolean(hud.mobileSprintActive)}
+              coins={hud.coins}
+              mobileHud={settings.mobileHud}
               equippedBambooName={hud.equippedBambooName}
               equippedMarimbaName={hud.equippedMarimbaName}
               marimbaPhase={hud.marimbaPhase}
@@ -1413,10 +1478,14 @@ export default function App() {
               nearbyGrabbableLineKiteName={hud.nearbyGrabbableLineKiteName}
               canTieRecoveredLine={Boolean(hud.isHoldingRecoveredLine && !hud.recoveredLineTied)}
               onMove={(x, y) => engineRef.current?.setTouchMove(x, y)}
+              onWalkChange={(held) => engineRef.current?.setTouchWalk(held)}
+              onSprintToggle={() => engineRef.current?.toggleTouchSprint()}
               onLook={(dx, dy) => engineRef.current?.applyTouchLook(dx, dy)}
               onJumpChange={(held) => engineRef.current?.triggerTouchJump(held)}
               onPullChange={(held) => engineRef.current?.setTouchPull(held)}
               onReelIn={() => engineRef.current?.triggerTouchReelIn()}
+              onLetOut={() => engineRef.current?.triggerTouchLetOut()}
+              onDesbique={() => engineRef.current?.triggerTouchDesbique()}
               onCollectOrLaunch={() => engineRef.current?.triggerTouchCollectOrLaunch()}
               onGrabTrailingLine={() => engineRef.current?.triggerTouchGrabLine()}
               onTieRecoveredLine={() => engineRef.current?.triggerTouchTieLine()}
@@ -1428,9 +1497,8 @@ export default function App() {
               onSwitchCarSeat={() => engineRef.current?.switchCarSeat()}
               onToggleBikeMount={() => engineRef.current?.toggleBikeMount()}
               onOpenInventory={() => engineRef.current?.triggerTouchInventory()}
+              onOpenSettings={handleOpenSettingsFromHud}
               onToggleSpin={() => engineRef.current?.triggerTouchSpinToggle()}
-              cameraMode={hud.cameraMode ?? 'first_person'}
-              onToggleCameraMode={() => engineRef.current?.toggleCameraMode()}
             />
           )}
         </>
@@ -1441,7 +1509,10 @@ export default function App() {
           settings={settings}
           onResume={handleResume}
           onResetPosition={handleResetPosition}
-          onOpenSettings={() => setPauseSettingsOpen(true)}
+          onOpenSettings={() => {
+            setPauseSettingsDirectFromHud(false);
+            setPauseSettingsOpen(true);
+          }}
           onReturnLobby={handleReturnLobby}
           onChangeSensitivity={(sensitivity) =>
             setSettings((prev) => ({ ...prev, sensitivity }))
@@ -1454,7 +1525,15 @@ export default function App() {
         <SettingsModal
           settings={settings}
           onApply={(next) => setSettings(next)}
-          onClose={() => setPauseSettingsOpen(false)}
+          onSaveImmediate={(next) => setSettings(next)}
+          onClose={() => {
+            setPauseSettingsOpen(false);
+            if (pauseSettingsDirectFromHud) {
+              setPauseSettingsDirectFromHud(false);
+              document.body.dataset.state = 'playing';
+              setPhase('playing');
+            }
+          }}
         />
       )}
 
@@ -1716,6 +1795,7 @@ export default function App() {
       {phase === 'editor' && adminToken && editorDoc && (
         <MapEditorModal
           doc={editorDoc}
+          activeMapId={selectedMapId}
           tool={editorTool}
           selected={editorSelection}
           undoCount={undoCount}

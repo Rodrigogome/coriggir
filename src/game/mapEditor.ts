@@ -23,6 +23,10 @@ export type EditorCategoryId =
   | 'postes_fios'
   | 'muros_calcadas'
   | 'terrenos_montanhas'
+  | 'lojas_barracas'
+  | 'decoracao_festival'
+  | 'moveis_estruturas'
+  | 'iluminacao'
   | 'bots'
   | 'xepeiros'
   | 'outros';
@@ -67,9 +71,13 @@ export const EDITOR_CATEGORIES: Array<{
   { id: 'postes_fios', label: 'Postes e fios' },
   { id: 'muros_calcadas', label: 'Muros e calçadas' },
   { id: 'terrenos_montanhas', label: 'Terrenos e montanhas' },
+  { id: 'lojas_barracas', label: 'Lojas e barracas' },
+  { id: 'decoracao_festival', label: 'Decoração do Festival' },
+  { id: 'moveis_estruturas', label: 'Móveis e estruturas' },
+  { id: 'iluminacao', label: 'Iluminação' },
+  { id: 'outros', label: 'Objetos diversos' },
   { id: 'bots', label: 'Bots' },
   { id: 'xepeiros', label: 'Xepeiros' },
-  { id: 'outros', label: 'Outros objetos' },
 ];
 
 export const EDITOR_CATALOG: EditorCatalogItem[] = [
@@ -375,10 +383,102 @@ export const EDITOR_CATALOG: EditorCatalogItem[] = [
     presetKey: 'flatten',
   },
 
-  // Outros objetos
+  // Lojas e barracas
+  {
+    id: 'prop-kite-stall',
+    category: 'lojas_barracas',
+    label: 'Barraca Loja de Pipas',
+    description: 'Barraca brasileira com lona listrada, balcão, carretéis e pipas coloridas expostas',
+    entityKind: 'prop',
+    presetKey: 'kite_stall',
+  },
+  {
+    id: 'prop-support-tent',
+    category: 'lojas_barracas',
+    label: 'Barraca de Apoio',
+    description: 'Barraca coberta com mesa de apoio, caixa térmica e galão de água',
+    entityKind: 'prop',
+    presetKey: 'support_tent',
+  },
+
+  // Decoração do Festival
+  {
+    id: 'prop-festival-flags',
+    category: 'decoracao_festival',
+    label: 'Bandeirinhas Coloridas',
+    description: 'Postes com cordão de bandeirinhas coloridas suspensas',
+    entityKind: 'prop',
+    presetKey: 'festival_flags',
+  },
+  {
+    id: 'prop-festival-banner',
+    category: 'decoracao_festival',
+    label: 'Faixa de Festival',
+    description: 'Faixa larga de Festival de Pipas em postes altos',
+    entityKind: 'prop',
+    presetKey: 'festival_banner',
+  },
+  {
+    id: 'prop-festival-balloons',
+    category: 'decoracao_festival',
+    label: 'Balões e Enfeites',
+    description: 'Arranjo colorido de balões festivos sobre pedestal',
+    entityKind: 'prop',
+    presetKey: 'festival_balloons',
+  },
+  {
+    id: 'prop-festival-sign',
+    category: 'decoracao_festival',
+    label: 'Placa de Sinalização',
+    description: 'Totem com setas indicativas para arena, barracas e estacionamento',
+    entityKind: 'prop',
+    presetKey: 'festival_sign',
+  },
+  {
+    id: 'prop-decorative-drums',
+    category: 'decoracao_festival',
+    label: 'Tambores Decorativos',
+    description: 'Conjunto de 3 tambores metálicos pintados para demarcação e visual',
+    entityKind: 'prop',
+    presetKey: 'decorative_drums',
+  },
+  {
+    id: 'prop-speaker-stack',
+    category: 'decoracao_festival',
+    label: 'Caixas de Som',
+    description: 'Torre dupla de caixas de som PA para arena de festival',
+    entityKind: 'prop',
+    presetKey: 'speaker_stack',
+  },
+
+  // Móveis e estruturas
+  {
+    id: 'prop-festival-table-chairs',
+    category: 'moveis_estruturas',
+    label: 'Mesas e Cadeiras',
+    description: 'Conjunto de mesa com toalha e 4 cadeiras para área de convivência',
+    entityKind: 'prop',
+    presetKey: 'festival_table_chairs',
+  },
+  {
+    id: 'prop-festival-gazebo',
+    category: 'moveis_estruturas',
+    label: 'Tenda de Festival',
+    description: 'Tenda sanfonada 3,4x3,4m com cobertura em pirâmide e passagem livre',
+    entityKind: 'prop',
+    presetKey: 'festival_gazebo',
+  },
+  {
+    id: 'prop-festival-barrier',
+    category: 'moveis_estruturas',
+    label: 'Cerca / Divisória',
+    description: 'Gradil metálico de contenção para organizar setores e filas',
+    entityKind: 'prop',
+    presetKey: 'festival_barrier',
+  },
   {
     id: 'prop-bench',
-    category: 'outros',
+    category: 'moveis_estruturas',
     label: 'Banco de Praça',
     description: 'Banco de madeira com pés de concreto',
     entityKind: 'prop',
@@ -386,7 +486,7 @@ export const EDITOR_CATALOG: EditorCatalogItem[] = [
   },
   {
     id: 'prop-goal',
-    category: 'outros',
+    category: 'moveis_estruturas',
     label: 'Trave de Futebol',
     description: 'Gol metálico com rede para campinhos',
     entityKind: 'prop',
@@ -394,7 +494,7 @@ export const EDITOR_CATALOG: EditorCatalogItem[] = [
   },
   {
     id: 'prop-field',
-    category: 'outros',
+    category: 'moveis_estruturas',
     label: 'Campo de Terra',
     description: 'Campinho demarcado com linhas de cal',
     entityKind: 'prop',
@@ -402,7 +502,7 @@ export const EDITOR_CATALOG: EditorCatalogItem[] = [
   },
   {
     id: 'prop-bus-stop',
-    category: 'outros',
+    category: 'moveis_estruturas',
     label: 'Ponto de Ônibus',
     description: 'Abrigo coberto com vidro e banco',
     entityKind: 'prop',
@@ -410,11 +510,47 @@ export const EDITOR_CATALOG: EditorCatalogItem[] = [
   },
   {
     id: 'prop-water-tower',
-    category: 'outros',
+    category: 'moveis_estruturas',
     label: 'Caixa d’Água Elevada',
     description: 'Torre comunitária de abastecimento',
     entityKind: 'prop',
     presetKey: 'water_tower',
+  },
+
+  // Iluminação
+  {
+    id: 'prop-decorative-lights',
+    category: 'iluminacao',
+    label: 'Varal de Luzes Decorativas',
+    description: 'Postes com cordão de lâmpadas quentes para iluminar o festival',
+    entityKind: 'prop',
+    presetKey: 'decorative_lights',
+  },
+  {
+    id: 'prop-festival-spotlight',
+    category: 'iluminacao',
+    label: 'Refletor de Festival',
+    description: 'Tripé com refletores duplos para destacar barracas e arena',
+    entityKind: 'prop',
+    presetKey: 'festival_spotlight',
+  },
+
+  // Objetos diversos
+  {
+    id: 'prop-crates',
+    category: 'outros',
+    label: 'Caixas e Engradados',
+    description: 'Pilha de caixas e engradados de madeira para apoio e cenário',
+    entityKind: 'prop',
+    presetKey: 'crate_stack',
+  },
+  {
+    id: 'prop-trash',
+    category: 'outros',
+    label: 'Lixeira Urbana',
+    description: 'Lixeira azul de rua para praças e eventos',
+    entityKind: 'prop',
+    presetKey: 'trash_bin',
   },
   {
     id: 'prop-rock',
@@ -423,22 +559,6 @@ export const EDITOR_CATALOG: EditorCatalogItem[] = [
     description: 'Matacão de granito para morros e encostas',
     entityKind: 'prop',
     presetKey: 'rock',
-  },
-  {
-    id: 'prop-crates',
-    category: 'outros',
-    label: 'Caixotes de Feira',
-    description: 'Pilha de caixotes de madeira para calçadas',
-    entityKind: 'prop',
-    presetKey: 'crate_stack',
-  },
-  {
-    id: 'prop-trash',
-    category: 'outros',
-    label: 'Lixeira Urbana',
-    description: 'Lixeira azul de rua',
-    entityKind: 'prop',
-    presetKey: 'trash_bin',
   },
 
   // Bots (Pipeiros posicionados manualmente)
@@ -1004,6 +1124,145 @@ export function createWallFromPreset(
   };
 }
 
+const PROP_KIND_SET = new Set<WorldPropSpec['kind']>([
+  'bench',
+  'soccer_goal',
+  'soccer_field',
+  'bus_stop',
+  'water_tower',
+  'rock',
+  'crate_stack',
+  'trash_bin',
+  'kite_stall',
+  'support_tent',
+  'festival_flags',
+  'festival_banner',
+  'festival_balloons',
+  'festival_sign',
+  'decorative_drums',
+  'speaker_stack',
+  'festival_table_chairs',
+  'festival_gazebo',
+  'festival_barrier',
+  'decorative_lights',
+  'festival_spotlight',
+]);
+
+const PROP_DEFAULT_COLORS: Partial<Record<WorldPropSpec['kind'], string>> = {
+  kite_stall: '#dc2626',
+  support_tent: '#0284c7',
+  festival_banner: '#2563eb',
+  decorative_drums: '#2563eb',
+  festival_table_chairs: '#f8fafc',
+  festival_gazebo: '#2563eb',
+  festival_barrier: '#f59e0b',
+};
+
+export function supportsPropColorCustomization(kind: WorldPropSpec['kind']): boolean {
+  return Boolean(PROP_DEFAULT_COLORS[kind]);
+}
+
+export function getPropDisplayName(kind: WorldPropSpec['kind']): string {
+  switch (kind) {
+    case 'kite_stall':
+      return 'Barraca Loja de Pipas';
+    case 'support_tent':
+      return 'Barraca de Apoio';
+    case 'festival_flags':
+      return 'Bandeirinhas Coloridas';
+    case 'festival_banner':
+      return 'Faixa de Festival';
+    case 'festival_balloons':
+      return 'Balões e Enfeites';
+    case 'festival_sign':
+      return 'Placa de Sinalização';
+    case 'decorative_drums':
+      return 'Tambores Decorativos';
+    case 'speaker_stack':
+      return 'Caixas de Som';
+    case 'festival_table_chairs':
+      return 'Mesas e Cadeiras';
+    case 'festival_gazebo':
+      return 'Tenda de Festival';
+    case 'festival_barrier':
+      return 'Cerca / Divisória';
+    case 'decorative_lights':
+      return 'Varal de Luzes';
+    case 'festival_spotlight':
+      return 'Refletor de Festival';
+    case 'bench':
+      return 'Banco de Praça';
+    case 'soccer_goal':
+      return 'Trave de Futebol';
+    case 'soccer_field':
+      return 'Campo de Terra';
+    case 'bus_stop':
+      return 'Ponto de Ônibus';
+    case 'water_tower':
+      return 'Caixa d’Água';
+    case 'crate_stack':
+      return 'Caixas e Engradados';
+    case 'trash_bin':
+      return 'Lixeira';
+    case 'rock':
+      return 'Pedra / Rocha';
+    default:
+      return kind;
+  }
+}
+
+export function getPropBoundingDimensions(
+  prop: Pick<WorldPropSpec, 'kind' | 'scale' | 'width' | 'length'>,
+): { width: number; depth: number; height: number } {
+  const s = prop.scale ?? 1;
+  switch (prop.kind) {
+    case 'kite_stall':
+      return { width: 4.5 * s, depth: 2.8 * s, height: 2.75 * s };
+    case 'support_tent':
+      return { width: 3.5 * s, depth: 2.5 * s, height: 2.6 * s };
+    case 'festival_flags':
+      return { width: 5.8 * s, depth: 0.7 * s, height: 3.4 * s };
+    case 'festival_banner':
+      return { width: 6.0 * s, depth: 0.7 * s, height: 3.7 * s };
+    case 'decorative_lights':
+      return { width: 5.4 * s, depth: 0.7 * s, height: 3.35 * s };
+    case 'festival_gazebo':
+      return { width: 3.5 * s, depth: 3.5 * s, height: 3.1 * s };
+    case 'festival_table_chairs':
+      return { width: 2.1 * s, depth: 2.1 * s, height: 1.0 * s };
+    case 'festival_barrier':
+      return { width: 2.9 * s, depth: 0.65 * s, height: 1.15 * s };
+    case 'festival_balloons':
+      return { width: 1.2 * s, depth: 1.2 * s, height: 2.85 * s };
+    case 'festival_sign':
+      return { width: 1.4 * s, depth: 0.8 * s, height: 2.4 * s };
+    case 'decorative_drums':
+      return { width: 1.45 * s, depth: 1.3 * s, height: 1.0 * s };
+    case 'speaker_stack':
+      return { width: 1.1 * s, depth: 0.9 * s, height: 1.85 * s };
+    case 'festival_spotlight':
+      return { width: 1.15 * s, depth: 0.95 * s, height: 3.0 * s };
+    case 'soccer_goal':
+      return { width: 5.2 * s, depth: 1.8 * s, height: 2.45 * s };
+    case 'soccer_field':
+      return { width: prop.width ?? 28, depth: prop.length ?? 20, height: 0.25 };
+    case 'water_tower':
+      return { width: 3.2 * s, depth: 3.2 * s, height: 10.5 * s };
+    case 'bus_stop':
+      return { width: 3.2 * s, depth: 1.8 * s, height: 2.65 * s };
+    case 'bench':
+      return { width: 2.5 * s, depth: 0.9 * s, height: 1.0 * s };
+    case 'crate_stack':
+      return { width: 1.7 * s, depth: 1.5 * s, height: 1.1 * s };
+    case 'trash_bin':
+      return { width: 0.8 * s, depth: 0.8 * s, height: 1.1 * s };
+    case 'rock':
+      return { width: 2.6 * s, depth: 2.2 * s, height: 1.7 * s };
+    default:
+      return { width: 2.8 * s, depth: 2.2 * s, height: 2.2 * s };
+  }
+}
+
 export function createPropFromPreset(
   presetKey: string,
   x: number,
@@ -1012,17 +1271,8 @@ export function createPropFromPreset(
   rotationY = 0,
 ): WorldPropSpec {
   const id = nextEditorId('prop');
-  const kind = (
-    presetKey === 'soccer_goal' ||
-    presetKey === 'soccer_field' ||
-    presetKey === 'bus_stop' ||
-    presetKey === 'water_tower' ||
-    presetKey === 'rock' ||
-    presetKey === 'crate_stack' ||
-    presetKey === 'trash_bin'
-      ? presetKey
-      : 'bench'
-  ) as WorldPropSpec['kind'];
+  const raw = presetKey as WorldPropSpec['kind'];
+  const kind: WorldPropSpec['kind'] = PROP_KIND_SET.has(raw) ? raw : 'bench';
 
   return {
     id,
@@ -1032,6 +1282,7 @@ export function createPropFromPreset(
     baseY,
     rotationY,
     scale: 1.0,
+    color: PROP_DEFAULT_COLORS[kind],
     width: kind === 'soccer_field' ? 28 : undefined,
     length: kind === 'soccer_field' ? 20 : undefined,
   };
@@ -1535,6 +1786,13 @@ export function deleteEntityFromMap(
   return false;
 }
 
+const duplicateIdFor = (sourceId: string, prefix: string): string => {
+  const id = nextEditorId(prefix);
+  return sourceId.toLowerCase().includes('pipao') && !id.toLowerCase().includes('pipao')
+    ? `pipao-${id}`
+    : id;
+};
+
 export function duplicateEntityInMap(
   doc: WorldMapDocument,
   sel: EditorSelection,
@@ -1546,7 +1804,7 @@ export function duplicateEntityInMap(
     if (!found) return null;
     const copy: HouseSpec = {
       ...found,
-      id: nextEditorId('house'),
+      id: duplicateIdFor(found.id, 'house'),
       x: found.x + offsetX,
       z: found.z + offsetZ,
     };
@@ -1558,7 +1816,7 @@ export function duplicateEntityInMap(
     if (!found) return null;
     const copy: TreeSpec = {
       ...found,
-      id: nextEditorId('tree'),
+      id: duplicateIdFor(found.id, 'tree'),
       x: found.x + offsetX,
       z: found.z + offsetZ,
     };
@@ -1570,7 +1828,7 @@ export function duplicateEntityInMap(
     if (!found) return null;
     const copy: PoleSpec = {
       ...found,
-      id: nextEditorId('pole'),
+      id: duplicateIdFor(found.id, 'pole'),
       x: found.x + offsetX,
       z: found.z + offsetZ,
     };
@@ -1588,7 +1846,7 @@ export function duplicateEntityInMap(
     if (!found) return null;
     const copy: RoadSegmentSpec = {
       ...found,
-      id: nextEditorId('road'),
+      id: duplicateIdFor(found.id, 'road'),
       x: found.x + offsetX,
       z: found.z + offsetZ,
     };
@@ -1600,7 +1858,7 @@ export function duplicateEntityInMap(
     if (!found) return null;
     const copy: WallSpec = {
       ...found,
-      id: nextEditorId('wall'),
+      id: duplicateIdFor(found.id, 'wall'),
       x: found.x + offsetX,
       z: found.z + offsetZ,
     };
@@ -1612,7 +1870,7 @@ export function duplicateEntityInMap(
     if (!found) return null;
     const copy: WorldPropSpec = {
       ...found,
-      id: nextEditorId('prop'),
+      id: duplicateIdFor(found.id, 'prop'),
       x: found.x + offsetX,
       z: found.z + offsetZ,
     };
@@ -1726,13 +1984,23 @@ export function pickEntityAtWorldPoint(
     }
   }
 
-  // 3. Props
+  // 3. Props (rotated footprint bounds so wide stalls/banners/flags pick reliably anywhere along their span)
   for (const pr of doc.props) {
-    const hitR = pr.kind === 'soccer_field' ? 14 : 3.2 * pr.scale;
-    const d = Math.hypot(x - pr.x, z - pr.z);
-    if (d <= hitR && d < bestScore) {
-      bestScore = d;
-      best = { kind: 'prop', id: pr.id };
+    const dims = getPropBoundingDimensions(pr);
+    const cos = Math.cos(-pr.rotationY);
+    const sin = Math.sin(-pr.rotationY);
+    const dx = x - pr.x;
+    const dz = z - pr.z;
+    const lx = dx * cos - dz * sin;
+    const lz = dx * sin + dz * cos;
+    const halfW = Math.max(1.0, dims.width * 0.5 + 0.55);
+    const halfD = Math.max(1.0, dims.depth * 0.5 + 0.55);
+    if (Math.abs(lx) <= halfW && Math.abs(lz) <= halfD) {
+      const score = pr.kind === 'soccer_field' ? 8 + Math.hypot(dx, dz) * 0.05 : Math.hypot(dx, dz) * 0.45;
+      if (score < bestScore) {
+        bestScore = score;
+        best = { kind: 'prop', id: pr.id };
+      }
     }
   }
 

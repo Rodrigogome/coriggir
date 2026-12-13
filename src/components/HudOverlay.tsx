@@ -96,32 +96,36 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             </div>
           )}
 
-          <div
-            data-testid="hud-coins"
-            className="h-10 px-3 rounded-lg bg-[#11241E]/95 border-2 border-[#22C55E]/80 text-[#4ADE80] flex items-center gap-1.5 shadow-[0_4px_10px_rgba(0,0,0,0.3)] text-xs sm:text-sm font-black tabular-nums"
-          >
-            <span>R$ {hud.coins}</span>
-          </div>
+          {!isTouchLayout && (
+            <>
+              <div
+                data-testid="hud-coins"
+                className="h-10 px-3 rounded-lg bg-[#11241E]/95 border-2 border-[#22C55E]/80 text-[#4ADE80] flex items-center gap-1.5 shadow-[0_4px_10px_rgba(0,0,0,0.3)] text-xs sm:text-sm font-black tabular-nums"
+              >
+                <span>R$ {hud.coins}</span>
+              </div>
 
-          <button
-            type="button"
-            tabIndex={-1}
-            data-testid="hud-inventory-btn"
-            aria-label={`Abrir inventário (${kInv})`}
-            title={`Inventário (${kInv})`}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onOpenInventory();
-            }}
-            className="h-10 px-2.5 rounded-lg bg-[#162230]/90 hover:bg-[#1E2F42] border-2 border-[#38BDF8]/80 text-[#BAE6FD] flex items-center gap-1.5 shadow-[0_4px_10px_rgba(0,0,0,0.3)] cursor-pointer text-xs font-black"
-          >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" aria-hidden="true">
-              <path d="M9 6V5a3 3 0 0 1 6 0v1" />
-              <rect x="5" y="6" width="14" height="15" rx="4" />
-              <rect x="8" y="12" width="8" height="6" rx="1.5" />
-            </svg>
-            <span className="hidden sm:inline">[{kInv}]</span>
-          </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="hud-inventory-btn"
+                aria-label={`Abrir inventário (${kInv})`}
+                title={`Inventário (${kInv})`}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onOpenInventory();
+                }}
+                className="h-10 px-2.5 rounded-lg bg-[#162230]/90 hover:bg-[#1E2F42] border-2 border-[#38BDF8]/80 text-[#BAE6FD] flex items-center gap-1.5 shadow-[0_4px_10px_rgba(0,0,0,0.3)] cursor-pointer text-xs font-black"
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" aria-hidden="true">
+                  <path d="M9 6V5a3 3 0 0 1 6 0v1" />
+                  <rect x="5" y="6" width="14" height="15" rx="4" />
+                  <rect x="8" y="12" width="8" height="6" rx="1.5" />
+                </svg>
+                <span className="hidden sm:inline">[{kInv}]</span>
+              </button>
+            </>
+          )}
 
           {onToggleCameraMode && (
             <button
@@ -292,7 +296,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         data-marimba-deployed={hud.marimbaDeployedM ?? 0}
         className={
           isTouchLayout
-            ? 'fixed bottom-[102px] left-3 px-2.5 py-1.5 rounded-lg bg-[#162230]/90 border-2 border-[#EAB308]/75 shadow-[0_4px_12px_rgba(0,0,0,0.32)] text-[#FFFBEB] w-60'
+            ? 'fixed top-[62px] left-3 px-2 py-1.5 rounded-lg bg-[#162230]/88 border-2 border-[#EAB308]/75 shadow-[0_4px_12px_rgba(0,0,0,0.32)] text-[#FFFBEB] w-[180px]'
             : 'fixed top-[74px] left-3 px-3 py-2 rounded-lg bg-[#162230]/90 border-2 border-[#EAB308]/80 shadow-[0_6px_16px_rgba(0,0,0,0.38)] text-[#FFFBEB] w-[272px]'
         }
       >

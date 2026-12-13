@@ -1056,6 +1056,7 @@ export function stepPlayerCarPhysics(
   boxColliders: BoxCollider[],
   cylinderColliders: CylinderCollider[],
   gearboxState?: { gear: number; shiftDipTimer: number },
+  worldBounds: { minX: number; maxX: number; minZ: number; maxZ: number } = WORLD_BOUNDS,
 ): void {
   const clampedDt = Math.min(0.05, Math.max(0.001, dt));
 
@@ -1107,12 +1108,12 @@ export function stepPlayerCarPhysics(
   const fwdX = -Math.sin(car.yaw);
   const fwdZ = -Math.cos(car.yaw);
   const nextX = Math.max(
-    WORLD_BOUNDS.minX + 3,
-    Math.min(WORLD_BOUNDS.maxX - 3, car.x + fwdX * car.speed * clampedDt),
+    worldBounds.minX + 3,
+    Math.min(worldBounds.maxX - 3, car.x + fwdX * car.speed * clampedDt),
   );
   const nextZ = Math.max(
-    WORLD_BOUNDS.minZ + 3,
-    Math.min(WORLD_BOUNDS.maxZ - 3, car.z + fwdZ * car.speed * clampedDt),
+    worldBounds.minZ + 3,
+    Math.min(worldBounds.maxZ - 3, car.z + fwdZ * car.speed * clampedDt),
   );
 
   const resolved = resolveHorizontalCollisions(
@@ -1123,6 +1124,7 @@ export function stepPlayerCarPhysics(
     cylinderColliders,
     PLAYER_CAR_CONSTANTS.collisionRadius,
     1.55,
+    worldBounds,
   );
 
   const bumpDist = Math.hypot(resolved.x - nextX, resolved.z - nextZ);

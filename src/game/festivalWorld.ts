@@ -85,7 +85,10 @@ export class FestivalWorldManager {
   private readonly scalableVegetation: Array<{ mesh: THREE.InstancedMesh; maxCount: number }> = [];
   private lastDetailScale = 1;
 
-  constructor(terrainHeightAt: (x: number, z: number) => number) {
+  constructor(
+    terrainHeightAt: (x: number, z: number) => number,
+    options?: { includePlantations?: boolean },
+  ) {
     this.root.name = 'estrada-festival-mata-world';
     this.plantationsGroup.name = 'estrada-plantations-props';
     this.festivalGroup.name = 'festival-grounds-props';
@@ -93,7 +96,9 @@ export class FestivalWorldManager {
     this.root.add(this.plantationsGroup, this.festivalGroup, this.mataPropsGroup);
 
     const rand = seededRandom(20261209);
-    this.buildRoadPlantations(terrainHeightAt, rand);
+    if (options?.includePlantations !== false) {
+      this.buildRoadPlantations(terrainHeightAt, rand);
+    }
     this.buildFestivalParkingAndCars(terrainHeightAt, rand);
     this.buildFestivalTentsAndStalls(terrainHeightAt);
     this.buildFestivalCrowd(terrainHeightAt, rand);

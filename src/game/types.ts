@@ -1,4 +1,5 @@
 import type { KiteCustomizationConfig, KiteModelId, RodFinishId } from './kiteCustomization';
+import type { MobileHudConfig } from './mobileHudLayout';
 
 export type GamePhase =
   | 'initial_loading'
@@ -15,7 +16,7 @@ export type GamePhase =
   | 'inventory'
   | 'editor';
 
-export type PlayableMapId = 'bairro_livre' | 'pipao_rabioludo';
+export type PlayableMapId = 'bairro_livre' | 'pipao_rabioludo' | 'festival';
 
 export interface BoxCollider {
   id: string;
@@ -161,7 +162,20 @@ export type WorldPropKind =
   | 'trash_bin'
   | 'crate_stack'
   | 'rock'
-  | 'water_tower';
+  | 'water_tower'
+  | 'kite_stall'
+  | 'support_tent'
+  | 'festival_flags'
+  | 'festival_banner'
+  | 'festival_balloons'
+  | 'festival_sign'
+  | 'decorative_drums'
+  | 'speaker_stack'
+  | 'festival_table_chairs'
+  | 'festival_gazebo'
+  | 'festival_barrier'
+  | 'decorative_lights'
+  | 'festival_spotlight';
 
 export interface WorldPropSpec {
   id: string;
@@ -418,6 +432,7 @@ export interface HudSnapshot {
   marimbaHookedKiteName?: string | null;
   marimbaUntanglePct?: number;
   cameraMode?: 'first_person' | 'third_person';
+  mobileSprintActive?: boolean;
   fps?: number;
 }
 
@@ -459,4 +474,5 @@ export interface GameSettings {
   reducedParticles: boolean;
   showFps: boolean;
   keybinds: KeyBindingsConfig;
+  mobileHud: MobileHudConfig;
 }

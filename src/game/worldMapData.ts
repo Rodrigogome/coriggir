@@ -340,19 +340,34 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
     };
   });
 
+  const VALID_PROP_KINDS = new Set<WorldPropSpec['kind']>([
+    'bench',
+    'soccer_goal',
+    'soccer_field',
+    'bus_stop',
+    'trash_bin',
+    'crate_stack',
+    'rock',
+    'water_tower',
+    'kite_stall',
+    'support_tent',
+    'festival_flags',
+    'festival_banner',
+    'festival_balloons',
+    'festival_sign',
+    'decorative_drums',
+    'speaker_stack',
+    'festival_table_chairs',
+    'festival_gazebo',
+    'festival_barrier',
+    'decorative_lights',
+    'festival_spotlight',
+  ]);
+
   const props: WorldPropSpec[] = obj.props.map((item, idx) => {
     const p = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
-    const kind =
-      p.kind === 'bench' ||
-      p.kind === 'soccer_goal' ||
-      p.kind === 'soccer_field' ||
-      p.kind === 'bus_stop' ||
-      p.kind === 'trash_bin' ||
-      p.kind === 'crate_stack' ||
-      p.kind === 'rock' ||
-      p.kind === 'water_tower'
-        ? p.kind
-        : 'bench';
+    const rawKind = typeof p.kind === 'string' ? (p.kind as WorldPropSpec['kind']) : 'bench';
+    const kind: WorldPropSpec['kind'] = VALID_PROP_KINDS.has(rawKind) ? rawKind : 'bench';
     return {
       id: sanitizeStr(p.id, `prop-${idx}`),
       kind,
