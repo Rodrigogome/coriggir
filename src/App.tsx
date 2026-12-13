@@ -339,6 +339,7 @@ export default function App() {
       'mousedown',
       'pointerup',
       'click',
+      'touchstart',
       'touchend',
       'keydown',
     ];
@@ -1256,7 +1257,6 @@ export default function App() {
   }, [selectedMapId, settings]);
 
   const handleExitGame = useCallback(() => {
-    engineRef.current?.setMenuMusicEnabled(false);
     setLobbyModal('none');
     document.body.dataset.state = 'exited';
     setPhase('exited');

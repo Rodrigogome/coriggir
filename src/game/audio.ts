@@ -778,29 +778,13 @@ export function computeKitePullAudioParams(_input: KitePullAudioInput): KitePull
   };
 }
 
-// Pleasant warm Brazilian major-7 / choro-inspired chord & melody pattern (Hz)
-const MUSIC_PROGRESSION: ReadonlyArray<{ bass: number; chord: readonly number[]; lead: number }> = [
-  { bass: 130.81, chord: [261.63, 329.63, 392.0, 493.88], lead: 523.25 }, // Cmaj7
-  { bass: 146.83, chord: [293.66, 349.23, 440.0, 523.25], lead: 587.33 }, // Dm7
-  { bass: 164.81, chord: [329.63, 392.0, 493.88, 587.33], lead: 659.25 }, // Em7
-  { bass: 196.0, chord: [293.66, 349.23, 440.0, 493.88], lead: 587.33 }, // G13
-  { bass: 130.81, chord: [261.63, 329.63, 392.0, 440.0], lead: 659.25 }, // C6
-  { bass: 110.0, chord: [220.0, 261.63, 329.63, 392.0], lead: 523.25 }, // Am7
-  { bass: 146.83, chord: [293.66, 349.23, 440.0, 523.25], lead: 440.0 }, // Dm7
-  { bass: 196.0, chord: [246.94, 293.66, 349.23, 493.88], lead: 392.0 }, // G7
-];
-
 export class ProceduralAudio {
   private ctx: AudioContext | null = null;
   private muted = false;
   private audioSettings: GameSettings = createDefaultGameSettings();
   private sfxMasterGain: GainNode | null = null;
-  private musicMasterGain: GainNode | null = null;
   private windGain: GainNode | null = null;
   private ambienceActive = false;
-  private musicEnabled = false;
-  private musicTimerId: number | null = null;
-  private musicStep = 0;
   private reelClickAccum = 0;
   private bikePedalAccum = 0;
   private bikeFreewheelAccum = 0;
@@ -934,23 +918,10 @@ export class ProceduralAudio {
     if (this.sfxMasterGain) {
       this.sfxMasterGain.gain.setTargetAtTime(gains.sfx, now, 0.05);
     }
-    if (this.musicMasterGain) {
-      this.musicMasterGain.gain.setTargetAtTime(
-        this.musicEnabled ? gains.music * 0.42 : 0,
-        now,
-        0.08,
-      );
-    }
     if (this.windGain) {
       const targetWind = this.ambienceActive && !this.muted ? 0.018 : 0;
       this.windGain.gain.setTargetAtTime(targetWind, now, 0.08);
     }
-  }
-
-  public setMusicPlaying(_enabled: boolean): void {
-    this.musicEnabled = false;
-    this.stopMusicLoop();
-    this.syncGainNodes();
   }
 
   private tryInitContext(autoResume: boolean): void {
@@ -962,9 +933,7 @@ export class ProceduralAudio {
       if (!AudioCtx) return;
       this.ctx = new AudioCtx();
       this.sfxMasterGain = this.ctx.createGain();
-      this.musicMasterGain = this.ctx.createGain();
       this.sfxMasterGain.connect(this.ctx.destination);
-      this.musicMasterGain.connect(this.ctx.destination);
       this.createNoiseBuffer();
       this.startAmbientBreeze();
       this.syncGainNodes();
@@ -985,9 +954,11 @@ export class ProceduralAudio {
     }
   }
 
-  public unlock(): void {
+  public unlock(activateAmbience = true): void {
     this.tryInitContext(true);
-    this.ambienceActive = true;
+    if (activateAmbience) {
+      this.ambienceActive = true;
+    }
     this.syncGainNodes();
   }
 
@@ -2046,109 +2017,6 @@ export class ProceduralAudio {
     }
   }
 
-  private startMusicLoop(): void {
-    if (typeof window === 'undefined' || this.musicTimerId !== null) return;
-    this.musicTimerId = window.setInterval(() => {
-      if (!this.musicEnabled || this.muted || !this.ctx || !this.musicMasterGain) return;
-      if (this.ctx.state !== 'running') return;
-      const gains = computeEffectiveAudioGains(this.audioSettings);
-      if (gains.music <= 0.005) return;
-      this.scheduleMusicStep(this.musicStep);
-      this.musicStep = (this.musicStep + 1) % 32;
-    }, 240);
-  }
-
-  private stopMusicLoop(): void {
-    if (this.musicTimerId !== null && typeof window !== 'undefined') {
-      window.clearInterval(this.musicTimerId);
-      this.musicTimerId = null;
-    }
-  }
-
-  private scheduleMusicStep(step: number): void {
-    if (!this.ctx || !this.musicMasterGain) return;
-    const now = this.ctx.currentTime;
-    const barIdx = Math.floor(step / 4) % MUSIC_PROGRESSION.length;
-    const beat = step % 4;
-    const prog = MUSIC_PROGRESSION[barIdx];
-
-    // Warm nylon bass thumb note on beat 0 & syncopated beat 2
-    if (beat === 0 || beat === 2) {
-      const osc = this.ctx.createOscillator();
-      const filt = this.ctx.createBiquadFilter();
-      const gain = this.ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(beat === 0 ? prog.bass : prog.bass * 1.5, now);
-      filt.type = 'lowpass';
-      filt.frequency.setValueAtTime(520, now);
-      gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(0.22, now + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
-      osc.connect(filt);
-      filt.connect(gain);
-      gain.connect(this.musicMasterGain);
-      osc.start(now);
-      osc.stop(now + 0.36);
-    }
-
-    // Light Brazilian cavaquinho / acoustic chord pluck on off-beats
-    if (beat === 1 || beat === 3) {
-      const notes = beat === 1 ? prog.chord.slice(0, 3) : prog.chord.slice(1, 4);
-      notes.forEach((freq, idx) => {
-        if (!this.ctx || !this.musicMasterGain) return;
-        const startT = now + idx * 0.014;
-        const osc = this.ctx.createOscillator();
-        const filt = this.ctx.createBiquadFilter();
-        const gain = this.ctx.createGain();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(freq, startT);
-        filt.type = 'lowpass';
-        filt.frequency.setValueAtTime(1650, startT);
-        filt.frequency.exponentialRampToValueAtTime(620, startT + 0.19);
-        gain.gain.setValueAtTime(0.0001, startT);
-        gain.gain.linearRampToValueAtTime(0.068, startT + 0.008);
-        gain.gain.exponentialRampToValueAtTime(0.001, startT + 0.21);
-        osc.connect(filt);
-        filt.connect(gain);
-        gain.connect(this.musicMasterGain);
-        osc.start(startT);
-        osc.stop(startT + 0.23);
-      });
-    }
-
-    // Gentle breeze melody note every 2 bars
-    if (beat === 0 && barIdx % 2 === 0) {
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(prog.lead, now + 0.03);
-      gain.gain.setValueAtTime(0.0001, now + 0.03);
-      gain.gain.linearRampToValueAtTime(0.06, now + 0.06);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
-      osc.connect(gain);
-      gain.connect(this.musicMasterGain);
-      osc.start(now + 0.03);
-      osc.stop(now + 0.58);
-    }
-
-    // Soft chocalho shaker pulse
-    if (this.crispNoiseBuffer && (beat === 1 || beat === 2 || beat === 3)) {
-      const nSrc = this.ctx.createBufferSource();
-      nSrc.buffer = this.crispNoiseBuffer;
-      const hp = this.ctx.createBiquadFilter();
-      hp.type = 'highpass';
-      hp.frequency.setValueAtTime(4800, now);
-      const nGain = this.ctx.createGain();
-      nGain.gain.setValueAtTime(0.0001, now);
-      nGain.gain.linearRampToValueAtTime(beat === 2 ? 0.022 : 0.012, now + 0.004);
-      nGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.055);
-      nSrc.connect(hp);
-      hp.connect(nGain);
-      nGain.connect(this.musicMasterGain);
-      nSrc.start(now, Math.random() * 0.5, 0.06);
-    }
-  }
-
   private getSfxTarget(): AudioNode | null {
     return this.sfxMasterGain ?? this.ctx?.destination ?? null;
   }
@@ -2570,7 +2438,6 @@ export class ProceduralAudio {
   }
 
   public dispose(): void {
-    this.stopMusicLoop();
     try {
       this.carWavSource?.stop();
       this.carOscMain?.stop();
@@ -2643,7 +2510,6 @@ export class ProceduralAudio {
       void this.ctx.close();
       this.ctx = null;
       this.sfxMasterGain = null;
-      this.musicMasterGain = null;
       this.windGain = null;
       this.crispNoiseBuffer = null;
       this.plasticFlutterBuffer = null;

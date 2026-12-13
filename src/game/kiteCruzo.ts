@@ -983,8 +983,9 @@ export function stepCruzoSystem(
         };
         const blockedBySnag =
           excl !== undefined &&
+          excl.attachMode !== 'kite_body' &&
           isSameLineContact(m.paramA, midPt, excl.sLine, excl.contactPoint) &&
-          !(m.dist + 0.18 < excl.dist);
+          excl.dist + 0.10 < m.dist;
         if (!blockedBySnag) {
           matched = currentTarget;
           matchInfo = m;
@@ -1046,8 +1047,9 @@ export function stepCruzoSystem(
         };
         if (
           excl &&
+          excl.attachMode !== 'kite_body' &&
           isSameLineContact(m.paramA, midPt, excl.sLine, excl.contactPoint) &&
-          !(m.dist + 0.18 < excl.dist)
+          excl.dist + 0.10 < m.dist
         ) {
           continue;
         }
@@ -5584,6 +5586,13 @@ export function stepMultiCruzoSystem(
   const botCutEvents: MultiCruzoBotCutEvent[] = [];
   let playerCut = false;
   let playerCutParam: number | null = null;
+  let playerCutEvent: {
+    botId: string;
+    cutParamPlayer: number;
+    cutParamBot: number;
+    cutPoint: Vec3;
+    playerCutProgress: number;
+  } | null = null;
   let primary: CruzoStepResult = {
     active: false,
     engagedBotId: null,
@@ -5651,10 +5660,23 @@ export function stepMultiCruzoSystem(
         cutParamBot: res.cutParamBot ?? 0.5,
         cutPoint: res.cutPoint ?? { ...slot.contactPoint },
       });
-    } else if (res.playerCut && !playerCut) {
-      playerCut = true;
-      playerCutParam = res.cutParamPlayer ?? 0.5;
-      primary = res;
+    } else if (res.playerCut) {
+      const winnerId = res.engagedBotId ?? cand.botId;
+      multi.cooldowns.set(winnerId, 0.9);
+      if (!playerCut) {
+        playerCut = true;
+        playerCutParam = res.cutParamPlayer ?? 0.5;
+        playerCutEvent = {
+          botId: winnerId,
+          cutParamPlayer: res.cutParamPlayer ?? 0.5,
+          cutParamBot: res.cutParamBot ?? 0.5,
+          cutPoint: res.cutPoint ?? { ...slot.contactPoint },
+          playerCutProgress: res.playerCutProgress,
+        };
+      }
+      if (!primary.active && !primary.botCut) {
+        primary = res;
+      }
     } else if (res.active && res.engagedBotId) {
       _multiCruzoEngagedSetScratch.add(res.engagedBotId);
       engagedBotIds.push(res.engagedBotId);
@@ -5708,7 +5730,32 @@ export function stepMultiCruzoSystem(
     );
     freeSlot.cooldownTimer = 0;
 
-    if (res.active && res.engagedBotId) {
+    if (res.botCut && res.engagedBotId) {
+      multi.cooldowns.set(res.engagedBotId, 0.9);
+      botCutEvents.push({
+        botId: res.engagedBotId,
+        cutParamPlayer: res.cutParamPlayer ?? 0.5,
+        cutParamBot: res.cutParamBot ?? 0.5,
+        cutPoint: res.cutPoint ?? { ...freeSlot.contactPoint },
+      });
+    } else if (res.playerCut) {
+      const winnerId = res.engagedBotId ?? cand.botId;
+      multi.cooldowns.set(winnerId, 0.9);
+      if (!playerCut) {
+        playerCut = true;
+        playerCutParam = res.cutParamPlayer ?? 0.5;
+        playerCutEvent = {
+          botId: winnerId,
+          cutParamPlayer: res.cutParamPlayer ?? 0.5,
+          cutParamBot: res.cutParamBot ?? 0.5,
+          cutPoint: res.cutPoint ?? { ...freeSlot.contactPoint },
+          playerCutProgress: res.playerCutProgress,
+        };
+      }
+      if (!primary.active && !primary.botCut) {
+        primary = res;
+      }
+    } else if (res.active && res.engagedBotId) {
       _multiCruzoEngagedSetScratch.add(res.engagedBotId);
       engagedBotIds.push(res.engagedBotId);
       if (res.playerPins && res.playerPins.length > 0) {
@@ -5736,6 +5783,17 @@ export function stepMultiCruzoSystem(
       cutParamPlayer: first.cutParamPlayer,
       cutParamBot: first.cutParamBot,
       cutPoint: first.cutPoint,
+    };
+  }
+  if (playerCutEvent && !primary.playerCut) {
+    primary = {
+      ...primary,
+      engagedBotId: primary.engagedBotId ?? playerCutEvent.botId,
+      playerCut: true,
+      playerCutProgress: Math.max(primary.playerCutProgress, playerCutEvent.playerCutProgress),
+      cutParamPlayer: primary.botCut ? primary.cutParamPlayer : playerCutEvent.cutParamPlayer,
+      cutParamBot: primary.botCut ? primary.cutParamBot : playerCutEvent.cutParamBot,
+      cutPoint: primary.botCut ? primary.cutPoint : playerCutEvent.cutPoint,
     };
   }
 

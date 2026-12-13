@@ -4443,13 +4443,8 @@ export class ThreeEngine {
   }
 
   public unlockAudio(): void {
-    this.audio.unlock();
+    this.audio.unlock(this.phase === 'playing');
     this.audio.applySettings(this.settings);
-  }
-
-  public setMenuMusicEnabled(enabled: boolean): void {
-    this.audio.applySettings(this.settings);
-    this.audio.setMusicPlaying(enabled);
   }
 
   public getActiveMapId(): PlayableMapId {
@@ -4517,13 +4512,6 @@ export class ThreeEngine {
       this.groundPickupAnim = null;
       this.cameraCrouchOffsetY = 0;
     }
-    const shouldPlayMenuMusic =
-      nextPhase === 'initial_loading' ||
-      nextPhase === 'lobby' ||
-      nextPhase === 'map_loading' ||
-      nextPhase === 'title';
-    this.audio.setMusicPlaying(shouldPlayMenuMusic);
-
     if (nextPhase === 'playing') {
       this.clearInputs();
       this.audio.unlock();

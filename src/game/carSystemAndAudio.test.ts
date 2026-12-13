@@ -537,17 +537,108 @@ test('1. Lobby music auto-plays in lobby, loops, never restarts in lobby modals,
     assert.equal(audioEl.paused, true);
     assert.equal(pauseCalls, 1);
 
-    // Returning to lobby resumes playback automatically
+    // Returning to lobby resumes playback automatically from start
     ctrl.sync('lobby', settings);
     await Promise.resolve();
     await Promise.resolve();
     assert.equal(playCalls, 2);
     assert.equal(audioEl.paused, false);
+    assert.equal(createdAudios.length, 1, 'Must reuse single HTMLAudioElement without duplicate tracks');
+    assert.equal(ctrl.getTrackUrl(), LOBBY_MUSIC_URL);
   } finally {
     ctrl.dispose();
     g.window = prevWindow;
     g.Audio = prevAudio;
     g.fetch = prevFetch;
+  }
+});
+
+test('1b. Official lobby WAV file has valid RIFF/WAVE header, uses no procedural fallback, and recovers from blocked autoplay on user gesture', async () => {
+  const lobbyAsset = path.resolve(process.cwd(), 'public', LOBBY_MUSIC_URL.replace(/^\//, ''));
+  const fd = fs.openSync(lobbyAsset, 'r');
+  try {
+    const header = Buffer.alloc(12);
+    fs.readSync(fd, header, 0, 12, 0);
+    assert.equal(header.subarray(0, 4).toString('ascii'), 'RIFF');
+    assert.equal(header.subarray(8, 12).toString('ascii'), 'WAVE');
+  } finally {
+    fs.closeSync(fd);
+  }
+
+  const g = globalThis as unknown as Record<string, unknown>;
+  const prevWindow = g.window;
+  const prevAudio = g.Audio;
+  let audioCtxCreated = false;
+  let allowAutoplay = false;
+  let rafIdCounter = 0;
+  const rafQueue = new Map<number, (now: number) => void>();
+
+  class MockAudioElement {
+    public src: string;
+    public loop = false;
+    public preload = 'auto';
+    public volume = 0;
+    public muted = false;
+    public paused = true;
+    public currentTime = 0;
+    public error: null = null;
+    constructor(src: string) {
+      this.src = src;
+    }
+    addEventListener() {}
+    removeAttribute() {}
+    load() {}
+    play() {
+      if (!allowAutoplay) {
+        return Promise.reject(new Error('NotAllowedError'));
+      }
+      this.paused = false;
+      return Promise.resolve();
+    }
+    pause() {
+      this.paused = true;
+    }
+  }
+
+  g.window = {
+    AudioContext: function () {
+      audioCtxCreated = true;
+    },
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    requestAnimationFrame: (cb: (now: number) => void) => {
+      const id = ++rafIdCounter;
+      rafQueue.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id: number) => {
+      rafQueue.delete(id);
+    },
+  };
+  g.Audio = MockAudioElement;
+
+  const settings = createDefaultGameSettings();
+  const ctrl = new LobbyMusicController();
+  try {
+    ctrl.sync('lobby', settings);
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(ctrl.isAwaitingGesture(), true);
+    assert.equal(ctrl.isFallbackActive(), false);
+    assert.equal(audioCtxCreated, false, 'Old synthesized fallback music must never initialize');
+
+    allowAutoplay = true;
+    ctrl.unlockFromGesture();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(ctrl.isAwaitingGesture(), false);
+    assert.equal(ctrl.isPlaying(), true);
+    assert.equal(ctrl.getTrackUrl(), LOBBY_MUSIC_URL);
+  } finally {
+    ctrl.dispose();
+    rafQueue.clear();
+    g.window = prevWindow;
+    g.Audio = prevAudio;
   }
 });
 
