@@ -1552,7 +1552,7 @@ export default function App() {
       {phase === 'inventory' && (
         <InventoryModal
           inventory={inventory}
-          activeMapId={selectedMapId}
+          activeMapId={engineRef.current?.getActiveMapId() ?? selectedMapId}
           onEquipKite={(instanceId) => engineRef.current?.equipKiteById(instanceId)}
           onUnequipKite={() => engineRef.current?.unequipCurrentKite()}
           onEquipGear={(gearId) => engineRef.current?.equipGearById(gearId)}
@@ -1597,7 +1597,7 @@ export default function App() {
       {phase === 'shop' && (
         <ShopModal
           inventory={inventory}
-          activeMapId={selectedMapId}
+          activeMapId={engineRef.current?.getActiveMapId() ?? selectedMapId}
           onBuyKite={(modelId) => {
             if (!engineRef.current) {
               return {
