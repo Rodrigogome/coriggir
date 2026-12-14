@@ -1,28 +1,33 @@
 import React, { useEffect } from 'react';
-import { LogOut, Play, Settings, Trophy, User } from 'lucide-react';
+import { Globe, LogOut, Play, Settings, Trophy, User } from 'lucide-react';
 import { LOBBY_BACKGROUND_IMAGE } from '../game/gameSettings';
 import { ReiDaPipaLogo } from './ReiDaPipaLogo';
 
 interface LobbyScreenProps {
   onPlay: () => void;
+  onOpenMultiplayer: () => void;
   onCustomizeCharacter: () => void;
   onOpenSettings: () => void;
   onOpenCredits: () => void;
   onExit: () => void;
   onUserGesture: () => void;
+  disableEnterShortcut?: boolean;
 }
 
 export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   onPlay,
+  onOpenMultiplayer,
   onCustomizeCharacter,
   onOpenSettings,
   onOpenCredits,
   onExit,
   onUserGesture,
+  disableEnterShortcut = false,
 }) => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       onUserGesture();
+      if (disableEnterShortcut) return;
       if (e.code === 'Enter') {
         const active = document.activeElement;
         if (!active || active === document.body) {
@@ -33,7 +38,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onPlay, onUserGesture]);
+  }, [disableEnterShortcut, onPlay, onUserGesture]);
 
   return (
     <div
@@ -82,6 +87,26 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           >
             <Play className="w-5 h-5 sm:w-6 sm:h-6 fill-[#0E1218] text-[#0E1218] transition-transform duration-150 group-hover:scale-110" />
             <span>Jogar</span>
+          </button>
+
+          {/* MULTIPLAYER (Online Mode) */}
+          <button
+            type="button"
+            data-testid="lobby-multiplayer-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onUserGesture();
+              onOpenMultiplayer();
+            }}
+            className="group w-full flex items-center justify-between gap-2 px-4 sm:px-5 py-2.5 sm:py-3 rounded-lg bg-[#0E1218]/95 hover:bg-[#19202B] active:translate-y-0.5 text-white font-black text-sm sm:text-lg tracking-wide border-2 border-[#FACC15]/85 hover:border-[#FDE047] shadow-[0_8px_18px_rgba(0,0,0,0.5)] transition-all duration-150 hover:translate-x-1 cursor-pointer"
+          >
+            <span className="flex items-center gap-3 sm:gap-3.5">
+              <Globe className="w-4 h-4 sm:w-5 sm:h-5 text-[#FACC15] group-hover:text-[#FDE047] transition-colors shrink-0" />
+              <span>MULTIPLAYER</span>
+            </span>
+            <span className="px-1.5 py-0.5 rounded bg-[#FACC15] text-[#0B0E14] text-[10px] font-black uppercase tracking-wider">
+              ONLINE
+            </span>
           </button>
 
           {/* PERSONALIZAR PERSONAGEM */}

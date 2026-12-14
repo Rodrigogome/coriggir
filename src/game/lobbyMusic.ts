@@ -284,7 +284,12 @@ export class LobbyMusicController {
     if (el.paused && !this.playPromiseInFlight && !this.primingInFlight) {
       this.awaitingGesture = false;
       this.tryStartAudioElement(el);
-    } else if (!el.paused && this.fadeMode !== 'out' && Math.abs(el.volume - this.targetVolume) > 0.01) {
+    } else if (
+      !el.paused &&
+      this.fadeMode !== 'out' &&
+      (this.fadeMode !== 'in' || Math.abs(this.fadeToVolume - this.targetVolume) > 0.005) &&
+      Math.abs(el.volume - this.targetVolume) > 0.01
+    ) {
       this.beginFade('in', el.volume, this.targetVolume, FADE_IN_MS, false);
     }
   }
@@ -302,7 +307,12 @@ export class LobbyMusicController {
     if (!el.paused) {
       // Already playing: never restart; smoothly adjust volume or reverse any active fade-out
       el.muted = false;
-      if (this.fadeMode === 'out' || Math.abs(el.volume - this.targetVolume) > 0.005) {
+      const needsFadeUpdate =
+        this.fadeMode === 'out' ||
+        (this.fadeMode === 'in'
+          ? Math.abs(this.fadeToVolume - this.targetVolume) > 0.005
+          : Math.abs(el.volume - this.targetVolume) > 0.005);
+      if (needsFadeUpdate) {
         this.beginFade('in', el.volume, this.targetVolume, FADE_IN_MS, false);
       }
       return;

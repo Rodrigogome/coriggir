@@ -279,6 +279,14 @@ import {
   type PowerWireSpan,
   type ReelAnchorInfo,
 } from './kiteLine';
+import { multiplayerClient } from './multiplayerClient';
+import { RemotePlayerWorldManager } from './remotePlayerManager';
+import type {
+  EconomyActionPayload,
+  RemoteHumanAnimMode,
+  ServerKiteCutEvent,
+} from './multiplayerTypes';
+import type { Vec3 } from './kiteCruzo';
 import {
   FirstPersonRig,
 } from './firstPersonRig';
@@ -609,6 +617,15 @@ export class ThreeEngine {
   private botManager: KiteBotWorldManager | null = null;
   private hunterManager: KiteHunterWorldManager | null = null;
   private collectorManager: CanavialCollectorBotManager | null = null;
+  private remotePlayerManager: RemotePlayerWorldManager | null = null;
+  private isMultiplayerSession = false;
+  private localMultiplayerId: string | null = null;
+  private mpSendAccumulator = 0;
+  private mpLastCruzoTargetName: string | null = null;
+  private mpLastCruzoPct = 0;
+  private mpCruzoSoundTimer = 0;
+  private mpAparoCooldown = 0;
+  private mpUnsubscribes: Array<() => void> = [];
   private obstacleIndex: WorldObstacleSnagIndex | null = null;
   private _kiteAudioSourcesScratch: KiteSpatialAudioInput[] = [];
   private npcPlacementSig = '';
@@ -1070,6 +1087,7 @@ export class ThreeEngine {
 
     // 8. Listeners
     this.bindEvents();
+    this.bindMultiplayerListeners();
 
     // 9. Immediate initial frame on GPU + async start loop + load persistent map from server
     this.lastTickMs = performance.now();
@@ -2528,8 +2546,151 @@ export class ThreeEngine {
     this.nearbyGrabbableLineKiteName = null;
   }
 
+  private bindMultiplayerListeners(): void {
+    this.mpUnsubscribes.push(
+      multiplayerClient.onSnapshot((snap) => {
+        if (!this.isMultiplayerSession || !this.remotePlayerManager) return;
+        this.remotePlayerManager.applyServerSnapshot(
+          this.localMultiplayerId,
+          snap.players,
+          snap.cruzos,
+          snap.cutKites,
+        );
+      }),
+      multiplayerClient.onKiteCut((ev) => {
+        this.handleServerKiteCut(ev);
+      }),
+      multiplayerClient.onVoadaClaimed((ev) => {
+        this.handleServerVoadaClaimed(ev);
+      }),
+      multiplayerClient.onEconomySync((inv) => {
+        if (this.isMultiplayerSession) {
+          this.applyAuthoritativeInventory(inv);
+        }
+      }),
+    );
+  }
+
+  public setMultiplayerMode(
+    enabled: boolean,
+    localPlayerId: string | null,
+    serverInventory?: InventoryState | null,
+  ): void {
+    this.isMultiplayerSession = enabled;
+    this.localMultiplayerId = enabled ? localPlayerId : null;
+    this.mpSendAccumulator = 0;
+    this.mpLastCruzoTargetName = null;
+    this.mpLastCruzoPct = 0;
+    this.mpAparoCooldown = 0;
+
+    if (enabled) {
+      this.disposeLiveNpcManagers();
+      if (!this.remotePlayerManager) {
+        this.remotePlayerManager = new RemotePlayerWorldManager(
+          this.scene,
+          this.maxAnisotropy,
+          this.castShadows,
+        );
+      } else {
+        this.remotePlayerManager.clearAll();
+      }
+      if (serverInventory) {
+        this.applyAuthoritativeInventory(serverInventory);
+      }
+    } else {
+      this.remotePlayerManager?.dispose();
+      this.remotePlayerManager = null;
+      this.applyAuthoritativeInventory(loadSavedInventory());
+      if (this.activeMapLoaded === this.activeMapId && this.phase === 'playing') {
+        this.syncLiveNpcManagers(false);
+      }
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  private persistActiveInventory(): void {
+    if (!this.isMultiplayerSession) {
+      saveInventoryToStorage(this.inventoryState);
+    }
+  }
+
+  private dispatchOnlineEconomy(action: EconomyActionPayload): void {
+    if (!this.isMultiplayerSession) return;
+    void multiplayerClient.performEconomyAction(this.activeMapId, action).then((res) => {
+      if (!res.ok && res.error) {
+        this.setKiteHint(res.error, 2.8);
+      }
+      if (res.inventory) {
+        this.applyAuthoritativeInventory(res.inventory);
+      }
+    });
+  }
+
+  public applyAuthoritativeInventory(nextInv: InventoryState): void {
+    this.inventoryState = cloneInventoryState(nextInv);
+    this.syncEquippedGearVisuals();
+    const eq = getEquippedKite(this.inventoryState);
+    if (eq && !this.recoveredVoada) {
+      this.rebuildKiteMeshFromConfig(eq.customization, 2.2);
+      this.syncPlayerRabiolaFromInventory();
+    } else if (!eq && this.kitePhysics.mode === 'flying' && !this.recoveredVoada) {
+      this.kitePhysics.mode = 'stowed';
+    }
+    this.syncPlayerBackKiteVisual();
+    this.syncKiteVisuals(0.016, false);
+    this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+    this.pushHudSnapshot(true);
+  }
+
+  private handleServerKiteCut(event: ServerKiteCutEvent): void {
+    if (!this.isMultiplayerSession) return;
+    if (event.loserId === this.localMultiplayerId && event.reason === 'cruzo') {
+      this.audio.playLineCut();
+      this.detachPlayerKiteToVoada(
+        event.cutParamLoser,
+        event.winnerName
+          ? `Sua pipa foi cortada por ${event.winnerName}!`
+          : 'Linha cortada no cruzo! Recolhendo linha...',
+        { skipServerSelfLose: true },
+      );
+      return;
+    }
+    if (event.winnerId && event.winnerId === this.localMultiplayerId) {
+      this.audio.playLineCut();
+      this.cutRewardBannerCoins = event.rewardCoins;
+      this.cutRewardBannerText = `Você cortou ${event.loserName}! (${event.kiteName})`;
+      this.cutRewardBannerTimer = 4.0;
+      this.setKiteHint(
+        `Você cortou ${event.loserName}! + R$ ${event.rewardCoins}`,
+        3.4,
+      );
+      this.pushHudSnapshot(true);
+    }
+  }
+
+  private handleServerVoadaClaimed(ev: {
+    cutId: string;
+    claimedByPlayerId: string;
+    claimedByPlayerName: string;
+    method: 'aparo' | 'ground' | 'marimba' | 'hand_line';
+  }): void {
+    this.remotePlayerManager?.handleVoadaClaimed(ev.cutId);
+    if (!this.isMultiplayerSession) return;
+    if (ev.claimedByPlayerId === this.localMultiplayerId) {
+      this.collectedCutIdsGuard.add(ev.cutId);
+      this.audio.playKiteCollect();
+      this.setKiteHint(
+        ev.method === 'aparo'
+          ? 'Aparo perfeito! Pipa capturada para seu inventário!'
+          : 'Pipa voada recuperada e salva no inventário!',
+        3.0,
+      );
+      this.pushHudSnapshot(true);
+    }
+  }
+
   private syncLiveNpcManagers(forceRebuild = false): void {
-    if (this.phase === 'editor') {
+    if (this.phase === 'editor' || this.isMultiplayerSession) {
       this.disposeLiveNpcManagers();
       return;
     }
@@ -3271,11 +3432,12 @@ export class ThreeEngine {
   }
 
   private handleCollectNearbyCutKite(): boolean {
-    if (!this.botManager) return false;
     if (this.groundPickupAnim || this.kiteLaunchAnim || this.kiteCollectAnim) {
       return true;
     }
-    const nearbyCut = this.botManager.findNearestCollectibleCutKite(this.player);
+    const nearbyCut = this.isMultiplayerSession
+      ? (this.remotePlayerManager?.findNearestCollectibleCutKite(this.player) ?? null)
+      : (this.botManager?.findNearestCollectibleCutKite(this.player) ?? null);
     if (!nearbyCut) return false;
     if (
       this.collectedCutIdsGuard.has(nearbyCut.cutId) ||
@@ -3875,7 +4037,7 @@ export class ThreeEngine {
   private detachPlayerKiteToVoada(
     cutParamPlayer: number,
     hintMessage: string,
-    options?: { releaseSnagIntoVoada?: boolean },
+    options?: { releaseSnagIntoVoada?: boolean; skipServerSelfLose?: boolean; reason?: 'wire' | 'manual' },
   ): void {
     if (this.kitePhysics.mode !== 'flying') return;
 
@@ -3888,7 +4050,7 @@ export class ThreeEngine {
     const outerLine = this.getActiveOuterLineSpec();
 
     const cutState =
-      activeKiteModelId && activeCustom && this.botManager
+      !this.isMultiplayerSession && activeKiteModelId && activeCustom && this.botManager
         ? this.botManager.spawnCutKiteFromPlayer({
             playerKite: this.kitePhysics,
             playerLine: this.physicalLine,
@@ -3929,8 +4091,26 @@ export class ThreeEngine {
       Math.min(1, (this.carretilhaLineChain.totalLengthMeters - outBeforeCut) / capBeforeCut),
     );
 
+    if (this.isMultiplayerSession && !options?.skipServerSelfLose) {
+      const trailingLen = Math.max(
+        1,
+        lineLenBeforeCut * (1 - Math.max(0, Math.min(1, cutParamPlayer))),
+      );
+      multiplayerClient.sendSelfLoseKite({
+        reason: options?.reason === 'wire' ? 'wire' : 'manual',
+        cutParamPlayer,
+        kitePos: [this.kitePhysics.x, this.kitePhysics.y, this.kitePhysics.z],
+        kiteVel: [this.kitePhysics.vx, this.kitePhysics.vy, this.kitePhysics.vz],
+        kiteYaw: this.kitePhysics.yaw,
+        kitePitch: this.kitePhysics.pitch,
+        kiteRoll: this.kitePhysics.roll,
+        trailingLineMeters: trailingLen,
+        rabiolaMeters: activeRabM,
+      });
+    }
+
     if (loseKite(this.kitePhysics)) {
-      this.playerCutDetached = Boolean(cutState);
+      this.playerCutDetached = Boolean(cutState) || this.isMultiplayerSession;
       const fallbackLost = Math.max(
         0,
         Math.min(
@@ -3979,7 +4159,7 @@ export class ThreeEngine {
       }
       this.kitePhysics.maxLineLength = this.carretilhaLineChain.totalLengthMeters;
       if (inventoryDirty) {
-        saveInventoryToStorage(this.inventoryState);
+        this.persistActiveInventory();
         this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
       }
 
@@ -3993,14 +4173,14 @@ export class ThreeEngine {
         : 0;
       const reelStubMeters = Math.max(0, lineLenBeforeCut - lostOuterMeters);
       if (reelStubMeters >= 0.25) {
-        this.physicalLine?.beginRetract(reelStubMeters, cutState?.cutParamU, pStart);
+        this.physicalLine?.beginRetract(reelStubMeters, cutState?.cutParamU ?? cutParamPlayer, pStart);
       } else if (this.physicalLine) {
         this.physicalLine.sim.isRetracting = false;
         this.physicalLine.sim.retractRemainingLength = 0;
         this.physicalLine.sim.visible = false;
       }
       this.syncPlayerLineAndSpoolVisuals();
-      if (cutState) {
+      if (cutState || this.isMultiplayerSession) {
         if (this.kite) this.kite.group.visible = false;
         this.rabiola?.setVisible(false);
         if (this.cabrestoMesh) this.cabrestoMesh.visible = false;
@@ -4019,7 +4199,7 @@ export class ThreeEngine {
       reason === 'wire'
         ? 'Linha arrebentou no fio! A pipa virou voada. Recolhendo linha...'
         : 'Pipa solta! Recolhendo linha restante...',
-      reason === 'wire' ? { releaseSnagIntoVoada: true } : undefined,
+      reason === 'wire' ? { releaseSnagIntoVoada: true, reason } : { reason },
     );
   }
 
@@ -5754,7 +5934,8 @@ export class ThreeEngine {
     const res = buyKiteFromShop(this.inventoryState, modelId);
     if (!res.error && res.boughtItem) {
       this.inventoryState = res.state;
-      saveInventoryToStorage(this.inventoryState);
+      this.persistActiveInventory();
+      this.dispatchOnlineEconomy({ type: 'buy_kite', modelId });
       this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
       this.pushHudSnapshot(true);
     }
@@ -5780,7 +5961,8 @@ export class ThreeEngine {
     this.autoCollectingKite = false;
     this.kiteVisualScale = 2.2;
     this.inventoryState = equipKite(this.inventoryState, instanceId);
-    saveInventoryToStorage(this.inventoryState);
+    this.persistActiveInventory();
+    this.dispatchOnlineEconomy({ type: 'equip_kite', instanceId });
     const equipped = getEquippedKite(this.inventoryState);
     if (equipped) {
       this.rebuildKiteMeshFromConfig(equipped.customization, 2.2);
@@ -5808,7 +5990,8 @@ export class ThreeEngine {
     this.autoCollectingKite = false;
     this.kiteVisualScale = 2.2;
     this.inventoryState = unequipKite(this.inventoryState);
-    saveInventoryToStorage(this.inventoryState);
+    this.persistActiveInventory();
+    this.dispatchOnlineEconomy({ type: 'unequip_kite' });
     this.kitePhysics.mode = 'stowed';
     this.playerCutDetached = false;
     this.spinToggled = false;
@@ -5859,7 +6042,8 @@ export class ThreeEngine {
 
   public equipGearById(gearId: string): void {
     this.inventoryState = equipGearItem(this.inventoryState, gearId);
-    saveInventoryToStorage(this.inventoryState);
+    this.persistActiveInventory();
+    this.dispatchOnlineEconomy({ type: 'equip_gear', gearId });
     this.syncEquippedGearVisuals();
     this.renderFrame();
     this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
@@ -5868,7 +6052,8 @@ export class ThreeEngine {
 
   public unequipCarretilha(): void {
     this.inventoryState = unequipCarretilha(this.inventoryState);
-    saveInventoryToStorage(this.inventoryState);
+    this.persistActiveInventory();
+    this.dispatchOnlineEconomy({ type: 'unequip_carretilha' });
     this.syncEquippedGearVisuals();
     this.renderFrame();
     this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
@@ -5877,7 +6062,8 @@ export class ThreeEngine {
 
   public unequipManivela(): void {
     this.inventoryState = unequipManivela(this.inventoryState);
-    saveInventoryToStorage(this.inventoryState);
+    this.persistActiveInventory();
+    this.dispatchOnlineEconomy({ type: 'unequip_manivela' });
     this.syncEquippedGearVisuals();
     this.renderFrame();
     this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
@@ -5888,7 +6074,8 @@ export class ThreeEngine {
     const res = buySedaFromShop(this.inventoryState, sedaId);
     if (!res.error && res.boughtSedaId) {
       this.inventoryState = res.state;
-      saveInventoryToStorage(this.inventoryState);
+      this.persistActiveInventory();
+      this.dispatchOnlineEconomy({ type: 'buy_seda', sedaId });
       this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
       this.pushHudSnapshot(true);
     }
@@ -5899,7 +6086,8 @@ export class ThreeEngine {
     const res = applyOwnedSedaToKite(this.inventoryState, instanceId, sedaId);
     if (!res.error && res.applied) {
       this.inventoryState = res.state;
-      saveInventoryToStorage(this.inventoryState);
+      this.persistActiveInventory();
+      this.dispatchOnlineEconomy({ type: 'apply_seda', instanceId, sedaId });
       const updatedEquipped = getEquippedKite(this.inventoryState);
       if (updatedEquipped && updatedEquipped.instanceId === instanceId) {
         this.rebuildKiteMeshFromConfig(updatedEquipped.customization);
@@ -5916,7 +6104,8 @@ export class ThreeEngine {
     const res = unequipSedaFromKite(this.inventoryState, instanceId);
     if (!res.error && res.applied) {
       this.inventoryState = res.state;
-      saveInventoryToStorage(this.inventoryState);
+      this.persistActiveInventory();
+      this.dispatchOnlineEconomy({ type: 'unequip_seda', instanceId });
       const updatedEquipped = getEquippedKite(this.inventoryState);
       if (updatedEquipped && updatedEquipped.instanceId === instanceId) {
         this.rebuildKiteMeshFromConfig(updatedEquipped.customization);
@@ -5933,7 +6122,8 @@ export class ThreeEngine {
     const res = buyCarretilhaFromShop(this.inventoryState, carretilhaId);
     if (!res.error && res.boughtGearId) {
       this.inventoryState = res.state;
-      saveInventoryToStorage(this.inventoryState);
+      this.persistActiveInventory();
+      this.dispatchOnlineEconomy({ type: 'buy_carretilha', carretilhaId });
       this.syncEquippedGearVisuals();
       this.renderFrame();
       this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
@@ -5946,7 +6136,8 @@ export class ThreeEngine {
     const res = buyManivelaFromShop(this.inventoryState, manivelaId);
     if (!res.error && res.boughtGearId) {
       this.inventoryState = res.state;
-      saveInventoryToStorage(this.inventoryState);
+      this.persistActiveInventory();
+      this.dispatchOnlineEconomy({ type: 'buy_manivela', manivelaId });
       this.syncEquippedGearVisuals();
       this.renderFrame();
       this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
@@ -5959,7 +6150,8 @@ export class ThreeEngine {
     const res = buyLinhaFromShop(this.inventoryState, lineId);
     if (!res.error && res.boughtGearId) {
       this.inventoryState = res.state;
-      saveInventoryToStorage(this.inventoryState);
+      this.persistActiveInventory();
+      this.dispatchOnlineEconomy({ type: 'buy_linha', lineId });
       this.syncEquippedGearVisuals();
       this.renderFrame();
       this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
@@ -5972,7 +6164,8 @@ export class ThreeEngine {
     const res = refillLinhaFromShop(this.inventoryState, lineId);
     if (!res.error && res.boughtGearId) {
       this.inventoryState = res.state;
-      saveInventoryToStorage(this.inventoryState);
+      this.persistActiveInventory();
+      this.dispatchOnlineEconomy({ type: 'refill_linha', lineId });
       this.syncEquippedGearVisuals();
       this.renderFrame();
       this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
@@ -5985,7 +6178,8 @@ export class ThreeEngine {
     const res = buyRodFinishFromShop(this.inventoryState, finishId);
     if (!res.error && res.boughtFinishId) {
       this.inventoryState = res.state;
-      saveInventoryToStorage(this.inventoryState);
+      this.persistActiveInventory();
+      this.dispatchOnlineEconomy({ type: 'buy_rod_finish', finishId });
       this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
       this.pushHudSnapshot(true);
     }
@@ -5996,7 +6190,8 @@ export class ThreeEngine {
     const res = sellKiteFromInventory(this.inventoryState, instanceId);
     if (!res.error && res.sold) {
       this.inventoryState = res.state;
-      saveInventoryToStorage(this.inventoryState);
+      this.persistActiveInventory();
+      this.dispatchOnlineEconomy({ type: 'sell_kite', instanceId });
       this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
       this.pushHudSnapshot(true);
     }
@@ -6018,7 +6213,8 @@ export class ThreeEngine {
     const res = buyRabiolaPack(this.inventoryState, meters, styleId);
     if (!res.error && res.boughtMeters > 0) {
       this.inventoryState = res.state;
-      saveInventoryToStorage(this.inventoryState);
+      this.persistActiveInventory();
+      this.dispatchOnlineEconomy({ type: 'buy_rabiola', meters, styleId });
       this.syncPlayerRabiolaFromInventory();
       this.syncKiteVisuals(0.016, false);
       this.renderFrame();
@@ -6032,7 +6228,8 @@ export class ThreeEngine {
     const next = equipRabiolaStyle(this.inventoryState, styleId);
     if (next === this.inventoryState) return;
     this.inventoryState = next;
-    saveInventoryToStorage(this.inventoryState);
+    this.persistActiveInventory();
+    this.dispatchOnlineEconomy({ type: 'equip_rabiola_style', styleId });
     this.syncPlayerRabiolaFromInventory();
     this.syncKiteVisuals(0.016, false);
     this.renderFrame();
@@ -6044,7 +6241,8 @@ export class ThreeEngine {
     const res = adjustKiteRabiolaMeters(this.inventoryState, instanceId, deltaMeters);
     if (res.added) {
       this.inventoryState = res.state;
-      saveInventoryToStorage(this.inventoryState);
+      this.persistActiveInventory();
+      this.dispatchOnlineEconomy({ type: 'adjust_rabiola_meters', instanceId, deltaMeters });
       const equipped = getEquippedKite(this.inventoryState);
       if (
         equipped &&
@@ -6079,7 +6277,12 @@ export class ThreeEngine {
         idToUpdate,
         nextConfig,
       );
-      saveInventoryToStorage(this.inventoryState);
+      this.persistActiveInventory();
+      this.dispatchOnlineEconomy({
+        type: 'update_kite_customization',
+        instanceId: idToUpdate,
+        config: nextConfig,
+      });
       this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
     }
 
@@ -6104,7 +6307,8 @@ export class ThreeEngine {
     const res = buyBikeFromShop(this.inventoryState, bikeId);
     if (!res.error && res.boughtBikeId) {
       this.inventoryState = res.state;
-      saveInventoryToStorage(this.inventoryState);
+      this.persistActiveInventory();
+      this.dispatchOnlineEconomy({ type: 'buy_bike', bikeId });
       this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
       this.setKiteHint(
         `${getBikeSpec(res.boughtBikeId).name} comprada! Aperte [B] para pedalar.`,
@@ -6117,7 +6321,8 @@ export class ThreeEngine {
 
   public equipBikeById(bikeId: BikeId): void {
     this.inventoryState = equipBike(this.inventoryState, bikeId);
-    saveInventoryToStorage(this.inventoryState);
+    this.persistActiveInventory();
+    this.dispatchOnlineEconomy({ type: 'equip_bike', bikeId });
     this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
     this.pushHudSnapshot(true);
   }
@@ -6165,7 +6370,8 @@ export class ThreeEngine {
     if (!res.error && res.boughtBambooId) {
       this.inventoryState = res.state;
       this.preferredFootTool = 'bamboo';
-      saveInventoryToStorage(this.inventoryState);
+      this.persistActiveInventory();
+      this.dispatchOnlineEconomy({ type: 'buy_bamboo', bambooId });
       this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
       this.setKiteHint(
         `${BAMBOO_CATALOG.find((b) => b.id === res.boughtBambooId)?.name ?? 'Bambu'} equipado! Use [F] ou Clique na Mata.`,
@@ -6182,7 +6388,8 @@ export class ThreeEngine {
       bambooId && isValidBambooId(bambooId) ? bambooId : null,
     );
     resetBambooRigPhysicsState(this.bambooRigPhysics);
-    saveInventoryToStorage(this.inventoryState);
+    this.persistActiveInventory();
+    this.dispatchOnlineEconomy({ type: 'equip_bamboo', bambooId });
     const equipped = getEquippedBambooSpec(this.inventoryState);
     this.preferredFootTool = equipped
       ? 'bamboo'
@@ -6208,7 +6415,8 @@ export class ThreeEngine {
       this.inventoryState = res.state;
       this.preferredFootTool = 'marimba';
       resetMarimbaPhysicsState(this.marimbaPhysics);
-      saveInventoryToStorage(this.inventoryState);
+      this.persistActiveInventory();
+      this.dispatchOnlineEconomy({ type: 'buy_marimba', specId, colorId });
       const spec = getMarimbaSpecById(res.boughtItem.specId);
       const color = getMarimbaColorById(res.boughtItem.colorId);
       this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
@@ -6226,7 +6434,8 @@ export class ThreeEngine {
   public equipMarimbaById(instanceId: string | null): void {
     this.inventoryState = equipMarimba(this.inventoryState, instanceId);
     resetMarimbaPhysicsState(this.marimbaPhysics);
-    saveInventoryToStorage(this.inventoryState);
+    this.persistActiveInventory();
+    this.dispatchOnlineEconomy({ type: 'equip_marimba', instanceId });
     const equipped = getEquippedMarimba(this.inventoryState);
     this.preferredFootTool = equipped
       ? 'marimba'
@@ -6252,7 +6461,8 @@ export class ThreeEngine {
   public unequipMarimba(): void {
     this.inventoryState = unequipMarimba(this.inventoryState);
     resetMarimbaPhysicsState(this.marimbaPhysics);
-    saveInventoryToStorage(this.inventoryState);
+    this.persistActiveInventory();
+    this.dispatchOnlineEconomy({ type: 'unequip_marimba' });
     this.preferredFootTool = getEquippedBambooSpec(this.inventoryState) ? 'bamboo' : null;
     this.setKiteHint('Marimba guardada no inventário.', 2.2);
     this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
@@ -6937,18 +7147,24 @@ export class ThreeEngine {
 
     const coins = this.inventoryState.coins;
     const cruzoRes = this.latestCruzoResult;
-    const cruzoActive = Boolean(cruzoRes?.active);
-    const cruzoProgressPct = cruzoActive
-      ? Math.round(
-          Math.max(cruzoRes?.botCutProgress ?? 0, cruzoRes?.playerCutProgress ?? 0) *
-            100,
-        )
-      : 0;
+    const cruzoActive = this.isMultiplayerSession
+      ? Boolean(this.mpLastCruzoTargetName)
+      : Boolean(cruzoRes?.active);
+    const cruzoProgressPct = this.isMultiplayerSession
+      ? this.mpLastCruzoPct
+      : cruzoActive
+        ? Math.round(
+            Math.max(cruzoRes?.botCutProgress ?? 0, cruzoRes?.playerCutProgress ?? 0) *
+              100,
+          )
+        : 0;
     const engagedBotEntry =
-      cruzoActive && cruzoRes?.engagedBotId
+      !this.isMultiplayerSession && cruzoActive && cruzoRes?.engagedBotId
         ? this.botManager?.bots.find((b) => b.sim.id === cruzoRes.engagedBotId)
         : undefined;
-    const cruzoBotName = engagedBotEntry?.sim.name ?? null;
+    const cruzoBotName = this.isMultiplayerSession
+      ? this.mpLastCruzoTargetName
+      : (engagedBotEntry?.sim.name ?? null);
 
     const cruzoEngagedCount = cruzoActive ? Math.max(1, this.latestMultiCruzoCount) : 0;
 
@@ -6973,10 +7189,13 @@ export class ThreeEngine {
 
     const nearbyCutKiteName = this.nearbyCutKiteName;
     const nearbyGrabbableLineKiteName = this.nearbyGrabbableLineKiteName;
-    const botsFlyingCount =
-      (this.botManager?.getFlyingBotsCount() ?? 0) +
-      (this.hunterManager?.getFlyingCount() ?? 0);
-    const cutKitesCount = this.botManager?.cutKites.length ?? 0;
+    const botsFlyingCount = this.isMultiplayerSession
+      ? (this.remotePlayerManager?.getRemoteFlyingCount() ?? 0)
+      : (this.botManager?.getFlyingBotsCount() ?? 0) +
+        (this.hunterManager?.getFlyingCount() ?? 0);
+    const cutKitesCount = this.isMultiplayerSession
+      ? (this.remotePlayerManager?.getActiveCutKitesCount() ?? 0)
+      : (this.botManager?.cutKites.length ?? 0);
     const nearBikeShopCounter = isNearBikeShopCounter(this.player);
     const ownedBikesCount = this.inventoryState.ownedBikes.length;
     const equippedBike = getEquippedBikeSpec(this.inventoryState);
@@ -8485,38 +8704,53 @@ export class ThreeEngine {
 
         if (!anim.grabbed && gp >= 0.54) {
           anim.grabbed = true;
-          const stillThere = this.botManager
-            ?.getCutKiteStates()
-            .find((c) => c.cutId === anim.cutId && !c.collected);
-          if (!stillThere || this.collectedCutIdsGuard.has(anim.cutId)) {
-            this.groundPickupAnim = null;
-            this.cameraCrouchOffsetY = 0;
-            this.setKiteHint('Esta pipa já foi recolhida.', 2.0);
-            this.pushHudSnapshot(true);
-          } else {
-            const baseRab = KITE_CATALOG[anim.modelId]?.baseRabiolaMeters ?? 0;
-            const extraRab = Math.max(0, Math.round(anim.rabiolaMeters - baseRab));
-            const addRes = addCapturedKiteToInventory(this.inventoryState, {
-              cutId: anim.cutId,
-              modelId: anim.modelId,
-              name: anim.kiteName,
-              extraRabiolaMeters: extraRab,
-              customization: anim.customization,
-            });
-            if (addRes.error) {
+          if (this.isMultiplayerSession) {
+            if (this.collectedCutIdsGuard.has(anim.cutId)) {
               this.groundPickupAnim = null;
               this.cameraCrouchOffsetY = 0;
-              this.setKiteHint(addRes.error, 2.4);
+              this.setKiteHint('Esta pipa já foi recolhida.', 2.0);
               this.pushHudSnapshot(true);
             } else {
               this.collectedCutIdsGuard.add(anim.cutId);
-              this.inventoryState = addRes.state;
-              saveInventoryToStorage(this.inventoryState);
-              this.botManager?.markCutKiteCollected(anim.cutId);
+              multiplayerClient.claimVoada(anim.cutId, 'ground', true);
               anim.committed = true;
               this.nearbyCutKiteName = null;
               this.audio.playKiteCollect();
-              this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+            }
+          } else {
+            const stillThere = this.botManager
+              ?.getCutKiteStates()
+              .find((c) => c.cutId === anim.cutId && !c.collected);
+            if (!stillThere || this.collectedCutIdsGuard.has(anim.cutId)) {
+              this.groundPickupAnim = null;
+              this.cameraCrouchOffsetY = 0;
+              this.setKiteHint('Esta pipa já foi recolhida.', 2.0);
+              this.pushHudSnapshot(true);
+            } else {
+              const baseRab = KITE_CATALOG[anim.modelId]?.baseRabiolaMeters ?? 0;
+              const extraRab = Math.max(0, Math.round(anim.rabiolaMeters - baseRab));
+              const addRes = addCapturedKiteToInventory(this.inventoryState, {
+                cutId: anim.cutId,
+                modelId: anim.modelId,
+                name: anim.kiteName,
+                extraRabiolaMeters: extraRab,
+                customization: anim.customization,
+              });
+              if (addRes.error) {
+                this.groundPickupAnim = null;
+                this.cameraCrouchOffsetY = 0;
+                this.setKiteHint(addRes.error, 2.4);
+                this.pushHudSnapshot(true);
+              } else {
+                this.collectedCutIdsGuard.add(anim.cutId);
+                this.inventoryState = addRes.state;
+                this.persistActiveInventory();
+                this.botManager?.markCutKiteCollected(anim.cutId);
+                anim.committed = true;
+                this.nearbyCutKiteName = null;
+                this.audio.playKiteCollect();
+                this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+              }
             }
           }
         }
@@ -8896,7 +9130,59 @@ export class ThreeEngine {
 
       const npcExtraSubsteps = 0;
 
-      if (this.botManager) {
+      if (this.isMultiplayerSession && this.remotePlayerManager) {
+        this.remotePlayerManager.update(dt, this.tourTime, this.localMultiplayerId);
+        this.mpAparoCooldown = Math.max(0, this.mpAparoCooldown - dt);
+        this.mpCruzoSoundTimer = Math.max(0, this.mpCruzoSoundTimer - dt);
+
+        const activeMpCruzo = this.remotePlayerManager.getCruzoForLocalPlayer(
+          this.localMultiplayerId,
+        );
+        if (activeMpCruzo) {
+          this.mpLastCruzoTargetName =
+            activeMpCruzo.playerAId === this.localMultiplayerId
+              ? activeMpCruzo.playerBName
+              : activeMpCruzo.playerAName;
+          this.mpLastCruzoPct = activeMpCruzo.progressPct;
+          if (this.mpCruzoSoundTimer <= 0) {
+            this.mpCruzoSoundTimer = 0.35;
+          }
+        } else {
+          this.mpLastCruzoTargetName = null;
+          this.mpLastCruzoPct = 0;
+        }
+
+        if (
+          this.kitePhysics.mode === 'flying' &&
+          this.physicalLine &&
+          this.mpAparoCooldown <= 0
+        ) {
+          const linePts = this.sampleLocalLinePoints(11).map((pt) => ({
+            x: pt[0],
+            y: pt[1],
+            z: pt[2],
+          }));
+          const aparoHit = this.remotePlayerManager.findAparoInterceptByPlayerLine(
+            linePts,
+            this.localMultiplayerId,
+          );
+          if (aparoHit && !this.collectedCutIdsGuard.has(aparoHit.cutId)) {
+            this.mpAparoCooldown = 1.0;
+            this.collectedCutIdsGuard.add(aparoHit.cutId);
+            multiplayerClient.claimVoada(aparoHit.cutId, 'aparo', true);
+          }
+        }
+
+        this.nearbyCutKiteName =
+          this.remotePlayerManager.findNearestCollectibleCutKite(this.player)?.kiteName ?? null;
+        this.nearbyGrabbableLineKiteName = null;
+
+        this.mpSendAccumulator += dt;
+        if (this.mpSendAccumulator >= 0.05) {
+          this.mpSendAccumulator = 0;
+          this.emitLocalMultiplayerState();
+        }
+      } else if (this.botManager) {
         const playerLineId = this.getActiveOuterLineSpec().lineId;
         const botRes = this.botManager.update(
           this.tourTime,
@@ -8932,10 +9218,11 @@ export class ThreeEngine {
         }
       }
 
-      this.hunterManager?.update(
-        this.botManager?.getCutKiteStates() ?? [],
-        dt,
-        {
+      if (!this.isMultiplayerSession) {
+        this.hunterManager?.update(
+          this.botManager?.getCutKiteStates() ?? [],
+          dt,
+          {
           elapsedTime: this.tourTime,
           boxColliders: this.worldData.boxColliders,
           cylinderColliders: this.worldData.cylinderColliders,
@@ -8970,6 +9257,7 @@ export class ThreeEngine {
           },
         });
         this.botManager?.setExtraMarimbaHookStates(collectorHooks);
+        }
       }
 
       for (let sub = 0; sub < npcExtraSubsteps; sub++) {
@@ -9528,10 +9816,195 @@ export class ThreeEngine {
     this.scheduleNextTick();
   }
 
+  private sampleLocalLinePoints(targetSamples = 11): Array<[number, number, number]> {
+    if (!this.physicalLine || this.kitePhysics.mode !== 'flying') return [];
+    const sim = this.physicalLine.sim;
+    const startIdx = Math.max(0, sim.lastHandNode);
+    const endIdx = Math.max(startIdx, sim.nodeCount - 1);
+    const span = endIdx - startIdx;
+    if (span <= 0) return [];
+    const pts: Array<[number, number, number]> = [];
+    const count = Math.max(2, targetSamples);
+    for (let i = 0; i < count; i++) {
+      const t = i / (count - 1);
+      const nodeIdx = Math.min(endIdx, Math.round(startIdx + span * t));
+      const base = nodeIdx * 3;
+      pts.push([
+        sim.positions[base] ?? this.player.x,
+        sim.positions[base + 1] ?? this.player.y + 1,
+        sim.positions[base + 2] ?? this.player.z,
+      ]);
+    }
+    return pts;
+  }
+
+  private emitLocalMultiplayerState(): void {
+    if (!this.isMultiplayerSession) return;
+    const kp = this.kitePhysics;
+    const eq = getEquippedKite(this.inventoryState);
+    const equippedBike = this.bikeRideState.isRiding
+      ? getEquippedBikeSpec(this.inventoryState)
+      : null;
+    const equippedBamboo =
+      !this.isDrivingCar && !equippedBike && kp.mode !== 'flying'
+        ? getEquippedBambooSpec(this.inventoryState)
+        : null;
+    const equippedMarimba =
+      !this.isDrivingCar && !equippedBike && kp.mode !== 'flying'
+        ? getEquippedMarimba(this.inventoryState)
+        : null;
+    const speedMag = Math.hypot(this.player.vx, this.player.vz);
+    const launchProg = this.kiteLaunchAnim
+      ? Math.max(0.001, Math.min(1, this.kiteLaunchAnim.timer / Math.max(0.01, this.kiteLaunchAnim.duration)))
+      : 0;
+    const collectProg = this.kiteCollectAnim
+      ? Math.max(0.001, Math.min(1, this.kiteCollectAnim.timer / Math.max(0.01, this.kiteCollectAnim.duration)))
+      : 0;
+    const pickupProg = this.groundPickupAnim
+      ? Math.max(0.001, Math.min(1, this.groundPickupAnim.timer / Math.max(0.01, this.groundPickupAnim.duration)))
+      : 0;
+    const animMode: RemoteHumanAnimMode = this.isDrivingCar
+      ? 'car'
+      : equippedBike
+        ? 'bike'
+        : pickupProg > 0
+          ? 'kite_pickup_ground'
+          : launchProg > 0
+            ? 'kite_launching'
+            : collectProg > 0
+              ? 'kite_collecting'
+              : !this.player.isGrounded
+                ? 'airborne'
+                : equippedMarimba && this.preferredFootTool === 'marimba'
+                  ? 'marimba'
+                  : equippedBamboo
+                    ? 'bamboo'
+                    : kp.mode === 'lost'
+                      ? 'kite_reeling_broken'
+                      : kp.mode === 'flying'
+                        ? 'kite_flying'
+                        : speedMag > 0.25
+                          ? this.player.isSprinting
+                            ? 'run'
+                            : 'walk'
+                          : 'idle';
+
+    const outerLine = this.getActiveOuterLineSpec();
+    const activeRabMeters = this.recoveredVoada
+      ? this.recoveredVoada.rabiolaMeters
+      : eq && kiteHasRabiola(eq.modelId)
+        ? getClampedRabiolaMetersForStock(this.inventoryState, eq)
+        : 0;
+
+    const marimbaTip: [number, number, number] | null =
+      equippedMarimba && this.marimbaPhysics.phase !== 'idle'
+        ? [this.marimbaPhysics.tipPos.x, this.marimbaPhysics.tipPos.y, this.marimbaPhysics.tipPos.z]
+        : null;
+
+    multiplayerClient.sendGameplayState({
+      pose: {
+        x: this.player.x,
+        y: this.player.y,
+        z: this.player.z,
+        vx: this.player.vx,
+        vy: this.player.vy,
+        vz: this.player.vz,
+        yaw: this.player.yaw,
+        pitch: this.player.pitch,
+        grounded: this.player.isGrounded,
+        sprinting: this.player.isSprinting,
+        animMode,
+        walkDistance: this.player.walkDistance,
+        speedMps: this.isDrivingCar
+          ? Math.abs(this.playerCarState.speed)
+          : equippedBike
+            ? Math.abs(this.bikeRideState.speedMps)
+            : speedMag,
+        isPulling: kp.isPulling,
+        isReelingIn: this.reelInHoldTimer > 0 || kp.reelVelocity > 0.12 || this.autoCollectingKite,
+        isLettingOut: kp.reelVelocity < -0.12,
+        windingPhase: this.firstPersonRig?.getSnapshot().spoolAngle ?? this.tourTime * 6,
+        launchProgress: launchProg,
+        collectProgress: collectProg,
+        pickupProgress: pickupProg,
+        bambooSwingAlpha: this.bambooSwingTimer > 0 ? 1 - this.bambooSwingTimer / 0.38 : 0,
+        marimbaPhase: this.marimbaPhysics.phase,
+        marimbaChargeAlpha: this.marimbaPhysics.chargeAlpha,
+        marimbaThrowAlpha:
+          this.marimbaPhysics.throwAnimTimer > 0
+            ? 1 - this.marimbaPhysics.throwAnimTimer / 0.34
+            : 0,
+        marimbaReelPhase: this.marimbaPhysics.reelPhase,
+        marimbaTipPos: marimbaTip,
+        isRidingBike: Boolean(equippedBike),
+        bikeSteerAngle: this.bikeRideState.steerAngle,
+        bikeLeanRoll: this.bikeRideState.leanRoll,
+        isDrivingCar: this.isDrivingCar,
+        carX: this.playerCarState.x,
+        carY: this.playerCarState.y,
+        carZ: this.playerCarState.z,
+        carYaw: this.playerCarState.yaw,
+        carColorHex: parseInt(this.playerCarColorHex.replace('#', ''), 16) || 0xef4444,
+        equippedCarretilhaId: this.inventoryState.equippedCarretilhaId ?? null,
+        equippedManivelaId: this.inventoryState.equippedManivelaId ?? null,
+        equippedBambooId: this.inventoryState.equippedBambooId ?? null,
+        equippedMarimbaSpecId: equippedMarimba?.specId ?? null,
+        equippedMarimbaColorId: equippedMarimba?.colorId ?? null,
+        equippedKiteModelId: this.recoveredVoada?.modelId ?? eq?.modelId ?? null,
+        equippedKiteName: this.recoveredVoada?.kiteName ?? eq?.name ?? null,
+        equippedKiteCustomization: this.recoveredVoada?.customization ?? eq?.customization ?? null,
+        equippedRabiolaStyleId: this.inventoryState.equippedRabiolaStyleId ?? 'classica',
+        equippedRabiolaMeters: activeRabMeters,
+        equippedLinhaId: this.inventoryState.equippedLinhaId,
+        lineFillRatio: 1,
+        hasHeldKite: Boolean(
+          (launchProg > 0 && launchProg < 0.44) ||
+            (collectProg >= 0.5 && collectProg < 0.94) ||
+            (pickupProg >= 0.54 && pickupProg < 0.94),
+        ),
+      },
+      kite: {
+        mode: kp.mode,
+        x: kp.x,
+        y: kp.y,
+        z: kp.z,
+        vx: kp.vx,
+        vy: kp.vy,
+        vz: kp.vz,
+        yaw: kp.yaw,
+        pitch: kp.pitch,
+        roll: kp.roll,
+        bicoAngle: kp.bicoAngle,
+        windX: kp.windX,
+        windY: kp.windY,
+        windZ: kp.windZ,
+        windSpeedKmh: kp.windSpeedKmh,
+        lineLength: kp.lineLength,
+        tension: kp.tension,
+        isPulling: kp.isPulling,
+        isSpinning: this.spinToggled,
+        desbiqueActive: kp.desbiqueActive,
+        desbiquePulse: kp.desbiquePulse,
+        rabiolaMeters: activeRabMeters,
+        rabiolaStyleId: this.inventoryState.equippedRabiolaStyleId ?? 'classica',
+        kiteScale: this.kiteVisualScale,
+        lineColorHex: outerLine.colorHex,
+        linePoints: this.sampleLocalLinePoints(11),
+      },
+    });
+  }
+
   public dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+
+    for (const unsub of this.mpUnsubscribes) {
+      unsub();
+    }
+    this.mpUnsubscribes = [];
+    this.remotePlayerManager?.dispose();
+    this.remotePlayerManager = null;
 
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);

@@ -13,10 +13,16 @@ import { MapEditorModal, type EditorToolState } from './components/MapEditorModa
 import { MapLoadingScreen } from './components/MapLoadingScreen';
 import { MapSelectModal } from './components/MapSelectModal';
 import { MobileControls } from './components/MobileControls';
+import { MultiplayerChatHud } from './components/MultiplayerChatHud';
+import { MultiplayerModal } from './components/MultiplayerModal';
 import { PauseModal } from './components/PauseModal';
 import { ReiDaPipaLogo } from './components/ReiDaPipaLogo';
 import { SettingsModal } from './components/SettingsModal';
 import { ShopModal } from './components/ShopModal';
+import {
+  multiplayerClient,
+  type MultiplayerClientState,
+} from './game/multiplayerClient';
 import {
   loadSavedPlayerAppearance,
   savePlayerAppearance,
@@ -175,6 +181,13 @@ function getInitialMapIdFromUrl(): PlayableMapId {
   return 'bairro_livre';
 }
 
+function getInviteRoomCodeFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const code = params.get('room');
+  return code && code.trim().length >= 3 ? code.trim().toUpperCase() : null;
+}
+
 function detectTouchLayout(): boolean {
   if (typeof window === 'undefined') return false;
   const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
@@ -199,16 +212,23 @@ type LobbyModalKind =
   | 'settings'
   | 'credits'
   | 'map_select'
-  | 'character_customize';
+  | 'character_customize'
+  | 'multiplayer';
 
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<ThreeEngine | null>(null);
+  const [inviteJoinCode] = useState<string | null>(getInviteRoomCodeFromUrl);
 
   const [phase, setPhase] = useState<GamePhase>(() =>
     checkAutostart() ? 'playing' : 'initial_loading',
   );
-  const [lobbyModal, setLobbyModal] = useState<LobbyModalKind>('none');
+  const [lobbyModal, setLobbyModal] = useState<LobbyModalKind>(() =>
+    getInviteRoomCodeFromUrl() ? 'multiplayer' : 'none',
+  );
+  const [mpState, setMpState] = useState<MultiplayerClientState>(() =>
+    multiplayerClient.getState(),
+  );
   const [pauseSettingsOpen, setPauseSettingsOpen] = useState(false);
   const [pauseSettingsDirectFromHud, setPauseSettingsDirectFromHud] = useState(false);
   const [selectedMapId, setSelectedMapId] = useState<PlayableMapId>(
@@ -290,7 +310,9 @@ export default function App() {
   }, [phase, settings]);
 
   useEffect(() => {
+    const unsub = multiplayerClient.subscribe(setMpState);
     return () => {
+      unsub();
       lobbyMusic.dispose();
     };
   }, []);
@@ -330,6 +352,10 @@ export default function App() {
   const handleUnlockMenuAudio = useCallback(() => {
     engineRef.current?.unlockAudio();
     lobbyMusic.unlockFromGesture();
+  }, []);
+
+  const handleLobbyAudioPreview = useCallback((preview: GameSettings) => {
+    lobbyMusic.sync(phaseRef.current, preview);
   }, []);
 
   useEffect(() => {
@@ -604,6 +630,9 @@ export default function App() {
   );
 
   const handleToggleEditorRequested = useCallback(async () => {
+    if (multiplayerClient.isOnlineSessionActive()) {
+      return;
+    }
     if (phaseRef.current === 'editor') {
       const resumePhase =
         preEditorPhaseRef.current === 'lobby' || preEditorPhaseRef.current === 'title'
@@ -1273,6 +1302,13 @@ export default function App() {
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
+    // Preserve offline single-player isolation
+    if (multiplayerClient.getState().currentRoom) {
+      await multiplayerClient.leaveRoom();
+    }
+    multiplayerClient.setInGameOnline(false);
+    engineRef.current?.setMultiplayerMode(false, null);
+
     engineRef.current?.unlockAudio();
     setSelectedMapId(mapId);
     setLobbyModal('none');
@@ -1284,6 +1320,40 @@ export default function App() {
       await engineRef.current.prepareMapLoad(mapId, (pct, detail) => {
         setMapLoadProgress({ pct, detail });
       });
+    } else {
+      setMapLoadProgress({ pct: 100, detail: 'Tudo pronto!' });
+    }
+
+    if (phaseRef.current !== 'map_loading') return;
+    document.body.dataset.state = 'playing';
+    setPhase('playing');
+  }, []);
+
+  const handleEnterOnlineMap = useCallback(async (mapId: PlayableMapId) => {
+    const curMp = multiplayerClient.getState();
+    if (!curMp.account || !curMp.currentRoom) return;
+
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    engineRef.current?.unlockAudio();
+    multiplayerClient.setInGameOnline(true);
+    setSelectedMapId(mapId);
+    setLobbyModal('none');
+    setMapLoadProgress({ pct: 6, detail: 'Conectando à sala online...' });
+    document.body.dataset.state = 'map_loading';
+    setPhase('map_loading');
+
+    if (engineRef.current) {
+      await engineRef.current.prepareMapLoad(mapId, (pct, detail) => {
+        setMapLoadProgress({ pct, detail });
+      });
+      const latestMp = multiplayerClient.getState();
+      engineRef.current.setMultiplayerMode(
+        true,
+        latestMp.account?.id ?? curMp.account.id,
+        latestMp.inventory ?? curMp.inventory,
+      );
     } else {
       setMapLoadProgress({ pct: 100, detail: 'Tudo pronto!' });
     }
@@ -1319,6 +1389,11 @@ export default function App() {
   }, [selectedMapId]);
 
   const handleReturnLobby = useCallback(() => {
+    if (multiplayerClient.isOnlineSessionActive() || multiplayerClient.getState().currentRoom) {
+      multiplayerClient.setInGameOnline(false);
+      engineRef.current?.setMultiplayerMode(false, null);
+      void multiplayerClient.leaveRoom();
+    }
     engineRef.current?.unloadActiveMap();
     setPauseSettingsOpen(false);
     setLobbyModal('none');
@@ -1353,11 +1428,13 @@ export default function App() {
         <>
           <LobbyScreen
             onPlay={() => setLobbyModal('map_select')}
+            onOpenMultiplayer={() => setLobbyModal('multiplayer')}
             onCustomizeCharacter={() => setLobbyModal('character_customize')}
             onOpenSettings={() => setLobbyModal('settings')}
             onOpenCredits={() => setLobbyModal('credits')}
             onExit={handleExitGame}
             onUserGesture={handleUnlockMenuAudio}
+            disableEnterShortcut={lobbyModal !== 'none'}
           />
 
           {lobbyModal === 'character_customize' && (
@@ -1372,7 +1449,20 @@ export default function App() {
                 const saved = savePlayerAppearance(next);
                 setPlayerAppearance(saved);
                 engineRef.current?.setPlayerAppearance(saved);
+                void multiplayerClient.syncAppearance(saved);
                 setLobbyModal('none');
+              }}
+              onClose={() => setLobbyModal('none')}
+            />
+          )}
+
+          {lobbyModal === 'multiplayer' && (
+            <MultiplayerModal
+              mpState={mpState}
+              playerAppearance={playerAppearance}
+              initialJoinCode={inviteJoinCode}
+              onEnterOnlineMap={(mapId) => {
+                void handleEnterOnlineMap(mapId);
               }}
               onClose={() => setLobbyModal('none')}
             />
@@ -1383,7 +1473,7 @@ export default function App() {
               settings={settings}
               onApply={(next) => setSettings(next)}
               onSaveImmediate={(next) => setSettings(next)}
-              onAudioPreview={(preview) => lobbyMusic.sync(phase, preview)}
+              onAudioPreview={handleLobbyAudioPreview}
               onClose={() => {
                 lobbyMusic.sync(phase, settings);
                 setLobbyModal('none');
@@ -1513,12 +1603,21 @@ export default function App() {
               onToggleSpin={() => engineRef.current?.triggerTouchSpinToggle()}
             />
           )}
+          {mpState.inGameOnline && mpState.currentRoom && (
+            <MultiplayerChatHud
+              mpState={mpState}
+              isTouchLayout={isTouchLayout}
+              onLeaveRoomToLobby={handleReturnLobby}
+            />
+          )}
         </>
       )}
 
       {phase === 'paused' && !pauseSettingsOpen && (
         <PauseModal
           settings={settings}
+          isMultiplayer={mpState.inGameOnline}
+          roomName={mpState.currentRoom?.name ?? null}
           onResume={handleResume}
           onResetPosition={handleResetPosition}
           onOpenSettings={() => {

@@ -4,6 +4,8 @@ import type { GameSettings } from '../game/types';
 
 interface PauseModalProps {
   settings: GameSettings;
+  isMultiplayer?: boolean;
+  roomName?: string | null;
   onResume: () => void;
   onResetPosition: () => void;
   onOpenSettings: () => void;
@@ -14,6 +16,8 @@ interface PauseModalProps {
 
 export const PauseModal: React.FC<PauseModalProps> = ({
   settings,
+  isMultiplayer = false,
+  roomName = null,
   onResume,
   onResetPosition,
   onOpenSettings,
@@ -32,9 +36,14 @@ export const PauseModal: React.FC<PauseModalProps> = ({
       <div className="w-full max-w-sm rounded-xl bg-[#14171D] border-2 border-[#FACC15] p-6 shadow-[0_20px_50px_rgba(0,0,0,0.75)] text-[#FFFBEB]">
         <div className="text-center mb-5">
           <div className="text-[11px] font-black uppercase tracking-[0.2em] text-[#FACC15]">
-            Rei da Pipa 3D
+            Rei da Pipa 3D{isMultiplayer ? ' · Online' : ''}
           </div>
           <h2 className="text-2xl font-black tracking-tight mt-0.5">JOGO PAUSADO</h2>
+          {isMultiplayer && roomName && (
+            <div className="mt-1 text-xs font-bold text-[#94A3B8]">
+              Sala: <span className="text-white">{roomName}</span>
+            </div>
+          )}
         </div>
 
         {/* Quick Settings Controls */}
@@ -118,7 +127,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             }}
             className="w-full py-2.5 rounded-lg bg-transparent hover:bg-[#1C212C] text-[#CBD5E1] font-bold text-sm border border-white/15 cursor-pointer"
           >
-            Voltar ao Lobby
+            {isMultiplayer ? 'Sair da Sala e Voltar ao Lobby' : 'Voltar ao Lobby'}
           </button>
         </div>
       </div>

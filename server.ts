@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import {
   hashPasscode,
@@ -11,6 +12,7 @@ import {
   verifyPlainPasscodeTimingSafe,
 } from './src/game/adminAuth.ts';
 import { validateWorldMapDocument } from './src/game/worldMapData.ts';
+import { attachMultiplayerServer } from './src/server/multiplayerServer.ts';
 
 const PORT = 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -20,6 +22,8 @@ const DATA_DIR = path.resolve(ROOT_DIR, '.data');
 const ADMIN_AUTH_FILE = resolveConfinedPath('admin-auth.json');
 const WORLD_MAP_FILE = resolveConfinedPath('world-map.json');
 const SESSION_SECRET_FILE = resolveConfinedPath('session-secret');
+const MP_ACCOUNTS_FILE = resolveConfinedPath('multiplayer-accounts.json');
+const MP_REPORTS_FILE = resolveConfinedPath('multiplayer-reports.json');
 
 function resolveConfinedPath(filename: string): string {
   const target = path.resolve(DATA_DIR, filename);
@@ -405,15 +409,27 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    // No Range header: still cap single transfer chunk or stream cleanly
+    // No Range header: respond immediately to HEAD and stream cleanly for GET
     res.status(200);
     res.setHeader('Content-Length', String(totalSize));
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
     const stream = fs.createReadStream(audioPath);
     stream.on('error', () => {
       if (!res.headersSent) res.status(500);
       res.end();
     });
     stream.pipe(res);
+  });
+
+  const httpServer = http.createServer(app);
+  attachMultiplayerServer(httpServer, app, {
+    sessionSecret: SESSION_SECRET,
+    accountsFilePath: MP_ACCOUNTS_FILE,
+    reportsFilePath: MP_REPORTS_FILE,
+    writeFileAtomic,
   });
 
   // --- Vite Middleware (Dev) or Dist Static Serving (Prod) ---
@@ -435,7 +451,7 @@ async function startServer(): Promise<void> {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`REI DA PIPA 3D server running on http://0.0.0.0:${PORT}`);
   });
 }
