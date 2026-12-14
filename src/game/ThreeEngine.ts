@@ -50,8 +50,10 @@ import {
   type BikeRideState,
 } from './bikePhysics';
 import {
+  BIKE_SHOP_BOUNDS,
   buildBikeShopBuilding,
   buildCompositeBicycleMesh,
+  getBikeShopColliders,
   isNearBikeShopCounter,
 } from './bikeShopWorld';
 import {
@@ -188,15 +190,21 @@ import {
   type CutKiteEntityState,
   type RabiolaSnagResult,
 } from './kiteCruzo';
-import { WorldObstacleSnagIndex } from './obstacleSnag';
+import {
+  WorldObstacleSnagIndex,
+  type ObstacleExtraBoxInput,
+} from './obstacleSnag';
 import {
   buildKiteShopBuilding,
+  getShopColliders,
   isNearKiteStall,
   isNearShopCounter,
+  KITE_SHOP_BOUNDS,
 } from './kiteShopWorld';
 import {
   BAMBOO_SHOP_BOUNDS,
   buildBambooShopBuilding,
+  getBambooShopColliders,
   isNearBambooShopCounter,
 } from './bambooShopWorld';
 import {
@@ -216,7 +224,10 @@ import {
   stepPlayerCarPhysics,
   type PlayerCarState,
 } from './trafficCars';
-import { FestivalWorldManager } from './festivalWorld';
+import {
+  FESTIVAL_TENT_LAYOUTS,
+  FestivalWorldManager,
+} from './festivalWorld';
 import {
   attemptBambooFreeKite,
   findNearestCollectibleForestKite,
@@ -484,6 +495,10 @@ export class ThreeEngine {
   private phase: GamePhase = 'initial_loading';
   private activeMapId: PlayableMapId = 'bairro_livre';
   private activeMapLoaded: PlayableMapId | null = null;
+  private mapLoadSeq = 0;
+  private mapLoadInProgress = false;
+  private hasExplicitUrlPose = false;
+  private initialServerMapPromise: Promise<void> | null = null;
   private settings: GameSettings = createDefaultGameSettings();
   private player: PlayerState;
   private bikeRideState: BikeRideState = createInitialBikeRideState();
@@ -857,12 +872,16 @@ export class ThreeEngine {
         (mapParam === 'festival' || mapParam === 'pipao_rabioludo' || mapParam === 'bairro_livre')
       ) {
         this.activeMapId = mapParam;
+        this.applyScopedMapToWorldData(mapParam);
         const spawn = getMapSpawnPoint(mapParam);
         this.player.x = spawn.x;
         this.player.z = spawn.z;
         this.player.yaw = spawn.yaw;
         this.player.pitch = spawn.pitch;
         this.player.y = surfaceHeightAt(spawn.x, spawn.z);
+      }
+      if (atParam) {
+        this.hasExplicitUrlPose = true;
       }
       if (atParam === 'shopdoor') {
         this.player.x = -13.5;
@@ -939,6 +958,7 @@ export class ThreeEngine {
         this.player.y = surfaceHeightAt(rx, 1290);
       } else if (atParam === 'festival') {
         this.activeMapId = 'festival';
+        this.applyScopedMapToWorldData('festival');
         this.player.x = 0;
         this.player.z = 2718;
         this.player.yaw = Math.PI;
@@ -946,6 +966,7 @@ export class ThreeEngine {
         this.player.y = surfaceHeightAt(0, 2718);
       } else if (atParam === 'bambushop') {
         this.activeMapId = 'festival';
+        this.applyScopedMapToWorldData('festival');
         this.player.x = BAMBOO_SHOP_ANCHOR.x;
         this.player.z = BAMBOO_SHOP_ANCHOR.z - 5.2;
         this.player.yaw = Math.PI; // Facing South (+Z) directly at Barraca de Bambu!
@@ -953,6 +974,7 @@ export class ThreeEngine {
         this.player.y = surfaceHeightAt(BAMBOO_SHOP_ANCHOR.x, BAMBOO_SHOP_ANCHOR.z - 5.2);
       } else if (atParam === 'mata') {
         this.activeMapId = 'festival';
+        this.applyScopedMapToWorldData('festival');
         this.player.x = 0;
         this.player.z = 3270;
         this.player.yaw = Math.PI;
@@ -960,6 +982,7 @@ export class ThreeEngine {
         this.player.y = surfaceHeightAt(0, 3270);
       } else if (atParam === 'pipao_arena') {
         this.activeMapId = 'pipao_rabioludo';
+        this.applyScopedMapToWorldData('pipao_rabioludo');
         this.player.x = ARENA_PIPAO_BOUNDS.centerX - 65;
         this.player.z = ARENA_PIPAO_BOUNDS.centerZ;
         this.player.yaw = -Math.PI / 2; // Facing East (+X) across Arena toward the tall Canavial wall
@@ -967,6 +990,7 @@ export class ThreeEngine {
         this.player.y = surfaceHeightAt(this.player.x, this.player.z);
       } else if (atParam === 'pipao_canavial') {
         this.activeMapId = 'pipao_rabioludo';
+        this.applyScopedMapToWorldData('pipao_rabioludo');
         this.player.x = 1890;
         this.player.z = 2125;
         this.player.yaw = -Math.PI / 2; // Deep inside former inner square hole now filled with 4.5m+ tall cane
@@ -974,6 +998,7 @@ export class ThreeEngine {
         this.player.y = surfaceHeightAt(this.player.x, this.player.z);
       } else if (atParam === 'pipao_pass') {
         this.activeMapId = 'pipao_rabioludo';
+        this.applyScopedMapToWorldData('pipao_rabioludo');
         const px = 175;
         const pz = estradaCanavialCenterZ(px);
         this.player.x = px;
@@ -1141,7 +1166,7 @@ export class ThreeEngine {
       this.renderFrame();
     }
     this.scheduleNextTick();
-    void this.loadSavedWorldFromServer();
+    this.initialServerMapPromise = this.loadSavedWorldFromServer();
   }
 
   private updateCameraFrustum(): void {
@@ -2519,18 +2544,18 @@ export class ThreeEngine {
     }
     }
 
+    this.rebuildObstacleSnagIndex();
+
     // Static editor actors when in F10 Editor; live autonomous kite-flying & chasing NPCs during gameplay/title
     if (this.phase === 'editor') {
       this.syncEditorNpcsLayer();
       this.disposeLiveNpcManagers();
-    } else {
+    } else if (this.phase !== 'map_loading' && !this.isLobbyShowcasePhase(this.phase)) {
       if (this.editorNpcsGroup) {
         this.editorNpcsGroup.visible = false;
       }
       this.syncLiveNpcManagers(false);
     }
-
-    this.rebuildObstacleSnagIndex();
 
     const focusX = this.phase === 'editor' ? this.editorCam.x : this.player.x;
     const focusZ = this.phase === 'editor' ? this.editorCam.z : this.player.z;
@@ -2542,6 +2567,222 @@ export class ThreeEngine {
 
   private rebuildObstacleSnagIndex(): void {
     const doc = this.worldData.mapDoc;
+    const extraSolidBoxes: ObstacleExtraBoxInput[] = [];
+
+    if (this.activeMapId === 'bairro_livre') {
+      // Mercearia & Pipas do Seu Zé (walls, shelves, counter + upper floor, roof slab, roof water tank, awning)
+      for (const b of getShopColliders()) {
+        extraSolidBoxes.push({
+          id: b.id,
+          minX: b.minX,
+          maxX: b.maxX,
+          minZ: b.minZ,
+          maxZ: b.maxZ,
+          minY: b.minY,
+          maxY: b.maxY,
+          label: 'Loja de Pipas',
+        });
+      }
+      const ks = KITE_SHOP_BOUNDS;
+      const ksCx = (ks.minX + ks.maxX) * 0.5;
+      const ksCz = (ks.minZ + ks.maxZ) * 0.5;
+      const ksWx = ks.maxX - ks.minX;
+      const ksDz = ks.maxZ - ks.minZ;
+      const ksRoofY = ks.ceilingY + 0.26 + 3.6;
+      extraSolidBoxes.push(
+        {
+          id: 'kiteshop-upper-body',
+          minX: ks.minX - 0.1,
+          maxX: ks.maxX + 0.1,
+          minZ: ks.minZ - 0.1,
+          maxZ: ks.maxZ + 0.1,
+          minY: ks.ceilingY,
+          maxY: ksRoofY,
+          label: 'Loja de Pipas (2º Piso)',
+        },
+        {
+          id: 'kiteshop-top-slab',
+          minX: ksCx - (ksWx + 0.36) * 0.5,
+          maxX: ksCx + (ksWx + 0.36) * 0.5,
+          minZ: ksCz - (ksDz + 0.36) * 0.5,
+          maxZ: ksCz + (ksDz + 0.36) * 0.5,
+          minY: ksRoofY,
+          maxY: ksRoofY + 0.22,
+          label: 'Laje da Loja de Pipas',
+        },
+        {
+          id: 'kiteshop-roof-tank',
+          minX: ksCx - 1.4 - 0.65,
+          maxX: ksCx - 1.4 + 0.65,
+          minZ: ksCz - 1.6 - 0.65,
+          maxZ: ksCz - 1.6 + 0.65,
+          minY: ksRoofY + 0.22,
+          maxY: ksRoofY + 1.45,
+          label: "Caixa d'Água (Loja de Pipas)",
+        },
+        {
+          id: 'kiteshop-awning',
+          minX: ks.maxX - 0.08,
+          maxX: ks.maxX + 1.38,
+          minZ: ksCz - ksDz * 0.39,
+          maxZ: ksCz + ksDz * 0.39,
+          minY: ks.baseY + 2.95,
+          maxY: ks.baseY + 3.38,
+          label: 'Toldo da Loja',
+        },
+      );
+
+      // Bicicletaria (walls, stands, counter + roof slab + front awning)
+      for (const b of getBikeShopColliders()) {
+        extraSolidBoxes.push({
+          id: b.id,
+          minX: b.minX,
+          maxX: b.maxX,
+          minZ: b.minZ,
+          maxZ: b.maxZ,
+          minY: b.minY,
+          maxY: b.maxY,
+          label: 'Bicicletaria',
+        });
+      }
+      const bs = BIKE_SHOP_BOUNDS;
+      const bsCx = (bs.minX + bs.maxX) * 0.5;
+      const bsCz = (bs.minZ + bs.maxZ) * 0.5;
+      const bsW = bs.maxX - bs.minX;
+      const bsD = bs.maxZ - bs.minZ;
+      extraSolidBoxes.push(
+        {
+          id: 'bikeshop-roof-slab',
+          minX: bsCx - (bsW + 0.5) * 0.5,
+          maxX: bsCx + (bsW + 0.5) * 0.5,
+          minZ: bsCz - 0.1 - (bsD + 0.7) * 0.5,
+          maxZ: bsCz - 0.1 + (bsD + 0.7) * 0.5,
+          minY: bs.ceilingY,
+          maxY: bs.ceilingY + 0.35,
+          label: 'Telhado da Bicicletaria',
+        },
+        {
+          id: 'bikeshop-awning',
+          minX: bs.minX - 0.1,
+          maxX: bs.maxX + 0.1,
+          minZ: bs.minZ - 1.38,
+          maxZ: bs.minZ + 0.08,
+          minY: bs.baseY + 2.92,
+          maxY: bs.baseY + 3.24,
+          label: 'Toldo da Bicicletaria',
+        },
+      );
+    } else if (this.activeMapId === 'festival') {
+      // Barraca de Bambu (counter, pole rack + slanted thatch roof + signboard)
+      for (const b of getBambooShopColliders().boxes) {
+        extraSolidBoxes.push({
+          id: b.id,
+          minX: b.minX,
+          maxX: b.maxX,
+          minZ: b.minZ,
+          maxZ: b.maxZ,
+          minY: b.minY,
+          maxY: b.maxY,
+          label: 'Barraca de Bambu',
+        });
+      }
+      const bb = BAMBOO_SHOP_BOUNDS;
+      extraSolidBoxes.push(
+        {
+          id: 'bambooshop-roof',
+          minX: bb.centerX - 3.3,
+          maxX: bb.centerX + 3.3,
+          minZ: bb.centerZ - 2.0,
+          maxZ: bb.centerZ + 1.9,
+          minY: bb.baseY + 2.25,
+          maxY: bb.baseY + 2.95,
+          label: 'Telhado da Barraca de Bambu',
+        },
+        {
+          id: 'bambooshop-sign',
+          minX: bb.centerX - 1.94,
+          maxX: bb.centerX + 1.94,
+          minZ: bb.centerZ - 1.72,
+          maxZ: bb.centerZ - 1.56,
+          minY: bb.baseY + 2.98,
+          maxY: bb.baseY + 3.98,
+          label: 'Placa Barraca de Bambu',
+        },
+      );
+
+      // 12 Festival vendor tents (canopies, tables, corner poles)
+      for (const t of FESTIVAL_TENT_LAYOUTS) {
+        const gy = terrainHeightAt(t.x, t.z);
+        const cosR = Math.cos(t.rot);
+        const sinR = Math.sin(t.rot);
+        extraSolidBoxes.push(
+          {
+            id: `${t.id}-canopy`,
+            minX: t.x - 2.02,
+            maxX: t.x + 2.02,
+            minZ: t.z - 2.02,
+            maxZ: t.z + 2.02,
+            minY: gy + 2.36,
+            maxY: gy + 3.28,
+            rotationY: t.rot,
+            label: 'Tenda do Festival',
+          },
+          {
+            id: `${t.id}-table`,
+            minX: t.x - 1.15,
+            maxX: t.x + 1.15,
+            minZ: t.z - 0.46,
+            maxZ: t.z + 0.46,
+            minY: gy,
+            maxY: gy + 0.8,
+            rotationY: t.rot,
+            label: 'Mesa de Barraca',
+          },
+        );
+        for (const [lx, lz] of [
+          [-1.8, -1.8],
+          [1.8, -1.8],
+          [-1.8, 1.8],
+          [1.8, 1.8],
+        ] as const) {
+          const wx = t.x + lx * cosR + lz * sinR;
+          const wz = t.z - lx * sinR + lz * cosR;
+          extraSolidBoxes.push({
+            id: `${t.id}-leg-${lx}-${lz}`,
+            minX: wx - 0.08,
+            maxX: wx + 0.08,
+            minZ: wz - 0.08,
+            maxZ: wz + 0.08,
+            minY: gy,
+            maxY: gy + 2.5,
+            label: 'Poste de Tenda',
+          });
+        }
+      }
+
+      // 4 Festival banner support posts
+      const bannerPosts: Array<[number, number]> = [
+        [-38, FESTIVAL_Z_START + 102],
+        [38, FESTIVAL_Z_START + 102],
+        [-38, BAMBOO_SHOP_ANCHOR.z - 28],
+        [24, BAMBOO_SHOP_ANCHOR.z - 22],
+      ];
+      for (let i = 0; i < bannerPosts.length; i++) {
+        const [px, pz] = bannerPosts[i];
+        const py = terrainHeightAt(px, pz);
+        extraSolidBoxes.push({
+          id: `festival-banner-post-${i}`,
+          minX: px - 0.1,
+          maxX: px + 0.1,
+          minZ: pz - 0.1,
+          maxZ: pz + 0.1,
+          minY: py,
+          maxY: py + 4.4,
+          label: 'Poste de Bandeirolas',
+        });
+      }
+    }
+
     this.obstacleIndex = new WorldObstacleSnagIndex({
       houses: doc.houses,
       poles: doc.poles,
@@ -2549,6 +2790,7 @@ export class ThreeEngine {
       trees: doc.trees,
       props: doc.props,
       powerWireSpans: this.powerWireSpans,
+      extraSolidBoxes,
       groundHeightFn: surfaceHeightAt,
     });
     this.botManager?.setWorldObstacleIndex(this.obstacleIndex);
@@ -2845,6 +3087,9 @@ export class ThreeEngine {
 
   public loadFullWorldMapDocument(fullDoc: WorldMapDocument): void {
     this.fullWorldDoc = cloneWorldMapDocument(fullDoc);
+    if (this.mapLoadInProgress) {
+      return;
+    }
     if (this.activeMapLoaded !== null) {
       this.applyScopedDocToLoadedScene(
         filterWorldMapForMap(this.fullWorldDoc, this.activeMapLoaded),
@@ -4990,6 +5235,7 @@ export class ThreeEngine {
     mapId: PlayableMapId,
     onProgress: (pct: number, detail: string) => void,
   ): Promise<void> {
+    const mySeq = ++this.mapLoadSeq;
     const def = getMapDefinition(mapId);
     const waitYield = (ms = 55) =>
       new Promise<void>((resolve) => {
@@ -4997,52 +5243,77 @@ export class ThreeEngine {
       });
 
     if (this.disposed) return;
-    onProgress(10, `Liberando mapa anterior e preparando ${def.name}...`);
-    this.unloadActiveMap();
-    this.activeMapId = mapId;
-    this.activeMapLoaded = mapId;
-    this.applyScopedMapToWorldData(mapId);
-    await waitYield(50);
-    if (this.disposed) return;
+    this.mapLoadInProgress = true;
+    try {
+      // 1-2. Register selected mapId and ensure initial server map sync finished before filtering
+      this.activeMapId = mapId;
+      this.hasExplicitUrlPose = false;
+      if (this.initialServerMapPromise) {
+        await this.initialServerMapPromise;
+      }
+      if (this.disposed || this.mapLoadSeq !== mySeq) return;
 
-    onProgress(32, `Gerando terreno e relevo exclusivo de ${def.name}...`);
-    this.buildTerrainChunksForMap(mapId);
-    this.resetPlayerPosition(mapId);
-    await waitYield(55);
-    if (this.disposed) return;
+      // 3. Unload previous map completely before loading the selected map
+      onProgress(10, `Liberando mapa anterior e preparando ${def.name}...`);
+      this.unloadActiveMap();
+      this.activeMapId = mapId;
+      const equipped = getEquippedKite(this.inventoryState);
+      if (equipped && !isKiteModelAllowedInMap(equipped.modelId, mapId)) {
+        this.unequipCurrentKite();
+      }
+      await waitYield(45);
+      if (this.disposed || this.mapLoadSeq !== mySeq) return;
 
-    onProgress(
-      62,
-      mapId === 'pipao_rabioludo'
-        ? 'Carregando canavial, estradas de terra e arena aberta...'
-        : mapId === 'festival'
-          ? 'Montando estacionamento, barracas, Barraca de Bambu e mata...'
-          : 'Carregando bairro, campinho do alto, favela e morro...',
-    );
-    this.buildMapExclusiveLandmarksAndManagers(mapId);
-    this.rebuildEditableWorldLayers(true);
-    this.updateWorldZoneProximityVisibility(this.player.x, this.player.z);
-    for (const chunk of this.terrainChunks) {
-      chunk.mesh.visible =
-        Math.hypot(chunk.cx - this.player.x, chunk.cz - this.player.z) < 2450;
+      // 4-5. Load selected map data, terrain, landmarks, and editable world layers
+      onProgress(32, `Gerando terreno e relevo exclusivo de ${def.name}...`);
+      this.applyScopedMapToWorldData(mapId);
+      this.buildTerrainChunksForMap(mapId);
+      await waitYield(50);
+      if (this.disposed || this.mapLoadSeq !== mySeq) return;
+
+      onProgress(
+        62,
+        mapId === 'pipao_rabioludo'
+          ? 'Carregando canavial, estradas de terra e arena aberta...'
+          : mapId === 'festival'
+            ? 'Montando estacionamento, barracas, Barraca de Bambu e mata...'
+            : 'Carregando bairro, campinho do alto, favela e morro...',
+      );
+      this.buildMapExclusiveLandmarksAndManagers(mapId);
+      this.rebuildEditableWorldLayers(true);
+      this.activeMapLoaded = mapId;
+      await waitYield(50);
+      if (this.disposed || this.mapLoadSeq !== mySeq) return;
+
+      // 6-7. Locate map's own SpawnPoint AFTER full map load and position player there
+      this.resetPlayerPosition(mapId);
+
+      // 8. Initialize remaining map systems, culling, NPCs, and first rendered frame
+      this.updateWorldZoneProximityVisibility(this.player.x, this.player.z);
+      for (const chunk of this.terrainChunks) {
+        chunk.mesh.visible =
+          Math.hypot(chunk.cx - this.player.x, chunk.cz - this.player.z) < 2450;
+      }
+      this.pipaoWorld?.update(this.tourTime, this.player.x, this.player.z, true);
+      this.festivalWorld?.update(this.tourTime, this.player.z, { playerX: this.player.x });
+      this.trafficManager?.update(0.016, this.player.x, this.player.z);
+
+      onProgress(86, 'Sincronizando pipeiros, vento e shaders...');
+      this.syncLiveNpcManagers(true);
+      this.syncCameraForPhase();
+      if (!this.isSoftwareGl) {
+        this.renderer.compile(this.scene, this.camera);
+      }
+      this.renderFrame();
+      await waitYield(50);
+      if (this.disposed || this.mapLoadSeq !== mySeq) return;
+
+      onProgress(100, 'Tudo pronto!');
+    } finally {
+      if (this.mapLoadSeq === mySeq) {
+        this.mapLoadInProgress = false;
+      }
     }
-    this.pipaoWorld?.update(this.tourTime, this.player.x, this.player.z, true);
-    this.festivalWorld?.update(this.tourTime, this.player.z, { playerX: this.player.x });
-    this.trafficManager?.update(0.016, this.player.x, this.player.z);
-    await waitYield(60);
-    if (this.disposed) return;
-
-    onProgress(86, 'Sincronizando pipeiros, vento e shaders...');
-    this.syncLiveNpcManagers(true);
-    this.syncCameraForPhase();
-    if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
-    }
-    this.renderFrame();
-    await waitYield(55);
-    if (this.disposed) return;
-
-    onProgress(100, 'Tudo pronto!');
   }
 
   public setPhase(nextPhase: GamePhase): void {
@@ -5058,15 +5329,19 @@ export class ThreeEngine {
     if (nextPhase === 'playing') {
       if (this.activeMapLoaded !== this.activeMapId) {
         this.loadMapWorldResources(this.activeMapId);
-        this.playerCarState = {
-          ...this.playerCarState,
-          ...getMapCarSpawnerAnchor(this.activeMapId),
-          y: surfaceHeightAt(
-            getMapCarSpawnerAnchor(this.activeMapId).x,
-            getMapCarSpawnerAnchor(this.activeMapId).z,
-          ),
-        };
-        this.playerCarVisual?.sync(this.playerCarState, false);
+        if (!this.hasExplicitUrlPose) {
+          this.resetPlayerPosition(this.activeMapId);
+        } else {
+          this.playerCarState = {
+            ...this.playerCarState,
+            ...getMapCarSpawnerAnchor(this.activeMapId),
+            y: surfaceHeightAt(
+              getMapCarSpawnerAnchor(this.activeMapId).x,
+              getMapCarSpawnerAnchor(this.activeMapId).z,
+            ),
+          };
+          this.playerCarVisual?.sync(this.playerCarState, false);
+        }
       }
       this.clearInputs();
       this.audio.unlock();
@@ -5153,7 +5428,7 @@ export class ThreeEngine {
       if (this.editorNpcsGroup) {
         this.editorNpcsGroup.visible = false;
       }
-      if (!this.isLobbyShowcasePhase(nextPhase)) {
+      if (!this.isLobbyShowcasePhase(nextPhase) && nextPhase !== 'map_loading') {
         if (this.activeMapLoaded === this.activeMapId) {
           this.syncLiveNpcManagers(false);
         }
@@ -8295,6 +8570,7 @@ export class ThreeEngine {
           cruzoPin: this.latestPlayerLinePin,
           cruzoPins: this.latestPlayerLinePins,
           colliderQuery: this.colliderQuery,
+          obstacleIndex: this.obstacleIndex,
           slowRetract: false,
           cameraPos: {
             x: this.camera.position.x,

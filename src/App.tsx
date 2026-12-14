@@ -296,6 +296,7 @@ export default function App() {
   const undoStackRef = useRef<UndoStack>(new UndoStack(45));
   const preEditorPhaseRef = useRef<GamePhase>('playing');
   const pendingSaveAfterAuthRef = useRef(false);
+  const mapLoadRequestSeqRef = useRef(0);
 
   // Keep body data-state synchronized with GamePhase
   useEffect(() => {
@@ -1316,6 +1317,7 @@ export default function App() {
   ]);
 
   const handleConfirmMap = useCallback(async (mapId: PlayableMapId) => {
+    const reqId = ++mapLoadRequestSeqRef.current;
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
@@ -1323,6 +1325,7 @@ export default function App() {
     if (multiplayerClient.getState().currentRoom) {
       await multiplayerClient.leaveRoom();
     }
+    if (mapLoadRequestSeqRef.current !== reqId) return;
     multiplayerClient.setInGameOnline(false);
     engineRef.current?.setMultiplayerMode(false, null);
 
@@ -1335,18 +1338,20 @@ export default function App() {
 
     if (engineRef.current) {
       await engineRef.current.prepareMapLoad(mapId, (pct, detail) => {
+        if (mapLoadRequestSeqRef.current !== reqId) return;
         setMapLoadProgress({ pct, detail });
       });
     } else {
       setMapLoadProgress({ pct: 100, detail: 'Tudo pronto!' });
     }
 
-    if (phaseRef.current !== 'map_loading') return;
+    if (mapLoadRequestSeqRef.current !== reqId || phaseRef.current !== 'map_loading') return;
     document.body.dataset.state = 'playing';
     setPhase('playing');
   }, []);
 
   const handleEnterOnlineMap = useCallback(async (mapId: PlayableMapId) => {
+    const reqId = ++mapLoadRequestSeqRef.current;
     const curMp = multiplayerClient.getState();
     if (!curMp.account || !curMp.currentRoom) return;
 
@@ -1363,8 +1368,10 @@ export default function App() {
 
     if (engineRef.current) {
       await engineRef.current.prepareMapLoad(mapId, (pct, detail) => {
+        if (mapLoadRequestSeqRef.current !== reqId) return;
         setMapLoadProgress({ pct, detail });
       });
+      if (mapLoadRequestSeqRef.current !== reqId) return;
       const latestMp = multiplayerClient.getState();
       engineRef.current.setMultiplayerMode(
         true,
@@ -1375,7 +1382,7 @@ export default function App() {
       setMapLoadProgress({ pct: 100, detail: 'Tudo pronto!' });
     }
 
-    if (phaseRef.current !== 'map_loading') return;
+    if (mapLoadRequestSeqRef.current !== reqId || phaseRef.current !== 'map_loading') return;
     document.body.dataset.state = 'playing';
     setPhase('playing');
   }, []);
@@ -1399,13 +1406,15 @@ export default function App() {
   }, []);
 
   const handleResetPosition = useCallback(() => {
-    engineRef.current?.resetPlayerPosition(selectedMapId);
+    const activeMap = engineRef.current?.getActiveMapId() ?? selectedMapId;
+    engineRef.current?.resetPlayerPosition(activeMap);
     setPauseSettingsOpen(false);
     document.body.dataset.state = 'playing';
     setPhase('playing');
   }, [selectedMapId]);
 
   const handleReturnLobby = useCallback(() => {
+    mapLoadRequestSeqRef.current += 1;
     if (multiplayerClient.isOnlineSessionActive() || multiplayerClient.getState().currentRoom) {
       multiplayerClient.setInGameOnline(false);
       engineRef.current?.setMultiplayerMode(false, null);

@@ -54,9 +54,11 @@ import {
   updateOwnedKiteCustomization,
   type InventoryState,
 } from '../game/kiteInventory.ts';
+import { getMapSpawnPoint } from '../game/gameSettings.ts';
 import { computeLineDuelRates, getLineTypeSpec } from '../game/kiteLineTypes.ts';
 import { evaluateWindFieldAt } from '../game/kitePhysics.ts';
 import { isKiteModelAllowedInMap, MAP_PLAYABLE_BOUNDS } from '../game/mapPartition.ts';
+import { terrainHeightAt } from '../game/worldLayout.ts';
 import {
   isValidMarimbaColorId,
   isValidMarimbaId,
@@ -310,10 +312,21 @@ function verifyPlayerToken(
   }
 }
 
-function getDefaultSpawnForMap(mapId: PlayableMapId): { x: number; y: number; z: number } {
-  if (mapId === 'pipao_rabioludo') return { x: 820, y: 1.5, z: 1940 };
-  if (mapId === 'festival') return { x: 0, y: 1.5, z: 2740 };
-  return { x: 0, y: 1.5, z: 0 };
+function getDefaultSpawnForMap(mapId: PlayableMapId): {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+} {
+  const spawn = getMapSpawnPoint(mapId);
+  return {
+    x: spawn.x,
+    y: terrainHeightAt(spawn.x, spawn.z),
+    z: spawn.z,
+    yaw: spawn.yaw,
+    pitch: spawn.pitch,
+  };
 }
 
 function buildDefaultPose(mapId: PlayableMapId, inv: InventoryState): PlayerPosePacket {
@@ -326,8 +339,8 @@ function buildDefaultPose(mapId: PlayableMapId, inv: InventoryState): PlayerPose
     vx: 0,
     vy: 0,
     vz: 0,
-    yaw: 0,
-    pitch: 0,
+    yaw: spawn.yaw,
+    pitch: spawn.pitch,
     grounded: true,
     sprinting: false,
     animMode: 'idle',

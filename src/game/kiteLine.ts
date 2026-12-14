@@ -481,6 +481,7 @@ export interface KiteLineStepParams {
   cylinderColliders?: CylinderCollider[];
   trees?: readonly TreeSpec[];
   powerWireSpans?: readonly PowerWireSpan[];
+  obstacleIndex?: WorldObstacleSnagIndex | null;
   colliderQuery?: ColliderQueryFn;
   cruzoPin?: LineCruzoPin | null;
   cruzoPins?: readonly LineCruzoPin[] | null;
@@ -1176,7 +1177,9 @@ export class KiteLineSimulation {
     }
     const midClearanceIter =
       params.isBot && (_globalLineSimQuality === 'muito_baixo' || _globalLineSimQuality === 'baixa')
-        ? (this.lastHasLowNodes || this.obstacleContact.collided ? Math.floor(solverPasses * 0.5) : -1)
+        ? (this.lastHasLowNodes || this.obstacleContact.collided || Boolean(params.obstacleIndex)
+            ? Math.floor(solverPasses * 0.5)
+            : -1)
         : Math.floor(solverPasses * 0.5);
     const bendSmooth = params.isPulling ? 0.38 : 0.26;
 
@@ -1321,6 +1324,8 @@ export class KiteLineSimulation {
           params.trees,
           params.powerWireSpans,
           false,
+          params.obstacleIndex,
+          true,
         );
       }
     }
@@ -1335,6 +1340,8 @@ export class KiteLineSimulation {
       params.colliderQuery,
       params.trees,
       params.powerWireSpans,
+      true,
+      params.obstacleIndex,
       true,
     );
     this.lastResolvedPositions.set(this.positions);
@@ -1538,7 +1545,7 @@ export class KiteLineSimulation {
       }
     }
 
-    // NOTE: Retracting severed lines (avoadas / lost kites) intentionally do NOT pass powerWireSpans
+    // NOTE: Retracting severed lines (avoadas / lost kites) intentionally disable power wires so they wind smoothly over walls/roofs without wire-snagging
     this.applyWorldClearance(
       params.groundHeightFn,
       params.boxColliders,
@@ -1549,6 +1556,8 @@ export class KiteLineSimulation {
       params.colliderQuery,
       params.trees,
       undefined,
+      false,
+      params.obstacleIndex,
       false,
     );
     // Prevent vertical ground-bounce on settled nodes (reuse groundYs populated by applyWorldClearance)
@@ -1573,6 +1582,8 @@ export class KiteLineSimulation {
     trees?: readonly TreeSpec[],
     _powerWireSpans?: readonly PowerWireSpan[],
     recordContact = false,
+    obstacleIndex?: WorldObstacleSnagIndex | null,
+    includeWires = true,
   ): void {
     const margin = 0.06;
     const freeStart = isConnectedSpan ? handOrStartIdx + 1 : handOrStartIdx;
@@ -2135,8 +2146,8 @@ export class KiteLineSimulation {
         }
       }
 
-      // BoxCollider segment-midpoint safeguard so long segments don't cut building corners
-      if (boxes && boxes.length > 0 && s >= freeStart && s + 1 < freeEnd) {
+      // BoxCollider segment-midpoint safeguard so long segments don't cut building corners (skipped when exact obstacleIndex handles buildings)
+      if (!obstacleIndex && boxes && boxes.length > 0 && s >= freeStart && s + 1 < freeEnd) {
         const s0 = s * 3;
         const s1 = (s + 1) * 3;
         const mx = (pos[s0] + pos[s1]) * 0.5;
@@ -2185,6 +2196,38 @@ export class KiteLineSimulation {
       }
     }
 
+    if (obstacleIndex) {
+      const obsStart = isConnectedSpan ? handOrStartIdx : segStart;
+      const obsPrev = recordContact || !isConnectedSpan ? prevPos : null;
+      const slideRes = obstacleIndex.resolvePolylineObstacleSliding(
+        pos,
+        obsPrev,
+        obsStart,
+        endSpanExclusive,
+        0.05,
+        {
+          pinStart: true,
+          pinEnd: isConnectedSpan,
+          includeWires,
+          includeLowWalls: true,
+          tangentialFriction: 0.02,
+          groundYs,
+          groundMinOffset: 0.06,
+        },
+      );
+      if (recordContact && slideRes.collided) {
+        collided = true;
+        if (!contactKind) {
+          contactKind =
+            slideRes.contactKind === 'power_wire'
+              ? 'power_wire'
+              : slideRes.contactKind === 'tree_branch' || slideRes.contactKind === 'palm'
+                ? 'tree_branch'
+                : 'obstacle';
+        }
+      }
+    }
+
     // 3. Node-level ground, BoxCollider, fallback CylinderCollider, and sugarcane checks
     for (let i = freeStart; i < freeEnd; i++) {
       const idx = i * 3;
@@ -2197,7 +2240,7 @@ export class KiteLineSimulation {
         y = minGroundY;
       }
 
-      if (boxes) {
+      if (!obstacleIndex && boxes) {
         const boxPad = margin + touchPad;
         for (let b = 0; b < boxes.length; b++) {
           const box = boxes[b];
@@ -3768,28 +3811,10 @@ export class CutTrailingLineSim {
       this.positions[idx + 2] = z + vz + az * dt * dt;
     }
 
-    const resolveSolidDrape = (dampOnContact: boolean): void => {
-      if (!obstacleIndex) return;
-      const maxObsY = obstacleIndex.maxSolidAndRabiolaY + 0.35;
-      for (let i = 1; i < N; i++) {
-        const idx = i * 3;
-        const ny = this.positions[idx + 1];
-        if (ny > maxObsY) continue;
-        const nx = this.positions[idx];
-        const nz = this.positions[idx + 2];
-        const clr = obstacleIndex.resolvePointSolidClearance(nx, ny, nz, 0.06);
-        if (clr.collided) {
-          this.positions[idx] = clr.x;
-          this.positions[idx + 1] = clr.y;
-          this.positions[idx + 2] = clr.z;
-          if (dampOnContact) {
-            this.prevPositions[idx] += (clr.x - this.prevPositions[idx]) * 0.35;
-            this.prevPositions[idx + 1] += (clr.y - this.prevPositions[idx + 1]) * 0.65;
-            this.prevPositions[idx + 2] += (clr.z - this.prevPositions[idx + 2]) * 0.35;
-          }
-        }
-      }
-    };
+    this.groundCache[0] = groundHeightFn(bridleKnot.x, bridleKnot.z);
+    this.groundCacheX[0] = bridleKnot.x;
+    this.groundCacheZ[0] = bridleKnot.z;
+    this.groundCacheValid[0] = 1;
 
     const segLenSq = segLen * segLen;
     for (let iter = 0; iter < 8; iter++) {
@@ -3841,13 +3866,35 @@ export class CutTrailingLineSim {
           }
         }
       }
-      if (obstacleIndex && iter === 4) {
-        resolveSolidDrape(false);
+      if (obstacleIndex && (iter === 3 || iter === 6)) {
+        obstacleIndex.resolvePolylineObstacleSliding(this.positions, null, 0, N, 0.05, {
+          pinStart: true,
+          pinEnd: false,
+          includeWires: true,
+          includeLowWalls: true,
+          groundYs: this.groundCache,
+          groundMinOffset: 0.045,
+        });
       }
     }
 
     if (obstacleIndex) {
-      resolveSolidDrape(true);
+      obstacleIndex.resolvePolylineObstacleSliding(
+        this.positions,
+        this.prevPositions,
+        0,
+        N,
+        0.05,
+        {
+          pinStart: true,
+          pinEnd: false,
+          includeWires: true,
+          includeLowWalls: true,
+          tangentialFriction: 0.025,
+          groundYs: this.groundCache,
+          groundMinOffset: 0.045,
+        },
+      );
     }
 
     for (let i = 1; i < N; i++) {
@@ -4374,6 +4421,7 @@ export class DetachedLinePieceEntity {
     skipVisualUpload = false,
     hookPin: { point: { x: number; y: number; z: number }; paramU: number } | null = null,
     cameraPos: { x: number; y: number; z: number } | null = null,
+    obstacleIndex: WorldObstacleSnagIndex | null = null,
   ): void {
     const dt = Math.min(Math.max(rawDt, 0), 0.05);
     if (dt <= 0) return;
@@ -4488,6 +4536,31 @@ export class DetachedLinePieceEntity {
           this.positions[i1 + 2] -= dz * diff;
         }
       }
+      if (obstacleIndex && iter === 2) {
+        obstacleIndex.resolvePolylineObstacleSliding(this.positions, null, 0, N, 0.045, {
+          pinStart: false,
+          pinEnd: false,
+          includeWires: true,
+          includeLowWalls: true,
+        });
+      }
+    }
+
+    if (obstacleIndex) {
+      obstacleIndex.resolvePolylineObstacleSliding(
+        this.positions,
+        this.prevPositions,
+        0,
+        N,
+        0.045,
+        {
+          pinStart: false,
+          pinEnd: false,
+          includeWires: true,
+          includeLowWalls: true,
+          tangentialFriction: 0.025,
+        },
+      );
     }
 
     let maxClearance = 0;

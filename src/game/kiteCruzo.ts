@@ -3474,6 +3474,7 @@ export function stepCutKiteLineDrag(
   playerZ: number,
   groundHeightFn: (x: number, z: number) => number,
   dt: number,
+  obstacleIndex?: WorldObstacleSnagIndex | null,
 ): CutKiteLineDragResult {
   if (cut.collected) {
     return { pulled: false, blockedBySnag: false, arrived: false, message: null };
@@ -3522,6 +3523,14 @@ export function stepCutKiteLineDrag(
     cut.y = groundHeightFn(cut.x, cut.z) + 0.24;
   } else {
     cut.vy = Math.min(cut.vy, -0.6);
+  }
+  if (obstacleIndex) {
+    const cleared = obstacleIndex.resolvePointSolidClearance(cut.x, cut.y, cut.z, 0.24);
+    if (cleared.collided) {
+      cut.x = cleared.x;
+      cut.y = Math.max(groundHeightFn(cleared.x, cleared.z) + 0.24, cleared.y);
+      cut.z = cleared.z;
+    }
   }
   cut.yaw = Math.atan2(dx, dz);
 

@@ -142,6 +142,21 @@ export interface ObstacleSegmentHit {
   normal: Vec3Like;
 }
 
+export interface ObstacleExtraBoxInput {
+  id: string;
+  kind?: ObstacleSnagKind;
+  partLabel?: string;
+  solid?: boolean;
+  resistance?: number;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+  rotationY?: number;
+}
+
 export interface ObstacleIndexInput {
   houses?: readonly HouseSpec[];
   poles?: readonly PoleSpec[];
@@ -149,6 +164,7 @@ export interface ObstacleIndexInput {
   trees?: readonly TreeSpec[];
   props?: readonly WorldPropSpec[];
   powerWireSpans?: readonly PowerWireSpan[];
+  extraSolidBoxes?: readonly ObstacleExtraBoxInput[];
   groundHeightFn?: (x: number, z: number) => number;
 }
 
@@ -778,6 +794,32 @@ export class WorldObstacleSnagIndex {
         this.addProp(input.props[i], groundFn);
       }
     }
+
+    if (input.extraSolidBoxes) {
+      for (let i = 0; i < input.extraSolidBoxes.length; i++) {
+        const eb = input.extraSolidBoxes[i];
+        const rot = eb.rotationY ?? 0;
+        const halfW = Math.max(0.05, (eb.maxX - eb.minX) * 0.5);
+        const halfH = Math.max(0.05, (eb.maxY - eb.minY) * 0.5);
+        const halfD = Math.max(0.05, (eb.maxZ - eb.minZ) * 0.5);
+        this.pushBox({
+          id: eb.id,
+          kind: eb.kind ?? 'wall',
+          partLabel: eb.partLabel ?? 'estrutura',
+          solid: eb.solid ?? true,
+          resistance: eb.resistance ?? 0.9,
+          cx: (eb.minX + eb.maxX) * 0.5,
+          cy: (eb.minY + eb.maxY) * 0.5,
+          cz: (eb.minZ + eb.maxZ) * 0.5,
+          halfW,
+          halfH,
+          halfD,
+          cosY: Math.cos(rot),
+          sinY: Math.sin(rot),
+          tiltX: 0,
+        });
+      }
+    }
   }
 
   private getOrCreateBucket(gx: number, gz: number): CellBucket {
@@ -934,7 +976,7 @@ export class WorldObstacleSnagIndex {
       bx: pole.x,
       by: baseY + 8.6,
       bz: pole.z,
-      radius: 0.2,
+      radius: 0.24,
     });
 
     // 2. Crossarm (1.9m wide, 0.12x0.12 steel beam at y=8.15)
@@ -1384,6 +1426,26 @@ export class WorldObstacleSnagIndex {
         bz: prop.z,
         radius: 0.45 * sc,
       });
+    } else if (prop.kind === 'bench' || prop.kind === 'festival_barrier') {
+      const halfW = (prop.kind === 'bench' ? 1.75 : 1.42) * sc;
+      const halfH = (prop.kind === 'bench' ? 0.45 : 0.56) * sc;
+      const halfD = (prop.kind === 'bench' ? 0.45 : 0.25) * sc;
+      this.pushBox({
+        id: prop.id,
+        kind: 'prop',
+        partLabel: prop.kind === 'bench' ? 'banco' : 'gradil do festival',
+        solid: true,
+        resistance: 0.82,
+        cx: prop.x,
+        cy: baseY + halfH,
+        cz: prop.z,
+        halfW,
+        halfH,
+        halfD,
+        cosY,
+        sinY,
+        tiltX: 0,
+      });
     }
   }
 
@@ -1549,6 +1611,7 @@ export class WorldObstacleSnagIndex {
     bz: number,
     resistance: number,
     solid = true,
+    exactRadius = -1,
   ): void {
     const rx = lx - cx;
     const ry = ly - cy;
@@ -1577,7 +1640,8 @@ export class WorldObstacleSnagIndex {
       ny = dy * inv;
       nz = dz * inv;
       if (solid) {
-        const pushStep = margin * 0.45 > 0.14 ? margin * 0.45 : 0.14;
+        const pushStep =
+          exactRadius >= 0 ? exactRadius : margin * 0.45 > 0.14 ? margin * 0.45 : 0.14;
         pushX = cx + clx + nx * pushStep;
         pushY = cy + cly + ny * pushStep;
         pushZ = cz + clz + nz * pushStep;
@@ -1586,21 +1650,24 @@ export class WorldObstacleSnagIndex {
       const penX = bx - Math.abs(rx);
       const penY = by - Math.abs(ry);
       const penZ = bz - Math.abs(rz);
-      if (penY <= penX && penY <= penZ) {
+      const insidePad = exactRadius >= 0 ? exactRadius : 0.16;
+      const canPushDown = cy - by > 0.35 || ry >= 0;
+      const effectivePenY = canPushDown ? penY : Infinity;
+      if (effectivePenY <= penX && effectivePenY <= penZ) {
         ny = ry >= 0 ? 1 : -1;
         nx = 0;
         nz = 0;
-        pushY = cy + ny * (by + 0.16);
+        pushY = cy + ny * (by + insidePad);
       } else if (penX <= penZ) {
         nx = rx >= 0 ? 1 : -1;
         ny = 0;
         nz = 0;
-        pushX = cx + nx * (bx + 0.16);
+        pushX = cx + nx * (bx + insidePad);
       } else {
         nz = rz >= 0 ? 1 : -1;
         nx = 0;
         ny = 0;
-        pushZ = cz + nz * (bz + 0.16);
+        pushZ = cz + nz * (bz + insidePad);
       }
     }
 
@@ -1636,6 +1703,8 @@ export class WorldObstacleSnagIndex {
     py: number,
     pz: number,
     margin: number,
+    includeLowWalls = false,
+    exactRadius = -1,
   ): boolean {
     const spec = house.spec;
     if (py < spec.baseY - margin || py > house.maxTopY + margin) return false;
@@ -1665,7 +1734,7 @@ export class WorldObstacleSnagIndex {
     best.found = false;
     best.distSq = Infinity;
 
-    // 1. Roof structure (exact by roofStyle)
+    // 1. Roof structure (exact by roofStyle, including solid attic volume above localRoofY)
     if (spec.roofStyle === 'colonial') {
       const slopeAngle = 0.34;
       const tanSlope = Math.tan(slopeAngle);
@@ -1676,7 +1745,7 @@ export class WorldObstacleSnagIndex {
         const clampedX = clamp(lx, -eaveX, eaveX);
         const clampedZ = clamp(lz, -eaveZ, eaveZ);
         const slopeTopY = localRoofY + Math.max(0.02, roofPeak + 0.08 - Math.abs(clampedZ) * tanSlope);
-        const slopeBotY = slopeTopY - 0.22;
+        const slopeBotY = exactRadius >= 0 ? localRoofY - 0.16 : slopeTopY - 0.22;
         if (ly >= slopeBotY - margin && ly <= slopeTopY + margin) {
           const onEdge = Math.abs(lx) > eaveX - 0.28 || Math.abs(lz) > eaveZ - 0.28;
           const signZ = clampedZ >= 0 ? 1 : -1;
@@ -1702,9 +1771,53 @@ export class WorldObstacleSnagIndex {
             best.ltz = 0;
             best.resistance = onEdge ? 0.96 : 0.78;
             best.hasPush = true;
-            best.lpx = clampedX + (dx > 0 ? 0.14 : dx < 0 ? -0.14 : 0);
-            best.lpy = slopeTopY + 0.16;
-            best.lpz = clampedZ + nZ * 0.14;
+            if (exactRadius >= 0) {
+              const xEdgeDist = eaveX - Math.abs(lx);
+              const zEdgeDist = eaveZ - Math.abs(lz);
+              const minHorizEdge = Math.min(xEdgeDist, zEdgeDist);
+              const roofPen = Math.max(0, slopeTopY + exactRadius - ly);
+              if (
+                dSq <= 1e-6 &&
+                ly < localRoofY + 0.16 &&
+                minHorizEdge >= 0 &&
+                minHorizEdge + exactRadius < roofPen * 0.85 &&
+                (Math.abs(lx) > hw + 0.05 || Math.abs(lz) > hd + 0.05)
+              ) {
+                if (xEdgeDist <= zEdgeDist) {
+                  const sx = lx >= 0 ? 1 : -1;
+                  best.lnx = sx;
+                  best.lny = 0;
+                  best.lnz = 0;
+                  best.lpx = sx * (eaveX + exactRadius);
+                  best.lpy = ly;
+                  best.lpz = lz;
+                } else {
+                  best.lnx = 0;
+                  best.lny = 0;
+                  best.lnz = signZ;
+                  best.lpx = lx;
+                  best.lpy = ly;
+                  best.lpz = signZ * (eaveZ + exactRadius);
+                }
+              } else if (dSq > 1e-6) {
+                const inv = 1 / Math.sqrt(dSq);
+                best.lnx = dx * inv;
+                best.lny = dy * inv;
+                best.lnz = dz * inv;
+                best.lpx = clampedX + best.lnx * exactRadius;
+                best.lpy = cY + best.lny * exactRadius;
+                best.lpz = clampedZ + best.lnz * exactRadius;
+              } else {
+                const perpPush = (slopeTopY - ly) * nY + exactRadius;
+                best.lpx = clampedX;
+                best.lpy = ly + nY * perpPush;
+                best.lpz = clampedZ + nZ * perpPush;
+              }
+            } else {
+              best.lpx = clampedX + (dx > 0 ? 0.14 : dx < 0 ? -0.14 : 0);
+              best.lpy = slopeTopY + 0.16;
+              best.lpz = clampedZ + nZ * 0.14;
+            }
             best.distSq = dSq;
           }
         }
@@ -1714,29 +1827,33 @@ export class WorldObstacleSnagIndex {
       const pyBand = localRoofY + 0.22 + pH * 0.5;
       const openSide = spec.isWalkableLaje ? (spec.ladderSide ?? 'front') : null;
       if (openSide !== 'front') {
-        this.considerHouseBoxLocal(lx, ly, lz, marginSq, margin, 'roof', 'platibanda da laje', 0, pyBand, hd, hw + 0.11, pH * 0.5, 0.12, 0.95);
+        this.considerHouseBoxLocal(lx, ly, lz, marginSq, margin, 'roof', 'platibanda da laje', 0, pyBand, hd, hw + 0.11, pH * 0.5, 0.12, 0.95, true, exactRadius);
       }
       if (openSide !== 'back') {
-        this.considerHouseBoxLocal(lx, ly, lz, marginSq, margin, 'roof', 'platibanda da laje', 0, pyBand, -hd, hw + 0.11, pH * 0.5, 0.12, 0.95);
+        this.considerHouseBoxLocal(lx, ly, lz, marginSq, margin, 'roof', 'platibanda da laje', 0, pyBand, -hd, hw + 0.11, pH * 0.5, 0.12, 0.95, true, exactRadius);
       }
       if (openSide !== 'left') {
-        this.considerHouseBoxLocal(lx, ly, lz, marginSq, margin, 'roof', 'platibanda da laje', -hw, pyBand, 0, 0.12, pH * 0.5, hd, 0.95);
+        this.considerHouseBoxLocal(lx, ly, lz, marginSq, margin, 'roof', 'platibanda da laje', -hw, pyBand, 0, 0.12, pH * 0.5, hd, 0.95, true, exactRadius);
       }
       if (openSide !== 'right') {
-        this.considerHouseBoxLocal(lx, ly, lz, marginSq, margin, 'roof', 'platibanda da laje', hw, pyBand, 0, 0.12, pH * 0.5, hd, 0.95);
+        this.considerHouseBoxLocal(lx, ly, lz, marginSq, margin, 'roof', 'platibanda da laje', hw, pyBand, 0, 0.12, pH * 0.5, hd, 0.95, true, exactRadius);
       }
-      this.considerHouseBoxLocal(lx, ly, lz, marginSq, margin, 'roof', 'borda da laje', 0, localRoofY + 0.11, 0, hw + 0.18, 0.12, hd + 0.18, 0.76);
+      this.considerHouseBoxLocal(lx, ly, lz, marginSq, margin, 'roof', 'borda da laje', 0, localRoofY + 0.11, 0, hw + 0.18, 0.12, hd + 0.18, 0.76, true, exactRadius);
     } else {
-      // Brasilit tilted roof
+      // Brasilit tilted roof (including solid wedge down to localRoofY)
       const sin12 = Math.sin(0.12);
+      const cos12 = Math.cos(0.12);
       const liftY = localRoofY + sin12 * (hd + 0.35) + 0.12;
       const slopeY = liftY - lz * sin12;
       const eaveX = hw + 0.325;
       const eaveZ = hd + 0.375;
-      if (Math.abs(lx) <= eaveX + margin && Math.abs(lz) <= eaveZ + margin && ly >= slopeY - 0.14 - margin && ly <= slopeY + 0.14 + margin) {
+      const roofBotY = exactRadius >= 0 ? Math.min(localRoofY - 0.14, slopeY - 0.14) : slopeY - 0.14;
+      if (Math.abs(lx) <= eaveX + margin && Math.abs(lz) <= eaveZ + margin && ly >= roofBotY - margin && ly <= slopeY + 0.14 + margin) {
         const clampedX = clamp(lx, -eaveX, eaveX);
         const clampedZ = clamp(lz, -eaveZ, eaveZ);
-        const cY = clamp(ly, slopeY - 0.08, slopeY + 0.08);
+        const cBot = exactRadius >= 0 ? Math.min(localRoofY - 0.12, slopeY - 0.08) : slopeY - 0.08;
+        const cTop = slopeY + 0.08;
+        const cY = clamp(ly, cBot, cTop);
         const dx = lx - clampedX;
         const dy = ly - cY;
         const dz = lz - clampedZ;
@@ -1749,16 +1866,61 @@ export class WorldObstacleSnagIndex {
           best.lcy = cY;
           best.lcz = clampedZ;
           best.lnx = 0;
-          best.lny = Math.cos(0.12);
+          best.lny = cos12;
           best.lnz = sin12;
           best.ltx = 1;
           best.lty = 0;
           best.ltz = 0;
           best.resistance = 0.8;
           best.hasPush = true;
-          best.lpx = clampedX;
-          best.lpy = slopeY + 0.18;
-          best.lpz = clampedZ;
+          if (exactRadius >= 0) {
+            const xEdgeDist = eaveX - Math.abs(lx);
+            const zEdgeDist = eaveZ - Math.abs(lz);
+            const minHorizEdge = Math.min(xEdgeDist, zEdgeDist);
+            const roofPen = Math.max(0, cTop + exactRadius - ly);
+            if (
+              dSq <= 1e-6 &&
+              ly < localRoofY + 0.14 &&
+              minHorizEdge >= 0 &&
+              minHorizEdge + exactRadius < roofPen * 0.85 &&
+              (Math.abs(lx) > hw + 0.05 || Math.abs(lz) > hd + 0.05)
+            ) {
+              if (xEdgeDist <= zEdgeDist) {
+                const sx = lx >= 0 ? 1 : -1;
+                best.lnx = sx;
+                best.lny = 0;
+                best.lnz = 0;
+                best.lpx = sx * (eaveX + exactRadius);
+                best.lpy = ly;
+                best.lpz = lz;
+              } else {
+                const sz = lz >= 0 ? 1 : -1;
+                best.lnx = 0;
+                best.lny = 0;
+                best.lnz = sz;
+                best.lpx = lx;
+                best.lpy = ly;
+                best.lpz = sz * (eaveZ + exactRadius);
+              }
+            } else if (dSq > 1e-6) {
+              const inv = 1 / Math.sqrt(dSq);
+              best.lnx = dx * inv;
+              best.lny = dy * inv;
+              best.lnz = dz * inv;
+              best.lpx = clampedX + best.lnx * exactRadius;
+              best.lpy = cY + best.lny * exactRadius;
+              best.lpz = clampedZ + best.lnz * exactRadius;
+            } else {
+              const perpPush = (cTop - ly) * cos12 + exactRadius;
+              best.lpx = clampedX;
+              best.lpy = ly + cos12 * perpPush;
+              best.lpz = clampedZ + sin12 * perpPush;
+            }
+          } else {
+            best.lpx = clampedX;
+            best.lpy = slopeY + 0.18;
+            best.lpz = clampedZ;
+          }
           best.distSq = dSq;
         }
       }
@@ -1785,6 +1947,8 @@ export class WorldObstacleSnagIndex {
         0.85,
         0.66,
         0.92,
+        true,
+        exactRadius,
       );
     }
 
@@ -1805,6 +1969,8 @@ export class WorldObstacleSnagIndex {
         0.52,
         0.16,
         0.94,
+        true,
+        exactRadius,
       );
       this.considerHouseBoxLocal(
         lx,
@@ -1821,6 +1987,8 @@ export class WorldObstacleSnagIndex {
         0.12,
         0.58,
         0.85,
+        true,
+        exactRadius,
       );
     }
     if (spec.styleVariant === 'favela_sobrado' && spec.stories >= 2) {
@@ -1839,6 +2007,8 @@ export class WorldObstacleSnagIndex {
         0.48,
         0.14,
         0.94,
+        true,
+        exactRadius,
       );
     }
     if (spec.hasVeranda || spec.styleVariant === 'sobrado_varanda') {
@@ -1857,12 +2027,14 @@ export class WorldObstacleSnagIndex {
         0.14,
         0.75,
         0.86,
+        true,
+        exactRadius,
       );
     }
 
     // 4. Awning
     if (spec.hasAwning) {
-      this.considerHouseBoxLocal(lx, ly, lz, marginSq, margin, 'balcony_eave', 'toldo', 0, 2.85, hd + 0.62, w * 0.39, 0.14, 0.68, 0.84);
+      this.considerHouseBoxLocal(lx, ly, lz, marginSq, margin, 'balcony_eave', 'toldo', 0, 2.85, hd + 0.62, w * 0.39, 0.14, 0.68, 0.84, true, exactRadius);
     }
 
     // 5. Puxadinho wing
@@ -1871,13 +2043,14 @@ export class WorldObstacleSnagIndex {
       const wingD = d * 0.72;
       const wingH = Math.min(2.85, storyH * 0.88);
       const wx = hw + wingW * 0.48;
-      this.considerHouseBoxLocal(lx, ly, lz, marginSq, margin, 'roof', 'telhado do puxadinho', wx, wingH + 0.32, -d * 0.08, wingW * 0.5 + 0.22, 0.12, wingD * 0.5 + 0.22, 0.82);
-      this.considerHouseBoxLocal(lx, ly, lz, marginSq, margin, 'wall', 'parede do puxadinho', wx, wingH * 0.5 + 0.2, -d * 0.08, wingW * 0.5, wingH * 0.5, wingD * 0.5, 0.72);
+      this.considerHouseBoxLocal(lx, ly, lz, marginSq, margin, 'roof', 'telhado do puxadinho', wx, wingH + 0.32, -d * 0.08, wingW * 0.5 + 0.22, 0.12, wingD * 0.5 + 0.22, 0.82, true, exactRadius);
+      this.considerHouseBoxLocal(lx, ly, lz, marginSq, margin, 'wall', 'parede do puxadinho', wx, wingH * 0.5 + 0.2, -d * 0.08, wingW * 0.5, wingH * 0.5, wingD * 0.5, 0.72, true, exactRadius);
     }
 
-    // 6. Main house exterior walls (avoid snapping while just grazing floor level)
-    if (ly >= 0.4 && ly <= localRoofY) {
-      this.considerHouseBoxLocal(lx, ly, lz, marginSq, margin, 'wall', 'parede da casa', 0, totalH * 0.5 + 0.2, 0, hw, totalH * 0.5, hd, 0.74);
+    // 6. Main house exterior walls (kite/rabiola ignore bottom 0.4m floor skim; solid lines block down to base)
+    const minWallLocalY = includeLowWalls ? 0.02 : 0.4;
+    if (ly >= minWallLocalY && ly <= localRoofY) {
+      this.considerHouseBoxLocal(lx, ly, lz, marginSq, margin, 'wall', 'parede da casa', 0, totalH * 0.5 + 0.2, 0, hw, totalH * 0.5, hd, 0.74, true, exactRadius);
     }
 
     if (!best.found) return false;
@@ -1912,6 +2085,7 @@ export class WorldObstacleSnagIndex {
     py: number,
     pz: number,
     margin: number,
+    includeLowWalls = false,
   ): {
     kind: ObstacleSnagKind;
     partLabel: string;
@@ -1922,7 +2096,7 @@ export class WorldObstacleSnagIndex {
     solidPushOut: Vec3Like | null;
     distSq: number;
   } | null {
-    if (!this.evaluateHouseSurfaceInto(house, px, py, pz, margin)) return null;
+    if (!this.evaluateHouseSurfaceInto(house, px, py, pz, margin, includeLowWalls)) return null;
     const s = this._surfScratch;
     return {
       kind: s.kind,
@@ -1942,6 +2116,7 @@ export class WorldObstacleSnagIndex {
     py: number,
     pz: number,
     margin: number,
+    exactRadius = -1,
   ): boolean {
     const ly = py - box.cy;
     if (ly > box.halfH + margin || ly < -box.halfH - margin) return false;
@@ -1977,7 +2152,8 @@ export class WorldObstacleSnagIndex {
       ny = dy * inv;
       nz = dz * inv;
       if (box.solid) {
-        const pushStep = margin * 0.45 > 0.14 ? margin * 0.45 : 0.14;
+        const pushStep =
+          exactRadius >= 0 ? exactRadius : margin * 0.45 > 0.14 ? margin * 0.45 : 0.14;
         pushX = clx + nx * pushStep;
         pushY = cly + ny * pushStep;
         pushZ = clz + nz * pushStep;
@@ -1986,23 +2162,24 @@ export class WorldObstacleSnagIndex {
       const penX = box.halfW - Math.abs(lx);
       const penY = box.halfH - Math.abs(ly);
       const penZ = box.halfD - Math.abs(lz);
+      const insidePad = exactRadius >= 0 ? exactRadius : 0.16;
       const canPushDown = box.cy - box.halfH > 0.35 || ly >= 0;
       const effectivePenY = canPushDown ? penY : Infinity;
       if (effectivePenY <= penX && effectivePenY <= penZ) {
         ny = ly >= 0 ? 1 : -1;
         nx = 0;
         nz = 0;
-        pushY = ny * (box.halfH + 0.16);
+        pushY = ny * (box.halfH + insidePad);
       } else if (penX <= penZ) {
         nx = lx >= 0 ? 1 : -1;
         ny = 0;
         nz = 0;
-        pushX = nx * (box.halfW + 0.16);
+        pushX = nx * (box.halfW + insidePad);
       } else {
         nz = lz >= 0 ? 1 : -1;
         nx = 0;
         ny = 0;
-        pushZ = nz * (box.halfD + 0.16);
+        pushZ = nz * (box.halfD + insidePad);
       }
     }
 
@@ -2765,7 +2942,7 @@ export class WorldObstacleSnagIndex {
     }
 
     for (let i = 0; i < this._qHouses.length; i++) {
-      const hHit = this.evaluateHouseSurfaceAtPoint(this._qHouses[i], x, y, z, radius);
+      const hHit = this.evaluateHouseSurfaceAtPoint(this._qHouses[i], x, y, z, radius, true);
       if (hHit && hHit.solidPushOut && hHit.distSq < radius * radius) {
         x = hHit.solidPushOut.x;
         y = hHit.solidPushOut.y;
@@ -3736,6 +3913,442 @@ export class WorldObstacleSnagIndex {
     res.nz = nLen > 1e-5 ? accNz / nLen : 0;
     res.softContact = softContact;
     return res;
+  }
+
+  private _lineInitPos = new Float32Array(0);
+  private _lineSlideResult = {
+    collided: false,
+    contactKind: null as ObstacleSnagKind | null,
+  };
+
+  /**
+   * Zero-allocation continuous polyline collision and surface/edge sliding against all map
+   * structures (houses, roofs, walls, balconies, antennas, water tanks, poles, wires, shops, tents).
+   * Pushes nodes cleanly onto exterior contours with velocity-preserving tangential slide.
+   */
+  public resolvePolylineObstacleSliding(
+    positions: Float32Array,
+    prevPositions: Float32Array | null,
+    startNode: number,
+    endNodeExclusive: number,
+    radius = 0.05,
+    options?: {
+      pinStart?: boolean;
+      pinEnd?: boolean;
+      includeWires?: boolean;
+      includeLowWalls?: boolean;
+      tangentialFriction?: number;
+      groundYs?: Float32Array | null;
+      groundMinOffset?: number;
+    },
+  ): { collided: boolean; contactKind: ObstacleSnagKind | null } {
+    const out = this._lineSlideResult;
+    out.collided = false;
+    out.contactKind = null;
+
+    const maxNodes = Math.floor(positions.length / 3);
+    const startIdx = Math.max(0, startNode);
+    const endIdx = Math.min(maxNodes, endNodeExclusive);
+    const count = endIdx - startIdx;
+    if (count < 2) return out;
+
+    const topCutoff = this.maxObstacleY + radius + 0.55;
+    let anyLow = false;
+    for (let i = startIdx; i < endIdx; i++) {
+      if (positions[i * 3 + 1] <= topCutoff) {
+        anyLow = true;
+        break;
+      }
+    }
+    if (!anyLow) return out;
+
+    const pinStart = options?.pinStart ?? false;
+    const pinEnd = options?.pinEnd ?? false;
+    const includeWires = options?.includeWires ?? true;
+    const includeLowWalls = options?.includeLowWalls ?? true;
+    const friction = clamp(options?.tangentialFriction ?? 0.025, 0, 0.5);
+    const groundYs = options?.groundYs ?? null;
+    const groundMinOffset = options?.groundMinOffset ?? 0.045;
+
+    if (prevPositions) {
+      const needed = endIdx * 3;
+      if (this._lineInitPos.length < needed) {
+        this._lineInitPos = new Float32Array(Math.max(needed, 256 * 3));
+      }
+      this._lineInitPos.set(positions.subarray(startIdx * 3, endIdx * 3), startIdx * 3);
+    }
+
+    const qWires = this._qWires;
+    const qCaps = this._qCaps;
+    const qSpheres = this._qSpheres;
+    const qBoxes = this._qBoxes;
+    const qHouses = this._qHouses;
+    const pair = this._cpSegScratchA;
+    const surf = this._surfScratch;
+
+    let collided = false;
+    let contactKind: ObstacleSnagKind | null = null;
+    let lastGx0 = 0x7fffffff;
+    let lastGx1 = 0x7fffffff;
+    let lastGz0 = 0x7fffffff;
+    let lastGz1 = 0x7fffffff;
+
+    const qPad = 1.6;
+
+    for (let s = startIdx; s < endIdx - 1; s++) {
+      const iA = s * 3;
+      const iB = (s + 1) * 3;
+      const ax = positions[iA];
+      const ay = positions[iA + 1];
+      const az = positions[iA + 2];
+      const bx = positions[iB];
+      const by = positions[iB + 1];
+      const bz = positions[iB + 2];
+
+      const minY = (ay < by ? ay : by) - radius - 0.35;
+      if (minY > topCutoff) continue;
+
+      const minX = (ax < bx ? ax : bx) - qPad;
+      const maxX = (ax > bx ? ax : bx) + qPad;
+      const minZ = (az < bz ? az : bz) - qPad;
+      const maxZ = (az > bz ? az : bz) + qPad;
+
+      const gx0 = Math.floor(minX / this.cellSize);
+      const gx1 = Math.floor(maxX / this.cellSize);
+      const gz0 = Math.floor(minZ / this.cellSize);
+      const gz1 = Math.floor(maxZ / this.cellSize);
+
+      if (gx0 !== lastGx0 || gx1 !== lastGx1 || gz0 !== lastGz0 || gz1 !== lastGz1) {
+        this.queryNearbyBucketUnion(
+          minX,
+          maxX,
+          minZ,
+          maxZ,
+          qWires,
+          qCaps,
+          qSpheres,
+          qBoxes,
+          qHouses,
+          -Infinity,
+          includeWires,
+        );
+        lastGx0 = gx0;
+        lastGx1 = gx1;
+        lastGz0 = gz0;
+        lastGz1 = gz1;
+      }
+
+      if (
+        qHouses.length === 0 &&
+        qBoxes.length === 0 &&
+        qCaps.length === 0 &&
+        qSpheres.length === 0 &&
+        (!includeWires || qWires.length === 0)
+      ) {
+        continue;
+      }
+
+      const lockA = pinStart && s === startIdx;
+      const lockB = pinEnd && s + 1 === endIdx - 1;
+      if (lockA && lockB) continue;
+
+      let curAx = ax;
+      let curAy = ay;
+      let curAz = az;
+      let curBx = bx;
+      let curBy = by;
+      let curBz = bz;
+      let segChanged = false;
+
+      const applyDeltaAtT = (
+        t: number,
+        dx: number,
+        dy: number,
+        dz: number,
+        kind: ObstacleSnagKind,
+      ): void => {
+        const wA = lockA ? 0 : 1 - t;
+        const wB = lockB ? 0 : t;
+        const wSumSq = wA * wA + wB * wB;
+        if (wSumSq <= 1e-6) return;
+        const maxScale = 1.25;
+        const sA = Math.min(maxScale, wA / wSumSq);
+        const sB = Math.min(maxScale, wB / wSumSq);
+        curAx += dx * sA;
+        curAy += dy * sA;
+        curAz += dz * sA;
+        curBx += dx * sB;
+        curBy += dy * sB;
+        curBz += dz * sB;
+        segChanged = true;
+        collided = true;
+        if (!contactKind) contactKind = kind;
+      };
+
+      // 1. Solid & wooden capsules (poles, crossarms, antennas, water tower legs, tree trunks/branches)
+      if (qCaps.length > 0) {
+        const sMinX = Math.min(curAx, curBx) - radius;
+        const sMaxX = Math.max(curAx, curBx) + radius;
+        const sMinY = Math.min(curAy, curBy) - radius;
+        const sMaxY = Math.max(curAy, curBy) + radius;
+        const sMinZ = Math.min(curAz, curBz) - radius;
+        const sMaxZ = Math.max(curAz, curBz) + radius;
+
+        for (let i = 0; i < qCaps.length; i++) {
+          const c = qCaps[i];
+          if (!c.solid && c.kind !== 'tree_branch' && c.kind !== 'palm') continue;
+          const cR = c.radius;
+          if (
+            sMaxY < (c.ay < c.by ? c.ay : c.by) - cR ||
+            sMinY > (c.ay > c.by ? c.ay : c.by) + cR ||
+            sMaxX < (c.ax < c.bx ? c.ax : c.bx) - cR ||
+            sMinX > (c.ax > c.bx ? c.ax : c.bx) + cR ||
+            sMaxZ < (c.az < c.bz ? c.az : c.bz) - cR ||
+            sMinZ > (c.az > c.bz ? c.az : c.bz) + cR
+          ) {
+            continue;
+          }
+          closestSegmentPairInto(
+            curAx,
+            curAy,
+            curAz,
+            curBx,
+            curBy,
+            curBz,
+            c.ax,
+            c.ay,
+            c.az,
+            c.bx,
+            c.by,
+            c.bz,
+            pair,
+          );
+          const minDist = cR + radius;
+          if (pair.distSq >= minDist * minDist) continue;
+          const dx = pair.ptAx - pair.ptBx;
+          const dy = pair.ptAy - pair.ptBy;
+          const dz = pair.ptAz - pair.ptBz;
+          const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          let nx = 0;
+          let ny = 1;
+          let nz = 0;
+          if (d > 1e-4) {
+            nx = dx / d;
+            ny = dy / d;
+            nz = dz / d;
+          } else {
+            const cax = c.bx - c.ax;
+            const cay = c.by - c.ay;
+            const caz = c.bz - c.az;
+            const rx = Math.abs(cax) < 0.8 ? 1 : 0;
+            const ry = Math.abs(cax) < 0.8 ? 0 : 1;
+            nx = -caz * ry;
+            ny = caz * rx;
+            nz = cax * ry - cay * rx;
+            const nL = Math.hypot(nx, ny, nz) || 1;
+            nx /= nL;
+            ny /= nL;
+            nz /= nL;
+          }
+          const push = c.solid || c.kind === 'tree_branch' ? minDist - d : Math.min(minDist - d, 0.1);
+          applyDeltaAtT(pair.tA, nx * push, ny * push, nz * push, c.kind);
+        }
+      }
+
+      // 2. Overhead power / banner wires (smooth cylindrical glide)
+      if (includeWires && qWires.length > 0) {
+        const sMinX = Math.min(curAx, curBx) - radius;
+        const sMaxX = Math.max(curAx, curBx) + radius;
+        const sMinY = Math.min(curAy, curBy) - radius;
+        const sMaxY = Math.max(curAy, curBy) + radius;
+        const sMinZ = Math.min(curAz, curBz) - radius;
+        const sMaxZ = Math.max(curAz, curBz) + radius;
+
+        for (let i = 0; i < qWires.length; i++) {
+          const w = qWires[i];
+          const minDist = w.radius + radius;
+          if (
+            sMaxY < (w.ay < w.by ? w.ay : w.by) - minDist ||
+            sMinY > (w.ay > w.by ? w.ay : w.by) + minDist ||
+            sMaxX < (w.ax < w.bx ? w.ax : w.bx) - minDist ||
+            sMinX > (w.ax > w.bx ? w.ax : w.bx) + minDist ||
+            sMaxZ < (w.az < w.bz ? w.az : w.bz) - minDist ||
+            sMinZ > (w.az > w.bz ? w.az : w.bz) + minDist
+          ) {
+            continue;
+          }
+          closestSegmentPairInto(
+            curAx,
+            curAy,
+            curAz,
+            curBx,
+            curBy,
+            curBz,
+            w.ax,
+            w.ay,
+            w.az,
+            w.bx,
+            w.by,
+            w.bz,
+            pair,
+          );
+          if (pair.distSq >= minDist * minDist) continue;
+          const dx = pair.ptAx - pair.ptBx;
+          const dy = pair.ptAy - pair.ptBy;
+          const dz = pair.ptAz - pair.ptBz;
+          const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          let nx = 0;
+          let ny = 1;
+          let nz = 0;
+          if (d > 1e-4) {
+            nx = dx / d;
+            ny = dy / d;
+            nz = dz / d;
+          }
+          const push = minDist - d;
+          applyDeltaAtT(pair.tA, nx * push, ny * push, nz * push, 'power_wire');
+        }
+      }
+
+      // 3. Solid spheres (parabolic dishes)
+      if (qSpheres.length > 0) {
+        const ptScratch = this._cpPtScratch;
+        for (let i = 0; i < qSpheres.length; i++) {
+          const sph = qSpheres[i];
+          if (!sph.solid) continue;
+          closestPointOnSegmentInto(
+            sph.x,
+            sph.y,
+            sph.z,
+            curAx,
+            curAy,
+            curAz,
+            curBx,
+            curBy,
+            curBz,
+            ptScratch,
+          );
+          const minD = sph.radius + radius;
+          if (ptScratch.distSq >= minD * minD) continue;
+          const dx = ptScratch.x - sph.x;
+          const dy = ptScratch.y - sph.y;
+          const dz = ptScratch.z - sph.z;
+          const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          const nx = d > 1e-4 ? dx / d : 0;
+          const ny = d > 1e-4 ? dy / d : 1;
+          const nz = d > 1e-4 ? dz / d : 0;
+          const push = minD - d;
+          applyDeltaAtT(ptScratch.t, nx * push, ny * push, nz * push, sph.kind);
+        }
+      }
+
+      // 4. Houses (walls, colonial/brasilit/laje/platibanda roofs, balconies, awnings, water tanks) & solid boxes (muros, shops, tents)
+      if (qHouses.length > 0 || qBoxes.length > 0) {
+        const segLen = Math.hypot(curBx - curAx, curBy - curAy, curBz - curAz);
+        const steps = segLen > 0.05 ? Math.min(7, Math.max(3, Math.ceil(segLen / 0.35))) : 2;
+        const marginSq = radius * radius;
+        for (let k = 0; k < steps; k++) {
+          const t = steps > 1 ? k / (steps - 1) : 0;
+          let qx = curAx + (curBx - curAx) * t;
+          let qy = curAy + (curBy - curAy) * t;
+          let qz = curAz + (curBz - curAz) * t;
+
+          for (let hIdx = 0; hIdx < qHouses.length; hIdx++) {
+            const house = qHouses[hIdx];
+            if (
+              this.evaluateHouseSurfaceInto(house, qx, qy, qz, radius, includeLowWalls, radius) &&
+              surf.hasPush &&
+              surf.distSq < marginSq
+            ) {
+              const pdx = surf.px - qx;
+              const pdy = surf.py - qy;
+              const pdz = surf.pz - qz;
+              applyDeltaAtT(t, pdx, pdy, pdz, surf.kind);
+              qx = curAx + (curBx - curAx) * t;
+              qy = curAy + (curBy - curAy) * t;
+              qz = curAz + (curBz - curAz) * t;
+            }
+          }
+
+          for (let bIdx = 0; bIdx < qBoxes.length; bIdx++) {
+            const box = qBoxes[bIdx];
+            if (!box.solid) continue;
+            if (
+              this.evaluateOrientedBoxInto(box, qx, qy, qz, radius, radius) &&
+              surf.hasPush &&
+              surf.distSq < marginSq
+            ) {
+              const pdx = surf.px - qx;
+              const pdy = surf.py - qy;
+              const pdz = surf.pz - qz;
+              applyDeltaAtT(t, pdx, pdy, pdz, surf.kind);
+              qx = curAx + (curBx - curAx) * t;
+              qy = curAy + (curBy - curAy) * t;
+              qz = curAz + (curBz - curAz) * t;
+            }
+          }
+        }
+      }
+
+      if (segChanged) {
+        if (!lockA) {
+          if (groundYs) {
+            const minGroundY = groundYs[s] + groundMinOffset;
+            if (curAy < minGroundY) curAy = minGroundY;
+          }
+          positions[iA] = curAx;
+          positions[iA + 1] = curAy;
+          positions[iA + 2] = curAz;
+        }
+        if (!lockB) {
+          if (groundYs) {
+            const minGroundY = groundYs[s + 1] + groundMinOffset;
+            if (curBy < minGroundY) curBy = minGroundY;
+          }
+          positions[iB] = curBx;
+          positions[iB + 1] = curBy;
+          positions[iB + 2] = curBz;
+        }
+      }
+    }
+
+    // Apply tangential velocity preservation to prevPositions so nodes glide along surfaces/corners instead of sticking or bouncing
+    if (prevPositions && collided) {
+      const initPos = this._lineInitPos;
+      for (let i = startIdx; i < endIdx; i++) {
+        if ((pinStart && i === startIdx) || (pinEnd && i === endIdx - 1)) continue;
+        const idx = i * 3;
+        const dispX = positions[idx] - initPos[idx];
+        const dispY = positions[idx + 1] - initPos[idx + 1];
+        const dispZ = positions[idx + 2] - initPos[idx + 2];
+        const dispLenSq = dispX * dispX + dispY * dispY + dispZ * dispZ;
+        if (dispLenSq <= 1e-8) continue;
+
+        const invD = 1 / Math.sqrt(dispLenSq);
+        const nx = dispX * invD;
+        const ny = dispY * invD;
+        const nz = dispZ * invD;
+
+        const vx = initPos[idx] - prevPositions[idx];
+        const vy = initPos[idx + 1] - prevPositions[idx + 1];
+        const vz = initPos[idx + 2] - prevPositions[idx + 2];
+        const vn = vx * nx + vy * ny + vz * nz;
+
+        const tanX = vx - nx * vn;
+        const tanY = vy - ny * vn;
+        const tanZ = vz - nz * vn;
+        const slip = vn < 0 ? 1 - friction : 1 - friction * 0.5;
+        const keepVn = vn < 0 ? 0 : vn;
+
+        prevPositions[idx] = positions[idx] - (tanX * slip + nx * keepVn);
+        prevPositions[idx + 1] = positions[idx + 1] - (tanY * slip + ny * keepVn);
+        prevPositions[idx + 2] = positions[idx + 2] - (tanZ * slip + nz * keepVn);
+      }
+    }
+
+    out.collided = collided;
+    out.contactKind = contactKind;
+    return out;
   }
 
   /**

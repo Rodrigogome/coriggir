@@ -7444,6 +7444,8 @@ export class KiteBotWorldManager {
       }
 
       // Step independent falling severed trailing line pieces
+      const detachedObsIndex =
+        this.detachedLinePieces.length > 0 ? this.getEffectiveObstacleIndex() : null;
       for (let i = this.detachedLinePieces.length - 1; i >= 0; i--) {
         const dl = this.detachedLinePieces[i];
         if (dl.collected) {
@@ -7463,6 +7465,7 @@ export class KiteBotWorldManager {
           skipVisualUploads,
           dlHookPin,
           obsPos ?? null,
+          detachedObsIndex,
         );
         if (dl.ageAfterLanding > 35) {
           this.scene.remove(dl.lineMesh);
@@ -8139,6 +8142,7 @@ export class KiteBotWorldManager {
     player: PlayerState,
     dt: number,
   ): CutKiteLineDragResult | null {
+    const obsIndex = this.getEffectiveObstacleIndex();
     const match = this.findNearestGrabbableTrailingLine(player);
     if (match) {
       return stepCutKiteLineDrag(
@@ -8147,6 +8151,7 @@ export class KiteBotWorldManager {
         player.z,
         surfaceHeightAt,
         dt,
+        obsIndex,
       );
     }
     const snaggedNear = this.findNearestSnaggedCutKite(player, 4.8);
@@ -8157,6 +8162,7 @@ export class KiteBotWorldManager {
         player.z,
         surfaceHeightAt,
         dt,
+        obsIndex,
       );
     }
     return null;
@@ -8528,6 +8534,7 @@ export class KiteBotWorldManager {
         lp.cylinderColliders = cylinderColliders;
         lp.trees = this.worldTrees;
         lp.powerWireSpans = this.worldPowerWireSpans;
+        lp.obstacleIndex = this.getEffectiveObstacleIndex();
         lp.colliderQuery = colliderQuery;
         lp.cruzoPin = null;
         lp.cruzoPins = undefined;
@@ -8570,6 +8577,7 @@ export class KiteBotWorldManager {
       lp.cylinderColliders = cylinderColliders;
       lp.trees = this.worldTrees;
       lp.powerWireSpans = undefined;
+      lp.obstacleIndex = this.getEffectiveObstacleIndex();
       lp.colliderQuery = colliderQuery;
       lp.cruzoPin = null;
       lp.cruzoPins = undefined;
@@ -8721,6 +8729,7 @@ export class KiteBotWorldManager {
       lp.cylinderColliders = cylinderColliders;
       lp.trees = this.worldTrees;
       lp.powerWireSpans = this.worldPowerWireSpans;
+      lp.obstacleIndex = this.getEffectiveObstacleIndex();
       lp.colliderQuery = colliderQuery;
       lp.cruzoPin = primaryCruzoPin;
       lp.cruzoPins = cruzoPinsList;
