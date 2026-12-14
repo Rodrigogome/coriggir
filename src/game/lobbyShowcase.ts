@@ -7,7 +7,7 @@ import {
 } from './kiteCustomization';
 import { createDelicateThreadMaterial } from './kiteLine';
 import { buildBrazilianKite, type BrazilianKiteInstance } from './kiteModel';
-import { KiteRabiola } from './kiteRabiola';
+import { KiteRabiola, type RabiolaWindState } from './kiteRabiola';
 import {
   createCurvedPalmFrondGeo,
   createLeafClusterGeo,
@@ -44,6 +44,18 @@ export class LobbyShowcaseDiorama {
   private disposables: Array<{ dispose: () => void }> = [];
   private floatingKites: FloatingShowcaseKite[] = [];
   private swayingTrees: SwayingTreeRef[] = [];
+  private readonly tailWorldScratch = new THREE.Vector3();
+  private readonly groundZeroFn = () => 0;
+  private readonly windScratch: RabiolaWindState = {
+    windX: 2.6,
+    windY: 0.4,
+    windZ: -1.6,
+    kiteVx: 0,
+    kiteVy: 0,
+    kiteVz: 0,
+    desbiquePulse: 0.35,
+    isPulling: false,
+  };
 
   constructor(res: SharedBuilderResources, maxAnisotropy = 4, castShadows = false) {
     this.root = new THREE.Group();
@@ -692,7 +704,8 @@ export class LobbyShowcaseDiorama {
       st.obj.rotation.x = Math.cos(timeSec * 0.85 + st.phaseOffset) * 0.016;
     }
 
-    const tailWorld = new THREE.Vector3();
+    const tailWorld = this.tailWorldScratch;
+    const rw = this.windScratch;
 
     for (const fk of this.floatingKites) {
       const t = timeSec + fk.phaseOffset;
@@ -717,21 +730,16 @@ export class LobbyShowcaseDiorama {
         .copy(fk.kite.anchors.tailAnchor)
         .applyMatrix4(fk.kite.group.matrixWorld);
 
+      rw.kiteVx = vx;
+      rw.kiteVy = vy;
+      rw.kiteVz = vz;
+
       fk.rabiola.update(
         tailWorld,
-        {
-          windX: 2.6,
-          windY: 0.4,
-          windZ: -1.6,
-          kiteVx: vx,
-          kiteVy: vy,
-          kiteVz: vz,
-          desbiquePulse: 0.35,
-          isPulling: false,
-        },
+        rw,
         timeSec,
         dt,
-        () => 0,
+        this.groundZeroFn,
       );
 
       const posAttr = fk.line.geometry.getAttribute('position') as THREE.BufferAttribute;

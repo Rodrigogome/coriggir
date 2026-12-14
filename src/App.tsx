@@ -1625,6 +1625,7 @@ export default function App() {
               onDesbique={() => engineRef.current?.triggerTouchDesbique()}
               onCollectOrLaunch={() => engineRef.current?.triggerTouchCollectOrLaunch()}
               onGrabTrailingLine={() => engineRef.current?.triggerTouchGrabLine()}
+              onGrabPullChange={(held) => engineRef.current?.setTouchGrabPull(held)}
               onTieRecoveredLine={() => engineRef.current?.triggerTouchTieLine()}
               onBambooPoke={() => engineRef.current?.triggerTouchBambooPoke()}
               onMarimbaPressStart={() => engineRef.current?.triggerTouchMarimbaStart()}

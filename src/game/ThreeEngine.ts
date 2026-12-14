@@ -317,7 +317,7 @@ import {
   zoomMultiplierToNormalizedLevel,
   type CameraZoomState,
 } from './cameraZoom';
-import { KiteRabiola, setGlobalBotTailQuality, type RabiolaSnagPin } from './kiteRabiola';
+import { KiteRabiola, setGlobalBotTailQuality, type RabiolaSnagPin, type RabiolaWindState } from './kiteRabiola';
 import { setSharedTailCameraZoom } from './TailRenderer';
 import { buildWireKiteDecorationsLayer } from './wireDecorations';
 import {
@@ -645,6 +645,41 @@ export class ThreeEngine {
   private kite: BrazilianKiteInstance | null = null;
   private kitePhysics: KitePhysicsState;
   private rabiola: KiteRabiola | null = null;
+  private readonly _playerRabCenterScratch = { x: 0, y: 0, z: 0 };
+  private readonly _playerRabTopScratch = { x: 0, y: 0, z: 0 };
+  private readonly _playerRabFaceScratch = { x: 0, y: 0, z: 1 };
+  private readonly _playerRabCamScratch = { x: 0, y: 0, z: 0 };
+  private readonly _playerRabPinNormalScratch = { x: 0, y: 1, z: 0 };
+  private readonly _playerRabPinTangentScratch = { x: 1, y: 0, z: 0 };
+  private readonly _playerRabObsPinScratch: RabiolaSnagPin = {
+    paramU: 0.45,
+    contactPoint: { x: 0, y: 0, z: 0 },
+    hookNormal: { x: 0, y: 1, z: 0 },
+    lineTangent: { x: 1, y: 0, z: 0 },
+    hookOffset: 0.03,
+    strength: 0.94,
+    tangleTightness: 0.85,
+  };
+  private readonly _playerRabWindScratch: RabiolaWindState = {
+    windX: 0,
+    windY: 0,
+    windZ: 0,
+    kiteVx: 0,
+    kiteVy: 0,
+    kiteVz: 0,
+    desbiquePulse: 0,
+    isPulling: false,
+    desbiqueActive: false,
+    kiteBicoAngVel: 0,
+    tension: 0,
+    kiteCenterWorld: { x: 0, y: 0, z: 0 },
+    kiteTopWorld: { x: 0, y: 0, z: 0 },
+    kiteFaceNormal: { x: 0, y: 0, z: 1 },
+    kiteClearanceRadius: 0.58,
+    cameraPos: { x: 0, y: 0, z: 0 },
+    solidObstacleResolver: null,
+    obstacleResolver: null,
+  };
   private physicalLine: KitePhysicalLine | null = null;
   private firstPersonRig: FirstPersonRig | null = null;
   private cameraMode: CameraViewMode = 'first_person';
@@ -755,6 +790,7 @@ export class ThreeEngine {
   private touchJumpQueued = false;
   private touchJumpHeld = false;
   private touchPullHeld = false;
+  private touchPullLineHeld = false;
   private touchDesbiqueStage: 'idle' | 'arm' | 'release' = 'idle';
   private touchZoomInHeld = false;
   private touchZoomOutHeld = false;
@@ -3489,6 +3525,7 @@ export class ThreeEngine {
 
     this.lmbDown = false;
     this.touchPullHeld = false;
+    this.touchPullLineHeld = false;
     this.spinToggled = false;
     this.autoCollectingKite = false;
     this.groundPickupAnim = {
@@ -3522,6 +3559,7 @@ export class ThreeEngine {
     if (!collectKite(this.kitePhysics, this.player)) return;
     this.lmbDown = false;
     this.touchPullHeld = false;
+    this.touchPullLineHeld = false;
     this.spinToggled = false;
     this.autoCollectingKite = false;
     this.audio.playKiteCollect();
@@ -3581,6 +3619,7 @@ export class ThreeEngine {
     this.autoCollectingKite = false;
     this.lmbDown = false;
     this.touchPullHeld = false;
+    this.touchPullLineHeld = false;
     this.spinToggled = false;
     this.kiteCollectAnim = {
       timer: 0,
@@ -3861,7 +3900,9 @@ export class ThreeEngine {
     this.syncPlayerLineAndSpoolVisuals();
     this.syncKiteVisuals(0.016, false);
     this.setKiteHint(
-      `Pegou a linha (${capturedSegment.label}, ${capturedSegment.lengthMeters.toFixed(1)}m) de ${st.kiteName}! Desbique/Puxão ou [B] para amarrar.`,
+      st.obstacleSnagged
+        ? `Pegou a linha (${capturedSegment.label}, ${capturedSegment.lengthMeters.toFixed(1)}m) de ${st.kiteName} presa em ${st.snagPartLabel ?? 'obstáculo'}! Segure [T] para puxar ou [B] para amarrar.`
+        : `Pegou a linha (${capturedSegment.label}, ${capturedSegment.lengthMeters.toFixed(1)}m) de ${st.kiteName}! Segure [T]/PUXAR ou [B] para amarrar.`,
       3.4,
     );
     this.pushHudSnapshot(true);
@@ -3979,6 +4020,7 @@ export class ThreeEngine {
     this.autoCollectingKite = false;
     this.lmbDown = false;
     this.touchPullHeld = false;
+    this.touchPullLineHeld = false;
     this.spinToggled = false;
     this.kiteLaunchAnim = {
       timer: 0,
@@ -4171,6 +4213,7 @@ export class ThreeEngine {
       this.spinToggled = false;
       this.reelInHoldTimer = 0;
       this.touchPullHeld = false;
+      this.touchPullLineHeld = false;
       this.latestPlayerRabiolaPin = null;
       const pStart = this.physicalLine
         ? Math.min(2, this.physicalLine.sim.nodeCount - 4)
@@ -4201,9 +4244,9 @@ export class ThreeEngine {
     this.detachPlayerKiteToVoada(
       reason === 'wire' ? 0.65 : 0.08,
       reason === 'wire'
-        ? 'Linha arrebentou no fio! A pipa virou voada. Recolhendo linha...'
+        ? 'Linha arrebentou no fio! Aproxime-se da linha caída e use [T] PUXAR LINHA.'
         : 'Pipa solta! Recolhendo linha restante...',
-      reason === 'wire' ? { releaseSnagIntoVoada: true, reason } : { reason },
+      { reason },
     );
   }
 
@@ -4401,8 +4444,11 @@ export class ThreeEngine {
         }
         return;
       }
-      if (e.code === kb.pullLine && !e.repeat) {
-        this.handleAttemptGrabVoadaLine();
+      if (e.code === kb.pullLine) {
+        this.heldKeys.add(e.code);
+        if (!e.repeat && !this.recoveredVoada) {
+          this.handleAttemptGrabVoadaLine();
+        }
         return;
       }
       if (e.code === kb.reelCollect && !e.repeat) {
@@ -4697,6 +4743,7 @@ export class ThreeEngine {
     this.touchJumpQueued = false;
     this.touchJumpHeld = false;
     this.touchPullHeld = false;
+    this.touchPullLineHeld = false;
     this.touchDesbiqueStage = 'idle';
     this.touchZoomInHeld = false;
     this.touchZoomOutHeld = false;
@@ -5797,6 +5844,20 @@ export class ThreeEngine {
     if (this.phase !== 'playing') return;
     this.audio.unlock();
     this.handleAttemptGrabVoadaLine();
+  }
+
+  public setTouchGrabPull(held: boolean): void {
+    if (this.phase !== 'playing') {
+      this.touchPullLineHeld = false;
+      return;
+    }
+    this.touchPullLineHeld = held;
+    if (held) {
+      this.audio.unlock();
+      if (!this.recoveredVoada) {
+        this.handleAttemptGrabVoadaLine();
+      }
+    }
   }
 
   public triggerTouchTieLine(): void {
@@ -7944,57 +8005,76 @@ export class ThreeEngine {
           this.rabiola.resetAt(_vecC, _vecD);
         } else {
           _vecA.copy(this.kite.anchors.topTip).applyMatrix4(this.kite.group.matrixWorld);
-          const faceNx = Math.sin(kp.yaw) * Math.cos(kp.pitch);
+          const cosPitch = Math.cos(kp.pitch);
+          const faceNx = Math.sin(kp.yaw) * cosPitch;
           const faceNy = -Math.sin(kp.pitch);
-          const faceNz = Math.cos(kp.yaw) * Math.cos(kp.pitch);
-          const obstacleRabPin =
+          const faceNz = Math.cos(kp.yaw) * cosPitch;
+          let obstacleRabPin: RabiolaSnagPin | null = null;
+          if (
             !this.latestPlayerRabiolaPin &&
             kp.obstacleSnagged &&
             kp.snagBy === 'rabiola' &&
             kp.snagAnchor
-              ? {
-                  paramU: kp.snagRabiolaParamU ?? 0.45,
-                  contactPoint: kp.snagAnchor,
-                  hookNormal: kp.snagNormal ?? { x: 0, y: 1, z: 0 },
-                  lineTangent: kp.snagTangent ?? { x: 1, y: 0, z: 0 },
-                  hookOffset: 0.03,
-                  strength: 0.94,
-                  tangleTightness: 0.85,
-                }
-              : null;
+          ) {
+            const pin = this._playerRabObsPinScratch;
+            pin.paramU = kp.snagRabiolaParamU ?? 0.45;
+            pin.contactPoint = kp.snagAnchor;
+            if (kp.snagNormal) {
+              pin.hookNormal = kp.snagNormal;
+            } else {
+              this._playerRabPinNormalScratch.x = 0;
+              this._playerRabPinNormalScratch.y = 1;
+              this._playerRabPinNormalScratch.z = 0;
+              pin.hookNormal = this._playerRabPinNormalScratch;
+            }
+            if (kp.snagTangent) {
+              pin.lineTangent = kp.snagTangent;
+            } else {
+              this._playerRabPinTangentScratch.x = 1;
+              this._playerRabPinTangentScratch.y = 0;
+              this._playerRabPinTangentScratch.z = 0;
+              pin.lineTangent = this._playerRabPinTangentScratch;
+            }
+            obstacleRabPin = pin;
+          }
           const activePlayerRabPin = this.latestPlayerRabiolaPin ?? obstacleRabPin;
           const obsIdx = this.obstacleIndex;
+          this._playerRabCenterScratch.x = kp.x;
+          this._playerRabCenterScratch.y = kp.y;
+          this._playerRabCenterScratch.z = kp.z;
+          this._playerRabTopScratch.x = _vecA.x;
+          this._playerRabTopScratch.y = _vecA.y;
+          this._playerRabTopScratch.z = _vecA.z;
+          this._playerRabFaceScratch.x = faceNx;
+          this._playerRabFaceScratch.y = faceNy;
+          this._playerRabFaceScratch.z = faceNz;
+          this._playerRabCamScratch.x = this.camera.position.x;
+          this._playerRabCamScratch.y = this.camera.position.y;
+          this._playerRabCamScratch.z = this.camera.position.z;
+
+          const rw = this._playerRabWindScratch;
+          rw.windX = kp.windX;
+          rw.windY = kp.windY;
+          rw.windZ = kp.windZ;
+          rw.kiteVx = kp.vx;
+          rw.kiteVy = kp.vy;
+          rw.kiteVz = kp.vz;
+          rw.desbiquePulse = kp.desbiquePulse;
+          rw.isPulling = kp.isPulling || Boolean(activePlayerRabPin);
+          rw.desbiqueActive = kp.desbiqueActive;
+          rw.kiteBicoAngVel = kp.bicoAngVel;
+          rw.tension = kp.tension;
+          rw.kiteCenterWorld = this._playerRabCenterScratch;
+          rw.kiteTopWorld = this._playerRabTopScratch;
+          rw.kiteFaceNormal = this._playerRabFaceScratch;
+          rw.kiteClearanceRadius = 0.58;
+          rw.cameraPos = this._playerRabCamScratch;
+          rw.solidObstacleResolver = null;
+          rw.obstacleResolver = obsIdx ? obsIdx.rabiolaResolver : null;
+
           this.rabiola.update(
             _vecC,
-            {
-              windX: kp.windX,
-              windY: kp.windY,
-              windZ: kp.windZ,
-              kiteVx: kp.vx,
-              kiteVy: kp.vy,
-              kiteVz: kp.vz,
-              desbiquePulse: kp.desbiquePulse,
-              isPulling: kp.isPulling || Boolean(activePlayerRabPin),
-              desbiqueActive: kp.desbiqueActive,
-              kiteBicoAngVel: kp.bicoAngVel,
-              tension: kp.tension,
-              kiteCenterWorld: { x: kp.x, y: kp.y, z: kp.z },
-              kiteTopWorld: { x: _vecA.x, y: _vecA.y, z: _vecA.z },
-              kiteFaceNormal: { x: faceNx, y: faceNy, z: faceNz },
-              kiteClearanceRadius: 0.58,
-              cameraPos: {
-                x: this.camera.position.x,
-                y: this.camera.position.y,
-                z: this.camera.position.z,
-              },
-              solidObstacleResolver: obsIdx
-                ? (rx, ry, rz) => {
-                    const res = obsIdx.resolvePointSolidClearance(rx, ry, rz, 0.06);
-                    return res.collided ? res : null;
-                  }
-                : null,
-              obstacleResolver: obsIdx ? obsIdx.rabiolaResolver : null,
-            },
+            rw,
             this.tourTime,
             dt,
             terrainHeightAt,
@@ -8643,18 +8723,22 @@ export class ThreeEngine {
       if (this.botManager) {
         const nearSnagged = this.botManager.findNearestSnaggedCutKite(this.player, 6.5);
         const nearLine = this.botManager.findNearestGrabbableTrailingLine(this.player);
-        if (this.recoveredVoada && !this.recoveredVoada.isTiedToCarretilha) {
+        if (this.recoveredVoada && this.kitePhysics.obstacleSnagged) {
+          if (this.kiteHintTimer <= 0) {
+            this.forestKiteHintText = `Segure [T] para puxar ${this.recoveredVoada.kiteName} (${this.kitePhysics.snagPartLabel ?? 'presa'})!`;
+          }
+        } else if (this.recoveredVoada && !this.recoveredVoada.isTiedToCarretilha) {
           this.forestKiteHintText = null;
-        } else if (nearLine && isCutKiteSnagged(nearLine.cutState)) {
+        } else if (nearLine && !this.recoveredVoada && isCutKiteSnagged(nearLine.cutState)) {
           const h = nearLine.cutState.snagHeightAboveGround ?? 4.0;
-          const locLabel = nearLine.cutState.snagPartLabel ?? 'nos galhos';
-          this.forestKiteHintText = `${nearLine.cutState.kiteName} presa (${locLabel}, ~${h.toFixed(1)}m) · Use Bambu [F] ou Marimba [H]`;
+          const locLabel = nearLine.cutState.snagPartLabel ?? 'obstáculo';
+          this.forestKiteHintText = `[T] PUXAR LINHA · ${nearLine.cutState.kiteName} presa (${locLabel}, ~${h.toFixed(1)}m)`;
         } else if (nearSnagged) {
           const h = nearSnagged.snagHeightAboveGround ?? 4.0;
           const locLabel = nearSnagged.snagPartLabel ?? 'nos galhos';
-          this.forestKiteHintText = `${nearSnagged.kiteName} presa (${locLabel}, ~${h.toFixed(1)}m) · Use Bambu [F] ou Marimba [H]`;
+          this.forestKiteHintText = `${nearSnagged.kiteName} presa (${locLabel}, ~${h.toFixed(1)}m) · Aproxime-se da linha [T] ou use Bambu [F] / Marimba [H]`;
         } else if (nearLine && !this.recoveredVoada) {
-          this.forestKiteHintText = `[T] Pegar linha de ${nearLine.cutState.kiteName}`;
+          this.forestKiteHintText = `[T] PUXAR LINHA · ${nearLine.cutState.kiteName}`;
         } else if (this.kiteHintTimer <= 0) {
           this.forestKiteHintText = null;
         }
@@ -8955,7 +9039,13 @@ export class ThreeEngine {
         this.updatePlayingCamera(dt, bobX, bobY);
       }
 
-      // Direct control: LMB/PUXAR pressed = Puxão, released = Desbique
+      // Direct control: LMB/PUXAR pressed = Puxão, released = Desbique; [T] held on recovered line = physical recovery pull
+      const recoveryKb = this.settings.keybinds;
+      const isRecoveryKeyPull = Boolean(
+        this.recoveredVoada &&
+          this.kitePhysics.mode === 'flying' &&
+          (this.heldKeys.has(recoveryKb.pullLine) || this.touchPullLineHeld),
+      );
       let isPulling = this.lmbDown || this.touchPullHeld;
       if (this.kitePhysics.mode !== 'flying') {
         this.touchDesbiqueStage = 'idle';
@@ -9005,6 +9095,7 @@ export class ThreeEngine {
         this.player,
         {
           isPulling,
+          isRecoveryPull: isRecoveryKeyPull,
           isSpinning: this.spinToggled,
           reelInSteps: this.reelInAccum,
           letOutSteps: this.letOutAccum,

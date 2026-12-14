@@ -760,8 +760,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             hud.nearShopCounter || hud.nearbyCutKiteName ? 'bottom-28' : 'bottom-16'
           } left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#162230]/95 border-2 border-[#38BDF8] text-[#FFFBEB] text-sm font-black tracking-wide shadow-[0_8px_20px_rgba(0,0,0,0.5)] whitespace-nowrap`}
         >
-          Pressione <span className="px-1.5 py-0.5 mx-0.5 rounded bg-[#38BDF8] text-[#082F49]">{kPull}</span>{' '}
-          para pegar linha de {hud.nearbyGrabbableLineKiteName}
+          <span className="px-1.5 py-0.5 mx-0.5 rounded bg-[#38BDF8] text-[#082F49]">[{kPull}] PUXAR LINHA</span>{' '}
+          · {hud.nearbyGrabbableLineKiteName}
         </div>
       )}
 

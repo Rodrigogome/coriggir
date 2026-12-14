@@ -1,4 +1,10 @@
-import { getBotTailIterationBudget, type TailConfig } from './tailConfig';
+import {
+  computeTailLodProfile,
+  getBotTailIterationBudget,
+  getSharedTailCameraZoom,
+  type TailConfig,
+  type TailLodProfileOut,
+} from './tailConfig';
 
 export interface Vec3Like {
   x: number;
@@ -78,6 +84,16 @@ export interface TailObstacleSegmentOut {
 }
 
 export interface TailObstacleResolver {
+  beginRegion?(
+    minX: number,
+    minY: number,
+    minZ: number,
+    maxX: number,
+    maxY: number,
+    maxZ: number,
+  ): boolean;
+  endRegion?(): void;
+  hasNearbyObstacle?(x: number, y: number, z: number, radius: number): boolean;
   resolvePoint(
     x: number,
     y: number,
@@ -199,12 +215,24 @@ export class TailPhysics {
   public spinePreStepPos!: Float32Array;
   public spinePrev!: Float32Array;
   public ribbons: RibbonParticleChain[] = [];
+  public lastSubStepCount = 0;
+  public renderDirty = true;
 
   private accumulator = 0;
   private initialized = false;
   private freeFallMode = false;
   private hasPrevAnchor = false;
   private prevAnchor = { x: 0, y: 0, z: 0 };
+  private lastSimStride = 1;
+  private ribbonActiveMask = new Uint8Array(0);
+  private readonly tmpLodProfile: TailLodProfileOut = {
+    effDist: 0,
+    lodNear: 24,
+    lodMid: 55,
+    lodFar: 105,
+    ribbonStride: 1,
+    segStride: 1,
+  };
 
   // Estado suavizado para enrosco/picotada na linha adversária (1 ou 2 pontos de contato)
   private hasSmoothPin = false;
@@ -296,12 +324,22 @@ export class TailPhysics {
     this.spineContactNorm[b + 2] += nz;
   }
 
-  private resolveSpineSegments(obsResolver: TailObstacleResolver, skipSoftCanopy: boolean): void {
+  private resolveSpineSegments(
+    obsResolver: TailObstacleResolver,
+    skipSoftCanopy: boolean,
+    usePrev = true,
+  ): void {
     if (!obsResolver.resolveSegment) return;
     for (let i = 0; i < this.spineNodeCount - 1; i++) {
       const i0 = i * 3;
       const i1 = (i + 1) * 3;
       const lockA = !this.freeFallMode && i === 0;
+      const pax = usePrev ? this.spinePrev[i0] : this.spinePos[i0];
+      const pay = usePrev ? this.spinePrev[i0 + 1] : this.spinePos[i0 + 1];
+      const paz = usePrev ? this.spinePrev[i0 + 2] : this.spinePos[i0 + 2];
+      const pbx = usePrev ? this.spinePrev[i1] : this.spinePos[i1];
+      const pby = usePrev ? this.spinePrev[i1 + 1] : this.spinePos[i1 + 1];
+      const pbz = usePrev ? this.spinePrev[i1 + 2] : this.spinePos[i1 + 2];
       const hit = obsResolver.resolveSegment(
         this.spinePos[i0],
         this.spinePos[i0 + 1],
@@ -309,12 +347,12 @@ export class TailPhysics {
         this.spinePos[i1],
         this.spinePos[i1 + 1],
         this.spinePos[i1 + 2],
-        this.spinePrev[i0],
-        this.spinePrev[i0 + 1],
-        this.spinePrev[i0 + 2],
-        this.spinePrev[i1],
-        this.spinePrev[i1 + 1],
-        this.spinePrev[i1 + 2],
+        pax,
+        pay,
+        paz,
+        pbx,
+        pby,
+        pbz,
         0.055,
         lockA,
         this.tmpObsSeg,
@@ -369,6 +407,7 @@ export class TailPhysics {
     for (let i = 0; i < this.ribbons.length; i++) {
       this.ribbons[i].colorIndex = count <= 1 ? 0 : i % count;
     }
+    this.renderDirty = true;
   }
 
   public allocateFromConfig(config: TailConfig): void {
@@ -440,11 +479,15 @@ export class TailPhysics {
       });
     }
 
+    this.ribbonActiveMask = new Uint8Array(this.ribbonCount);
+    this.ribbonActiveMask.fill(1);
+    this.lastSimStride = 1;
     this.initialized = false;
     this.hasPrevAnchor = false;
     this.hasSmoothPin = false;
     this.hasSmoothPin2 = false;
     this.accumulator = 0;
+    this.renderDirty = true;
   }
 
   public getRibbonAnchorUs(): number[] {
@@ -492,8 +535,14 @@ export class TailPhysics {
     this.hasSmoothPin2 = false;
     this.spinePreStepPos.set(this.spinePos);
     this.spineGroundValid.fill(0);
+    if (this.ribbonActiveMask.length !== this.ribbons.length) {
+      this.ribbonActiveMask = new Uint8Array(this.ribbons.length);
+    }
+    this.ribbonActiveMask.fill(1);
+    this.lastSimStride = 1;
     this.accumulator = 0;
     this.initialized = true;
+    this.renderDirty = true;
   }
 
   public resetFromWorldSlice(slicePositions: Float32Array, nodeCount: number): void {
@@ -525,8 +574,14 @@ export class TailPhysics {
     this.hasSmoothPin = false;
     this.hasSmoothPin2 = false;
     this.spinePreStepPos.set(this.spinePos);
+    if (this.ribbonActiveMask.length !== this.ribbons.length) {
+      this.ribbonActiveMask = new Uint8Array(this.ribbons.length);
+    }
+    this.ribbonActiveMask.fill(1);
+    this.lastSimStride = 1;
     this.accumulator = 0;
     this.initialized = true;
+    this.renderDirty = true;
   }
 
   public copyStateFrom(source: TailPhysics): void {
@@ -572,7 +627,13 @@ export class TailPhysics {
     this.hasPrevAnchor = true;
     this.spinePreStepPos.set(this.spinePos);
     this.spineGroundValid.fill(0);
+    if (this.ribbonActiveMask.length !== this.ribbons.length) {
+      this.ribbonActiveMask = new Uint8Array(this.ribbons.length);
+    }
+    this.ribbonActiveMask.fill(1);
+    this.lastSimStride = 1;
     this.initialized = true;
+    this.renderDirty = true;
   }
 
   /**
@@ -613,12 +674,16 @@ export class TailPhysics {
       ribbonSegments: this.ribbonNodeCount - 1,
     };
 
+    this.ribbonActiveMask = new Uint8Array(this.ribbonCount);
+    this.ribbonActiveMask.fill(1);
+    this.lastSimStride = 1;
     this.freeFallMode = true;
     this.hasPrevAnchor = false;
     this.hasSmoothPin = false;
     this.hasSmoothPin2 = false;
     this.accumulator = 0;
     this.initialized = true;
+    this.renderDirty = true;
   }
 
   private sampleVec3Array(
@@ -841,7 +906,11 @@ export class TailPhysics {
     this.hasSmoothPin2 = false;
     this.spinePreStepPos.set(this.spinePos);
     this.spineGroundValid.fill(0);
+    this.ribbonActiveMask = new Uint8Array(this.ribbons.length);
+    this.ribbonActiveMask.fill(1);
+    this.lastSimStride = 1;
     this.initialized = true;
+    this.renderDirty = true;
   }
 
   public splitAtParam(paramU: number, rebuildForConfig: (keptMeters: number) => TailConfig): TailSplitResult | null {
@@ -916,7 +985,7 @@ export class TailPhysics {
     const rng = createSeededRng((this.config.randomSeed ^ (seedOffset * 7919)) + 1337);
     const sxRaw = shearDir?.x ?? 0.7;
     const szRaw = shearDir?.z ?? 0.7;
-    const sLen = Math.hypot(sxRaw, szRaw) || 1;
+    const sLen = Math.sqrt(sxRaw * sxRaw + szRaw * szRaw) || 1;
     const dirX = sxRaw / sLen;
     const dirZ = szRaw / sLen;
     const perpX = -dirZ;
@@ -1177,9 +1246,74 @@ export class TailPhysics {
     out.z = this.frameWindWz + (wDirX * gustWave1 * gustAmp * 0.85) + tz * (turbAmp + wakeAmp);
   }
 
+  private seedSkippedRibbons(simStride: number): void {
+    const count = this.ribbons.length;
+    if (count === 0) return;
+    if (this.ribbonActiveMask.length !== count) {
+      this.ribbonActiveMask = new Uint8Array(count);
+      this.ribbonActiveMask.fill(1);
+      return;
+    }
+
+    const rNodes = this.ribbonNodeCount;
+    for (let r = 0; r < count; r += simStride) {
+      if (this.ribbonActiveMask[r] === 1) continue;
+      // Find nearest active neighbor ribbon to copy current realistic wind pose & velocity
+      let srcIdx = -1;
+      for (let off = 1; off < count; off++) {
+        if (r - off >= 0 && this.ribbonActiveMask[r - off] === 1) {
+          srcIdx = r - off;
+          break;
+        }
+        if (r + off < count && this.ribbonActiveMask[r + off] === 1) {
+          srcIdx = r + off;
+          break;
+        }
+      }
+      const rb = this.ribbons[r];
+      const p0 = rb.anchorNode0 * 3;
+      const p1 = rb.anchorNode1 * 3;
+      const a = rb.anchorAlpha;
+      const ax = this.spinePos[p0] + (this.spinePos[p1] - this.spinePos[p0]) * a;
+      const ay = this.spinePos[p0 + 1] + (this.spinePos[p1 + 1] - this.spinePos[p0 + 1]) * a;
+      const az = this.spinePos[p0 + 2] + (this.spinePos[p1 + 2] - this.spinePos[p0 + 2]) * a;
+
+      if (srcIdx >= 0) {
+        const src = this.ribbons[srcIdx];
+        const sx = src.pos[0];
+        const sy = src.pos[1];
+        const sz = src.pos[2];
+        const lenScale = rb.length / Math.max(0.05, src.length);
+        rb.pos[0] = ax;
+        rb.pos[1] = ay;
+        rb.pos[2] = az;
+        rb.prev[0] = ax;
+        rb.prev[1] = ay;
+        rb.prev[2] = az;
+        for (let k = 1; k < rNodes; k++) {
+          const kIdx = k * 3;
+          const dx = (src.pos[kIdx] - sx) * lenScale;
+          const dy = (src.pos[kIdx + 1] - sy) * lenScale;
+          const dz = (src.pos[kIdx + 2] - sz) * lenScale;
+          const pdx = (src.prev[kIdx] - src.prev[0]) * lenScale;
+          const pdy = (src.prev[kIdx + 1] - src.prev[1]) * lenScale;
+          const pdz = (src.prev[kIdx + 2] - src.prev[2]) * lenScale;
+          rb.pos[kIdx] = ax + dx;
+          rb.pos[kIdx + 1] = ay + dy;
+          rb.pos[kIdx + 2] = az + dz;
+          rb.prev[kIdx] = ax + pdx;
+          rb.prev[kIdx + 1] = ay + pdy;
+          rb.prev[kIdx + 2] = az + pdz;
+        }
+      }
+      this.ribbonActiveMask[r] = 1;
+      this.renderDirty = true;
+    }
+  }
+
   /**
    * Avança toda a física da rabiola (linha central + fitinhas individuais)
-   * usando acumulador de passo fixo (`fixedTimeStep`).
+   * usando acumulador de passo fixo (`fixedTimeStep`) e LOD adaptativo por distância e zoom.
    */
   public step(
     rawDt: number,
@@ -1189,6 +1323,7 @@ export class TailPhysics {
     snagPin?: TailSnagPin | readonly TailSnagPin[] | null,
     cameraPos?: Vec3Like | null,
   ): number {
+    this.lastSubStepCount = 0;
     const dt = Math.max(0, Math.min(rawDt, this.config.maxFrameDt));
     if (dt <= 0) return 0;
 
@@ -1212,14 +1347,87 @@ export class TailPhysics {
     }
     this.spinePreStepPos.set(this.spinePos);
 
-    const isBotProfile = this.config.performanceProfile === 'bot';
+    const cfg = this.config;
+    const isBotProfile = cfg.performanceProfile === 'bot';
     const botBudget = isBotProfile ? getBotTailIterationBudget() : null;
-    const fixedDt = botBudget
-      ? Math.max(this.config.fixedTimeStep, botBudget.botFixedStep)
-      : this.config.fixedTimeStep;
-    const maxSubSteps = botBudget
-      ? Math.min(this.config.maxSubStepsPerFrame, botBudget.botSubSteps)
-      : this.config.maxSubStepsPerFrame;
+    const hasActiveSnag = Boolean(
+      Array.isArray(snagPin) ? snagPin[0] : snagPin,
+    );
+
+    let fixedDt = botBudget
+      ? Math.max(cfg.fixedTimeStep, botBudget.botFixedStep)
+      : cfg.fixedTimeStep;
+    let maxSubSteps = botBudget
+      ? Math.min(cfg.maxSubStepsPerFrame, botBudget.botSubSteps)
+      : cfg.maxSubStepsPerFrame;
+    let cordIters = botBudget
+      ? Math.min(cfg.constraintIterations, botBudget.botCordIters)
+      : cfg.constraintIterations;
+    let rbIterations = isBotProfile
+      ? Math.max(1, Math.min(botBudget!.botRibbonIters, Math.ceil(cordIters * 0.5)))
+      : Math.max(2, Math.min(4, Math.ceil(cordIters * 0.5)));
+    let simStride = 1;
+    let farSimplify = false;
+
+    if (cameraPos && !this.freeFallMode && !hasActiveSnag && this.spineNodeCount >= 2) {
+      const midIdx = Math.floor(this.spineNodeCount * 0.35) * 3;
+      const cdx = this.spinePos[midIdx] - cameraPos.x;
+      const cdy = this.spinePos[midIdx + 1] - cameraPos.y;
+      const cdz = this.spinePos[midIdx + 2] - cameraPos.z;
+      const camDist = Math.sqrt(cdx * cdx + cdy * cdy + cdz * cdz);
+      computeTailLodProfile(
+        camDist,
+        getSharedTailCameraZoom(),
+        cfg,
+        this.ribbons.length,
+        this.tmpLodProfile,
+      );
+      const effDist = this.tmpLodProfile.effDist;
+      const lodNear = this.tmpLodProfile.lodNear;
+      const lodMid = this.tmpLodProfile.lodMid;
+      const lodFar = this.tmpLodProfile.lodFar;
+
+      if (effDist > lodFar) {
+        // Tier 3: Pipa distante ou muito alta (preserva silhueta, vento e movimento natural)
+        farSimplify = true;
+        simStride = this.frameSpineHadContact ? 1 : this.tmpLodProfile.ribbonStride;
+        fixedDt = isBotProfile
+          ? effDist > lodFar * 1.35
+            ? 1 / 35
+            : Math.max(cfg.fixedTimeStep, botBudget!.botFixedStep)
+          : effDist > lodFar * 1.4
+          ? 1 / 48
+          : 1 / 60;
+        maxSubSteps = isBotProfile ? 2 : 3;
+        cordIters = isBotProfile
+          ? Math.min(cfg.constraintIterations, 2)
+          : Math.min(cfg.constraintIterations, effDist > 160 ? 2 : 3);
+        rbIterations = 1;
+      } else if (effDist > lodNear) {
+        // Tier 2: Média distância
+        const inUpperMid = effDist > lodMid;
+        farSimplify = isBotProfile && botBudget ? effDist > botBudget.farDistM : inUpperMid;
+        if (inUpperMid && !this.frameSpineHadContact) {
+          simStride = this.tmpLodProfile.ribbonStride;
+        }
+        if (!isBotProfile) {
+          const intense = Boolean(kiteState.isPulling || kiteState.desbiqueActive);
+          fixedDt = Math.max(cfg.fixedTimeStep, intense ? 1 / 90 : 1 / 60);
+          maxSubSteps = 4;
+          cordIters = Math.min(cfg.constraintIterations, inUpperMid ? 3 : 4);
+          rbIterations = inUpperMid ? 1 : 2;
+        } else {
+          cordIters = Math.min(cfg.constraintIterations, inUpperMid ? 3 : botBudget!.botCordIters);
+          rbIterations = inUpperMid ? 1 : Math.min(botBudget!.botRibbonIters, 2);
+        }
+      }
+    }
+
+    if (simStride < this.lastSimStride) {
+      this.seedSkippedRibbons(simStride);
+    }
+    this.lastSimStride = simStride;
+
     this.accumulator += dt;
 
     let steps = Math.floor(this.accumulator / fixedDt);
@@ -1230,18 +1438,8 @@ export class TailPhysics {
       this.accumulator -= steps * fixedDt;
     }
 
-    // Se o delta foi menor que 1 substep (ex. monitor 240Hz), faz ao menos 1 passo proporcional
-    // apenas para garantir suavidade imediata se necessário, mantendo acumulador exato.
     if (steps === 0) {
       return this.freeFallMode ? this.computeMaxHeightAboveGround(groundHeightFn) : 0;
-    }
-
-    let farSimplify = false;
-    if (isBotProfile && !this.freeFallMode && cameraPos && botBudget) {
-      const cdx = kiteState.tailAnchorWorld.x - cameraPos.x;
-      const cdy = kiteState.tailAnchorWorld.y - cameraPos.y;
-      const cdz = kiteState.tailAnchorWorld.z - cameraPos.z;
-      farSimplify = cdx * cdx + cdy * cdy + cdz * cdz > botBudget.farDistM * botBudget.farDistM;
     }
 
     const startAnchorX = this.prevAnchor.x;
@@ -1270,14 +1468,17 @@ export class TailPhysics {
         groundHeightFn,
         snagPin,
         farSimplify,
-        botBudget?.botCordIters ?? this.config.constraintIterations,
-        botBudget?.botRibbonIters ?? 4,
+        cordIters,
+        rbIterations,
+        simStride,
       );
     }
 
     this.prevAnchor.x = endAnchorX;
     this.prevAnchor.y = endAnchorY;
     this.prevAnchor.z = endAnchorZ;
+    this.lastSubStepCount = steps;
+    this.renderDirty = true;
 
     return maxGroundClearance;
   }
@@ -1330,16 +1531,12 @@ export class TailPhysics {
     groundHeightFn: (x: number, z: number) => number,
     snagPin?: TailSnagPin | readonly TailSnagPin[] | null,
     farSimplify = false,
-    botCordIters = this.config.constraintIterations,
-    botRibbonIters = 4,
+    cordIters = this.config.constraintIterations,
+    rbIterations = 2,
+    simStride = 1,
   ): number {
     const cfg = this.config;
     const isBotProfile = cfg.performanceProfile === 'bot';
-    const cordIters = farSimplify
-      ? Math.min(2, cfg.constraintIterations)
-      : isBotProfile
-      ? Math.min(cfg.constraintIterations, botCordIters)
-      : cfg.constraintIterations;
     this.frameSpineHadContact = false;
     const invDt = 1 / dt;
     const damping = cfg.damping;
@@ -1354,6 +1551,13 @@ export class TailPhysics {
 
     this.prepareWindFrame(elapsedTime, wind);
 
+    let minX = Infinity;
+    let minY = Infinity;
+    let minZ = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let maxZ = -Infinity;
+
     // 1. Integração Verlet da linha central
     if (!this.freeFallMode) {
       this.spinePos[0] = anchorX;
@@ -1363,6 +1567,9 @@ export class TailPhysics {
       this.spinePrev[1] = anchorY;
       this.spinePrev[2] = anchorZ;
       this.sampleSpineGround(0, anchorX, anchorZ, anchorY, groundHeightFn);
+      minX = maxX = anchorX;
+      minY = maxY = anchorY;
+      minZ = maxZ = anchorZ;
     }
 
     const startSpineIdx = this.freeFallMode ? 0 : 1;
@@ -1371,6 +1578,12 @@ export class TailPhysics {
       const x = this.spinePos[idx];
       const y = this.spinePos[idx + 1];
       const z = this.spinePos[idx + 2];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
 
       let vx = (x - this.spinePrev[idx]) * invDt * damping;
       let vy = (y - this.spinePrev[idx + 1]) * invDt * damping;
@@ -1475,6 +1688,12 @@ export class TailPhysics {
       this.spinePos[idx] = nx;
       this.spinePos[idx + 1] = ny;
       this.spinePos[idx + 2] = nz;
+      if (nx < minX) minX = nx;
+      if (nx > maxX) maxX = nx;
+      if (ny < minY) minY = ny;
+      if (ny > maxY) maxY = ny;
+      if (nz < minZ) minZ = nz;
+      if (nz > maxZ) maxZ = nz;
     }
 
     // Suavização de enrosco (aparo/picotada em linha adversária — suporta 1 ou 2 pontos de trava)
@@ -1663,193 +1882,32 @@ export class TailPhysics {
       this.spineSoftMask.fill(0);
     }
 
-    // Deflexão suave inicial de copas/folhagens (1x por substep, antes das restrições de comprimento)
-    if (obsResolver) {
-      this.resolveSpineSegments(obsResolver, false);
-      for (let i = startSpineIdx; i < this.spineNodeCount; i++) {
-        const idx = i * 3;
-        const hit = obsResolver.resolvePoint(
-          this.spinePos[idx],
-          this.spinePos[idx + 1],
-          this.spinePos[idx + 2],
-          this.spinePrev[idx],
-          this.spinePrev[idx + 1],
-          this.spinePrev[idx + 2],
-          0.055,
-          this.tmpObsPt,
-          false,
-        );
-        if (hit && this.tmpObsPt.collided) {
-          this.spinePos[idx] = this.tmpObsPt.x;
-          this.spinePos[idx + 1] = this.tmpObsPt.y;
-          this.spinePos[idx + 2] = this.tmpObsPt.z;
-          this.recordSpineContact(
-            i,
-            this.tmpObsPt.nx,
-            this.tmpObsPt.ny,
-            this.tmpObsPt.nz,
-            Boolean(this.tmpObsPt.softContact),
-          );
-        }
-      }
-    }
+    const regionPad = cfg.ribbonLengthMax + 1.5;
+    const hasRegionObstacles = obsResolver
+      ? obsResolver.beginRegion
+        ? obsResolver.beginRegion(
+            minX - regionPad,
+            minY - regionPad,
+            minZ - regionPad,
+            maxX + regionPad,
+            maxY + regionPad,
+            maxZ + regionPad,
+          )
+        : true
+      : false;
+    const hasNearbyFn = obsResolver?.hasNearbyObstacle;
+    const spineGuardRadius = Math.max(0.45, 0.055 + maxStep);
 
-    // 2. Iterações PBD da linha central (estiramento + curvatura suave + colisão pipa/árvores/solo)
-    const bendRest2 = this.cordSegmentLength * 1.985;
-    for (let iter = 0; iter < cordIters; iter++) {
-      if (!this.freeFallMode) {
-        this.spinePos[0] = anchorX;
-        this.spinePos[1] = anchorY;
-        this.spinePos[2] = anchorZ;
-      }
-
-      if (centerSnagIdx >= minPinIdx) {
-        const minW = Math.max(minPinIdx, centerSnagIdx - wrapSpread);
-        const maxW = Math.min(this.spineNodeCount - 1, centerSnagIdx + wrapSpread);
-        for (let wi = minW; wi <= maxW; wi++) {
-          const offsetNodes = wi - centerSnagIdx;
-          const distNorm = Math.abs(offsetNodes) / Math.max(1, wrapSpread);
-          const localHold = knotStrength * Math.max(0.25, 1.0 - distNorm * 0.65);
-          const wrapAngle = offsetNodes * 2.15 + elapsedTime * 0.9;
-          const wrapRadius = 0.024 + distNorm * 0.028;
-          const axial = offsetNodes * 0.04;
-          const targetX =
-            this.smoothContact.x +
-            tx * axial +
-            (nxPin * Math.cos(wrapAngle) + bxPin * Math.sin(wrapAngle)) * wrapRadius;
-          const targetY =
-            this.smoothContact.y +
-            ty * axial +
-            (nyPin * Math.cos(wrapAngle) + byPin * Math.sin(wrapAngle)) * wrapRadius;
-          const targetZ =
-            this.smoothContact.z +
-            tz * axial +
-            (nzPin * Math.cos(wrapAngle) + bzPin * Math.sin(wrapAngle)) * wrapRadius;
-
-          const pIdx = wi * 3;
-          this.spinePos[pIdx] += (targetX - this.spinePos[pIdx]) * localHold;
-          this.spinePos[pIdx + 1] += (targetY - this.spinePos[pIdx + 1]) * localHold;
-          this.spinePos[pIdx + 2] += (targetZ - this.spinePos[pIdx + 2]) * localHold;
-        }
-      }
-
-      if (centerSnagIdx2 >= minPinIdx) {
-        const minW2 = Math.max(minPinIdx, centerSnagIdx2 - wrapSpread2);
-        const maxW2 = Math.min(this.spineNodeCount - 1, centerSnagIdx2 + wrapSpread2);
-        for (let wi = minW2; wi <= maxW2; wi++) {
-          const offsetNodes = wi - centerSnagIdx2;
-          const distNorm = Math.abs(offsetNodes) / Math.max(1, wrapSpread2);
-          const localHold = knotStrength2 * Math.max(0.25, 1.0 - distNorm * 0.65);
-          const wrapAngle = offsetNodes * 2.15 + elapsedTime * 0.9;
-          const wrapRadius = 0.024 + distNorm * 0.028;
-          const axial = offsetNodes * 0.04;
-          const targetX =
-            this.smoothContact2.x +
-            tx2 * axial +
-            (nxPin2 * Math.cos(wrapAngle) + bxPin2 * Math.sin(wrapAngle)) * wrapRadius;
-          const targetY =
-            this.smoothContact2.y +
-            ty2 * axial +
-            (nyPin2 * Math.cos(wrapAngle) + byPin2 * Math.sin(wrapAngle)) * wrapRadius;
-          const targetZ =
-            this.smoothContact2.z +
-            tz2 * axial +
-            (nzPin2 * Math.cos(wrapAngle) + bzPin2 * Math.sin(wrapAngle)) * wrapRadius;
-
-          const pIdx = wi * 3;
-          this.spinePos[pIdx] += (targetX - this.spinePos[pIdx]) * localHold;
-          this.spinePos[pIdx + 1] += (targetY - this.spinePos[pIdx + 1]) * localHold;
-          this.spinePos[pIdx + 2] += (targetZ - this.spinePos[pIdx + 2]) * localHold;
-        }
-      }
-
-      // Restrição de distância entre nós adjacentes (varredura alternada frente/trás para baixa elasticidade)
-      const forward = (iter & 1) === 0;
-      const lastSeg = this.spineNodeCount - 2;
-      for (let s = 0; s <= lastSeg; s++) {
-        const i = forward ? s : lastSeg - s;
-        const i0 = i * 3;
-        const i1 = (i + 1) * 3;
-        const dx = this.spinePos[i1] - this.spinePos[i0];
-        const dy = this.spinePos[i1 + 1] - this.spinePos[i0 + 1];
-        const dz = this.spinePos[i1 + 2] - this.spinePos[i0 + 2];
-        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-5;
-        const err = ((dist - this.cordSegmentLength) / dist) * cfg.stiffnessCord;
-        if (i === 0 && !this.freeFallMode) {
-          this.spinePos[i1] -= dx * err;
-          this.spinePos[i1 + 1] -= dy * err;
-          this.spinePos[i1 + 2] -= dz * err;
-        } else {
-          const half = err * 0.5;
-          this.spinePos[i0] += dx * half;
-          this.spinePos[i0 + 1] += dy * half;
-          this.spinePos[i0 + 2] += dz * half;
-          this.spinePos[i1] -= dx * half;
-          this.spinePos[i1 + 1] -= dy * half;
-          this.spinePos[i1 + 2] -= dz * half;
-        }
-      }
-
-      // Restrição suave de curvatura (i-1 .. i+1) para curvas S orgânicas sem colapso sanfonado
-      if (cfg.bendStiffnessCord > 0.001) {
-        const bendRest2Sq = bendRest2 * bendRest2;
-        for (let i = 1; i < this.spineNodeCount - 1; i++) {
-          const ia = (i - 1) * 3;
-          const ib = (i + 1) * 3;
-          const dx = this.spinePos[ib] - this.spinePos[ia];
-          const dy = this.spinePos[ib + 1] - this.spinePos[ia + 1];
-          const dz = this.spinePos[ib + 2] - this.spinePos[ia + 2];
-          const distSq = dx * dx + dy * dy + dz * dz;
-          if (distSq < bendRest2Sq) {
-            const dist = Math.sqrt(distSq) || 1e-5;
-            const push = ((dist - bendRest2) / dist) * cfg.bendStiffnessCord;
-            if (i === 1 && !this.freeFallMode) {
-              this.spinePos[ib] -= dx * push;
-              this.spinePos[ib + 1] -= dy * push;
-              this.spinePos[ib + 2] -= dz * push;
-            } else {
-              const half = push * 0.5;
-              this.spinePos[ia] += dx * half;
-              this.spinePos[ia + 1] += dy * half;
-              this.spinePos[ia + 2] += dz * half;
-              this.spinePos[ib] -= dx * half;
-              this.spinePos[ib + 1] -= dy * half;
-              this.spinePos[ib + 2] -= dz * half;
-            }
-          }
-        }
-      }
-
-      // Colisão suave com cápsula/plano da pipa nos primeiros nós para evitar atravessar a seda
-      const emboloClearAmt = Math.max(0, Math.min(1, kiteState.voadaEmboloIntensity ?? 0));
-      if (hasKiteClearance && iter >= cordIters - 2) {
-        const checkLimit = Math.min(this.spineNodeCount, emboloClearAmt > 0.05 ? 18 : 12);
-        for (let i = 2; i < checkLimit; i++) {
+    try {
+      // Deflexão suave inicial de copas/folhagens (1x por substep, antes das restrições de comprimento)
+      if (obsResolver && hasRegionObstacles) {
+        this.resolveSpineSegments(obsResolver, false);
+        for (let i = startSpineIdx; i < this.spineNodeCount; i++) {
           const idx = i * 3;
-          this.pushPointOutOfKiteCapsule(
-            this.spinePos,
-            idx,
-            this.tmpCenter,
-            this.tmpTop,
-            kiteState.kiteFaceNormal,
-            clearanceRadius,
-          );
-        }
-      }
-
-      // Colisão contínua por segmento contra troncos, galhos e estruturas sólidas (sem folhagem elástica)
-      if (obsResolver && iter >= cordIters - 2) {
-        this.resolveSpineSegments(obsResolver, true);
-      }
-
-      // Colisão com terreno e projeção tangencial em troncos/galhos/estruturas
-      const checkGroundThisIter = iter === cordIters - 1;
-      for (let i = startSpineIdx; i < this.spineNodeCount; i++) {
-        const idx = i * 3;
-        let sx = this.spinePos[idx];
-        let sy = this.spinePos[idx + 1];
-        let sz = this.spinePos[idx + 2];
-        if (obsResolver) {
+          const sx = this.spinePos[idx];
+          const sy = this.spinePos[idx + 1];
+          const sz = this.spinePos[idx + 2];
+          if (hasNearbyFn && !hasNearbyFn(sx, sy, sz, spineGuardRadius)) continue;
           const hit = obsResolver.resolvePoint(
             sx,
             sy,
@@ -1859,15 +1917,12 @@ export class TailPhysics {
             this.spinePrev[idx + 2],
             0.055,
             this.tmpObsPt,
-            true,
+            false,
           );
           if (hit && this.tmpObsPt.collided) {
-            sx = this.tmpObsPt.x;
-            sy = this.tmpObsPt.y;
-            sz = this.tmpObsPt.z;
-            this.spinePos[idx] = sx;
-            this.spinePos[idx + 1] = sy;
-            this.spinePos[idx + 2] = sz;
+            this.spinePos[idx] = this.tmpObsPt.x;
+            this.spinePos[idx + 1] = this.tmpObsPt.y;
+            this.spinePos[idx + 2] = this.tmpObsPt.z;
             this.recordSpineContact(
               i,
               this.tmpObsPt.nx,
@@ -1876,116 +1931,229 @@ export class TailPhysics {
               Boolean(this.tmpObsPt.softContact),
             );
           }
-        } else if (solidResolver) {
-          const pushed = solidResolver(sx, sy, sz);
-          if (pushed) {
-            const pDx = pushed.x - sx;
-            const pDy = pushed.y - sy;
-            const pDz = pushed.z - sz;
-            const pLen = Math.hypot(pDx, pDy, pDz);
-            sx = pushed.x;
-            sy = pushed.y;
-            sz = pushed.z;
-            this.spinePos[idx] = sx;
-            this.spinePos[idx + 1] = sy;
-            this.spinePos[idx + 2] = sz;
-            if (pLen > 1e-5) {
-              this.recordSpineContact(i, pDx / pLen, pDy / pLen, pDz / pLen, false);
-            } else {
-              this.recordSpineContact(i, 0, 1, 0, false);
+        }
+      }
+
+      // 2. Iterações PBD da linha central (estiramento + curvatura suave + colisão pipa/árvores/solo)
+      const bendRest2 = this.cordSegmentLength * 1.985;
+      for (let iter = 0; iter < cordIters; iter++) {
+        if (!this.freeFallMode) {
+          this.spinePos[0] = anchorX;
+          this.spinePos[1] = anchorY;
+          this.spinePos[2] = anchorZ;
+        }
+
+        if (centerSnagIdx >= minPinIdx) {
+          const minW = Math.max(minPinIdx, centerSnagIdx - wrapSpread);
+          const maxW = Math.min(this.spineNodeCount - 1, centerSnagIdx + wrapSpread);
+          for (let wi = minW; wi <= maxW; wi++) {
+            const offsetNodes = wi - centerSnagIdx;
+            const distNorm = Math.abs(offsetNodes) / Math.max(1, wrapSpread);
+            const localHold = knotStrength * Math.max(0.25, 1.0 - distNorm * 0.65);
+            const wrapAngle = offsetNodes * 2.15 + elapsedTime * 0.9;
+            const wrapRadius = 0.024 + distNorm * 0.028;
+            const axial = offsetNodes * 0.04;
+            const targetX =
+              this.smoothContact.x +
+              tx * axial +
+              (nxPin * Math.cos(wrapAngle) + bxPin * Math.sin(wrapAngle)) * wrapRadius;
+            const targetY =
+              this.smoothContact.y +
+              ty * axial +
+              (nyPin * Math.cos(wrapAngle) + byPin * Math.sin(wrapAngle)) * wrapRadius;
+            const targetZ =
+              this.smoothContact.z +
+              tz * axial +
+              (nzPin * Math.cos(wrapAngle) + bzPin * Math.sin(wrapAngle)) * wrapRadius;
+
+            const pIdx = wi * 3;
+            this.spinePos[pIdx] += (targetX - this.spinePos[pIdx]) * localHold;
+            this.spinePos[pIdx + 1] += (targetY - this.spinePos[pIdx + 1]) * localHold;
+            this.spinePos[pIdx + 2] += (targetZ - this.spinePos[pIdx + 2]) * localHold;
+          }
+        }
+
+        if (centerSnagIdx2 >= minPinIdx) {
+          const minW2 = Math.max(minPinIdx, centerSnagIdx2 - wrapSpread2);
+          const maxW2 = Math.min(this.spineNodeCount - 1, centerSnagIdx2 + wrapSpread2);
+          for (let wi = minW2; wi <= maxW2; wi++) {
+            const offsetNodes = wi - centerSnagIdx2;
+            const distNorm = Math.abs(offsetNodes) / Math.max(1, wrapSpread2);
+            const localHold = knotStrength2 * Math.max(0.25, 1.0 - distNorm * 0.65);
+            const wrapAngle = offsetNodes * 2.15 + elapsedTime * 0.9;
+            const wrapRadius = 0.024 + distNorm * 0.028;
+            const axial = offsetNodes * 0.04;
+            const targetX =
+              this.smoothContact2.x +
+              tx2 * axial +
+              (nxPin2 * Math.cos(wrapAngle) + bxPin2 * Math.sin(wrapAngle)) * wrapRadius;
+            const targetY =
+              this.smoothContact2.y +
+              ty2 * axial +
+              (nyPin2 * Math.cos(wrapAngle) + byPin2 * Math.sin(wrapAngle)) * wrapRadius;
+            const targetZ =
+              this.smoothContact2.z +
+              tz2 * axial +
+              (nzPin2 * Math.cos(wrapAngle) + bzPin2 * Math.sin(wrapAngle)) * wrapRadius;
+
+            const pIdx = wi * 3;
+            this.spinePos[pIdx] += (targetX - this.spinePos[pIdx]) * localHold;
+            this.spinePos[pIdx + 1] += (targetY - this.spinePos[pIdx + 1]) * localHold;
+            this.spinePos[pIdx + 2] += (targetZ - this.spinePos[pIdx + 2]) * localHold;
+          }
+        }
+
+        // Restrição de distância entre nós adjacentes (varredura alternada frente/trás para baixa elasticidade)
+        const forward = (iter & 1) === 0;
+        const lastSeg = this.spineNodeCount - 2;
+        for (let s = 0; s <= lastSeg; s++) {
+          const i = forward ? s : lastSeg - s;
+          const i0 = i * 3;
+          const i1 = (i + 1) * 3;
+          const dx = this.spinePos[i1] - this.spinePos[i0];
+          const dy = this.spinePos[i1 + 1] - this.spinePos[i0 + 1];
+          const dz = this.spinePos[i1 + 2] - this.spinePos[i0 + 2];
+          const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-5;
+          const err = ((dist - this.cordSegmentLength) / dist) * cfg.stiffnessCord;
+          if (i === 0 && !this.freeFallMode) {
+            this.spinePos[i1] -= dx * err;
+            this.spinePos[i1 + 1] -= dy * err;
+            this.spinePos[i1 + 2] -= dz * err;
+          } else {
+            const half = err * 0.5;
+            this.spinePos[i0] += dx * half;
+            this.spinePos[i0 + 1] += dy * half;
+            this.spinePos[i0 + 2] += dz * half;
+            this.spinePos[i1] -= dx * half;
+            this.spinePos[i1 + 1] -= dy * half;
+            this.spinePos[i1 + 2] -= dz * half;
+          }
+        }
+
+        // Restrição suave de curvatura (i-1 .. i+1) para curvas S orgânicas sem colapso sanfonado
+        if (cfg.bendStiffnessCord > 0.001) {
+          const bendRest2Sq = bendRest2 * bendRest2;
+          for (let i = 1; i < this.spineNodeCount - 1; i++) {
+            const ia = (i - 1) * 3;
+            const ib = (i + 1) * 3;
+            const dx = this.spinePos[ib] - this.spinePos[ia];
+            const dy = this.spinePos[ib + 1] - this.spinePos[ia + 1];
+            const dz = this.spinePos[ib + 2] - this.spinePos[ia + 2];
+            const distSq = dx * dx + dy * dy + dz * dz;
+            if (distSq < bendRest2Sq) {
+              const dist = Math.sqrt(distSq) || 1e-5;
+              const push = ((dist - bendRest2) / dist) * cfg.bendStiffnessCord;
+              if (i === 1 && !this.freeFallMode) {
+                this.spinePos[ib] -= dx * push;
+                this.spinePos[ib + 1] -= dy * push;
+                this.spinePos[ib + 2] -= dz * push;
+              } else {
+                const half = push * 0.5;
+                this.spinePos[ia] += dx * half;
+                this.spinePos[ia + 1] += dy * half;
+                this.spinePos[ia + 2] += dz * half;
+                this.spinePos[ib] -= dx * half;
+                this.spinePos[ib + 1] -= dy * half;
+                this.spinePos[ib + 2] -= dz * half;
+              }
             }
           }
         }
-        if (checkGroundThisIter && sy <= this.spineGroundCache[i] + 3.0) {
-          const gy = this.sampleSpineGround(i, sx, sz, sy, groundHeightFn) + 0.035;
-          if (sy < gy) {
-            this.spinePos[idx + 1] = gy;
-          }
-        }
-      }
-    }
 
-    // Passe final raiz->ponta evitando estiramento elástico excessivo em puxões bruscos
-    if (!this.freeFallMode && centerSnagIdx < 0) {
-      const maxSegLen = this.cordSegmentLength * 1.06;
-      const maxSegLenSq = maxSegLen * maxSegLen;
-      for (let i = 0; i < this.spineNodeCount - 1; i++) {
-        const i0 = i * 3;
-        const i1 = (i + 1) * 3;
-        const dx = this.spinePos[i1] - this.spinePos[i0];
-        const dy = this.spinePos[i1 + 1] - this.spinePos[i0 + 1];
-        const dz = this.spinePos[i1 + 2] - this.spinePos[i0 + 2];
-        const distSq = dx * dx + dy * dy + dz * dz;
-        if (distSq > maxSegLenSq) {
-          const dist = Math.sqrt(distSq) || 1e-5;
-          const scale = maxSegLen / dist;
-          this.spinePos[i1] = this.spinePos[i0] + dx * scale;
-          this.spinePos[i1 + 1] = this.spinePos[i0 + 1] + dy * scale;
-          this.spinePos[i1 + 2] = this.spinePos[i0 + 2] + dz * scale;
-          if (this.spinePos[i1 + 1] < this.spineGroundCache[i + 1] + 2.5) {
-            const gy =
-              this.sampleSpineGround(
-                i + 1,
-                this.spinePos[i1],
-                this.spinePos[i1 + 2],
-                this.spinePos[i1 + 1],
-                groundHeightFn,
-              ) + 0.035;
-            if (this.spinePos[i1 + 1] < gy) this.spinePos[i1 + 1] = gy;
-          }
-        }
-        if (obsResolver && i + 1 >= startSpineIdx) {
-          const hit = obsResolver.resolvePoint(
-            this.spinePos[i1],
-            this.spinePos[i1 + 1],
-            this.spinePos[i1 + 2],
-            this.spinePrev[i1],
-            this.spinePrev[i1 + 1],
-            this.spinePrev[i1 + 2],
-            0.055,
-            this.tmpObsPt,
-            true,
-          );
-          if (hit && this.tmpObsPt.collided) {
-            this.spinePos[i1] = this.tmpObsPt.x;
-            this.spinePos[i1 + 1] = this.tmpObsPt.y;
-            this.spinePos[i1 + 2] = this.tmpObsPt.z;
-            this.recordSpineContact(
-              i + 1,
-              this.tmpObsPt.nx,
-              this.tmpObsPt.ny,
-              this.tmpObsPt.nz,
-              Boolean(this.tmpObsPt.softContact),
+        // Colisão suave com cápsula/plano da pipa nos primeiros nós para evitar atravessar a seda
+        const emboloClearAmt = Math.max(0, Math.min(1, kiteState.voadaEmboloIntensity ?? 0));
+        if (hasKiteClearance && iter >= cordIters - 2) {
+          const checkLimit = Math.min(this.spineNodeCount, emboloClearAmt > 0.05 ? 18 : 12);
+          for (let i = 2; i < checkLimit; i++) {
+            const idx = i * 3;
+            this.pushPointOutOfKiteCapsule(
+              this.spinePos,
+              idx,
+              this.tmpCenter,
+              this.tmpTop,
+              kiteState.kiteFaceNormal,
+              clearanceRadius,
             );
           }
-        } else if (solidResolver && i + 1 >= startSpineIdx) {
-          const pushed = solidResolver(
-            this.spinePos[i1],
-            this.spinePos[i1 + 1],
-            this.spinePos[i1 + 2],
-          );
-          if (pushed) {
-            const sx = this.spinePos[i1];
-            const sy = this.spinePos[i1 + 1];
-            const sz = this.spinePos[i1 + 2];
-            const pDx = pushed.x - sx;
-            const pDy = pushed.y - sy;
-            const pDz = pushed.z - sz;
-            const pLen = Math.hypot(pDx, pDy, pDz);
-            this.spinePos[i1] = pushed.x;
-            this.spinePos[i1 + 1] = pushed.y;
-            this.spinePos[i1 + 2] = pushed.z;
-            if (pLen > 1e-5) {
-              this.recordSpineContact(i + 1, pDx / pLen, pDy / pLen, pDz / pLen, false);
-            } else {
-              this.recordSpineContact(i + 1, 0, 1, 0, false);
+        }
+
+        const resolveObsIter = iter >= cordIters - 2;
+        // Colisão contínua por segmento contra troncos, galhos e estruturas sólidas (sem folhagem elástica)
+        if (obsResolver && hasRegionObstacles && resolveObsIter) {
+          this.resolveSpineSegments(obsResolver, true);
+        }
+
+        // Colisão com terreno e projeção tangencial em troncos/galhos/estruturas
+        const checkGroundThisIter = iter === cordIters - 1;
+        if ((obsResolver && hasRegionObstacles && resolveObsIter) || solidResolver || checkGroundThisIter) {
+          for (let i = startSpineIdx; i < this.spineNodeCount; i++) {
+            const idx = i * 3;
+            let sx = this.spinePos[idx];
+            let sy = this.spinePos[idx + 1];
+            let sz = this.spinePos[idx + 2];
+            if (obsResolver && hasRegionObstacles && resolveObsIter) {
+              if (!hasNearbyFn || hasNearbyFn(sx, sy, sz, spineGuardRadius)) {
+                const hit = obsResolver.resolvePoint(
+                  sx,
+                  sy,
+                  sz,
+                  this.spinePrev[idx],
+                  this.spinePrev[idx + 1],
+                  this.spinePrev[idx + 2],
+                  0.055,
+                  this.tmpObsPt,
+                  true,
+                );
+                if (hit && this.tmpObsPt.collided) {
+                  sx = this.tmpObsPt.x;
+                  sy = this.tmpObsPt.y;
+                  sz = this.tmpObsPt.z;
+                  this.spinePos[idx] = sx;
+                  this.spinePos[idx + 1] = sy;
+                  this.spinePos[idx + 2] = sz;
+                  this.recordSpineContact(
+                    i,
+                    this.tmpObsPt.nx,
+                    this.tmpObsPt.ny,
+                    this.tmpObsPt.nz,
+                    Boolean(this.tmpObsPt.softContact),
+                  );
+                }
+              }
+            } else if (!obsResolver && solidResolver && resolveObsIter) {
+              const pushed = solidResolver(sx, sy, sz);
+              if (pushed) {
+                const pDx = pushed.x - sx;
+                const pDy = pushed.y - sy;
+                const pDz = pushed.z - sz;
+                const pLen = Math.sqrt(pDx * pDx + pDy * pDy + pDz * pDz);
+                sx = pushed.x;
+                sy = pushed.y;
+                sz = pushed.z;
+                this.spinePos[idx] = sx;
+                this.spinePos[idx + 1] = sy;
+                this.spinePos[idx + 2] = sz;
+                if (pLen > 1e-5) {
+                  this.recordSpineContact(i, pDx / pLen, pDy / pLen, pDz / pLen, false);
+                } else {
+                  this.recordSpineContact(i, 0, 1, 0, false);
+                }
+              }
+            }
+            if (checkGroundThisIter && sy <= this.spineGroundCache[i] + 3.0) {
+              const gy = this.sampleSpineGround(i, sx, sz, sy, groundHeightFn) + 0.035;
+              if (sy < gy) {
+                this.spinePos[idx + 1] = gy;
+              }
             }
           }
         }
       }
-      if (obsResolver) {
-        this.resolveSpineSegments(obsResolver, true);
-        // Re-enforce segment length bound after segment collision pushout so root/branch contact cannot over-stretch
+
+      // Passe final raiz->ponta evitando estiramento elástico excessivo em puxões bruscos
+      if (!this.freeFallMode && centerSnagIdx < 0) {
+        const maxSegLen = this.cordSegmentLength * 1.06;
+        const maxSegLenSq = maxSegLen * maxSegLen;
         for (let i = 0; i < this.spineNodeCount - 1; i++) {
           const i0 = i * 3;
           const i1 = (i + 1) * 3;
@@ -1999,38 +2167,122 @@ export class TailPhysics {
             this.spinePos[i1] = this.spinePos[i0] + dx * scale;
             this.spinePos[i1 + 1] = this.spinePos[i0 + 1] + dy * scale;
             this.spinePos[i1 + 2] = this.spinePos[i0 + 2] + dz * scale;
+            if (this.spinePos[i1 + 1] < this.spineGroundCache[i + 1] + 2.5) {
+              const gy =
+                this.sampleSpineGround(
+                  i + 1,
+                  this.spinePos[i1],
+                  this.spinePos[i1 + 2],
+                  this.spinePos[i1 + 1],
+                  groundHeightFn,
+                ) + 0.035;
+              if (this.spinePos[i1 + 1] < gy) this.spinePos[i1 + 1] = gy;
+            }
+          }
+          if (obsResolver && hasRegionObstacles && i + 1 >= startSpineIdx) {
+            const sx = this.spinePos[i1];
+            const sy = this.spinePos[i1 + 1];
+            const sz = this.spinePos[i1 + 2];
+            if (!hasNearbyFn || hasNearbyFn(sx, sy, sz, spineGuardRadius)) {
+              const hit = obsResolver.resolvePoint(
+                sx,
+                sy,
+                sz,
+                sx,
+                sy,
+                sz,
+                0.055,
+                this.tmpObsPt,
+                true,
+              );
+              if (hit && this.tmpObsPt.collided) {
+                this.spinePos[i1] = this.tmpObsPt.x;
+                this.spinePos[i1 + 1] = this.tmpObsPt.y;
+                this.spinePos[i1 + 2] = this.tmpObsPt.z;
+                this.recordSpineContact(
+                  i + 1,
+                  this.tmpObsPt.nx,
+                  this.tmpObsPt.ny,
+                  this.tmpObsPt.nz,
+                  Boolean(this.tmpObsPt.softContact),
+                );
+              }
+            }
+          } else if (!obsResolver && solidResolver && i + 1 >= startSpineIdx) {
+            const pushed = solidResolver(
+              this.spinePos[i1],
+              this.spinePos[i1 + 1],
+              this.spinePos[i1 + 2],
+            );
+            if (pushed) {
+              const sx = this.spinePos[i1];
+              const sy = this.spinePos[i1 + 1];
+              const sz = this.spinePos[i1 + 2];
+              const pDx = pushed.x - sx;
+              const pDy = pushed.y - sy;
+              const pDz = pushed.z - sz;
+              const pLen = Math.sqrt(pDx * pDx + pDy * pDy + pDz * pDz);
+              this.spinePos[i1] = pushed.x;
+              this.spinePos[i1 + 1] = pushed.y;
+              this.spinePos[i1 + 2] = pushed.z;
+              if (pLen > 1e-5) {
+                this.recordSpineContact(i + 1, pDx / pLen, pDy / pLen, pDz / pLen, false);
+              } else {
+                this.recordSpineContact(i + 1, 0, 1, 0, false);
+              }
+            }
           }
         }
-        this.resolveSpineSegments(obsResolver, true);
+        if (obsResolver && hasRegionObstacles) {
+          this.resolveSpineSegments(obsResolver, true, true);
+          // Re-enforce segment length bound after segment collision pushout so root/branch contact cannot over-stretch
+          for (let i = 0; i < this.spineNodeCount - 1; i++) {
+            const i0 = i * 3;
+            const i1 = (i + 1) * 3;
+            const dx = this.spinePos[i1] - this.spinePos[i0];
+            const dy = this.spinePos[i1 + 1] - this.spinePos[i0 + 1];
+            const dz = this.spinePos[i1 + 2] - this.spinePos[i0 + 2];
+            const distSq = dx * dx + dy * dy + dz * dz;
+            if (distSq > maxSegLenSq) {
+              const dist = Math.sqrt(distSq) || 1e-5;
+              const scale = maxSegLen / dist;
+              this.spinePos[i1] = this.spinePos[i0] + dx * scale;
+              this.spinePos[i1 + 1] = this.spinePos[i0 + 1] + dy * scale;
+              this.spinePos[i1 + 2] = this.spinePos[i0 + 2] + dz * scale;
+            }
+          }
+          this.resolveSpineSegments(obsResolver, true, false);
+        }
       }
-    }
 
-    // Projeção tangencial única após todas as restrições PBD (zero rebote, zero travamento, deslizamento suave)
-    this.projectContactVelocities(
-      this.spinePos,
-      this.spinePrev,
-      startSpineIdx,
-      this.spineNodeCount,
-      this.spineContactMask,
-      this.spineContactNorm,
-      this.spineSoftMask,
-      maxStep,
-    );
+      // Projeção tangencial única após todas as restrições PBD (zero rebote, zero travamento, deslizamento suave)
+      this.projectContactVelocities(
+        this.spinePos,
+        this.spinePrev,
+        startSpineIdx,
+        this.spineNodeCount,
+        this.spineContactMask,
+        this.spineContactNorm,
+        this.spineSoftMask,
+        maxStep,
+      );
 
-    if (this.ribbonContactMask.length !== this.ribbonNodeCount) {
-      this.ribbonContactMask = new Uint8Array(this.ribbonNodeCount);
-      this.ribbonContactNorm = new Float32Array(this.ribbonNodeCount * 3);
-      this.ribbonSoftMask = new Uint8Array(this.ribbonNodeCount);
-    }
+      if (this.ribbonContactMask.length !== this.ribbonNodeCount) {
+        this.ribbonContactMask = new Uint8Array(this.ribbonNodeCount);
+        this.ribbonContactNorm = new Float32Array(this.ribbonNodeCount * 3);
+        this.ribbonSoftMask = new Uint8Array(this.ribbonNodeCount);
+      }
 
-    // 3. Simulação física Verlet independente para cada fitinha (4..8 nós)
-    const rbIterations = farSimplify
-      ? 1
-      : isBotProfile
-      ? Math.max(1, Math.min(botRibbonIters, Math.ceil(cordIters * 0.5)))
-      : Math.max(2, Math.min(4, Math.ceil(cordIters * 0.5)));
-    for (let r = 0; r < this.ribbons.length; r++) {
-      const rb = this.ribbons[r];
+      if (simStride > 1 && this.ribbonActiveMask.length === this.ribbons.length) {
+        this.ribbonActiveMask.fill(0);
+      }
+
+      // 3. Simulação física Verlet independente para cada fitinha (4..8 nós)
+      for (let r = 0; r < this.ribbons.length; r += simStride) {
+        if (this.ribbonActiveMask.length === this.ribbons.length) {
+          this.ribbonActiveMask[r] = 1;
+        }
+        const rb = this.ribbons[r];
       const p0 = rb.anchorNode0 * 3;
       const p1 = rb.anchorNode1 * 3;
       const a = rb.anchorAlpha;
@@ -2204,249 +2456,271 @@ export class TailPhysics {
       this.ribbonContactNorm.fill(0);
       this.ribbonSoftMask.fill(0);
 
-      // Restrições PBD da fitinha (estiramento + leve firmeza de dobra do papel + colisão obstáculos/árvores)
-      const rbBendRest2 = subLen * 1.92;
-      const rbBendRest2Sq = rbBendRest2 * rbBendRest2;
-      for (let it = 0; it < rbIterations; it++) {
+        const ribbonNearObstacle =
+          obsResolver !== null &&
+          hasRegionObstacles &&
+          (!farSimplify || this.frameSpineHadContact) &&
+          (!hasNearbyFn || hasNearbyFn(ax, ay, az, rb.length + 0.55));
+
+        // Restrições PBD da fitinha (estiramento + leve firmeza de dobra do papel + colisão obstáculos/árvores)
+        const rbBendRest2 = subLen * 1.92;
+        const rbBendRest2Sq = rbBendRest2 * rbBendRest2;
+        for (let it = 0; it < rbIterations; it++) {
+          for (let k = 0; k < this.ribbonNodeCount - 1; k++) {
+            const k0 = k * 3;
+            const k1 = (k + 1) * 3;
+            const dx = rb.pos[k1] - rb.pos[k0];
+            const dy = rb.pos[k1 + 1] - rb.pos[k0 + 1];
+            const dz = rb.pos[k1 + 2] - rb.pos[k0 + 2];
+            const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-5;
+            const err = ((d - subLen) / d) * cfg.stiffnessRibbon;
+            if (k === 0) {
+              rb.pos[k1] -= dx * err;
+              rb.pos[k1 + 1] -= dy * err;
+              rb.pos[k1 + 2] -= dz * err;
+            } else {
+              const half = err * 0.5;
+              rb.pos[k0] += dx * half;
+              rb.pos[k0 + 1] += dy * half;
+              rb.pos[k0 + 2] += dz * half;
+              rb.pos[k1] -= dx * half;
+              rb.pos[k1 + 1] -= dy * half;
+              rb.pos[k1 + 2] -= dz * half;
+            }
+          }
+
+          if (rb.bendStiffness > 0.001) {
+            for (let k = 1; k < this.ribbonNodeCount - 1; k++) {
+              const ka = (k - 1) * 3;
+              const kb = (k + 1) * 3;
+              const dx = rb.pos[kb] - rb.pos[ka];
+              const dy = rb.pos[kb + 1] - rb.pos[ka + 1];
+              const dz = rb.pos[kb + 2] - rb.pos[ka + 2];
+              const dSq = dx * dx + dy * dy + dz * dz;
+              if (dSq < rbBendRest2Sq) {
+                const d = Math.sqrt(dSq) || 1e-5;
+                const push = ((d - rbBendRest2) / d) * rb.bendStiffness;
+                if (k === 1) {
+                  rb.pos[kb] -= dx * push;
+                  rb.pos[kb + 1] -= dy * push;
+                  rb.pos[kb + 2] -= dz * push;
+                } else {
+                  const half = push * 0.5;
+                  rb.pos[ka] += dx * half;
+                  rb.pos[ka + 1] += dy * half;
+                  rb.pos[ka + 2] += dz * half;
+                  rb.pos[kb] -= dx * half;
+                  rb.pos[kb + 1] -= dy * half;
+                  rb.pos[kb + 2] -= dz * half;
+                }
+              }
+            }
+          }
+
+          if (ribbonNearObstacle && obsResolver) {
+            if (
+              obsResolver.resolveSegment &&
+              it === rbIterations - 1 &&
+              (!isBotProfile || this.frameSpineHadContact || ay <= anchorGroundY + 14)
+            ) {
+              for (let k = 0; k < this.ribbonNodeCount - 1; k++) {
+                const k0 = k * 3;
+                const k1 = (k + 1) * 3;
+                const hit = obsResolver.resolveSegment(
+                  rb.pos[k0],
+                  rb.pos[k0 + 1],
+                  rb.pos[k0 + 2],
+                  rb.pos[k1],
+                  rb.pos[k1 + 1],
+                  rb.pos[k1 + 2],
+                  rb.prev[k0],
+                  rb.prev[k0 + 1],
+                  rb.prev[k0 + 2],
+                  rb.prev[k1],
+                  rb.prev[k1 + 1],
+                  rb.prev[k1 + 2],
+                  0.025,
+                  k === 0,
+                  this.tmpObsSeg,
+                  true,
+                );
+                if (hit && this.tmpObsSeg.collided) {
+                  if (k !== 0) {
+                    rb.pos[k0] = this.tmpObsSeg.ax;
+                    rb.pos[k0 + 1] = this.tmpObsSeg.ay;
+                    rb.pos[k0 + 2] = this.tmpObsSeg.az;
+                    this.ribbonContactMask[k] = 1;
+                    if (this.tmpObsSeg.softContact) this.ribbonSoftMask[k] = 1;
+                    this.ribbonContactNorm[k0] += this.tmpObsSeg.nx;
+                    this.ribbonContactNorm[k0 + 1] += this.tmpObsSeg.ny;
+                    this.ribbonContactNorm[k0 + 2] += this.tmpObsSeg.nz;
+                  }
+                  rb.pos[k1] = this.tmpObsSeg.bx;
+                  rb.pos[k1 + 1] = this.tmpObsSeg.by;
+                  rb.pos[k1 + 2] = this.tmpObsSeg.bz;
+                  this.ribbonContactMask[k + 1] = 1;
+                  if (this.tmpObsSeg.softContact) this.ribbonSoftMask[k + 1] = 1;
+                  this.ribbonContactNorm[k1] += this.tmpObsSeg.nx;
+                  this.ribbonContactNorm[k1 + 1] += this.tmpObsSeg.ny;
+                  this.ribbonContactNorm[k1 + 2] += this.tmpObsSeg.nz;
+                }
+              }
+            }
+            if (it >= rbIterations - 2) {
+              const skipSoftRb = it < rbIterations - 1;
+              for (let k = 1; k < this.ribbonNodeCount; k++) {
+                const kIdx = k * 3;
+                const hit = obsResolver.resolvePoint(
+                  rb.pos[kIdx],
+                  rb.pos[kIdx + 1],
+                  rb.pos[kIdx + 2],
+                  rb.prev[kIdx],
+                  rb.prev[kIdx + 1],
+                  rb.prev[kIdx + 2],
+                  0.025,
+                  this.tmpObsPt,
+                  skipSoftRb,
+                );
+                if (hit && this.tmpObsPt.collided) {
+                  rb.pos[kIdx] = this.tmpObsPt.x;
+                  rb.pos[kIdx + 1] = this.tmpObsPt.y;
+                  rb.pos[kIdx + 2] = this.tmpObsPt.z;
+                  this.ribbonContactMask[k] = 1;
+                  if (this.tmpObsPt.softContact) this.ribbonSoftMask[k] = 1;
+                  this.ribbonContactNorm[kIdx] += this.tmpObsPt.nx;
+                  this.ribbonContactNorm[kIdx + 1] += this.tmpObsPt.ny;
+                  this.ribbonContactNorm[kIdx + 2] += this.tmpObsPt.nz;
+                }
+              }
+            }
+          } else if (!obsResolver && solidResolver && it >= rbIterations - 2) {
+            for (let k = 1; k < this.ribbonNodeCount; k++) {
+              const kIdx = k * 3;
+              const sx = rb.pos[kIdx];
+              const sy = rb.pos[kIdx + 1];
+              const sz = rb.pos[kIdx + 2];
+              const pushed = solidResolver(sx, sy, sz);
+              if (pushed) {
+                const pDx = pushed.x - sx;
+                const pDy = pushed.y - sy;
+                const pDz = pushed.z - sz;
+                const pLen = Math.sqrt(pDx * pDx + pDy * pDy + pDz * pDz);
+                rb.pos[kIdx] = pushed.x;
+                rb.pos[kIdx + 1] = pushed.y;
+                rb.pos[kIdx + 2] = pushed.z;
+                this.ribbonContactMask[k] = 1;
+                if (pLen > 1e-5) {
+                  this.ribbonContactNorm[kIdx] += pDx / pLen;
+                  this.ribbonContactNorm[kIdx + 1] += pDy / pLen;
+                  this.ribbonContactNorm[kIdx + 2] += pDz / pLen;
+                } else {
+                  this.ribbonContactNorm[kIdx + 1] += 1;
+                }
+              }
+            }
+          }
+        }
+
+        // Anticolisão com a pipa apenas para fitinhas próximas do bico (expandida quando embolando)
+        const ribbonClearLimitU = (kiteState.voadaEmboloIntensity ?? 0) > 0.05 ? 0.52 : 0.25;
+        if (hasKiteClearance && rb.cordU < ribbonClearLimitU) {
+          for (let k = 1; k < this.ribbonNodeCount; k++) {
+            this.pushPointOutOfKiteCapsule(
+              rb.pos,
+              k * 3,
+              this.tmpCenter,
+              this.tmpTop,
+              kiteState.kiteFaceNormal,
+              clearanceRadius,
+            );
+          }
+        }
+
+        // Garante que nenhuma fitinha estique além de 1.06x em puxões bruscos ou deflexão de cápsula
+        const maxRbSeg = subLen * 1.06;
+        const maxRbSegSq = maxRbSeg * maxRbSeg;
         for (let k = 0; k < this.ribbonNodeCount - 1; k++) {
           const k0 = k * 3;
           const k1 = (k + 1) * 3;
           const dx = rb.pos[k1] - rb.pos[k0];
           const dy = rb.pos[k1 + 1] - rb.pos[k0 + 1];
           const dz = rb.pos[k1 + 2] - rb.pos[k0 + 2];
-          const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-5;
-          const err = ((d - subLen) / d) * cfg.stiffnessRibbon;
-          if (k === 0) {
-            rb.pos[k1] -= dx * err;
-            rb.pos[k1 + 1] -= dy * err;
-            rb.pos[k1 + 2] -= dz * err;
-          } else {
-            const half = err * 0.5;
-            rb.pos[k0] += dx * half;
-            rb.pos[k0 + 1] += dy * half;
-            rb.pos[k0 + 2] += dz * half;
-            rb.pos[k1] -= dx * half;
-            rb.pos[k1 + 1] -= dy * half;
-            rb.pos[k1 + 2] -= dz * half;
+          const dSq = dx * dx + dy * dy + dz * dz;
+          if (dSq > maxRbSegSq) {
+            const d = Math.sqrt(dSq) || 1e-5;
+            const sc = maxRbSeg / d;
+            rb.pos[k1] = rb.pos[k0] + dx * sc;
+            rb.pos[k1 + 1] = rb.pos[k0 + 1] + dy * sc;
+            rb.pos[k1 + 2] = rb.pos[k0 + 2] + dz * sc;
           }
-        }
-
-        if (rb.bendStiffness > 0.001) {
-          for (let k = 1; k < this.ribbonNodeCount - 1; k++) {
-            const ka = (k - 1) * 3;
-            const kb = (k + 1) * 3;
-            const dx = rb.pos[kb] - rb.pos[ka];
-            const dy = rb.pos[kb + 1] - rb.pos[ka + 1];
-            const dz = rb.pos[kb + 2] - rb.pos[ka + 2];
-            const dSq = dx * dx + dy * dy + dz * dz;
-            if (dSq < rbBendRest2Sq) {
-              const d = Math.sqrt(dSq) || 1e-5;
-              const push = ((d - rbBendRest2) / d) * rb.bendStiffness;
-              if (k === 1) {
-                rb.pos[kb] -= dx * push;
-                rb.pos[kb + 1] -= dy * push;
-                rb.pos[kb + 2] -= dz * push;
-              } else {
-                const half = push * 0.5;
-                rb.pos[ka] += dx * half;
-                rb.pos[ka + 1] += dy * half;
-                rb.pos[ka + 2] += dz * half;
-                rb.pos[kb] -= dx * half;
-                rb.pos[kb + 1] -= dy * half;
-                rb.pos[kb + 2] -= dz * half;
-              }
-            }
-          }
-        }
-        if (obsResolver && (!farSimplify || this.frameSpineHadContact)) {
-          if (obsResolver.resolveSegment && it === rbIterations - 1 && (!isBotProfile || this.frameSpineHadContact || ay <= anchorGroundY + 14)) {
-            for (let k = 0; k < this.ribbonNodeCount - 1; k++) {
-              const k0 = k * 3;
-              const k1 = (k + 1) * 3;
-              const hit = obsResolver.resolveSegment(
-                rb.pos[k0],
-                rb.pos[k0 + 1],
-                rb.pos[k0 + 2],
-                rb.pos[k1],
-                rb.pos[k1 + 1],
-                rb.pos[k1 + 2],
-                rb.prev[k0],
-                rb.prev[k0 + 1],
-                rb.prev[k0 + 2],
-                rb.prev[k1],
-                rb.prev[k1 + 1],
-                rb.prev[k1 + 2],
-                0.025,
-                k === 0,
-                this.tmpObsSeg,
-              );
-              if (hit && this.tmpObsSeg.collided) {
-                if (k !== 0) {
-                  rb.pos[k0] = this.tmpObsSeg.ax;
-                  rb.pos[k0 + 1] = this.tmpObsSeg.ay;
-                  rb.pos[k0 + 2] = this.tmpObsSeg.az;
-                  this.ribbonContactMask[k] = 1;
-                  if (this.tmpObsSeg.softContact) this.ribbonSoftMask[k] = 1;
-                  this.ribbonContactNorm[k0] += this.tmpObsSeg.nx;
-                  this.ribbonContactNorm[k0 + 1] += this.tmpObsSeg.ny;
-                  this.ribbonContactNorm[k0 + 2] += this.tmpObsSeg.nz;
-                }
-                rb.pos[k1] = this.tmpObsSeg.bx;
-                rb.pos[k1 + 1] = this.tmpObsSeg.by;
-                rb.pos[k1 + 2] = this.tmpObsSeg.bz;
-                this.ribbonContactMask[k + 1] = 1;
-                if (this.tmpObsSeg.softContact) this.ribbonSoftMask[k + 1] = 1;
-                this.ribbonContactNorm[k1] += this.tmpObsSeg.nx;
-                this.ribbonContactNorm[k1 + 1] += this.tmpObsSeg.ny;
-                this.ribbonContactNorm[k1 + 2] += this.tmpObsSeg.nz;
-              }
-            }
-          }
-          for (let k = 1; k < this.ribbonNodeCount; k++) {
-            const kIdx = k * 3;
+          if (ribbonNearObstacle && obsResolver) {
             const hit = obsResolver.resolvePoint(
-              rb.pos[kIdx],
-              rb.pos[kIdx + 1],
-              rb.pos[kIdx + 2],
-              rb.prev[kIdx],
-              rb.prev[kIdx + 1],
-              rb.prev[kIdx + 2],
+              rb.pos[k1],
+              rb.pos[k1 + 1],
+              rb.pos[k1 + 2],
+              rb.pos[k1],
+              rb.pos[k1 + 1],
+              rb.pos[k1 + 2],
               0.025,
               this.tmpObsPt,
+              true,
             );
             if (hit && this.tmpObsPt.collided) {
-              rb.pos[kIdx] = this.tmpObsPt.x;
-              rb.pos[kIdx + 1] = this.tmpObsPt.y;
-              rb.pos[kIdx + 2] = this.tmpObsPt.z;
-              this.ribbonContactMask[k] = 1;
-              if (this.tmpObsPt.softContact) this.ribbonSoftMask[k] = 1;
-              this.ribbonContactNorm[kIdx] += this.tmpObsPt.nx;
-              this.ribbonContactNorm[kIdx + 1] += this.tmpObsPt.ny;
-              this.ribbonContactNorm[kIdx + 2] += this.tmpObsPt.nz;
+              rb.pos[k1] = this.tmpObsPt.x;
+              rb.pos[k1 + 1] = this.tmpObsPt.y;
+              rb.pos[k1 + 2] = this.tmpObsPt.z;
+              this.ribbonContactMask[k + 1] = 1;
+              if (this.tmpObsPt.softContact) this.ribbonSoftMask[k + 1] = 1;
+              this.ribbonContactNorm[k1] += this.tmpObsPt.nx;
+              this.ribbonContactNorm[k1 + 1] += this.tmpObsPt.ny;
+              this.ribbonContactNorm[k1 + 2] += this.tmpObsPt.nz;
             }
-          }
-        } else if (solidResolver) {
-          for (let k = 1; k < this.ribbonNodeCount; k++) {
-            const kIdx = k * 3;
-            const sx = rb.pos[kIdx];
-            const sy = rb.pos[kIdx + 1];
-            const sz = rb.pos[kIdx + 2];
+          } else if (!obsResolver && solidResolver) {
+            const sx = rb.pos[k1];
+            const sy = rb.pos[k1 + 1];
+            const sz = rb.pos[k1 + 2];
             const pushed = solidResolver(sx, sy, sz);
             if (pushed) {
               const pDx = pushed.x - sx;
               const pDy = pushed.y - sy;
               const pDz = pushed.z - sz;
-              const pLen = Math.hypot(pDx, pDy, pDz);
-              rb.pos[kIdx] = pushed.x;
-              rb.pos[kIdx + 1] = pushed.y;
-              rb.pos[kIdx + 2] = pushed.z;
-              this.ribbonContactMask[k] = 1;
+              const pLen = Math.sqrt(pDx * pDx + pDy * pDy + pDz * pDz);
+              rb.pos[k1] = pushed.x;
+              rb.pos[k1 + 1] = pushed.y;
+              rb.pos[k1 + 2] = pushed.z;
+              this.ribbonContactMask[k + 1] = 1;
               if (pLen > 1e-5) {
-                this.ribbonContactNorm[kIdx] += pDx / pLen;
-                this.ribbonContactNorm[kIdx + 1] += pDy / pLen;
-                this.ribbonContactNorm[kIdx + 2] += pDz / pLen;
+                this.ribbonContactNorm[k1] += pDx / pLen;
+                this.ribbonContactNorm[k1 + 1] += pDy / pLen;
+                this.ribbonContactNorm[k1 + 2] += pDz / pLen;
               } else {
-                this.ribbonContactNorm[kIdx + 1] += 1;
+                this.ribbonContactNorm[k1 + 1] += 1;
               }
             }
           }
         }
-      }
 
-      // Anticolisão com a pipa apenas para fitinhas próximas do bico (expandida quando embolando)
-      const ribbonClearLimitU = (kiteState.voadaEmboloIntensity ?? 0) > 0.05 ? 0.52 : 0.25;
-      if (hasKiteClearance && rb.cordU < ribbonClearLimitU) {
-        for (let k = 1; k < this.ribbonNodeCount; k++) {
-          this.pushPointOutOfKiteCapsule(
-            rb.pos,
-            k * 3,
-            this.tmpCenter,
-            this.tmpTop,
-            kiteState.kiteFaceNormal,
-            clearanceRadius,
-          );
-        }
+        this.projectContactVelocities(
+          rb.pos,
+          rb.prev,
+          1,
+          this.ribbonNodeCount,
+          this.ribbonContactMask,
+          this.ribbonContactNorm,
+          this.ribbonSoftMask,
+          maxStep,
+        );
       }
-
-      // Garante que nenhuma fitinha estique além de 1.06x em puxões bruscos ou deflexão de cápsula
-      const maxRbSeg = subLen * 1.06;
-      const maxRbSegSq = maxRbSeg * maxRbSeg;
-      for (let k = 0; k < this.ribbonNodeCount - 1; k++) {
-        const k0 = k * 3;
-        const k1 = (k + 1) * 3;
-        const dx = rb.pos[k1] - rb.pos[k0];
-        const dy = rb.pos[k1 + 1] - rb.pos[k0 + 1];
-        const dz = rb.pos[k1 + 2] - rb.pos[k0 + 2];
-        const dSq = dx * dx + dy * dy + dz * dz;
-        if (dSq > maxRbSegSq) {
-          const d = Math.sqrt(dSq) || 1e-5;
-          const sc = maxRbSeg / d;
-          rb.pos[k1] = rb.pos[k0] + dx * sc;
-          rb.pos[k1 + 1] = rb.pos[k0 + 1] + dy * sc;
-          rb.pos[k1 + 2] = rb.pos[k0 + 2] + dz * sc;
-        }
-        if (obsResolver && (!farSimplify || this.frameSpineHadContact)) {
-          const hit = obsResolver.resolvePoint(
-            rb.pos[k1],
-            rb.pos[k1 + 1],
-            rb.pos[k1 + 2],
-            rb.prev[k1],
-            rb.prev[k1 + 1],
-            rb.prev[k1 + 2],
-            0.025,
-            this.tmpObsPt,
-          );
-          if (hit && this.tmpObsPt.collided) {
-            rb.pos[k1] = this.tmpObsPt.x;
-            rb.pos[k1 + 1] = this.tmpObsPt.y;
-            rb.pos[k1 + 2] = this.tmpObsPt.z;
-            this.ribbonContactMask[k + 1] = 1;
-            if (this.tmpObsPt.softContact) this.ribbonSoftMask[k + 1] = 1;
-            this.ribbonContactNorm[k1] += this.tmpObsPt.nx;
-            this.ribbonContactNorm[k1 + 1] += this.tmpObsPt.ny;
-            this.ribbonContactNorm[k1 + 2] += this.tmpObsPt.nz;
-          }
-        } else if (solidResolver) {
-          const sx = rb.pos[k1];
-          const sy = rb.pos[k1 + 1];
-          const sz = rb.pos[k1 + 2];
-          const pushed = solidResolver(sx, sy, sz);
-          if (pushed) {
-            const pDx = pushed.x - sx;
-            const pDy = pushed.y - sy;
-            const pDz = pushed.z - sz;
-            const pLen = Math.hypot(pDx, pDy, pDz);
-            rb.pos[k1] = pushed.x;
-            rb.pos[k1 + 1] = pushed.y;
-            rb.pos[k1 + 2] = pushed.z;
-            this.ribbonContactMask[k + 1] = 1;
-            if (pLen > 1e-5) {
-              this.ribbonContactNorm[k1] += pDx / pLen;
-              this.ribbonContactNorm[k1 + 1] += pDy / pLen;
-              this.ribbonContactNorm[k1 + 2] += pDz / pLen;
-            } else {
-              this.ribbonContactNorm[k1 + 1] += 1;
-            }
-          }
-        }
+    } finally {
+      if (obsResolver?.endRegion) {
+        obsResolver.endRegion();
       }
-
-      this.projectContactVelocities(
-        rb.pos,
-        rb.prev,
-        1,
-        this.ribbonNodeCount,
-        this.ribbonContactMask,
-        this.ribbonContactNorm,
-        this.ribbonSoftMask,
-        maxStep,
-      );
     }
 
     // 4. Separação suave entre fitinhas vizinhas (O(N) local sem N^2 caro) para não atravessarem nem empilharem
     const sepDist = cfg.neighborSeparationDist;
     const sepStrength = cfg.neighborSeparationStrength;
-    if (!farSimplify && sepDist > 0.002 && sepStrength > 0.002 && this.ribbons.length > 1) {
+    if (simStride === 1 && !farSimplify && sepDist > 0.002 && sepStrength > 0.002 && this.ribbons.length > 1) {
       const thirdIdx = Math.max(1, Math.floor(this.ribbonNodeCount * 0.34)) * 3;
       const twoThirdIdx = Math.max(2, Math.floor(this.ribbonNodeCount * 0.68)) * 3;
       const tipIdx = (this.ribbonNodeCount - 1) * 3;

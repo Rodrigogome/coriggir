@@ -92,6 +92,7 @@ export function updateTail(
   snagPin?: TailSnagPin | readonly TailSnagPin[] | null,
   cameraPos?: Vec3Like | null,
   skipVisualUpload = false,
+  frustum?: THREE.Frustum | null,
 ): number {
   let windVec: Vec3Like;
   if ('x' in wind) {
@@ -111,7 +112,7 @@ export function updateTail(
     cameraPos,
   );
   if (!skipVisualUpload) {
-    tail.renderer.sync(tail.physics, cameraPos);
+    tail.renderer.sync(tail.physics, cameraPos, undefined, frustum);
   }
   return clearance;
 }
@@ -142,6 +143,7 @@ export interface RabiolaWindState {
   voadaEmboloIntensity?: number;
   voadaSpinDir?: number;
   cameraPos?: { x: number; y: number; z: number };
+  frustum?: THREE.Frustum | null;
   solidObstacleResolver?: ((x: number, y: number, z: number) => Vec3Like | null) | null;
   obstacleResolver?: TailObstacleResolver | null;
 }
@@ -163,6 +165,7 @@ export class KiteRabiola {
   public readonly group: THREE.Group;
   private baseOptions: TailConfigOptions;
   private alternatingPalette = false;
+  private lastPaletteKey = '';
   private readonly _kiteVelScratch: Vec3Like = { x: 0, y: 0, z: 0 };
   private readonly _windVecScratch: Vec3Like = { x: 0, y: 0, z: 0 };
   private readonly _freeFallAnchorScratch: Vec3Like = { x: 0, y: 0, z: 0 };
@@ -245,6 +248,9 @@ export class KiteRabiola {
   public setColorPalette(palette: readonly string[]): void {
     const safe =
       palette.length > 0 ? [...palette] : [...TAIL_DEFAULT_CONFIG.colorPalette];
+    const key = safe.join('|');
+    if (this.alternatingPalette && key === this.lastPaletteKey) return;
+    this.lastPaletteKey = key;
     this.alternatingPalette = true;
     this.baseOptions = {
       ...this.baseOptions,
@@ -408,6 +414,7 @@ export class KiteRabiola {
       snagPin,
       wind.cameraPos,
       skipVisualUpload,
+      wind.frustum,
     );
   }
 

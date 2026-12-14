@@ -96,6 +96,7 @@ export interface KiteControlInput {
   modelId?: KiteModelId; // aerodynamic profile tuning per kite geometry
   customization?: KiteCustomizationConfig | null; // frame weights/dimensions affecting balance
   kiteScale?: number; // physical scale factor (e.g. 2.2 normal vs 2.95+ pipão/latão)
+  isRecoveryPull?: boolean; // true while holding [T] PUXAR LINHA during physical line recovery
 }
 
 /**
@@ -828,6 +829,18 @@ export function initKitePhysicsFromRecoveredVoada(
     voadaBicoAngVel?: number;
     rabiolaMeters?: number;
     initialRabiolaMeters?: number;
+    obstacleSnagged?: boolean;
+    treeSnagged?: boolean;
+    snagKind?: KitePhysicsState['snagKind'];
+    snagBy?: KitePhysicsState['snagBy'];
+    snagObstacleId?: string | null;
+    snagPartLabel?: string | null;
+    snagAnchor?: { x: number; y: number; z: number } | null;
+    snagNormal?: { x: number; y: number; z: number } | null;
+    snagTangent?: { x: number; y: number; z: number } | null;
+    snagResistance?: number;
+    snagRabiolaParamU?: number;
+    snagWindLoad?: number;
   },
   trailingLengthMeters: number,
   groundHeightFn: (x: number, z: number) => number = () => 0,
@@ -836,7 +849,12 @@ export function initKitePhysicsFromRecoveredVoada(
   const distToHand = Math.hypot(cutState.x - hand.x, cutState.y - hand.y, cutState.z - hand.z);
   const maxLen = Math.max(1.2, trailingLengthMeters);
   const minLen = Math.min(1.4, maxLen * 0.4);
-  const initLen = clamp(Math.max(distToHand + 0.15, Math.min(maxLen, distToHand + 0.45)), minLen, maxLen);
+  const hasObstacleSnag = Boolean(
+    (cutState.obstacleSnagged || cutState.treeSnagged) && cutState.snagAnchor,
+  );
+  const initLen = hasObstacleSnag
+    ? clamp(Math.max(distToHand + 0.15, Math.min(maxLen, trailingLengthMeters)), minLen, maxLen)
+    : clamp(Math.max(distToHand + 0.15, Math.min(maxLen, distToHand + 0.45)), minLen, maxLen);
 
   const stability = clamp(cutState.voadaStability ?? 0.65, 0.08, 1.0);
   const instability = clamp(1.0 - stability, 0, 1);
@@ -879,7 +897,33 @@ export function initKitePhysicsFromRecoveredVoada(
   kite.lostTimer = 0;
   kite.isRecoveredVoada = true;
   kite.voadaInstability = instability;
-  clearFlyingKiteObstacleSnagFields(kite);
+  if (hasObstacleSnag && cutState.snagAnchor) {
+    kite.obstacleSnagged = true;
+    kite.snagKind = cutState.snagKind ?? (cutState.treeSnagged ? 'tree_canopy' : 'roof');
+    kite.snagBy = cutState.snagBy ?? 'body';
+    kite.snagObstacleId = cutState.snagObstacleId ?? null;
+    kite.snagPartLabel = cutState.snagPartLabel ?? 'obstáculo';
+    kite.snagAnchor = {
+      x: cutState.snagAnchor.x,
+      y: cutState.snagAnchor.y,
+      z: cutState.snagAnchor.z,
+    };
+    kite.snagNormal = cutState.snagNormal
+      ? { x: cutState.snagNormal.x, y: cutState.snagNormal.y, z: cutState.snagNormal.z }
+      : { x: 0, y: 1, z: 0 };
+    kite.snagTangent = cutState.snagTangent
+      ? { x: cutState.snagTangent.x, y: cutState.snagTangent.y, z: cutState.snagTangent.z }
+      : null;
+    kite.snagResistance = Math.max(0.45, cutState.snagResistance ?? 0.9);
+    kite.snagWindLoad = Math.max(0, cutState.snagWindLoad ?? 0);
+    kite.snagRabiolaParamU = cutState.snagRabiolaParamU ?? 0.45;
+    kite.snagPullHoldSec = 0;
+    kite.snagWireStrain = 0;
+    kite.snagQuickTugPulse = 0;
+    kite.snagTapCooldownSec = 0;
+  } else {
+    clearFlyingKiteObstacleSnagFields(kite);
+  }
   kite.snagReleaseCooldownSec = 0;
   if (cutState.rabiolaMeters !== undefined) {
     kite.rabiolaMeters = cutState.rabiolaMeters;
@@ -1014,6 +1058,8 @@ export function stepKitePhysics(
     const resistance = Math.max(0.45, kite.snagResistance ?? 0.9);
     const minLine = kite.minLineLength ?? 3.0;
     const maxLine = kite.maxLineLength ?? KITE_PHYSICS_CONSTANTS.maxLineLength;
+    const isRecoveryPull = Boolean(input.isRecoveryPull);
+    const effectivePull = Boolean(input.isPulling || isRecoveryPull);
 
     const TAP_HOLD_THRESHOLD_SEC = 0.26;
     if ((kite.snagTapCooldownSec ?? 0) > 0) {
@@ -1021,9 +1067,9 @@ export function stepKitePhysics(
     }
     kite.snagQuickTugPulse = (kite.snagQuickTugPulse ?? 0) * Math.exp(-8.5 * dt);
 
-    if (input.isPulling && !kite.isPulling) enteredPuxao = true;
-    else if (!input.isPulling && kite.isPulling) enteredDesbique = true;
-    kite.isPulling = Boolean(input.isPulling);
+    if (effectivePull && !kite.isPulling) enteredPuxao = true;
+    else if (!effectivePull && kite.isPulling) enteredDesbique = true;
+    kite.isPulling = effectivePull;
     kite.desbiqueActive = !kite.isPulling;
     kite.isSpinning = Boolean(input.isSpinning);
 
@@ -1043,8 +1089,55 @@ export function stepKitePhysics(
     }
     const isSustainedWirePull =
       kite.snagKind === 'power_wire' &&
+      !isRecoveryPull &&
       kite.isPulling &&
       (kite.snagPullHoldSec ?? 0) >= TAP_HOLD_THRESHOLD_SEC;
+
+    // Wind + pull tug directions around the real contact point
+    const dxHand = hand.x - kite.x;
+    const dyHand = hand.y - kite.y;
+    const dzHand = hand.z - kite.z;
+    const distHand = Math.hypot(dxHand, dyHand, dzHand) || 1;
+    const dirHandX = dxHand / distHand;
+    const dirHandY = dyHand / distHand;
+    const dirHandZ = dzHand / distHand;
+    const dirDotNorm = dirHandX * norm.x + dirHandY * norm.y + dirHandZ * norm.z;
+
+    if (isRecoveryPull) {
+      // Holding [T] progressively takes in slack & slides the snagged kite tangentially along the obstacle/wire
+      const minRecoverLen = Math.max(minLine, distHand - 0.15);
+      kite.targetLineLength = clamp(
+        Math.min(kite.targetLineLength, Math.max(minRecoverLen, kite.lineLength - 2.6 * dt)),
+        minLine,
+        maxLine,
+      );
+
+      let slideX: number;
+      let slideY: number;
+      let slideZ: number;
+      if (kite.snagKind === 'power_wire' && kite.snagTangent) {
+        const tang = kite.snagTangent;
+        const tDot = dirHandX * tang.x + dirHandY * tang.y + dirHandZ * tang.z;
+        const sign = tDot >= 0 ? 1 : -1;
+        slideX = tang.x * sign;
+        slideY = tang.y * sign + dirHandY * 0.14;
+        slideZ = tang.z * sign;
+      } else {
+        const blockInward = Math.min(0, dirDotNorm);
+        slideX = dirHandX - norm.x * blockInward + norm.x * 0.16;
+        slideY = dirHandY - norm.y * blockInward + norm.y * 0.16;
+        slideZ = dirHandZ - norm.z * blockInward + norm.z * 0.16;
+      }
+      const slideLen = Math.hypot(slideX, slideY, slideZ);
+      if (slideLen > 1e-4) {
+        const slideSpeed =
+          clamp((0.55 + Math.max(0, dirDotNorm) * 0.45) / Math.max(0.65, resistance), 0.35, 1.05) *
+          dt;
+        anchor.x += (slideX / slideLen) * slideSpeed;
+        anchor.y = Math.max(groundHeightFn(anchor.x, anchor.z) + 0.45, anchor.y + (slideY / slideLen) * slideSpeed);
+        anchor.z += (slideZ / slideLen) * slideSpeed;
+      }
+    }
 
     // Line length adjustments still operate naturally while anchored
     if (input.reelInSteps > 0) {
@@ -1062,15 +1155,6 @@ export function stepKitePhysics(
     );
     kite.reelVelocity = dt > 1e-5 ? (prevLenSnag - kite.lineLength) / dt : 0;
 
-    // Wind + pull tug forces around the real contact point
-    const dxHand = hand.x - kite.x;
-    const dyHand = hand.y - kite.y;
-    const dzHand = hand.z - kite.z;
-    const distHand = Math.hypot(dxHand, dyHand, dzHand) || 1;
-    const dirHandX = dxHand / distHand;
-    const dirHandY = dyHand / distHand;
-    const dirHandZ = dzHand / distHand;
-
     const windHoriz = Math.hypot(kite.windX, kite.windZ);
     const wDirX = windHoriz > 0.1 ? kite.windX / windHoriz : 0;
     const wDirZ = windHoriz > 0.1 ? kite.windZ / windHoriz : 1;
@@ -1084,7 +1168,9 @@ export function stepKitePhysics(
     const tugPulse = kite.snagQuickTugPulse ?? 0;
     const holdExtra = isSustainedWirePull
       ? Math.min(0.24, ((kite.snagPullHoldSec ?? 0) - TAP_HOLD_THRESHOLD_SEC) * 0.22)
-      : 0;
+      : isRecoveryPull
+        ? Math.min(0.28, (kite.snagPullHoldSec ?? 0) * 0.22)
+        : 0;
     const tugOffset =
       (kite.isPulling ? 0.24 : kite.reelVelocity > 0.1 ? 0.14 : 0) +
       tugPulse * 0.24 +
@@ -1147,11 +1233,13 @@ export function stepKitePhysics(
     const rawTargetTension =
       0.24 +
       windHoriz * 0.025 +
-      (kite.isPulling ? (isSustainedWirePull ? 0.42 + sustainedRamp : 0.32) : 0) +
+      (kite.isPulling ? (isSustainedWirePull ? 0.42 + sustainedRamp : isRecoveryPull ? 0.48 : 0.32) : 0) +
       (kite.reelVelocity > 0.2 ? 0.24 : 0) +
       pullStretch;
     const tensionCap =
-      kite.snagKind === 'power_wire' && kite.isPulling && !isSustainedWirePull ? 0.66 : 1.0;
+      kite.snagKind === 'power_wire' && !isRecoveryPull && kite.isPulling && !isSustainedWirePull
+        ? 0.66
+        : 1.0;
     const targetTension = clamp(rawTargetTension, 0.12, tensionCap);
     kite.tension += (targetTension - kite.tension) * (1 - Math.exp(-(isSustainedWirePull ? 7.5 : 12.0) * dt));
     kite.wingFlex = clamp(0.18 + kite.tension * 0.62, 0, 0.92);
@@ -1172,21 +1260,29 @@ export function stepKitePhysics(
         };
       }
     } else {
-      // Quick light LMB taps, wind gusts, or tenteio work shake the kite loose without snapping the main line
+      // Quick light LMB taps, wind gusts, tenteio work, or [T] physical recovery pull shake the kite loose without snapping the main line
       const gustStress = Math.max(0, windHoriz - 8.2) * 0.32;
+      const recoveryWork = isRecoveryPull ? 0.85 + Math.max(0, dirDotNorm) * 0.45 : 0;
       const gentleWork =
+        recoveryWork +
         (kite.isSpinning ? 0.42 : 0) +
         (kite.reelVelocity > 0.2 ? 0.38 : 0) +
-        (kite.isPulling && kite.snagKind !== 'power_wire' ? 0.55 : 0);
+        (!isRecoveryPull && kite.isPulling && kite.snagKind !== 'power_wire' ? 0.55 : 0);
       kite.snagWindLoad = (kite.snagWindLoad ?? 0) + (gustStress + gentleWork) * dt;
     }
 
     const releaseThresh = 1.65 * resistance;
     if ((kite.snagWindLoad ?? 0) >= releaseThresh) {
       releaseFlyingKiteObstacleSnag(kite, 2.5);
-      kite.vx = dirHandX * 1.4 + kite.windX * 0.25;
-      kite.vy = -1.2;
-      kite.vz = dirHandZ * 1.4 + kite.windZ * 0.25;
+      if (isRecoveryPull) {
+        kite.vx = dirHandX * 1.65 + norm.x * 0.85 + kite.windX * 0.25;
+        kite.vy = Math.max(-0.45, dirHandY * 0.85 + norm.y * 0.65);
+        kite.vz = dirHandZ * 1.65 + norm.z * 0.85 + kite.windZ * 0.25;
+      } else {
+        kite.vx = dirHandX * 1.4 + kite.windX * 0.25;
+        kite.vy = -1.2;
+        kite.vz = dirHandZ * 1.4 + kite.windZ * 0.25;
+      }
       return {
         enteredDesbique,
         enteredPuxao,
@@ -1278,6 +1374,18 @@ export function stepKitePhysics(
     const nextTarget = Math.max(activeReelMinLine, baseTarget - crankMetersPerSec * dt);
     if (hasActiveSnag && nextTarget <= activeReelMinLine + 0.05) {
       reelResistanceForce = Math.max(reelResistanceForce, 0.42);
+    }
+    kite.targetLineLength = nextTarget;
+  } else if (input.isRecoveryPull && !input.titleTour && input.letOutSteps <= 0) {
+    // Holding [T] PUXAR LINHA smoothly reels in slack/line toward the player while respecting obstacle drape
+    const snagSpeedScale = hasActiveSnag
+      ? Math.max(0.24, 1 - clamp(snagContactEarly?.dragStrength ?? 0.6, 0.15, 1) * 0.65)
+      : 1.0;
+    const recoverMetersPerSec = 2.85 * reelSpeedMult * snagSpeedScale;
+    const baseTarget = Math.min(kite.targetLineLength, kite.lineLength);
+    const nextTarget = Math.max(activeReelMinLine, baseTarget - recoverMetersPerSec * dt);
+    if (hasActiveSnag && nextTarget <= activeReelMinLine + 0.05) {
+      reelResistanceForce = Math.max(reelResistanceForce, 0.34);
     }
     kite.targetLineLength = nextTarget;
   }
@@ -1753,15 +1861,27 @@ export function stepKitePhysics(
   ax += Math.sin(elapsedTime * 1.15 + eddyX) * 0.68 + Math.cos(elapsedTime * 2.4 + eddyX * 0.7) * 0.26;
   ay += Math.cos(elapsedTime * 1.45 + eddyX * 0.5) * 0.32 + Math.sin(elapsedTime * 2.35) * 0.14;
 
-  // Progressive reeling pulls the kite smoothly along the line toward the player (resist snag friction)
-  if (kite.reelVelocity > 0.05 && !hasActiveSnag) {
+  // Progressive reeling pulls the kite smoothly along the line toward the player (or contact bend when draped)
+  if (kite.reelVelocity > 0.05) {
     const reelPull = Math.min(
       KITE_PHYSICS_CONSTANTS.reelPullMaxAccel * reelSpeedMult,
       kite.reelVelocity * KITE_PHYSICS_CONSTANTS.reelPullGain * (0.75 + 0.25 * pullResponseMult),
     );
-    ax -= dirX * reelPull;
-    ay -= dirY * reelPull * 0.55;
-    az -= dirZ * reelPull;
+    if (!hasActiveSnag) {
+      ax -= dirX * reelPull;
+      ay -= dirY * reelPull * 0.55;
+      az -= dirZ * reelPull;
+    } else if (input.isRecoveryPull && snagContactEarly?.snagPoint) {
+      const sp = snagContactEarly.snagPoint;
+      const sx = sp.x - kite.x;
+      const sy = sp.y - kite.y;
+      const sz = sp.z - kite.z;
+      const sLen = Math.hypot(sx, sy, sz) || 1;
+      const pullFrac = 0.55;
+      ax += (sx / sLen) * reelPull * pullFrac;
+      ay += (sy / sLen) * reelPull * pullFrac * 0.65;
+      az += (sz / sLen) * reelPull * pullFrac;
+    }
   }
 
   // Line tension gently resists lateral drift when taut (skip while discharging excess line)

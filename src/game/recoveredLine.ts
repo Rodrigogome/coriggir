@@ -489,8 +489,9 @@ export type TActionDecision =
   | { action: 'none_nearby' };
 
 /**
- * Pure decision gate for pressing T: T NEVER auto-pulls a cut kite toward the player.
- * It strictly attempts to grab a reachable free trailing line, or reports why it cannot.
+ * Pure decision gate for pressing T: T NEVER teleports a cut kite toward the player.
+ * It allows physically grabbing any reachable trailing line segment (even when the kite
+ * is snagged on a wire, roof, building, or tree), or reports why it cannot.
  */
 export function resolveTActionDecision(params: {
   isFlyingKite: boolean;
@@ -505,13 +506,6 @@ export function resolveTActionDecision(params: {
     return { action: 'already_flying_own_kite' };
   }
   if (params.nearbyMatch) {
-    if (params.nearbyMatch.cutState.obstacleSnagged || params.nearbyMatch.cutState.treeSnagged) {
-      return {
-        action: 'blocked_snagged',
-        kiteName: params.nearbyMatch.cutState.kiteName,
-        snagHeight: params.nearbyMatch.cutState.snagHeightAboveGround ?? 4.0,
-      };
-    }
     return { action: 'grab', cutId: params.nearbyMatch.cutState.cutId };
   }
   if (params.nearbySnaggedKite) {

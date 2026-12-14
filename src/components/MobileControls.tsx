@@ -43,6 +43,7 @@ interface MobileControlsProps {
   onDesbique?: () => void;
   onCollectOrLaunch: () => void;
   onGrabTrailingLine?: () => void;
+  onGrabPullChange?: (held: boolean) => void;
   onTieRecoveredLine?: () => void;
   onBambooPoke?: () => void;
   onMarimbaPressStart?: () => void;
@@ -92,6 +93,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onDesbique,
   onCollectOrLaunch,
   onGrabTrailingLine,
+  onGrabPullChange,
   onTieRecoveredLine,
   onBambooPoke,
   onMarimbaPressStart,
@@ -898,14 +900,20 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             CUTUCAR BAMBU
           </button>
         )}
-        {nearbyGrabbableLineKiteName && onGrabTrailingLine && (
+        {(nearbyGrabbableLineKiteName || canTieRecoveredLine) && (onGrabPullChange || onGrabTrailingLine) && (
           <button
             type="button"
             data-testid="mobile-grab-line-btn"
-            onClick={onGrabTrailingLine}
+            onClick={() => {
+              if (!onGrabPullChange) onGrabTrailingLine?.();
+            }}
+            onPointerDown={() => onGrabPullChange?.(true)}
+            onPointerUp={() => onGrabPullChange?.(false)}
+            onPointerCancel={() => onGrabPullChange?.(false)}
+            onPointerLeave={() => onGrabPullChange?.(false)}
             className="px-3 h-9 rounded-lg bg-[#38BDF8] active:bg-[#7DD3FC] border-2 border-[#131E29] text-[#082F49] font-black text-[11px] tracking-wide shadow-md touch-none cursor-pointer"
           >
-            PEGAR LINHA
+            PUXAR LINHA
           </button>
         )}
         {canTieRecoveredLine && onTieRecoveredLine && (

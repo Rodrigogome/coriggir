@@ -4821,6 +4821,7 @@ export class KiteBotWorldManager {
     nodeCount: 0,
   };
   private readonly _obsPosScratch = { x: 0, y: 0, z: 0 };
+  private readonly _detachedRabWindScratch = { x: 0, y: 0, z: 0 };
   private readonly _rabCenterScratch = { x: 0, y: 0, z: 0 };
   private readonly _rabTopScratch = { x: 0, y: 0, z: 0 };
   private readonly _rabFaceScratch = { x: 0, y: 0, z: 1 };
@@ -7106,6 +7107,7 @@ export class KiteBotWorldManager {
         skipVisualUploads,
         hookedLinePin,
         obsPos ?? null,
+        cutObsIndex,
       );
 
       if (c.rabiola) {
@@ -7420,8 +7422,11 @@ export class KiteBotWorldManager {
           elapsedTime,
         );
         const drSnagPin = pieceRes.rabiolaPiecePins.get(dr.id) ?? null;
+        this._detachedRabWindScratch.x = drWind.windX;
+        this._detachedRabWindScratch.y = drWind.windY;
+        this._detachedRabWindScratch.z = drWind.windZ;
         dr.update(
-          { x: drWind.windX, y: drWind.windY, z: drWind.windZ },
+          this._detachedRabWindScratch,
           elapsedTime,
           dt,
           surfaceHeightAt,
@@ -8052,7 +8057,9 @@ export class KiteBotWorldManager {
       });
     }
     if (candidates.length === 0) return null;
-    return findNearestGrabbableTrailingLine(player, candidates);
+    return findNearestGrabbableTrailingLine(player, candidates, {
+      obstacleIndex: this.getEffectiveObstacleIndex(),
+    });
   }
 
   public setWorldTrees(trees: readonly TreeSpec[]): void {
@@ -8190,6 +8197,10 @@ export class KiteBotWorldManager {
     const state: CutKiteEntityState = {
       ...entry.state,
       customization: cloneCustomization(entry.state.customization),
+      snagAnchor: entry.state.snagAnchor ? { ...entry.state.snagAnchor } : null,
+      snagNormal: entry.state.snagNormal ? { ...entry.state.snagNormal } : null,
+      snagTangent: entry.state.snagTangent ? { ...entry.state.snagTangent } : null,
+      snagShoveOffset: entry.state.snagShoveOffset ? { ...entry.state.snagShoveOffset } : null,
     };
     const rabiolaSpinePositions =
       entry.rabiola && entry.rabiola.isInitialized()

@@ -21,7 +21,7 @@ import {
 } from './kiteLine';
 import { buildBrazilianKite, type BrazilianKiteInstance } from './kiteModel';
 import type { KitePhysicsState } from './kitePhysics';
-import { KiteRabiola, type RabiolaSnagPin } from './kiteRabiola';
+import { KiteRabiola, type RabiolaSnagPin, type RabiolaWindState } from './kiteRabiola';
 import { buildManualXepeiroActor, type ManualXepeiroActor } from './manualNpcVisuals';
 import { classifyEntityToMapZone } from './mapPartition';
 import type { MarimbaCharacterObstacle } from './marimbaPhysics';
@@ -1126,6 +1126,29 @@ export class KiteHunterWorldManager {
   private _hunterCandidatesScratch: CutKiteHunterCandidate[] = [];
   private _hunterCandidatePool: CutKiteHunterCandidate[] = [];
   private _externalBotsScratch: ExternalFlyingBotEntry[] = [];
+  private readonly _rabCenterScratch = { x: 0, y: 0, z: 0 };
+  private readonly _rabTopScratch = { x: 0, y: 0, z: 0 };
+  private readonly _rabFaceScratch = { x: 0, y: 0, z: 1 };
+  private readonly _rabPinPairScratch: RabiolaSnagPin[] = [];
+  private readonly _rabWindScratch: RabiolaWindState = {
+    windX: 0,
+    windY: 0,
+    windZ: 0,
+    kiteVx: 0,
+    kiteVy: 0,
+    kiteVz: 0,
+    desbiquePulse: 0,
+    isPulling: false,
+    desbiqueActive: false,
+    kiteBicoAngVel: 0,
+    tension: 0,
+    kiteCenterWorld: { x: 0, y: 0, z: 0 },
+    kiteTopWorld: { x: 0, y: 0, z: 0 },
+    kiteFaceNormal: { x: 0, y: 0, z: 1 },
+    kiteClearanceRadius: 0.58,
+    cameraPos: undefined,
+    obstacleResolver: null,
+  };
   private _externalBotCallbacks = new WeakMap<
     ManualXepeiroVisualSlot,
     {
@@ -1701,9 +1724,10 @@ export class KiteHunterWorldManager {
               v.rabiola.resetAt(_xpTmp1, _xpTmp2);
             } else {
               _xpTmp3.copy(v.kite.anchors.topTip).applyMatrix4(v.kite.group.matrixWorld);
-              const faceNx = Math.sin(kp.yaw) * Math.cos(kp.pitch);
+              const cosPitch = Math.cos(kp.pitch);
+              const faceNx = Math.sin(kp.yaw) * cosPitch;
               const faceNy = -Math.sin(kp.pitch);
-              const faceNz = Math.cos(kp.yaw) * Math.cos(kp.pitch);
+              const faceNz = Math.cos(kp.yaw) * cosPitch;
               const primaryRabPin = Array.isArray(v.lastRabiolaPin)
                 ? (v.lastRabiolaPin[0] ?? null)
                 : v.lastRabiolaPin;
@@ -1711,31 +1735,43 @@ export class KiteHunterWorldManager {
                 Array.isArray(v.lastRabiolaPin) && v.lastRabiolaPin.length > 1
                   ? v.lastRabiolaPin[1]
                   : null;
-              const effectiveRabPin =
-                primaryRabPin && extraRabPin
-                  ? [primaryRabPin, extraRabPin]
-                  : primaryRabPin;
+              let effectiveRabPin: RabiolaSnagPin | readonly RabiolaSnagPin[] | null = primaryRabPin;
+              if (primaryRabPin && extraRabPin) {
+                this._rabPinPairScratch.length = 2;
+                this._rabPinPairScratch[0] = primaryRabPin;
+                this._rabPinPairScratch[1] = extraRabPin;
+                effectiveRabPin = this._rabPinPairScratch;
+              }
+              this._rabCenterScratch.x = kp.x;
+              this._rabCenterScratch.y = kp.y;
+              this._rabCenterScratch.z = kp.z;
+              this._rabTopScratch.x = _xpTmp3.x;
+              this._rabTopScratch.y = _xpTmp3.y;
+              this._rabTopScratch.z = _xpTmp3.z;
+              this._rabFaceScratch.x = faceNx;
+              this._rabFaceScratch.y = faceNy;
+              this._rabFaceScratch.z = faceNz;
+              const rw = this._rabWindScratch;
+              rw.windX = kp.windX;
+              rw.windY = kp.windY;
+              rw.windZ = kp.windZ;
+              rw.kiteVx = kp.vx;
+              rw.kiteVy = kp.vy;
+              rw.kiteVz = kp.vz;
+              rw.desbiquePulse = kp.desbiquePulse;
+              rw.isPulling = kp.isPulling || Boolean(effectiveRabPin);
+              rw.desbiqueActive = kp.desbiqueActive;
+              rw.kiteBicoAngVel = kp.bicoAngVel;
+              rw.tension = kp.tension;
+              rw.kiteCenterWorld = this._rabCenterScratch;
+              rw.kiteTopWorld = this._rabTopScratch;
+              rw.kiteFaceNormal = this._rabFaceScratch;
+              rw.kiteClearanceRadius = 0.58;
+              rw.cameraPos = cameraPos;
+              rw.obstacleResolver = obstacleIndex ? obstacleIndex.rabiolaResolver : null;
               v.rabiola.update(
                 _xpTmp1,
-                {
-                  windX: kp.windX,
-                  windY: kp.windY,
-                  windZ: kp.windZ,
-                  kiteVx: kp.vx,
-                  kiteVy: kp.vy,
-                  kiteVz: kp.vz,
-                  desbiquePulse: kp.desbiquePulse,
-                  isPulling: kp.isPulling || Boolean(effectiveRabPin),
-                  desbiqueActive: kp.desbiqueActive,
-                  kiteBicoAngVel: kp.bicoAngVel,
-                  tension: kp.tension,
-                  kiteCenterWorld: { x: kp.x, y: kp.y, z: kp.z },
-                  kiteTopWorld: { x: _xpTmp3.x, y: _xpTmp3.y, z: _xpTmp3.z },
-                  kiteFaceNormal: { x: faceNx, y: faceNy, z: faceNz },
-                  kiteClearanceRadius: 0.58,
-                  cameraPos,
-                  obstacleResolver: obstacleIndex ? obstacleIndex.rabiolaResolver : null,
-                },
+                rw,
                 elapsedTime,
                 dt,
                 surfaceHeightAt,

@@ -15,7 +15,7 @@ import { findClosestPolylineCrossing, type Vec3 } from './kiteCruzo';
 import { kiteHasRabiola } from './kiteInventory';
 import { createDelicateThreadMaterial } from './kiteLine';
 import { buildBrazilianKite, type BrazilianKiteInstance } from './kiteModel';
-import { KiteRabiola } from './kiteRabiola';
+import { KiteRabiola, type RabiolaWindState } from './kiteRabiola';
 import type {
   CruzoSyncPair,
   KiteSyncPacket,
@@ -169,6 +169,33 @@ export class RemotePlayerWorldManager {
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpVecB = new THREE.Vector3();
   private readonly tmpVecC = new THREE.Vector3();
+  private readonly tmpVecD = new THREE.Vector3();
+  private readonly _rabCenterScratch = { x: 0, y: 0, z: 0 };
+  private readonly _rabFaceScratch = { x: 0, y: 0, z: 1 };
+  private readonly _rabWindScratch: RabiolaWindState = {
+    windX: 0,
+    windY: 0,
+    windZ: 0,
+    kiteVx: 0,
+    kiteVy: 0,
+    kiteVz: 0,
+    desbiquePulse: 0,
+    isPulling: false,
+    desbiqueActive: false,
+    tension: 0,
+    kiteCenterWorld: { x: 0, y: 0, z: 0 },
+    kiteFaceNormal: { x: 0, y: 0, z: 1 },
+  };
+  private readonly _cutRabWindScratch: RabiolaWindState = {
+    windX: 2.2,
+    windY: 0,
+    windZ: -2.2,
+    kiteVx: 0,
+    kiteVy: 0,
+    kiteVz: 0,
+    desbiquePulse: 0,
+    isPulling: false,
+  };
 
   constructor(scene: THREE.Scene, maxAnisotropy = 4, castShadow = false) {
     this.scene = scene;
@@ -692,26 +719,33 @@ export class RemotePlayerWorldManager {
         if (showRab) {
           const tailAnchorWorld = this.tmpVecC.copy(km.anchors.tailAnchor).applyMatrix4(km.group.matrixWorld);
           if (!entry.rabiolaInitialized) {
-            entry.rabiola.resetAt(tailAnchorWorld, KITE_LOCAL_FORWARD.clone().applyQuaternion(km.group.quaternion));
+            this.tmpVecD.copy(KITE_LOCAL_FORWARD).applyQuaternion(km.group.quaternion);
+            entry.rabiola.resetAt(tailAnchorWorld, this.tmpVecD);
             entry.rabiolaInitialized = true;
           }
-          const faceNormal = KITE_WORLD_UP.clone().applyQuaternion(km.group.quaternion);
+          const faceNormal = this.tmpVecD.copy(KITE_WORLD_UP).applyQuaternion(km.group.quaternion);
+          this._rabCenterScratch.x = ck.x;
+          this._rabCenterScratch.y = ck.y;
+          this._rabCenterScratch.z = ck.z;
+          this._rabFaceScratch.x = faceNormal.x;
+          this._rabFaceScratch.y = faceNormal.y;
+          this._rabFaceScratch.z = faceNormal.z;
+          const rw = this._rabWindScratch;
+          rw.windX = ck.windX;
+          rw.windY = ck.windY;
+          rw.windZ = ck.windZ;
+          rw.kiteVx = ck.vx;
+          rw.kiteVy = ck.vy;
+          rw.kiteVz = ck.vz;
+          rw.kiteCenterWorld = this._rabCenterScratch;
+          rw.kiteFaceNormal = this._rabFaceScratch;
+          rw.tension = ck.tension;
+          rw.isPulling = ck.isPulling;
+          rw.desbiqueActive = ck.desbiqueActive;
+          rw.desbiquePulse = ck.desbiquePulse;
           entry.rabiola.update(
             tailAnchorWorld,
-            {
-              windX: ck.windX,
-              windY: ck.windY,
-              windZ: ck.windZ,
-              kiteVx: ck.vx,
-              kiteVy: ck.vy,
-              kiteVz: ck.vz,
-              kiteCenterWorld: { x: ck.x, y: ck.y, z: ck.z },
-              kiteFaceNormal: { x: faceNormal.x, y: faceNormal.y, z: faceNormal.z },
-              tension: ck.tension,
-              isPulling: ck.isPulling,
-              desbiqueActive: ck.desbiqueActive,
-              desbiquePulse: ck.desbiquePulse,
-            },
+            rw,
             elapsedTime,
             dt,
             surfaceHeightAt,
@@ -763,21 +797,17 @@ export class RemotePlayerWorldManager {
       if (kiteHasRabiola(ck.modelId) && ck.rabiolaMeters > 0.2) {
         cEntry.rabiola.setVisible(true);
         if (!cEntry.rabiolaInitialized) {
-          cEntry.rabiola.resetAt(tailAnchorWorld, new THREE.Vector3(0, -1, 0));
+          this.tmpVecD.set(0, -1, 0);
+          cEntry.rabiola.resetAt(tailAnchorWorld, this.tmpVecD);
           cEntry.rabiolaInitialized = true;
         }
+        const cw = this._cutRabWindScratch;
+        cw.kiteVx = ck.vx;
+        cw.kiteVy = ck.vy;
+        cw.kiteVz = ck.vz;
         cEntry.rabiola.update(
           tailAnchorWorld,
-          {
-            windX: 2.2,
-            windY: 0,
-            windZ: -2.2,
-            kiteVx: ck.vx,
-            kiteVy: ck.vy,
-            kiteVz: ck.vz,
-            desbiquePulse: 0,
-            isPulling: false,
-          },
+          cw,
           elapsedTime,
           dt,
           surfaceHeightAt,

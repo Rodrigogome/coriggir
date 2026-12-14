@@ -3,6 +3,7 @@ import type { BoxCollider, CylinderCollider, PlayerState, TreeSpec } from './typ
 import type { AirborneLineLayout, AirborneLineSpan } from './recoveredLine';
 import { CANAVIAL_BOUNDS, getCaneVegetationAt } from './pipaoRabioludoLayout';
 import { queryTreesInBounds, type ColliderQueryFn } from './worldLayout';
+import type { WorldObstacleSnagIndex } from './obstacleSnag';
 
 const _nearbyTreeSpecsScratch: TreeSpec[] = [];
 const _nearbyWireIdxScratch: number[] = [];
@@ -3652,6 +3653,7 @@ export class CutTrailingLineSim {
     kiteLanded = false,
     branchPin: { x: number; y: number; z: number } | null = null,
     marimbaHookPin: MarimbaTrailingLinePin | null = null,
+    obstacleIndex: WorldObstacleSnagIndex | null = null,
   ): void {
     const dt = Math.min(Math.max(rawDt, 0), 0.05);
     if (dt <= 0) return;
@@ -3766,6 +3768,29 @@ export class CutTrailingLineSim {
       this.positions[idx + 2] = z + vz + az * dt * dt;
     }
 
+    const resolveSolidDrape = (dampOnContact: boolean): void => {
+      if (!obstacleIndex) return;
+      const maxObsY = obstacleIndex.maxSolidAndRabiolaY + 0.35;
+      for (let i = 1; i < N; i++) {
+        const idx = i * 3;
+        const ny = this.positions[idx + 1];
+        if (ny > maxObsY) continue;
+        const nx = this.positions[idx];
+        const nz = this.positions[idx + 2];
+        const clr = obstacleIndex.resolvePointSolidClearance(nx, ny, nz, 0.06);
+        if (clr.collided) {
+          this.positions[idx] = clr.x;
+          this.positions[idx + 1] = clr.y;
+          this.positions[idx + 2] = clr.z;
+          if (dampOnContact) {
+            this.prevPositions[idx] += (clr.x - this.prevPositions[idx]) * 0.35;
+            this.prevPositions[idx + 1] += (clr.y - this.prevPositions[idx + 1]) * 0.65;
+            this.prevPositions[idx + 2] += (clr.z - this.prevPositions[idx + 2]) * 0.35;
+          }
+        }
+      }
+    };
+
     const segLenSq = segLen * segLen;
     for (let iter = 0; iter < 8; iter++) {
       this.positions[0] = bridleKnot.x;
@@ -3816,6 +3841,13 @@ export class CutTrailingLineSim {
           }
         }
       }
+      if (obstacleIndex && iter === 4) {
+        resolveSolidDrape(false);
+      }
+    }
+
+    if (obstacleIndex) {
+      resolveSolidDrape(true);
     }
 
     for (let i = 1; i < N; i++) {
@@ -4117,6 +4149,7 @@ export class KiteTrailingLine {
     skipVisualUpload = false,
     marimbaHookPin: MarimbaTrailingLinePin | null = null,
     cameraPos: { x: number; y: number; z: number } | null = null,
+    obstacleIndex: WorldObstacleSnagIndex | null = null,
   ): void {
     if (!this.sim.initialized && this.sim.totalLengthMeters <= 0.05) {
       this.lineMesh.visible = false;
@@ -4132,6 +4165,7 @@ export class KiteTrailingLine {
       kiteLanded,
       branchPin,
       marimbaHookPin,
+      obstacleIndex,
     );
     if (!skipVisualUpload && this.lineMesh.visible) {
       (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;

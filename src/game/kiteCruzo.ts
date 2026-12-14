@@ -5131,7 +5131,7 @@ export const TRAILING_LINE_GRAB_CONSTANTS = {
   maxHorizReachM: 2.35,
   maxReachDist3DM: 2.25,
   minHeightBelowFeetM: 0.35,
-  maxHeightAboveFeetM: 2.45,
+  maxHeightAboveFeetM: 2.35,
   minTrailingLengthM: 0.5,
 };
 
@@ -5150,16 +5150,28 @@ export interface GrabbableTrailingLineMatch {
   paramU: number; // 0 = kite bridle knot, 1 = severed tip
 }
 
+export interface FindGrabbableTrailingLineOptions {
+  obstacleIndex?: WorldObstacleSnagIndex | null;
+  maxHeightAboveFeetM?: number;
+}
+
 /**
- * Finds the closest severed trailing line segment within arm's reach of the player
- * (either dragging along the ground or passing at reachable player height).
+ * Finds the most accessible severed trailing line segment within arm's reach of the player
+ * (evaluating 3D distance, reachable height, and solid obstacle occlusion — works for both
+ * free voadas and kites snagged on wires, roofs, buildings, antennas, or trees).
  */
 export function findNearestGrabbableTrailingLine(
   playerPos: Vec3,
   candidates: ReadonlyArray<GrabbableTrailingLineCandidate>,
+  options?: FindGrabbableTrailingLineOptions,
 ): GrabbableTrailingLineMatch | null {
   const reachBotY = playerPos.y + 0.02;
-  const reachTopY = playerPos.y + 2.25;
+  const reachTopY = playerPos.y + 2.15;
+  const maxHeightAboveFeet =
+    options?.maxHeightAboveFeetM ?? TRAILING_LINE_GRAB_CONSTANTS.maxHeightAboveFeetM;
+  const obstacleIndex = options?.obstacleIndex ?? null;
+  const handEyeY = playerPos.y + 1.25;
+
   let best: GrabbableTrailingLineMatch | null = null;
   let bestScore = Infinity;
 
@@ -5173,7 +5185,8 @@ export function findNearestGrabbableTrailingLine(
 
     const pos = c.trailingPositions;
     const span = c.trailingNodeCount - 1;
-    let closestDistSq = Infinity;
+    let candidateBestScore = Infinity;
+    let closestDist = Infinity;
     let closestPt: Vec3 | null = null;
     let closestU = 1;
 
@@ -5199,29 +5212,50 @@ export function findNearestGrabbableTrailingLine(
       if (
         horiz > TRAILING_LINE_GRAB_CONSTANTS.maxHorizReachM ||
         pt.y < playerPos.y - TRAILING_LINE_GRAB_CONSTANTS.minHeightBelowFeetM ||
-        pt.y > playerPos.y + TRAILING_LINE_GRAB_CONSTANTS.maxHeightAboveFeetM
+        pt.y > playerPos.y + maxHeightAboveFeet
       ) {
         continue;
       }
-      if (res.distSq < closestDistSq) {
-        closestDistSq = res.distSq;
+      const dist = Math.sqrt(res.distSq);
+      if (dist > TRAILING_LINE_GRAB_CONSTANTS.maxReachDist3DM) continue;
+      if (
+        obstacleIndex &&
+        dist > 0.35 &&
+        obstacleIndex.evaluateSolidSegmentBlock(
+          playerPos.x,
+          handEyeY,
+          playerPos.z,
+          pt.x,
+          pt.y,
+          pt.z,
+          0.12,
+        )
+      ) {
+        continue;
+      }
+
+      // Prefer segments comfortably within hand/chest reach over extreme overhead stretches
+      const heightPenalty =
+        pt.y > playerPos.y + 1.75 ? (pt.y - (playerPos.y + 1.75)) * 1.35 : 0;
+      const segScore = dist + heightPenalty;
+      if (segScore < candidateBestScore) {
+        candidateBestScore = segScore;
+        closestDist = dist;
         closestPt = pt;
         closestU = (i + res.t2) / span;
       }
     }
 
     if (!closestPt) continue;
-    const dist = Math.sqrt(closestDistSq);
-    if (dist > TRAILING_LINE_GRAB_CONSTANTS.maxReachDist3DM) continue;
 
-    // Slight preference for bot voada kites when distances are virtually tied
-    const score = dist + (st.fromPlayer ? 0.15 : 0);
+    // Slight preference for bot voada kites when accessibility scores are virtually tied
+    const score = candidateBestScore + (st.fromPlayer ? 0.12 : 0);
     if (score < bestScore) {
       bestScore = score;
       best = {
         cutState: st,
         contactPoint: closestPt,
-        distance: dist,
+        distance: closestDist,
         trailingLengthMeters: realLen,
         paramU: closestU,
       };

@@ -93,6 +93,72 @@ export interface TailLodDistances {
   far: number;
 }
 
+let sharedTailCameraZoom = 1.0;
+
+export function setSharedTailCameraZoom(zoomMultiplier: number): void {
+  sharedTailCameraZoom =
+    Number.isFinite(zoomMultiplier) && zoomMultiplier >= 1.0 ? zoomMultiplier : 1.0;
+}
+
+export function getSharedTailCameraZoom(): number {
+  return sharedTailCameraZoom;
+}
+
+export const RABIOLA_LOD_MIN_WORLD_GAP_SLOPE = 0.0033;
+
+export interface TailLodProfileOut {
+  effDist: number;
+  lodNear: number;
+  lodMid: number;
+  lodFar: number;
+  ribbonStride: number;
+  segStride: number;
+}
+
+export function computeTailLodProfile(
+  camDist: number,
+  activeZoom: number,
+  config: TailConfig,
+  actualRibbonCount: number,
+  out: TailLodProfileOut,
+): void {
+  const effDist = camDist / (activeZoom >= 1.0 ? activeZoom : 1.0);
+  const budget = config.performanceProfile === 'bot' ? getBotTailIterationBudget() : null;
+  const lodNear = budget ? Math.min(config.lodDistances.near, budget.lodNear) : config.lodDistances.near;
+  const lodMid = budget ? Math.min(config.lodDistances.mid, budget.lodMid) : config.lodDistances.mid;
+  const lodFar = budget ? Math.min(config.lodDistances.far, budget.lodFar) : config.lodDistances.far;
+
+  const spanFrac = Math.max(0.1, config.ribbonAttachmentEnd - config.ribbonAttachmentStart);
+  const ribbonStepMeters = (config.tailLength * spanFrac) / Math.max(1, actualRibbonCount);
+  const minWorldGap = effDist > lodNear ? effDist * RABIOLA_LOD_MIN_WORLD_GAP_SLOPE : 0;
+  const gapStride =
+    minWorldGap > 0
+      ? Math.max(1, Math.floor(minWorldGap / Math.max(0.06, ribbonStepMeters)))
+      : 1;
+
+  let ribbonStride = 1;
+  let segStride = 1;
+  if (effDist > 240) {
+    ribbonStride = Math.max(gapStride, 4);
+    segStride = 3;
+  } else if (effDist > lodFar) {
+    ribbonStride = Math.max(gapStride, 3);
+    segStride = 2;
+  } else if (effDist > lodMid) {
+    ribbonStride = Math.max(gapStride, 2);
+    segStride = 2;
+  }
+  const maxReadableStride = Math.max(1, Math.floor(actualRibbonCount / 7));
+  ribbonStride = Math.min(ribbonStride, maxReadableStride);
+
+  out.effDist = effDist;
+  out.lodNear = lodNear;
+  out.lodMid = lodMid;
+  out.lodFar = lodFar;
+  out.ribbonStride = ribbonStride;
+  out.segStride = segStride;
+}
+
 export interface TailConfig {
   /** Comprimento total da linha central da rabiola em metros. */
   tailLength: number;
