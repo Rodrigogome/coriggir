@@ -42,6 +42,9 @@ interface SettingsModalProps {
   onAudioPreview?: (draft: GameSettings) => void;
   onSaveImmediate?: (next: GameSettings) => void;
   initialTab?: SettingsTabId;
+  isFullscreen?: boolean;
+  showFullscreenToggle?: boolean;
+  onToggleFullscreen?: () => void;
 }
 
 const TABS: ReadonlyArray<{
@@ -75,6 +78,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onAudioPreview,
   onSaveImmediate,
   initialTab = 'graficos',
+  isFullscreen = false,
+  showFullscreenToggle = false,
+  onToggleFullscreen,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
   const [draft, setDraft] = useState<GameSettings>(() => ({
@@ -162,17 +168,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   return (
     <div
       data-testid="settings-modal"
-      className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-6 bg-[#06090F]/80"
+      className="fixed inset-0 z-40 flex items-center justify-center p-2 sm:p-6 bg-[#06090F]/80 safe-area-pad"
       role="dialog"
       aria-modal="true"
       aria-label="Configurações"
     >
-      <div className="w-full max-w-3xl max-h-[92vh] flex flex-col rounded-xl bg-[#14171D] border-2 border-white/15 shadow-[0_24px_64px_rgba(0,0,0,0.75)] text-white overflow-hidden">
+      <div className="w-full max-w-3xl max-h-[94dvh] flex flex-col rounded-xl bg-[#14171D] border-2 border-white/15 shadow-[0_24px_64px_rgba(0,0,0,0.75)] text-white overflow-hidden">
         {/* Header Bar */}
-        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 bg-[#191D25] border-b border-white/10">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-2.5 sm:py-3.5 bg-[#191D25] border-b border-white/10 shrink-0">
           <div className="flex items-center gap-3">
-            <Settings className="w-6 h-6 text-[#FACC15]" aria-hidden="true" />
-            <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white">
+            <Settings className="w-5 h-5 sm:w-6 sm:h-6 text-[#FACC15]" aria-hidden="true" />
+            <h2 className="text-lg sm:text-2xl font-black tracking-tight text-white">
               Configurações
             </h2>
           </div>
@@ -188,9 +194,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Body: Sidebar Categories + Right Controls Area */}
-        <div className="flex flex-col sm:flex-row flex-1 min-h-0">
+        <div className="flex flex-col min-[540px]:flex-row flex-1 min-h-0 overflow-hidden">
           {/* Left Categories */}
-          <aside className="sm:w-52 shrink-0 bg-[#101319] border-b sm:border-b-0 sm:border-r border-white/10 p-2.5 flex sm:flex-col gap-1.5 overflow-x-auto">
+          <aside className="min-[540px]:w-44 lg:w-52 shrink-0 bg-[#101319] border-b min-[540px]:border-b-0 min-[540px]:border-r border-white/10 p-2 sm:p-2.5 flex min-[540px]:flex-col gap-1.5 overflow-x-auto min-[540px]:overflow-y-auto no-scrollbar">
             {TABS.map(({ id, label, Icon }) => {
               const active = activeTab === id;
               return (
@@ -202,7 +208,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     setCapturingKey(null);
                     setActiveTab(id);
                   }}
-                  className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg text-sm font-extrabold whitespace-nowrap cursor-pointer ${
+                  className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs sm:text-sm font-extrabold whitespace-nowrap cursor-pointer shrink-0 ${
                     active
                       ? 'bg-[#FACC15] text-[#0E1218] shadow-[0_2px_10px_rgba(250,204,21,0.3)]'
                       : 'bg-[#181C24] hover:bg-[#222834] text-[#E2E8F0]'
@@ -220,7 +226,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </aside>
 
           {/* Right Settings Panel */}
-          <div className="flex-1 p-4 sm:p-6 overflow-y-auto space-y-5">
+          <div className="flex-1 min-h-0 p-3 sm:p-6 overflow-y-auto shop-catalog-scroll space-y-5">
             {activeTab === 'graficos' && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-[#101319] border border-white/10 text-xs">
@@ -832,7 +838,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 </div>
 
-                <div className="flex items-center justify-between gap-4 py-1.5">
+                <div className="flex items-center justify-between gap-4 py-1.5 border-b border-white/10">
                   <div>
                     <div className="text-sm font-bold">Guia Rápido no HUD</div>
                     <div className="text-xs text-[#94A3B8]">
@@ -854,13 +860,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {draft.showHelp ? 'Ligado' : 'Desligado'}
                   </button>
                 </div>
+
+                {showFullscreenToggle && onToggleFullscreen && (
+                  <div className="flex items-center justify-between gap-4 py-1.5">
+                    <div>
+                      <div className="text-sm font-bold">Modo Tela Cheia</div>
+                      <div className="text-xs text-[#94A3B8]">
+                        Expande o jogo por toda a tela na orientação horizontal
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="settings-fullscreen-btn"
+                      onClick={onToggleFullscreen}
+                      className={`px-4 py-1.5 rounded-lg text-xs font-black border cursor-pointer ${
+                        isFullscreen
+                          ? 'bg-[#38BDF8]/20 border-[#38BDF8] text-[#BAE6FD]'
+                          : 'bg-[#FACC15] border-[#0A0D12] text-[#0E1218]'
+                      }`}
+                    >
+                      {isFullscreen ? 'Sair da Tela Cheia' : 'Ativar Tela Cheia'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
         </div>
 
         {/* Footer Actions: Restaurar Padrões & Aplicar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5 bg-[#101319] border-t border-white/10">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-2.5 sm:py-3.5 bg-[#101319] border-t border-white/10 shrink-0">
           <button
             type="button"
             data-testid="settings-reset-btn"

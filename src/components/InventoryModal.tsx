@@ -403,14 +403,14 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
       aria-modal="true"
       aria-label="Inventário"
       data-testid="inventory-modal"
-      className="fixed inset-0 z-40 flex items-center justify-center bg-[#090D14]/75 p-3 sm:p-5"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-[#090D14]/75 p-1.5 sm:p-5 safe-area-pad"
     >
-      <div className="w-full max-w-[900px] rounded-2xl bg-[#161A22] border border-[#2C3340] shadow-[0_24px_64px_rgba(0,0,0,0.72)] text-white flex flex-col overflow-hidden">
+      <div className="w-full max-w-[900px] max-h-[94dvh] rounded-2xl bg-[#161A22] border border-[#2C3340] shadow-[0_24px_64px_rgba(0,0,0,0.72)] text-white flex flex-col overflow-hidden">
         {/* Top Bar matching Reference Image 4 */}
-        <header className="flex items-center justify-between px-5 pt-4 pb-3 bg-[#1A1F29] border-b border-[#262C38]">
-          <div className="flex items-center gap-3">
+        <header className="shrink-0 flex items-center justify-between px-3.5 sm:px-5 py-2.5 sm:py-3.5 bg-[#1A1F29] border-b border-[#262C38]">
+          <div className="flex items-center gap-2.5 sm:gap-3">
             {/* White Backpack Icon */}
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path
                 d="M9 6V5a3 3 0 0 1 6 0v1"
                 stroke="#FFFFFF"
@@ -439,13 +439,13 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
               />
               <line x1="12" y1="12" x2="12" y2="14.5" stroke="#FFFFFF" strokeWidth="1.8" strokeLinecap="round" />
             </svg>
-            <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
+            <h2 className="text-lg sm:text-2xl font-extrabold tracking-tight text-white">
               Inventário
             </h2>
           </div>
 
-          <div className="flex items-center gap-3">
-            <div className="px-3 py-1 rounded-lg bg-[#0E1E24] border border-[#22C55E]/60 text-xs font-black text-[#4ADE80] tabular-nums">
+          <div className="flex items-center gap-2.5 sm:gap-3">
+            <div className="px-2.5 sm:px-3 py-1 rounded-lg bg-[#0E1E24] border border-[#22C55E]/60 text-xs font-black text-[#4ADE80] tabular-nums">
               R$ {inventory.coins}
             </div>
             <button
@@ -453,7 +453,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
               aria-label="Fechar inventário"
               data-testid="inventory-close-btn"
               onClick={onClose}
-              className="w-9 h-9 rounded-lg bg-[#DC2626] hover:bg-[#EF4444] border border-[#F87171]/50 text-white flex items-center justify-center shadow cursor-pointer"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-[#DC2626] hover:bg-[#EF4444] border border-[#F87171]/50 text-white flex items-center justify-center shadow cursor-pointer touch-manipulation"
             >
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round">
                 <line x1="6" y1="6" x2="18" y2="18" />
@@ -463,11 +463,11 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
           </div>
         </header>
 
-        {/* 7 Category Tabs */}
+        {/* Category Tabs */}
         <div
           role="tablist"
           aria-label="Categorias do inventário"
-          className="grid grid-cols-4 sm:flex sm:items-center gap-1.5 px-5 pt-3.5 pb-2 bg-[#161A22]"
+          className="shrink-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar px-3.5 sm:px-5 pt-2 sm:pt-3.5 pb-2 bg-[#161A22]"
         >
           {TABS.map((tab) => {
             const active = activeTab === tab.id;
@@ -479,7 +479,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                 aria-selected={active}
                 data-testid={`inv-tab-${tab.id}`}
                 onClick={() => handleSelectTab(tab.id)}
-                className={`relative sm:flex-1 flex items-center justify-center gap-1.5 h-11 px-2.5 rounded-lg text-xs font-bold border transition cursor-pointer whitespace-nowrap ${
+                className={`relative shrink-0 lg:flex-1 flex items-center justify-center gap-1.5 h-9 sm:h-11 px-2.5 rounded-lg text-xs font-bold border transition cursor-pointer whitespace-nowrap touch-manipulation ${
                   active
                     ? 'bg-gradient-to-b from-[#0A84FF] to-[#0066E6] border-[#38BDF8]/60 text-white shadow-[0_4px_14px_rgba(10,132,255,0.35)]'
                     : 'bg-[#1D222D] hover:bg-[#252B38] border-[#2C3340] text-[#E2E8F0]'
@@ -499,12 +499,12 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
         </div>
 
         {/* Main Content Panel */}
-        <div className="px-5 py-3 space-y-3">
+        <div className="flex-1 min-h-0 overflow-y-auto shop-catalog-scroll px-3.5 sm:px-5 py-2 sm:py-3 space-y-2.5 sm:space-y-3">
           {activeTab !== 'rabiolas' ? (
             <>
               {/* 6-Column Slot Grid matching Reference Image 4 */}
-              <div className="rounded-xl bg-[#11141B] border border-[#232833] p-3">
-                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5 max-h-[280px] overflow-y-auto pr-1">
+              <div className="rounded-xl bg-[#11141B] border border-[#232833] p-2.5 sm:p-3">
+                <div className="grid grid-cols-3 min-[540px]:grid-cols-6 gap-2 sm:gap-2.5 max-h-[175px] sm:max-h-[280px] overflow-y-auto shop-catalog-scroll pr-1">
                   {Array.from({ length: slotCount }).map((_, idx) => {
                     if (activeTab === 'pipas' || activeTab === 'raias') {
                       const item = activeKiteList[idx];
@@ -1175,7 +1175,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
             /* 5. RABIOLAS TAB — Cumulative Stock, Owned Colors/Combinations & Kite Rabiola Length */
             <div
               data-testid="panel-rabiolas"
-              className="rounded-xl bg-[#11141B] border border-[#232833] p-3 space-y-2.5 max-h-[540px] overflow-y-auto"
+              className="rounded-xl bg-[#11141B] border border-[#232833] p-3 space-y-2.5"
             >
               {/* Always-visible Stock + Owned Colors/Combinations Panel */}
               <div
@@ -1519,7 +1519,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
         </div>
 
         {/* Bottom Capacity Counter matching Reference Image 4 */}
-        <footer className="flex items-center justify-between px-5 py-3 bg-[#13171F] border-t border-[#242A36] text-sm font-bold text-[#E2E8F0]">
+        <footer className="shrink-0 flex items-center justify-between px-3.5 sm:px-5 py-2 sm:py-3 bg-[#13171F] border-t border-[#242A36] text-xs sm:text-sm font-bold text-[#E2E8F0]">
           <div className="flex items-center gap-2.5 tabular-nums" data-testid="inventory-capacity">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path
@@ -1534,7 +1534,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
               {totalUsed} / {inventory.maxSlots}
             </span>
           </div>
-          <span className="text-xs font-semibold text-[#94A3B8]">
+          <span className="text-[11px] sm:text-xs font-semibold text-[#94A3B8]">
             Pressione [I] ou [ESC] para fechar
           </span>
         </footer>

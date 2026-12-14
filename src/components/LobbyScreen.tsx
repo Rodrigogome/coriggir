@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Globe, LogOut, Play, Settings, Trophy, User } from 'lucide-react';
+import { Globe, LogOut, Maximize2, Minimize2, Play, Settings, Trophy, User } from 'lucide-react';
 import { LOBBY_BACKGROUND_IMAGE } from '../game/gameSettings';
 import { ReiDaPipaLogo } from './ReiDaPipaLogo';
 
@@ -12,6 +12,9 @@ interface LobbyScreenProps {
   onExit: () => void;
   onUserGesture: () => void;
   disableEnterShortcut?: boolean;
+  isFullscreen?: boolean;
+  showFullscreenToggle?: boolean;
+  onToggleFullscreen?: () => void;
 }
 
 export const LobbyScreen: React.FC<LobbyScreenProps> = ({
@@ -23,6 +26,9 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   onExit,
   onUserGesture,
   disableEnterShortcut = false,
+  isFullscreen = false,
+  showFullscreenToggle = false,
+  onToggleFullscreen,
 }) => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -44,7 +50,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
     <div
       data-testid="lobby-screen"
       onPointerDown={onUserGesture}
-      className="fixed inset-0 z-20 flex flex-col justify-between p-4 sm:p-10 bg-[#0F1E33] overflow-hidden"
+      className="fixed inset-0 z-20 flex flex-col justify-between p-4 sm:p-10 [@media(max-height:500px)]:p-3 bg-[#0F1E33] overflow-hidden safe-area-pad"
     >
       {/* Exact User-Provided Lobby Background Image (undistorted cover framing across resolutions) */}
       <img
@@ -63,16 +69,34 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
       />
       <div
         aria-hidden="true"
-        className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#070B12]/75 via-[#070B12]/30 to-transparent pointer-events-none"
+        className="absolute inset-x-0 bottom-0 h-20 [@media(max-height:500px)]:h-12 bg-gradient-to-t from-[#070B12]/75 via-[#070B12]/30 to-transparent pointer-events-none"
       />
 
-      {/* Top-Left Featured Logo + Main Vertical Menu without covering character or wall art */}
-      <div className="relative z-10 flex flex-col items-start max-w-md pt-1 sm:pt-2">
-        <ReiDaPipaLogo className="w-52 sm:w-[350px] h-auto drop-shadow-[0_12px_26px_rgba(0,0,0,0.55)]" />
+      {/* Top-Right Fullscreen Button for Mobile / Touch */}
+      {showFullscreenToggle && onToggleFullscreen && (
+        <button
+          type="button"
+          data-testid="lobby-fullscreen-btn"
+          aria-label={isFullscreen ? 'Sair da tela cheia' : 'Ativar tela cheia'}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onUserGesture();
+            onToggleFullscreen();
+          }}
+          className="absolute top-3 right-3 sm:top-6 sm:right-6 z-20 inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#0E1218]/90 hover:bg-[#19202B] border-2 border-[#FACC15]/80 text-[#FACC15] text-xs font-black shadow-lg cursor-pointer"
+        >
+          {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+          <span>{isFullscreen ? 'Sair Tela Cheia' : 'Tela Cheia'}</span>
+        </button>
+      )}
+
+      {/* Top-Left Featured Logo + Main Menu without covering character or wall art */}
+      <div className="relative z-10 flex flex-col items-start max-w-md [@media(max-height:500px)]:max-w-[440px] pt-1 sm:pt-2 [@media(max-height:500px)]:pt-0">
+        <ReiDaPipaLogo className="w-52 sm:w-[350px] [@media(max-height:500px)]:w-44 h-auto drop-shadow-[0_12px_26px_rgba(0,0,0,0.55)]" />
 
         <nav
           aria-label="Menu Principal"
-          className="mt-3 sm:mt-6 w-full max-w-[235px] sm:max-w-[300px] flex flex-col gap-2 sm:gap-2.5"
+          className="mt-3 sm:mt-6 [@media(max-height:500px)]:mt-2.5 w-full max-w-[235px] sm:max-w-[300px] [@media(max-height:500px)]:max-w-[430px] flex flex-col [@media(max-height:500px)]:grid [@media(max-height:500px)]:grid-cols-2 gap-2 sm:gap-2.5 [@media(max-height:500px)]:gap-2"
         >
           {/* JOGAR (Primary Yellow Button) */}
           <button
@@ -83,9 +107,9 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               onUserGesture();
               onPlay();
             }}
-            className="group w-full flex items-center gap-3 sm:gap-3.5 px-4 sm:px-5 py-2.5 sm:py-3.5 rounded-lg bg-[#FACC15] hover:bg-[#FDE047] active:translate-y-0.5 text-[#0E1218] font-black text-lg sm:text-xl tracking-wide border-2 border-[#0B0E14] shadow-[0_5px_0_#A16207,0_14px_24px_rgba(0,0,0,0.45)] transition-all duration-150 hover:translate-x-1 cursor-pointer"
+            className="group w-full flex items-center gap-3 sm:gap-3.5 px-4 sm:px-5 [@media(max-height:500px)]:px-3 py-2.5 sm:py-3.5 [@media(max-height:500px)]:py-2 rounded-lg bg-[#FACC15] hover:bg-[#FDE047] active:translate-y-0.5 text-[#0E1218] font-black text-lg sm:text-xl [@media(max-height:500px)]:text-base tracking-wide border-2 border-[#0B0E14] shadow-[0_5px_0_#A16207,0_14px_24px_rgba(0,0,0,0.45)] transition-all duration-150 hover:translate-x-1 cursor-pointer"
           >
-            <Play className="w-5 h-5 sm:w-6 sm:h-6 fill-[#0E1218] text-[#0E1218] transition-transform duration-150 group-hover:scale-110" />
+            <Play className="w-5 h-5 sm:w-6 sm:h-6 [@media(max-height:500px)]:w-4 [@media(max-height:500px)]:h-4 fill-[#0E1218] text-[#0E1218] transition-transform duration-150 group-hover:scale-110" />
             <span>Jogar</span>
           </button>
 
@@ -98,13 +122,13 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               onUserGesture();
               onOpenMultiplayer();
             }}
-            className="group w-full flex items-center justify-between gap-2 px-4 sm:px-5 py-2.5 sm:py-3 rounded-lg bg-[#0E1218]/95 hover:bg-[#19202B] active:translate-y-0.5 text-white font-black text-sm sm:text-lg tracking-wide border-2 border-[#FACC15]/85 hover:border-[#FDE047] shadow-[0_8px_18px_rgba(0,0,0,0.5)] transition-all duration-150 hover:translate-x-1 cursor-pointer"
+            className="group w-full flex items-center justify-between gap-2 px-4 sm:px-5 [@media(max-height:500px)]:px-3 py-2.5 sm:py-3 [@media(max-height:500px)]:py-2 rounded-lg bg-[#0E1218]/95 hover:bg-[#19202B] active:translate-y-0.5 text-white font-black text-sm sm:text-lg [@media(max-height:500px)]:text-xs tracking-wide border-2 border-[#FACC15]/85 hover:border-[#FDE047] shadow-[0_8px_18px_rgba(0,0,0,0.5)] transition-all duration-150 hover:translate-x-1 cursor-pointer"
           >
-            <span className="flex items-center gap-3 sm:gap-3.5">
+            <span className="flex items-center gap-3 sm:gap-3.5 [@media(max-height:500px)]:gap-2 min-w-0">
               <Globe className="w-4 h-4 sm:w-5 sm:h-5 text-[#FACC15] group-hover:text-[#FDE047] transition-colors shrink-0" />
-              <span>MULTIPLAYER</span>
+              <span className="truncate">MULTIPLAYER</span>
             </span>
-            <span className="px-1.5 py-0.5 rounded bg-[#FACC15] text-[#0B0E14] text-[10px] font-black uppercase tracking-wider">
+            <span className="px-1.5 py-0.5 rounded bg-[#FACC15] text-[#0B0E14] text-[9px] sm:text-[10px] font-black uppercase tracking-wider shrink-0">
               ONLINE
             </span>
           </button>
@@ -118,7 +142,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               onUserGesture();
               onCustomizeCharacter();
             }}
-            className="group w-full flex items-center gap-3 sm:gap-3.5 px-4 sm:px-5 py-2.5 sm:py-3 rounded-lg bg-[#161B24]/95 hover:bg-[#1F2633] active:translate-y-0.5 text-white font-extrabold text-sm sm:text-lg border border-white/20 hover:border-[#38BDF8]/85 shadow-[0_8px_18px_rgba(0,0,0,0.45)] transition-all duration-150 hover:translate-x-1 cursor-pointer"
+            className="group w-full flex items-center gap-3 sm:gap-3.5 [@media(max-height:500px)]:gap-2 px-4 sm:px-5 [@media(max-height:500px)]:px-3 py-2.5 sm:py-3 [@media(max-height:500px)]:py-2 rounded-lg bg-[#161B24]/95 hover:bg-[#1F2633] active:translate-y-0.5 text-white font-extrabold text-sm sm:text-lg [@media(max-height:500px)]:text-xs border border-white/20 hover:border-[#38BDF8]/85 shadow-[0_8px_18px_rgba(0,0,0,0.45)] transition-all duration-150 hover:translate-x-1 cursor-pointer"
           >
             <User className="w-4 h-4 sm:w-5 sm:h-5 text-[#38BDF8] group-hover:text-[#7DD3FC] transition-colors shrink-0" />
             <span className="truncate">Personalizar Personagem</span>
@@ -133,9 +157,9 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               onUserGesture();
               onOpenSettings();
             }}
-            className="group w-full flex items-center gap-3 sm:gap-3.5 px-4 sm:px-5 py-2.5 sm:py-3 rounded-lg bg-[#161B24]/95 hover:bg-[#1F2633] active:translate-y-0.5 text-white font-extrabold text-sm sm:text-lg border border-white/20 hover:border-[#FACC15]/80 shadow-[0_8px_18px_rgba(0,0,0,0.45)] transition-all duration-150 hover:translate-x-1 cursor-pointer"
+            className="group w-full flex items-center gap-3 sm:gap-3.5 [@media(max-height:500px)]:gap-2 px-4 sm:px-5 [@media(max-height:500px)]:px-3 py-2.5 sm:py-3 [@media(max-height:500px)]:py-2 rounded-lg bg-[#161B24]/95 hover:bg-[#1F2633] active:translate-y-0.5 text-white font-extrabold text-sm sm:text-lg [@media(max-height:500px)]:text-xs border border-white/20 hover:border-[#FACC15]/80 shadow-[0_8px_18px_rgba(0,0,0,0.45)] transition-all duration-150 hover:translate-x-1 cursor-pointer"
           >
-            <Settings className="w-4 h-4 sm:w-5 sm:h-5 text-[#F1F5F9] group-hover:text-[#FACC15] transition-colors" />
+            <Settings className="w-4 h-4 sm:w-5 sm:h-5 text-[#F1F5F9] group-hover:text-[#FACC15] transition-colors shrink-0" />
             <span>Configurações</span>
           </button>
 
@@ -148,9 +172,9 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               onUserGesture();
               onOpenCredits();
             }}
-            className="group w-full flex items-center gap-3 sm:gap-3.5 px-4 sm:px-5 py-2.5 sm:py-3 rounded-lg bg-[#161B24]/95 hover:bg-[#1F2633] active:translate-y-0.5 text-white font-extrabold text-sm sm:text-lg border border-white/20 hover:border-[#FACC15]/80 shadow-[0_8px_18px_rgba(0,0,0,0.45)] transition-all duration-150 hover:translate-x-1 cursor-pointer"
+            className="group w-full flex items-center gap-3 sm:gap-3.5 [@media(max-height:500px)]:gap-2 px-4 sm:px-5 [@media(max-height:500px)]:px-3 py-2.5 sm:py-3 [@media(max-height:500px)]:py-2 rounded-lg bg-[#161B24]/95 hover:bg-[#1F2633] active:translate-y-0.5 text-white font-extrabold text-sm sm:text-lg [@media(max-height:500px)]:text-xs border border-white/20 hover:border-[#FACC15]/80 shadow-[0_8px_18px_rgba(0,0,0,0.45)] transition-all duration-150 hover:translate-x-1 cursor-pointer"
           >
-            <Trophy className="w-4 h-4 sm:w-5 sm:h-5 text-[#F1F5F9] group-hover:text-[#FACC15] transition-colors" />
+            <Trophy className="w-4 h-4 sm:w-5 sm:h-5 text-[#F1F5F9] group-hover:text-[#FACC15] transition-colors shrink-0" />
             <span>Créditos</span>
           </button>
 
@@ -163,16 +187,16 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               onUserGesture();
               onExit();
             }}
-            className="group w-full flex items-center gap-3 sm:gap-3.5 px-4 sm:px-5 py-2.5 sm:py-3 rounded-lg bg-[#161B24]/95 hover:bg-[#271B20] active:translate-y-0.5 text-[#F1F5F9] hover:text-white font-extrabold text-sm sm:text-lg border border-white/20 hover:border-[#EF4444]/70 shadow-[0_8px_18px_rgba(0,0,0,0.45)] transition-all duration-150 hover:translate-x-1 cursor-pointer"
+            className="group w-full flex items-center gap-3 sm:gap-3.5 [@media(max-height:500px)]:gap-2 px-4 sm:px-5 [@media(max-height:500px)]:px-3 py-2.5 sm:py-3 [@media(max-height:500px)]:py-2 rounded-lg bg-[#161B24]/95 hover:bg-[#271B20] active:translate-y-0.5 text-[#F1F5F9] hover:text-white font-extrabold text-sm sm:text-lg [@media(max-height:500px)]:text-xs border border-white/20 hover:border-[#EF4444]/70 shadow-[0_8px_18px_rgba(0,0,0,0.45)] transition-all duration-150 hover:translate-x-1 cursor-pointer"
           >
-            <LogOut className="w-4 h-4 sm:w-5 sm:h-5 text-[#E2E8F0] group-hover:text-[#F87171] transition-colors" />
+            <LogOut className="w-4 h-4 sm:w-5 sm:h-5 text-[#E2E8F0] group-hover:text-[#F87171] transition-colors shrink-0" />
             <span>Sair</span>
           </button>
         </nav>
       </div>
 
       {/* Subtle footer caption */}
-      <div className="relative z-10 flex items-center justify-between text-xs font-bold text-white [text-shadow:0_2px_6px_rgba(0,0,0,0.9)]">
+      <div className="relative z-10 flex items-center justify-between text-[11px] sm:text-xs font-bold text-white [text-shadow:0_2px_6px_rgba(0,0,0,0.9)]">
         <span>Bairro Aberto &amp; Pipão Rabioludo · Simulador Brasileiro 3D</span>
       </div>
     </div>

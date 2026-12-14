@@ -132,7 +132,9 @@ export const MultiplayerChatHud: React.FC<MultiplayerChatHudProps> = ({
       {/* Top-Right Compact Room Bar (below utility buttons) */}
       <div
         data-testid="mp-room-hud-bar"
-        className="fixed top-[68px] right-3 sm:right-5 flex items-center gap-1.5 pointer-events-auto"
+        className={`fixed ${
+          isTouchLayout ? 'top-[48px] right-2' : 'top-[68px] right-3 sm:right-5'
+        } flex items-center gap-1.5 pointer-events-auto`}
       >
         <div className="px-2.5 py-1.5 rounded-lg bg-[#0B0E14]/92 border border-[#FACC15]/70 text-white text-[11px] font-bold flex items-center gap-2 shadow-[0_6px_16px_rgba(0,0,0,0.45)]">
           <span className="w-2 h-2 rounded-full bg-[#4ADE80]" />
@@ -156,7 +158,7 @@ export const MultiplayerChatHud: React.FC<MultiplayerChatHudProps> = ({
             if (document.pointerLockElement) document.exitPointerLock?.();
             setPlayersOpen((v) => !v);
           }}
-          className="h-8 px-2.5 rounded-lg bg-[#0B0E14]/92 hover:bg-[#19202D] border border-white/25 text-white text-[11px] font-black flex items-center gap-1.5 shadow cursor-pointer"
+          className="h-8 px-2.5 rounded-lg bg-[#0B0E14]/92 hover:bg-[#19202D] border border-white/25 text-white text-[11px] font-black flex items-center gap-1.5 shadow cursor-pointer touch-manipulation"
         >
           <Users className="w-3.5 h-3.5 text-[#FACC15]" />
           <span className="hidden sm:inline">Jogadores</span>
@@ -170,7 +172,7 @@ export const MultiplayerChatHud: React.FC<MultiplayerChatHudProps> = ({
               e.currentTarget.blur();
               setChatCollapsed((v) => !v);
             }}
-            className="h-8 px-2.5 rounded-lg bg-[#0B0E14]/92 border border-white/25 text-white text-[11px] font-black flex items-center gap-1 cursor-pointer"
+            className="h-8 px-2.5 rounded-lg bg-[#0B0E14]/92 border border-white/25 text-white text-[11px] font-black flex items-center gap-1 cursor-pointer touch-manipulation"
           >
             <MessageSquare className="w-3.5 h-3.5 text-[#FACC15]" />
           </button>
@@ -185,7 +187,7 @@ export const MultiplayerChatHud: React.FC<MultiplayerChatHudProps> = ({
             e.currentTarget.blur();
             onLeaveRoomToLobby();
           }}
-          className="h-8 px-2.5 rounded-lg bg-[#271418]/92 hover:bg-[#3A1C22] border border-[#EF4444]/60 text-[#FCA5A5] text-[11px] font-black flex items-center gap-1 shadow cursor-pointer"
+          className="h-8 px-2.5 rounded-lg bg-[#271418]/92 hover:bg-[#3A1C22] border border-[#EF4444]/60 text-[#FCA5A5] text-[11px] font-black flex items-center gap-1 shadow cursor-pointer touch-manipulation"
         >
           <LogOut className="w-3.5 h-3.5" />
           <span className="hidden sm:inline">Sair</span>
@@ -196,7 +198,9 @@ export const MultiplayerChatHud: React.FC<MultiplayerChatHudProps> = ({
       {playersOpen && (
         <div
           data-testid="mp-players-drawer"
-          className="fixed top-[108px] right-3 sm:right-5 w-80 max-w-[calc(100vw-24px)] rounded-xl bg-[#0E1218]/95 border-2 border-[#FACC15] p-3.5 text-white shadow-[0_18px_48px_rgba(0,0,0,0.75)] pointer-events-auto"
+          className={`fixed ${
+            isTouchLayout ? 'top-[86px] right-2 max-h-[68dvh] flex flex-col overflow-hidden' : 'top-[108px] right-3 sm:right-5'
+          } w-80 max-w-[calc(100vw-24px)] rounded-xl bg-[#0E1218]/95 border-2 border-[#FACC15] p-3.5 text-white shadow-[0_18px_48px_rgba(0,0,0,0.75)] pointer-events-auto`}
         >
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
             <div>
@@ -276,7 +280,7 @@ export const MultiplayerChatHud: React.FC<MultiplayerChatHudProps> = ({
             </form>
           )}
 
-          <div className="mt-2.5 space-y-1.5 max-h-60 overflow-y-auto pr-1">
+          <div className="mt-2.5 space-y-1.5 max-h-60 min-h-0 overflow-y-auto shop-catalog-scroll pr-1">
             {room.players.map((p) => {
               const isSelf = p.id === localId;
               const isMuted = mpState.mutedPlayerIds.includes(p.id);
@@ -333,19 +337,19 @@ export const MultiplayerChatHud: React.FC<MultiplayerChatHudProps> = ({
         </div>
       )}
 
-      {/* Bottom-Left Room Chat */}
+      {/* Bottom-Left Room Chat (Top-Right Drawer on Touch Layout to avoid Joystick/HUD overlap) */}
       {!chatCollapsed && (
         <div
           data-testid="mp-chat-panel"
           className={`fixed ${
-            isTouchLayout ? 'top-[108px] left-3 w-72' : 'bottom-12 left-3 w-80'
+            isTouchLayout ? 'top-[86px] right-2 w-72 max-w-[calc(100vw-16px)]' : 'bottom-12 left-3 w-80'
           } rounded-xl border transition-colors pointer-events-auto ${
             chatFocused
               ? 'bg-[#0B0E14]/94 border-[#FACC15] shadow-[0_12px_32px_rgba(0,0,0,0.65)]'
               : 'bg-[#0B0E14]/65 border-white/15'
           }`}
         >
-          <div className="px-3 pt-2 pb-1 max-h-36 overflow-y-auto space-y-1 text-xs">
+          <div className="px-3 pt-2 pb-1 max-h-32 sm:max-h-36 overflow-y-auto shop-catalog-scroll space-y-1 text-xs">
             {visibleMessages.length === 0 ? (
               <div className="text-[11px] text-[#94A3B8]">
                 Chat da sala · Pressione [Y] ou [Enter] para conversar.

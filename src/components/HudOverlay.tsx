@@ -1,4 +1,5 @@
 import React from 'react';
+import { Maximize2, Minimize2 } from 'lucide-react';
 import { formatKeyCodeLabel } from '../game/gameSettings';
 import type { GameSettings, HudSnapshot } from '../game/types';
 
@@ -6,6 +7,8 @@ interface HudOverlayProps {
   hud: HudSnapshot;
   settings: GameSettings;
   isTouchLayout: boolean;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
   onToggleMute: () => void;
   onToggleHelp: () => void;
   onPause: () => void;
@@ -17,6 +20,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   hud,
   settings,
   isTouchLayout,
+  isFullscreen = false,
+  onToggleFullscreen,
   onToggleMute,
   onToggleHelp,
   onPause,
@@ -47,10 +52,16 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       </div>
 
       {/* Top Perimeter Clusters */}
-      <div className="flex items-start justify-between gap-2 p-3 sm:p-5">
+      <div
+        className={`flex items-start justify-between gap-2 ${
+          isTouchLayout ? 'p-2 safe-area-pad' : 'p-3 sm:p-5'
+        }`}
+      >
         {/* Top-Left World-Matched Location & Compass Badge */}
         <div
-          className="max-w-[calc(100vw-164px)] sm:max-w-xs px-2.5 sm:px-3.5 py-2 rounded-lg bg-[#162230]/90 border-2 border-[#EAB308]/80 shadow-[0_4px_14px_rgba(0,0,0,0.35)] text-[#FFFBEB]"
+          className={`max-w-[calc(100vw-196px)] sm:max-w-xs ${
+            isTouchLayout ? 'px-2 py-1' : 'px-2.5 sm:px-3.5 py-2'
+          } rounded-lg bg-[#162230]/90 border-2 border-[#EAB308]/80 shadow-[0_4px_14px_rgba(0,0,0,0.35)] text-[#FFFBEB]`}
           data-testid="hud-location"
           data-near-shop={String(hud.nearShopCounter)}
           data-near-bike-shop={String(hud.nearBikeShopCounter)}
@@ -70,14 +81,18 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           data-bot-line-max={hud.botMaxLineMax}
         >
           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-            <span className="shrink-0 inline-flex items-center justify-center w-7 h-7 rounded bg-[#EAB308] text-[#131E29] font-black text-xs tabular-nums border border-[#131E29]">
+            <span
+              className={`shrink-0 inline-flex items-center justify-center ${
+                isTouchLayout ? 'w-6 h-6 text-[11px]' : 'w-7 h-7 text-xs'
+              } rounded bg-[#EAB308] text-[#131E29] font-black tabular-nums border border-[#131E29]`}
+            >
               {hud.compassLabel}
             </span>
             <div className="min-w-0">
-              <div className="text-xs sm:text-sm font-extrabold tracking-wide leading-tight truncate">
+              <div className="text-[11px] sm:text-sm font-extrabold tracking-wide leading-tight truncate">
                 {hud.zone}
               </div>
-              <div className="text-[11px] font-semibold text-[#FDE68A] tabular-nums leading-tight mt-0.5 truncate">
+              <div className="text-[10px] sm:text-[11px] font-semibold text-[#FDE68A] tabular-nums leading-tight mt-0.5 truncate">
                 Rumo {hud.compassDeg}° · Alt {hud.altitude}m
                 {hud.isSprinting ? ' · Correndo' : ''}
               </div>
@@ -86,11 +101,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
 
         {/* Top-Right Balance + FPS (if enabled) + Compact Utility Icon Buttons */}
-        <div className="flex items-center gap-2 pointer-events-auto">
+        <div className={`flex items-center ${isTouchLayout ? 'gap-1.5' : 'gap-2'} pointer-events-auto`}>
           {settings.showFps && hud.fps != null && (
             <div
               data-testid="hud-fps"
-              className="h-10 px-2.5 rounded-lg bg-[#162230]/90 border-2 border-[#FACC15]/70 text-[#FACC15] flex items-center shadow-[0_4px_10px_rgba(0,0,0,0.3)] text-xs font-black tabular-nums"
+              className={`${
+                isTouchLayout ? 'h-8 px-2 text-[11px]' : 'h-10 px-2.5 text-xs'
+              } rounded-lg bg-[#162230]/90 border-2 border-[#FACC15]/70 text-[#FACC15] flex items-center shadow-[0_4px_10px_rgba(0,0,0,0.3)] font-black tabular-nums`}
             >
               {hud.fps} FPS
             </div>
@@ -139,7 +156,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 e.currentTarget.blur();
                 onToggleCameraMode();
               }}
-              className={`h-10 px-2.5 rounded-lg border-2 flex items-center gap-1.5 shadow-[0_4px_10px_rgba(0,0,0,0.3)] cursor-pointer text-xs font-black ${
+              className={`${
+                isTouchLayout ? 'h-8 px-2 text-[11px]' : 'h-10 px-2.5 text-xs'
+              } rounded-lg border-2 flex items-center gap-1.5 shadow-[0_4px_10px_rgba(0,0,0,0.3)] cursor-pointer font-black ${
                 hud.cameraMode === 'kite_cam'
                   ? 'bg-[#2C1842]/95 hover:bg-[#3B2158] border-[#C084FC] text-[#E9D5FF]'
                   : hud.cameraMode === 'third_person'
@@ -154,7 +173,28 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                     ? '3ª'
                     : '1ª'}
               </span>
-              <span className="hidden sm:inline text-[10px] opacity-80">[C]</span>
+              {!isTouchLayout && <span className="hidden sm:inline text-[10px] opacity-80">[C]</span>}
+            </button>
+          )}
+
+          {isTouchLayout && onToggleFullscreen && (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-fullscreen-btn"
+              aria-label={isFullscreen ? 'Sair da tela cheia' : 'Entrar em tela cheia'}
+              title={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleFullscreen();
+              }}
+              className={`w-8 h-8 rounded-lg border-2 flex items-center justify-center shadow-[0_4px_10px_rgba(0,0,0,0.3)] cursor-pointer ${
+                isFullscreen
+                  ? 'bg-[#0F2A3A]/95 border-[#38BDF8] text-[#7DD3FC]'
+                  : 'bg-[#162230]/90 hover:bg-[#1E2F42] border-[#E2E8F0]/40 text-[#FFFBEB]'
+              }`}
+            >
+              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
             </button>
           )}
 
@@ -167,16 +207,18 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               e.currentTarget.blur();
               onToggleMute();
             }}
-            className="w-10 h-10 rounded-lg bg-[#162230]/90 hover:bg-[#1E2F42] border-2 border-[#E2E8F0]/40 text-[#FFFBEB] flex items-center justify-center shadow-[0_4px_10px_rgba(0,0,0,0.3)] cursor-pointer"
+            className={`${
+              isTouchLayout ? 'w-8 h-8' : 'w-10 h-10'
+            } rounded-lg bg-[#162230]/90 hover:bg-[#1E2F42] border-2 border-[#E2E8F0]/40 text-[#FFFBEB] flex items-center justify-center shadow-[0_4px_10px_rgba(0,0,0,0.3)] cursor-pointer`}
           >
             {settings.muted ? (
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+              <svg width={isTouchLayout ? 16 : 20} height={isTouchLayout ? 16 : 20} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                 <path d="M11 5L6 9H2v6h4l5 4V5z" />
                 <line x1="23" y1="9" x2="17" y2="15" />
                 <line x1="17" y1="9" x2="23" y2="15" />
               </svg>
             ) : (
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+              <svg width={isTouchLayout ? 16 : 20} height={isTouchLayout ? 16 : 20} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                 <path d="M11 5L6 9H2v6h4l5 4V5z" />
                 <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
                 <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
@@ -193,7 +235,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               e.currentTarget.blur();
               onToggleHelp();
             }}
-            className="w-10 h-10 rounded-lg bg-[#162230]/90 hover:bg-[#1E2F42] border-2 border-[#E2E8F0]/40 text-[#FFFBEB] font-black text-sm flex items-center justify-center shadow-[0_4px_10px_rgba(0,0,0,0.3)] cursor-pointer"
+            className={`${
+              isTouchLayout ? 'w-8 h-8 text-xs' : 'w-10 h-10 text-sm'
+            } rounded-lg bg-[#162230]/90 hover:bg-[#1E2F42] border-2 border-[#E2E8F0]/40 text-[#FFFBEB] font-black flex items-center justify-center shadow-[0_4px_10px_rgba(0,0,0,0.3)] cursor-pointer`}
           >
             ?
           </button>
@@ -207,9 +251,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               e.currentTarget.blur();
               onPause();
             }}
-            className="w-10 h-10 rounded-lg bg-[#162230]/90 hover:bg-[#1E2F42] border-2 border-[#EAB308]/80 text-[#FACC15] flex items-center justify-center shadow-[0_4px_10px_rgba(0,0,0,0.3)] cursor-pointer"
+            className={`${
+              isTouchLayout ? 'w-8 h-8' : 'w-10 h-10'
+            } rounded-lg bg-[#162230]/90 hover:bg-[#1E2F42] border-2 border-[#EAB308]/80 text-[#FACC15] flex items-center justify-center shadow-[0_4px_10px_rgba(0,0,0,0.3)] cursor-pointer`}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+            <svg width={isTouchLayout ? 15 : 18} height={isTouchLayout ? 15 : 18} viewBox="0 0 24 24" fill="currentColor">
               <rect x="6" y="4" width="4" height="16" rx="1" />
               <rect x="14" y="4" width="4" height="16" rx="1" />
             </svg>
@@ -304,7 +350,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         data-marimba-deployed={hud.marimbaDeployedM ?? 0}
         className={
           isTouchLayout
-            ? 'fixed top-[62px] left-3 px-2 py-1.5 rounded-lg bg-[#162230]/88 border-2 border-[#EAB308]/75 shadow-[0_4px_12px_rgba(0,0,0,0.32)] text-[#FFFBEB] w-[180px]'
+            ? 'fixed top-[50px] left-2 px-2 py-1 rounded-lg bg-[#162230]/88 border-2 border-[#EAB308]/75 shadow-[0_4px_12px_rgba(0,0,0,0.32)] text-[#FFFBEB] w-[172px]'
             : 'fixed top-[74px] left-3 px-3 py-2 rounded-lg bg-[#162230]/90 border-2 border-[#EAB308]/80 shadow-[0_6px_16px_rgba(0,0,0,0.38)] text-[#FFFBEB] w-[272px]'
         }
       >

@@ -471,7 +471,7 @@ export const MobileHudCustomizer: React.FC<MobileHudCustomizerProps> = ({
       <div
         ref={stageRef}
         data-testid="hud-editor-stage"
-        className="relative w-full h-64 sm:h-72 rounded-xl overflow-hidden border-2 border-white/15 bg-gradient-to-b from-[#2A6DB8] via-[#6AAEE0] to-[#3B5F39] shadow-inner select-none touch-none"
+        className="relative w-full h-48 sm:h-64 lg:h-72 rounded-xl overflow-hidden border-2 border-white/15 bg-gradient-to-b from-[#2A6DB8] via-[#6AAEE0] to-[#3B5F39] shadow-inner select-none touch-none"
       >
         {/* Horizon & Center Safe Grid Guides */}
         <div
@@ -501,7 +501,7 @@ export const MobileHudCustomizer: React.FC<MobileHudCustomizerProps> = ({
       {fullScreenEdit && (
         <div
           data-testid="hud-editor-fullscreen-overlay"
-          className="fixed inset-0 z-50 bg-gradient-to-b from-[#164173]/95 via-[#285E8F]/92 to-[#203824]/95 backdrop-blur-sm select-none touch-none"
+          className="fixed inset-0 z-50 bg-gradient-to-b from-[#164173]/95 via-[#285E8F]/92 to-[#203824]/95 backdrop-blur-sm select-none touch-none safe-area-pad"
         >
           <div ref={fullStageRef} className="relative w-full h-full">
             {/* Center Floating Inspector Toolbar */}

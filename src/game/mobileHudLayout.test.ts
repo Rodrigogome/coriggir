@@ -26,9 +26,11 @@ import {
   WALK_SPEED,
 } from './physics';
 import {
+  applyKiteSideTenteio,
   createInitialKiteState,
   stepKitePhysics,
 } from './kitePhysics';
+import { isPortraitViewport } from './mobileFullscreen';
 
 function rectsOverlap(
   a: { left: number; top: number; right: number; bottom: number },
@@ -54,16 +56,18 @@ test('Etapa 11 — HUD sem pipa inclui apenas os controles iniciais e exclui bot
     'money',
     'settings',
     'kiteAction',
+    'zoomIn',
+    'zoomOut',
   ] as const) {
     assert.ok(stowedIds.includes(required), `Esperado ${required} no HUD sem pipa`);
   }
-  for (const flightOnly of ['pull', 'spin', 'desbicar', 'reel', 'descarregar'] as const) {
+  for (const flightOnly of ['pull', 'spin', 'desbicar', 'reel', 'descarregar', 'tenteioLeft', 'tenteioRight'] as const) {
     assert.ok(!stowedIds.includes(flightOnly), `${flightOnly} não deve aparecer sem pipa no alto`);
   }
   assert.equal(stowedIds.length, STOWED_WIDGET_IDS.length);
 });
 
-test('Etapa 11 — HUD de voo inclui Puxar, Girar, Descarregar, Enrolar e Desbicar', () => {
+test('Etapa 11 — HUD de voo inclui Puxar, Girar, Descarregar, Enrolar, Desbicar, Zoom e Tenteio lateral', () => {
   const flyingIds = getWidgetIdsForHudState('flying');
   for (const required of [
     'joystick',
@@ -79,6 +83,10 @@ test('Etapa 11 — HUD de voo inclui Puxar, Girar, Descarregar, Enrolar e Desbic
     'desbicar',
     'reel',
     'descarregar',
+    'zoomIn',
+    'zoomOut',
+    'tenteioLeft',
+    'tenteioRight',
   ] as const) {
     assert.ok(flyingIds.includes(required), `Esperado ${required} no HUD de voo`);
   }
@@ -93,6 +101,7 @@ test('Etapa 11 — Layout padrão sem sobreposições em múltiplas resoluções
     { name: 'Phone Grande 430x932', width: 430, height: 932 },
     { name: 'Landscape Compacto 640x360', width: 640, height: 360 },
     { name: 'Landscape iPhone 844x390', width: 844, height: 390 },
+    { name: 'Landscape Grande 932x430', width: 932, height: 430 },
   ];
 
   for (const vp of viewports) {
@@ -297,3 +306,35 @@ test('Etapa 11 — Ações reais de Andar, Correr Mais Rápido, Puxar, Girar, De
   assert.equal(kite.desbiqueSide, sideBefore >= 0 ? -1 : 1, 'Desbicar deve alternar o lado real de giro');
   assert.equal(kite.isSpinning, true, 'Modo girar deve continuar ativo ao desbicar');
 });
+
+test('Mobile Landscape & Touch Physics — Tenteio lateral esquerdo/direito e verificação de orientação retrato/paisagem', () => {
+  const player = createInitialPlayerState();
+  const kite = createInitialKiteState(player);
+
+  // Sem pipa no alto não deve aplicar tenteio
+  kite.mode = 'stowed';
+  assert.equal(applyKiteSideTenteio(kite, -1), false);
+
+  kite.mode = 'flying';
+  kite.isPulling = true;
+  assert.equal(applyKiteSideTenteio(kite, 1), false, 'Durante puxão contínuo, tenteio lateral não deve disparar');
+
+  kite.isPulling = false;
+  const startAngle = kite.bicoAngle;
+  assert.equal(applyKiteSideTenteio(kite, -1, 1), true);
+  assert.equal(kite.desbiqueSide, -1);
+  assert.equal(kite.desbiqueActive, true);
+  assert.ok(kite.desbiquePulse > 0.25);
+  assert.ok(kite.bicoAngVel < 0);
+  assert.notEqual(kite.bicoAngle, startAngle);
+
+  assert.equal(applyKiteSideTenteio(kite, 1, 0.8), true);
+  assert.equal(kite.desbiqueSide, 1);
+  assert.ok(kite.bicoAngVel > -4.4);
+
+  // Detecção de orientação horizontal vs vertical
+  assert.equal(isPortraitViewport(390, 844), true);
+  assert.equal(isPortraitViewport(844, 390), false);
+  assert.equal(isPortraitViewport(640, 360), false);
+});
+

@@ -199,31 +199,31 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
   return (
     <div
       data-testid="multiplayer-modal"
-      className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-5 bg-[#05070B]/85 overflow-y-auto"
+      className="fixed inset-0 z-40 flex items-center justify-center p-1.5 sm:p-5 bg-[#05070B]/85 safe-area-pad"
       role="dialog"
       aria-modal="true"
       aria-label="Menu Multiplayer"
     >
-      <div className="w-full max-w-5xl rounded-xl bg-[#11141B] border-2 border-[#FACC15] shadow-[0_24px_70px_rgba(0,0,0,0.85)] text-white overflow-hidden my-auto flex flex-col max-h-[92vh]">
+      <div className="w-full max-w-5xl rounded-xl bg-[#11141B] border-2 border-[#FACC15] shadow-[0_24px_70px_rgba(0,0,0,0.85)] text-white overflow-hidden flex flex-col max-h-[94dvh]">
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 px-5 py-3.5 bg-[#0B0E14] border-b border-white/15">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-lg bg-[#FACC15] text-[#0B0E14] flex items-center justify-center shrink-0">
-              <Globe className="w-5 h-5 stroke-[2.4]" />
+        <div className="shrink-0 flex items-center justify-between gap-2 sm:gap-3 px-3.5 sm:px-5 py-2.5 sm:py-3.5 bg-[#0B0E14] border-b border-white/15">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-[#FACC15] text-[#0B0E14] flex items-center justify-center shrink-0">
+              <Globe className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.4]" />
             </div>
             <div className="min-w-0">
-              <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[#FACC15]">
+              <div className="text-[9px] sm:text-[10px] font-black uppercase tracking-[0.2em] text-[#FACC15]">
                 Rei da Pipa 3D · Online
               </div>
-              <h2 className="text-lg sm:text-xl font-black tracking-tight text-white truncate">
+              <h2 className="text-base sm:text-xl font-black tracking-tight text-white truncate">
                 MULTIPLAYER EM TEMPO REAL
               </h2>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <div
-              className={`px-2.5 py-1 rounded-md text-[11px] font-black border ${
+              className={`px-2 sm:px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-black border ${
                 mpState.connected
                   ? 'bg-[#0D2116] border-[#22C55E]/60 text-[#4ADE80]'
                   : 'bg-[#261B12] border-[#FACC15]/50 text-[#FDE047]'
@@ -238,7 +238,7 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
               data-testid="mp-close-btn"
               onClick={onClose}
               aria-label="Fechar Multiplayer"
-              className="w-9 h-9 rounded-lg bg-[#1A202C] hover:bg-[#262E3E] border border-white/15 flex items-center justify-center text-white cursor-pointer"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-[#1A202C] hover:bg-[#262E3E] border border-white/15 flex items-center justify-center text-white cursor-pointer touch-manipulation"
             >
               <X className="w-4 h-4" />
             </button>
@@ -246,7 +246,7 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto shop-catalog-scroll p-3 sm:p-6 space-y-3 sm:space-y-4">
           {/* Account Identification Bar */}
           {!account ? (
             <div className="rounded-xl bg-[#0B0E14] border border-white/15 p-4 sm:p-5">
@@ -489,7 +489,7 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
                     Jogadores na Sala ({activeRoom.players.length}/{activeRoom.maxPlayers})
                   </span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-56 overflow-y-auto pr-1">
+                <div className="grid grid-cols-1 min-[540px]:grid-cols-2 lg:grid-cols-3 gap-2 max-h-56 overflow-y-auto shop-catalog-scroll pr-1">
                   {activeRoom.players.map((p) => (
                     <div
                       key={p.id}
@@ -555,7 +555,7 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
             <div className="space-y-4">
               {/* Navigation Tabs */}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap gap-2">
+                <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar max-w-full">
                   <button
                     type="button"
                     data-testid="mp-tab-browse"
@@ -563,7 +563,7 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
                       setTab('browse');
                       setRoomError(null);
                     }}
-                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-black border cursor-pointer ${
+                    className={`shrink-0 whitespace-nowrap inline-flex items-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-black border cursor-pointer touch-manipulation ${
                       tab === 'browse'
                         ? 'bg-[#FACC15] text-[#0B0E14] border-[#FACC15]'
                         : 'bg-[#181D27] text-white border-white/15 hover:border-white/40'
@@ -580,7 +580,7 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
                       setTab('private');
                       setRoomError(null);
                     }}
-                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-black border cursor-pointer ${
+                    className={`shrink-0 whitespace-nowrap inline-flex items-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-black border cursor-pointer touch-manipulation ${
                       tab === 'private'
                         ? 'bg-[#FACC15] text-[#0B0E14] border-[#FACC15]'
                         : 'bg-[#181D27] text-white border-white/15 hover:border-white/40'
@@ -597,7 +597,7 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
                       setTab('create');
                       setRoomError(null);
                     }}
-                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-black border cursor-pointer ${
+                    className={`shrink-0 whitespace-nowrap inline-flex items-center gap-2 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-black border cursor-pointer touch-manipulation ${
                       tab === 'create'
                         ? 'bg-[#FACC15] text-[#0B0E14] border-[#FACC15]'
                         : 'bg-[#181D27] text-white border-white/15 hover:border-white/40'
@@ -679,7 +679,7 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
                       </button>
                     </div>
                   ) : (
-                    <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                    <div className="space-y-2 max-h-72 overflow-y-auto shop-catalog-scroll pr-1">
                       {filteredRooms.map((room) => (
                         <div
                           key={room.id}
@@ -876,7 +876,7 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
                     <label className="block text-[11px] font-bold uppercase tracking-wider text-[#94A3B8] mb-2">
                       Selecione o Mapa da Sala
                     </label>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div className="grid grid-cols-1 min-[540px]:grid-cols-3 gap-2.5 sm:gap-3">
                       {MULTIPLAYER_MAPS.map((m) => {
                         const selected = createMapId === m.id;
                         return (

@@ -1,6 +1,8 @@
 import React from 'react';
 import {
   ArrowDownToLine,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
   Backpack,
   Coins,
@@ -11,6 +13,8 @@ import {
   SlidersHorizontal,
   Wind,
   Zap,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type { KiteFlightMode } from '../game/kitePhysics';
 import type { MobileHudWidgetId } from '../game/mobileHudLayout';
@@ -242,6 +246,54 @@ export const MobileHudWidgetView: React.FC<{
       >
         <ArrowDownToLine className="w-4 h-4 text-[#38BDF8]" />
         <span className="text-[9.5px] leading-none tracking-wide uppercase">Enrolar</span>
+      </div>
+    );
+  }
+
+  if (widgetId === 'zoomIn') {
+    return (
+      <div
+        style={{ width: widthPx, height: heightPx }}
+        className={`rounded-xl bg-[#162230]/92 active:bg-[#23364B] border-2 border-[#38BDF8]/80 text-[#E0F2FE] flex items-center justify-center gap-1 shadow-[0_4px_12px_rgba(0,0,0,0.4)] font-black ${editRing}`}
+      >
+        <ZoomIn className="w-3.5 h-3.5 text-[#38BDF8]" />
+        <span className="text-[10px] leading-none">+</span>
+      </div>
+    );
+  }
+
+  if (widgetId === 'zoomOut') {
+    return (
+      <div
+        style={{ width: widthPx, height: heightPx }}
+        className={`rounded-xl bg-[#162230]/92 active:bg-[#23364B] border-2 border-[#94A3B8]/70 text-[#E2E8F0] flex items-center justify-center gap-1 shadow-[0_4px_12px_rgba(0,0,0,0.4)] font-black ${editRing}`}
+      >
+        <ZoomOut className="w-3.5 h-3.5 text-[#CBD5E1]" />
+        <span className="text-[10px] leading-none">-</span>
+      </div>
+    );
+  }
+
+  if (widgetId === 'tenteioLeft') {
+    return (
+      <div
+        style={{ width: widthPx, height: heightPx }}
+        className={`rounded-xl bg-[#162230]/92 active:bg-[#EAB308] active:text-[#0E1218] border-2 border-[#FACC15]/85 text-[#FEF08A] flex flex-col items-center justify-center gap-0.5 shadow-[0_4px_12px_rgba(0,0,0,0.42)] font-black ${editRing}`}
+      >
+        <ArrowLeft className="w-4 h-4 stroke-[2.8]" />
+        <span className="text-[8px] leading-none tracking-wide uppercase">Tenteio</span>
+      </div>
+    );
+  }
+
+  if (widgetId === 'tenteioRight') {
+    return (
+      <div
+        style={{ width: widthPx, height: heightPx }}
+        className={`rounded-xl bg-[#162230]/92 active:bg-[#EAB308] active:text-[#0E1218] border-2 border-[#FACC15]/85 text-[#FEF08A] flex flex-col items-center justify-center gap-0.5 shadow-[0_4px_12px_rgba(0,0,0,0.42)] font-black ${editRing}`}
+      >
+        <ArrowRight className="w-4 h-4 stroke-[2.8]" />
+        <span className="text-[8px] leading-none tracking-wide uppercase">Tenteio</span>
       </div>
     );
   }

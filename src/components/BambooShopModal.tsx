@@ -90,47 +90,47 @@ export const BambooShopModal: React.FC<BambooShopModalProps> = ({
       aria-modal="true"
       aria-label="Barraca de Bambu do Festival"
       data-testid="bamboo-shop-modal"
-      className="fixed inset-0 z-35 flex items-center justify-center bg-[#0F120C]/85 p-3 sm:p-5"
+      className="fixed inset-0 z-35 flex items-center justify-center bg-[#0F120C]/85 p-1.5 sm:p-5 safe-area-pad"
     >
-      <div className="w-full max-w-6xl max-h-[92vh] overflow-y-auto rounded-xl bg-[#1A2016] border-2 border-[#84CC16] shadow-[0_24px_64px_rgba(0,0,0,0.72)] text-[#FEFCE8] p-4 sm:p-6 space-y-4">
-        <header className="flex flex-wrap items-start justify-between gap-3 border-b border-white/15 pb-3.5">
-          <div>
-            <p className="text-xs font-extrabold uppercase tracking-[0.18em] text-[#A3E635]">
+      <div className="w-full max-w-6xl h-[95dvh] max-h-[820px] flex flex-col overflow-hidden rounded-xl bg-[#1A2016] border-2 border-[#84CC16] shadow-[0_24px_64px_rgba(0,0,0,0.72)] text-[#FEFCE8] p-3 sm:p-6 gap-2.5 sm:gap-4">
+        <header className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-white/15 pb-2 sm:pb-3.5">
+          <div className="min-w-0">
+            <p className="text-[10px] sm:text-xs font-extrabold uppercase tracking-[0.18em] text-[#A3E635]">
               Festival de Pipas · Beira da Mata
             </p>
-            <div className="flex flex-wrap items-center gap-2.5 mt-0.5">
-              <h2 className="text-2xl font-black tracking-tight text-white">
+            <div className="flex flex-wrap items-center gap-2 mt-0.5">
+              <h2 className="text-lg sm:text-2xl font-black tracking-tight text-white">
                 Barraca de Bambu
               </h2>
               <span
                 role="tab"
                 aria-selected="true"
                 data-testid="bamboo-category-tab"
-                className="px-2.5 py-1 rounded-md bg-[#84CC16] text-[#052E16] text-xs font-black uppercase tracking-wider"
+                className="px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-md bg-[#84CC16] text-[#052E16] text-[10px] sm:text-xs font-black uppercase tracking-wider"
               >
                 BAMBUS
               </span>
             </div>
-            <p className="text-xs sm:text-sm text-[#D9E2CE] mt-1">
+            <p className="hidden sm:block text-xs sm:text-sm text-[#D9E2CE] mt-1">
               Escolha entre pequeno, médio ou grande — cada vara tem modelo 3D, alcance e peso próprios para desenroscar pipas presas nas árvores.
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <div
               data-testid="bamboo-shop-coins"
-              className="px-3.5 py-2 rounded bg-[#11160F] border border-[#EAB308]/60 text-right tabular-nums"
+              className="px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded bg-[#11160F] border border-[#EAB308]/60 text-right tabular-nums"
             >
-              <div className="text-[10px] uppercase tracking-wider text-[#A3B197]">
+              <div className="text-[9px] sm:text-[10px] uppercase tracking-wider text-[#A3B197]">
                 Seu Saldo
               </div>
-              <div className="text-base font-black text-[#FACC15]">R$ {inventory.coins}</div>
+              <div className="text-sm sm:text-base font-black text-[#FACC15]">R$ {inventory.coins}</div>
             </div>
             <button
               type="button"
               data-testid="bamboo-shop-close-btn"
               onClick={onClose}
-              className="px-4 py-2 rounded bg-[#273322] hover:bg-[#35462E] text-[#FEF08A] font-bold text-sm cursor-pointer"
+              className="px-3 py-2 sm:px-4 rounded bg-[#273322] hover:bg-[#35462E] text-[#FEF08A] font-bold text-xs sm:text-sm cursor-pointer touch-manipulation"
             >
               Voltar [ESC]
             </button>
@@ -140,16 +140,16 @@ export const BambooShopModal: React.FC<BambooShopModalProps> = ({
         {feedback && (
           <div
             data-testid="bamboo-shop-feedback"
-            className="px-3.5 py-2.5 rounded bg-[#11160F] border border-[#84CC16]/60 text-xs sm:text-sm font-bold text-[#D9F99D]"
+            className="shrink-0 px-3 py-2 rounded bg-[#11160F] border border-[#84CC16]/60 text-xs sm:text-sm font-bold text-[#D9F99D]"
           >
             {feedback}
           </div>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+        <div className="flex-1 min-h-0 grid grid-cols-1 min-[540px]:grid-cols-12 gap-3 sm:gap-4 overflow-hidden">
           {/* Interactive 3D Preview of selected bamboo */}
-          <div className="lg:col-span-4 flex flex-col gap-2">
-            <div className="h-[260px] lg:h-[340px]">
+          <div className="min-[540px]:col-span-4 h-[180px] min-[540px]:h-full min-h-0 flex flex-col gap-2 overflow-hidden touch-none">
+            <div className="flex-1 min-h-0">
               <KitePreview3D
                 config={DUMMY_PREVIEW_CONFIG}
                 frameOnly={false}
@@ -159,12 +159,12 @@ export const BambooShopModal: React.FC<BambooShopModalProps> = ({
                 bambooId={selectedSpec.id}
               />
             </div>
-            <div className="rounded-lg bg-[#11160F] border border-[#32402A] p-3 text-xs space-y-1">
+            <div className="shrink-0 rounded-lg bg-[#11160F] border border-[#32402A] p-2 sm:p-3 text-xs space-y-1">
               <div className="flex items-center justify-between font-black text-white">
-                <span>{selectedSpec.name}</span>
-                <span className="text-[#FACC15] tabular-nums">R$ {selectedSpec.price}</span>
+                <span className="truncate">{selectedSpec.name}</span>
+                <span className="text-[#FACC15] tabular-nums shrink-0">R$ {selectedSpec.price}</span>
               </div>
-              <div className="text-[#B7C4AA] flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
+              <div className="text-[#B7C4AA] flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums text-[11px]">
                 <span>Alcance: <strong className="text-[#A3E635]">{selectedSpec.reachMeters.toFixed(1)}m</strong></span>
                 <span>Peso: <strong className="text-white">{selectedSpec.weightKg.toFixed(1)}kg</strong></span>
                 <span>Nós: <strong className="text-white">{selectedSpec.nodeCount}</strong></span>
@@ -173,7 +173,7 @@ export const BambooShopModal: React.FC<BambooShopModalProps> = ({
           </div>
 
           {/* 3 Bamboo Sizes Grid */}
-          <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          <div className="min-[540px]:col-span-8 min-h-0 h-full overflow-y-auto shop-catalog-scroll pr-2 grid grid-cols-1 min-[540px]:grid-cols-3 gap-3 content-start">
             {BAMBOO_CATALOG.map((spec, idx) => {
               const owned = (inventory.ownedBamboos ?? []).includes(spec.id);
               const equipped = inventory.equippedBambooId === spec.id;

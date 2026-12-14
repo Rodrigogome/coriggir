@@ -256,6 +256,7 @@ import {
 } from './mapPartition';
 import { LOBBY_SHOWCASE_ORIGIN, LobbyShowcaseDiorama } from './lobbyShowcase';
 import {
+  applyKiteSideTenteio,
   applyObstacleSnagToFlyingKite,
   canCollectKite,
   collectKite,
@@ -755,6 +756,9 @@ export class ThreeEngine {
   private touchJumpHeld = false;
   private touchPullHeld = false;
   private touchDesbiqueStage: 'idle' | 'arm' | 'release' = 'idle';
+  private touchZoomInHeld = false;
+  private touchZoomOutHeld = false;
+  private touchTenteioSide: -1 | 0 | 1 = 0;
 
   // Loop & timing
   private frameId = 0;
@@ -4694,6 +4698,9 @@ export class ThreeEngine {
     this.touchJumpHeld = false;
     this.touchPullHeld = false;
     this.touchDesbiqueStage = 'idle';
+    this.touchZoomInHeld = false;
+    this.touchZoomOutHeld = false;
+    this.touchTenteioSide = 0;
   }
 
   public exitPointerLock(): void {
@@ -5796,6 +5803,35 @@ export class ThreeEngine {
     if (this.phase !== 'playing') return;
     this.audio.unlock();
     this.handleTieRecoveredLineToCarretilha();
+  }
+
+  public setTouchZoomIn(held: boolean): void {
+    if (held && !this.touchZoomInHeld && this.phase === 'playing') {
+      this.audio.unlock();
+      nudgeCameraZoom(this.cameraZoom, ZOOM_TAP_STEP * this.settings.zoomSensitivity);
+    }
+    this.touchZoomInHeld = held;
+  }
+
+  public setTouchZoomOut(held: boolean): void {
+    if (held && !this.touchZoomOutHeld && this.phase === 'playing') {
+      this.audio.unlock();
+      nudgeCameraZoom(this.cameraZoom, -ZOOM_TAP_STEP * this.settings.zoomSensitivity);
+    }
+    this.touchZoomOutHeld = held;
+  }
+
+  public triggerTouchTenteio(side: -1 | 1): void {
+    if (this.phase !== 'playing' || this.kitePhysics.mode !== 'flying') return;
+    this.audio.unlock();
+    applyKiteSideTenteio(this.kitePhysics, side, 1.0);
+  }
+
+  public setTouchTenteioHold(side: -1 | 0 | 1): void {
+    if (side !== 0 && this.touchTenteioSide !== side) {
+      this.triggerTouchTenteio(side);
+    }
+    this.touchTenteioSide = side;
   }
 
   private getSurfaceAtPlayer(): SurfaceType {
@@ -8923,14 +8959,20 @@ export class ThreeEngine {
       let isPulling = this.lmbDown || this.touchPullHeld;
       if (this.kitePhysics.mode !== 'flying') {
         this.touchDesbiqueStage = 'idle';
-      } else if (this.touchDesbiqueStage === 'arm') {
-        isPulling = true;
-        this.kiteInputAudio.onPressStart(true);
-        this.touchDesbiqueStage = 'release';
-      } else if (this.touchDesbiqueStage === 'release') {
-        isPulling = false;
-        this.kiteInputAudio.onPressEnd(true);
-        this.touchDesbiqueStage = 'idle';
+        this.touchTenteioSide = 0;
+      } else {
+        if (this.touchDesbiqueStage === 'arm') {
+          isPulling = true;
+          this.kiteInputAudio.onPressStart(true);
+          this.touchDesbiqueStage = 'release';
+        } else if (this.touchDesbiqueStage === 'release') {
+          isPulling = false;
+          this.kiteInputAudio.onPressEnd(true);
+          this.touchDesbiqueStage = 'idle';
+        }
+        if (this.touchTenteioSide !== 0 && !isPulling) {
+          applyKiteSideTenteio(this.kitePhysics, this.touchTenteioSide, Math.min(0.65, dt * 11));
+        }
       }
 
       const wasPulling = this.kitePhysics.isPulling;
@@ -9113,8 +9155,8 @@ export class ThreeEngine {
       stepCameraZoom(
         this.cameraZoom,
         {
-          zoomInHeld: this.heldKeys.has(this.settings.keybinds.zoomIn),
-          zoomOutHeld: this.heldKeys.has(this.settings.keybinds.zoomOut),
+          zoomInHeld: this.heldKeys.has(this.settings.keybinds.zoomIn) || this.touchZoomInHeld,
+          zoomOutHeld: this.heldKeys.has(this.settings.keybinds.zoomOut) || this.touchZoomOutHeld,
         },
         Math.min(rawDt, 0.35) * this.settings.zoomSensitivity,
       );

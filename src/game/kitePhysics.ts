@@ -1981,3 +1981,25 @@ export function stepKitePhysics(
     letOutBlocked,
   };
 }
+
+/**
+ * Executa um tenteio lateral real no bico da pipa (esquerda = -1, direita = +1)
+ * enquanto a pipa está no ar e fora do puxão travado.
+ */
+export function applyKiteSideTenteio(
+  kite: KitePhysicsState,
+  side: -1 | 1,
+  impulseScale = 1,
+): boolean {
+  if (kite.mode !== 'flying' || kite.isPulling) {
+    return false;
+  }
+  const scale = clamp(impulseScale, 0.2, 1.4);
+  kite.desbiqueActive = true;
+  kite.desbiqueSide = side;
+  kite.desbiquePulse = Math.max(kite.desbiquePulse, clamp(0.72 * scale, 0.25, 1.0));
+  kite.bicoAngVel = clamp(kite.bicoAngVel + side * 4.4 * scale, -7.2, 7.2);
+  kite.bicoAngle = wrapAngle(kite.bicoAngle + side * 0.15 * scale);
+  return true;
+}
+

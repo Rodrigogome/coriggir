@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Maximize2, Smartphone } from 'lucide-react';
 import { AdminAuthModal } from './components/AdminAuthModal';
 import { BambooShopModal } from './components/BambooShopModal';
 import { BikeShopModal } from './components/BikeShopModal';
@@ -37,6 +38,7 @@ import {
   type InventoryState,
 } from './game/kiteInventory';
 import { lobbyMusic } from './game/lobbyMusic';
+import { useMobileDisplayState } from './game/mobileFullscreen';
 import {
   connectPolesWithWire,
   createBotFromPreset,
@@ -191,7 +193,11 @@ function getInviteRoomCodeFromUrl(): string | null {
 function detectTouchLayout(): boolean {
   if (typeof window === 'undefined') return false;
   const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
-  return coarse || window.innerWidth < 900;
+  return (
+    coarse ||
+    window.innerWidth < 900 ||
+    (window.innerHeight <= 480 && window.innerWidth < 1024)
+  );
 }
 
 const INITIAL_EDITOR_TOOL: EditorToolState = {
@@ -261,6 +267,13 @@ export default function App() {
   const [playerAppearance, setPlayerAppearance] =
     useState<PlayerAppearanceConfig>(() => loadSavedPlayerAppearance());
   const [isTouchLayout, setIsTouchLayout] = useState<boolean>(detectTouchLayout);
+  const {
+    isFullscreen,
+    isPortrait,
+    fullscreenSupported,
+    toggleFullscreen,
+    enterLandscapeFullscreen,
+  } = useMobileDisplayState(isTouchLayout);
 
   // Admin & F10 Map Editor State (auth token held strictly in memory, never localStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
@@ -403,11 +416,15 @@ export default function App() {
     });
   }, [phase, editorTool, editorSelection]);
 
-  // Track responsive touch layout on resize
+  // Track responsive touch layout on resize & orientationchange
   useEffect(() => {
     const onResize = () => setIsTouchLayout(detectTouchLayout());
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
   }, []);
 
   const flashEditorStatus = useCallback((msg: string) => {
@@ -1409,7 +1426,7 @@ export default function App() {
   }, []);
 
   return (
-    <main className="relative w-screen h-screen overflow-hidden bg-[#162436]">
+    <main className="relative w-screen h-[100dvh] overflow-hidden bg-[#162436]">
       {/* Isolated WebGL Canvas Mount */}
       <div ref={canvasMountRef} className="fixed inset-0 z-0" />
 
@@ -1435,6 +1452,11 @@ export default function App() {
             onExit={handleExitGame}
             onUserGesture={handleUnlockMenuAudio}
             disableEnterShortcut={lobbyModal !== 'none'}
+            isFullscreen={isFullscreen}
+            showFullscreenToggle={isTouchLayout || fullscreenSupported}
+            onToggleFullscreen={() => {
+              void toggleFullscreen();
+            }}
           />
 
           {lobbyModal === 'character_customize' && (
@@ -1471,6 +1493,11 @@ export default function App() {
           {lobbyModal === 'settings' && (
             <SettingsModal
               settings={settings}
+              isFullscreen={isFullscreen}
+              showFullscreenToggle={isTouchLayout || fullscreenSupported}
+              onToggleFullscreen={() => {
+                void toggleFullscreen();
+              }}
               onApply={(next) => setSettings(next)}
               onSaveImmediate={(next) => setSettings(next)}
               onAudioPreview={handleLobbyAudioPreview}
@@ -1548,6 +1575,14 @@ export default function App() {
             hud={hud}
             settings={settings}
             isTouchLayout={isTouchLayout}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={
+              isTouchLayout || fullscreenSupported
+                ? () => {
+                    void toggleFullscreen();
+                  }
+                : undefined
+            }
             onToggleMute={handleToggleMute}
             onToggleHelp={() =>
               setSettings((prev) => ({ ...prev, showHelp: !prev.showHelp }))
@@ -1601,6 +1636,9 @@ export default function App() {
               onOpenInventory={() => engineRef.current?.triggerTouchInventory()}
               onOpenSettings={handleOpenSettingsFromHud}
               onToggleSpin={() => engineRef.current?.triggerTouchSpinToggle()}
+              onZoomInChange={(held) => engineRef.current?.setTouchZoomIn(held)}
+              onZoomOutChange={(held) => engineRef.current?.setTouchZoomOut(held)}
+              onTenteioHoldChange={(side) => engineRef.current?.setTouchTenteioHold(side)}
             />
           )}
           {mpState.inGameOnline && mpState.currentRoom && (
@@ -1618,6 +1656,11 @@ export default function App() {
           settings={settings}
           isMultiplayer={mpState.inGameOnline}
           roomName={mpState.currentRoom?.name ?? null}
+          isFullscreen={isFullscreen}
+          showFullscreenToggle={isTouchLayout || fullscreenSupported}
+          onToggleFullscreen={() => {
+            void toggleFullscreen();
+          }}
           onResume={handleResume}
           onResetPosition={handleResetPosition}
           onOpenSettings={() => {
@@ -1635,6 +1678,11 @@ export default function App() {
       {phase === 'paused' && pauseSettingsOpen && (
         <SettingsModal
           settings={settings}
+          isFullscreen={isFullscreen}
+          showFullscreenToggle={isTouchLayout || fullscreenSupported}
+          onToggleFullscreen={() => {
+            void toggleFullscreen();
+          }}
           onApply={(next) => setSettings(next)}
           onSaveImmediate={(next) => setSettings(next)}
           onClose={() => {
@@ -1959,6 +2007,47 @@ export default function App() {
             }
           }}
         />
+      )}
+      {/* Mobile Mandatory Landscape Orientation Prompt */}
+      {isTouchLayout && isPortrait && phase !== 'initial_loading' && (
+        <div
+          data-testid="mobile-landscape-guard"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Orientação horizontal obrigatória"
+          className="fixed inset-0 z-[100] flex items-center justify-center p-6 bg-[#060B12]/96 backdrop-blur-md safe-area-pad"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-[#131922] border-2 border-[#FACC15] p-6 text-center text-white shadow-[0_24px_60px_rgba(0,0,0,0.85)] space-y-4">
+            <div className="mx-auto w-16 h-16 rounded-2xl bg-[#FACC15]/15 border border-[#FACC15]/60 flex items-center justify-center">
+              <Smartphone className="w-9 h-9 text-[#FACC15] -rotate-90" />
+            </div>
+            <div>
+              <div className="text-[11px] font-black uppercase tracking-[0.2em] text-[#FACC15]">
+                Modo Horizontal Obrigatório
+              </div>
+              <h2 className="mt-1 text-xl font-black tracking-tight">
+                Gire o celular para jogar
+              </h2>
+              <p className="mt-1.5 text-xs text-[#CBD5E1] leading-relaxed">
+                O Rei da Pipa 3D funciona com o aparelho deitado (paisagem) para você controlar a pipa, o carretel e as lojas sem cortes na tela.
+              </p>
+            </div>
+            {fullscreenSupported && (
+              <button
+                type="button"
+                data-testid="mobile-enter-landscape-fullscreen"
+                onClick={() => {
+                  handleUnlockMenuAudio();
+                  void enterLandscapeFullscreen();
+                }}
+                className="w-full py-3 px-4 rounded-xl bg-[#FACC15] hover:bg-[#FDE047] active:scale-[0.99] text-[#0E1218] font-black text-sm border-2 border-[#0A0D12] inline-flex items-center justify-center gap-2 shadow-lg cursor-pointer"
+              >
+                <Maximize2 className="w-4 h-4" />
+                <span>Ativar Tela Cheia na Horizontal</span>
+              </button>
+            )}
+          </div>
+        </div>
       )}
     </main>
   );

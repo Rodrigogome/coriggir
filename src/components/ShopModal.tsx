@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   cloneCustomization,
   createDefaultCustomizationForModel,
@@ -236,6 +236,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
     tone: 'ok' | 'error';
   } | null>(null);
   const [sellConfirmTarget, setSellConfirmTarget] = useState<OwnedKiteItem | null>(null);
+  const catalogScrollRef = useRef<HTMLDivElement>(null);
 
   const isCanavialCommonOnly = activeMapId === 'pipao_rabioludo';
 
@@ -334,6 +335,9 @@ export const ShopModal: React.FC<ShopModalProps> = ({
       setPreviewSubject({ mode: 'kite', modelId: null, sedaId: null });
       if (jumpTab) {
         setActiveTab(jumpTab);
+        if (catalogScrollRef.current) {
+          catalogScrollRef.current.scrollTop = 0;
+        }
       }
     },
     [inventory.kites],
@@ -368,6 +372,9 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   const handleSelectTab = (tab: ShopTab) => {
     setActiveTab(tab);
     setSellConfirmTarget(null);
+    if (catalogScrollRef.current) {
+      catalogScrollRef.current.scrollTop = 0;
+    }
     if (tab === 'carretilhas') {
       const eqSpec =
         CARRETILHA_SHOP_CATALOG.find((c) => c.id === inventory.equippedCarretilhaId) ??
@@ -960,11 +967,11 @@ export const ShopModal: React.FC<ShopModalProps> = ({
       aria-modal="true"
       aria-label="Loja do Seu Zé · Rei da Pipa 3D"
       data-testid="shop-modal"
-      className="fixed inset-0 z-40 flex items-center justify-center bg-[#060B12]/90 p-2 sm:p-4"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-[#060B12]/90 p-1.5 sm:p-4 safe-area-pad"
     >
-      <div className="w-full max-w-7xl h-[93vh] max-h-[860px] rounded-2xl bg-[#0C1420] border-2 border-[#38BDF8]/70 shadow-[0_0_40px_rgba(56,189,248,0.22)] text-[#F8FAFC] flex flex-col overflow-hidden">
+      <div className="w-full max-w-7xl h-[95dvh] max-h-[860px] rounded-2xl bg-[#0C1420] border-2 border-[#38BDF8]/70 shadow-[0_0_40px_rgba(56,189,248,0.22)] text-[#F8FAFC] flex flex-col overflow-hidden">
         {/* Top Bar (Neon Header inspired by Reference Layout) */}
-        <header className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 bg-[#08101A] border-b border-[#1E3A5F]">
+        <header className="shrink-0 flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2 bg-[#08101A] border-b border-[#1E3A5F]">
           <div className="flex items-center gap-2">
             <div className="flex items-center gap-2 px-2 py-1 rounded-xl bg-[#162233] border border-[#EAB308]/80 shadow-[0_0_14px_rgba(234,179,8,0.25)]">
               <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-[#EAB308] text-[#0B131E] font-black text-xs">
@@ -996,7 +1003,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
           <nav
             role="tablist"
             aria-label="Categorias da loja"
-            className="flex flex-wrap items-center gap-1"
+            className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full order-3 lg:order-none w-full lg:w-auto lg:flex-wrap lg:overflow-visible pb-0.5 lg:pb-0"
           >
             {CATEGORY_TABS.map((tab) => {
               const isActive = activeTab === tab.id;
@@ -1008,7 +1015,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                   aria-selected={isActive}
                   data-testid={`tab-${tab.id}`}
                   onClick={() => handleSelectTab(tab.id)}
-                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wide border transition cursor-pointer whitespace-nowrap ${
+                  className={`shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wide border transition cursor-pointer whitespace-nowrap touch-manipulation ${
                     isActive
                       ? 'bg-[#EAB308] text-[#0B131E] border-[#FDE047] shadow-[0_0_14px_rgba(250,204,21,0.45)]'
                       : 'bg-[#131F30] text-[#E2E8F0] border-[#2A3F5F] hover:border-[#38BDF8] hover:bg-[#1A2B42]'
@@ -1021,13 +1028,13 @@ export const ShopModal: React.FC<ShopModalProps> = ({
           </nav>
 
           {/* Actions: Save & Close */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
             {(activeTab === 'personalizar' || activeTab === 'varetas') && (
               <button
                 type="button"
                 data-testid="shop-save-btn"
                 onClick={handleSave}
-                className="px-3 py-1.5 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] text-[#052E16] font-black text-[11px] uppercase tracking-wider shadow-[0_0_14px_rgba(34,197,94,0.4)] cursor-pointer"
+                className="px-3 py-1.5 rounded-lg bg-[#22C55E] hover:bg-[#16A34A] text-[#052E16] font-black text-[11px] uppercase tracking-wider shadow-[0_0_14px_rgba(34,197,94,0.4)] cursor-pointer touch-manipulation"
               >
                 Salvar
               </button>
@@ -1036,7 +1043,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
               type="button"
               data-testid="shop-close-btn"
               onClick={onClose}
-              className="px-3 py-1.5 rounded-lg bg-[#991B1B] hover:bg-[#DC2626] border border-[#F87171]/60 text-[11px] font-black uppercase tracking-wider text-white cursor-pointer"
+              className="px-3 py-1.5 rounded-lg bg-[#991B1B] hover:bg-[#DC2626] border border-[#F87171]/60 text-[11px] font-black uppercase tracking-wider text-white cursor-pointer touch-manipulation"
             >
               Fechar
             </button>
@@ -1080,11 +1087,11 @@ export const ShopModal: React.FC<ShopModalProps> = ({
           </div>
         )}
 
-        {/* Split Body: Left 3D Preview Panel (ALWAYS PRESENT) + Right Category Panel */}
-        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3 p-3 sm:p-4 overflow-y-auto lg:overflow-hidden">
+        {/* Split Body: Left 3D Preview Panel (ALWAYS FIXED) + Right Category Panel (INDEPENDENT SCROLL) */}
+        <div className="flex-1 min-h-0 grid grid-cols-1 min-[540px]:grid-cols-12 gap-2.5 sm:gap-3 p-2.5 sm:p-4 overflow-hidden">
           {/* LEFT PANEL: 3D VIEWPORT */}
-          <div className="lg:col-span-5 flex flex-col lg:min-h-[250px] lg:h-full shrink-0 gap-2">
-            <div className="h-[268px] sm:h-[310px] lg:h-auto lg:flex-1 lg:min-h-0 rounded-xl border border-[#38BDF8]/50 shadow-[0_0_20px_rgba(56,189,248,0.12)] overflow-hidden bg-[#0A111B]">
+          <div className="min-[540px]:col-span-5 h-[180px] min-[540px]:h-full min-h-0 flex flex-col shrink-0 gap-1.5 sm:gap-2 overflow-hidden touch-none">
+            <div className="flex-1 min-h-0 rounded-xl border border-[#38BDF8]/50 shadow-[0_0_20px_rgba(56,189,248,0.12)] overflow-hidden bg-[#0A111B] touch-none">
               <KitePreview3D
                 config={previewKiteConfig}
                 frameOnly={previewFrameOnly}
@@ -1118,7 +1125,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                 }
               />
             </div>
-            <div className="px-3 py-1.5 rounded-lg bg-[#0F1826] border border-[#1E3A5F] text-[11px] text-[#94A3B8] text-center">
+            <div className="shrink-0 px-2.5 py-1 rounded-lg bg-[#0F1826] border border-[#1E3A5F] text-[10px] sm:text-[11px] text-[#94A3B8] text-center truncate">
               {previewSubject.mode === 'carretilha'
                 ? 'Visualizando Carretilha 3D · Arraste para girar 360°, aproxime e veja frente, verso e lado'
                 : previewSubject.mode === 'manivela'
@@ -1138,7 +1145,11 @@ export const ShopModal: React.FC<ShopModalProps> = ({
           </div>
 
           {/* RIGHT PANEL: CATEGORY CONTENT */}
-          <div className="lg:col-span-7 lg:min-h-0 lg:overflow-y-auto pr-1 space-y-3">
+          <div
+            ref={catalogScrollRef}
+            data-testid="shop-catalog-scroll"
+            className="min-[540px]:col-span-7 min-h-0 h-full overflow-y-auto shop-catalog-scroll pr-2 space-y-3"
+          >
             {/* Shared Owned Kite Selector when editing/applying sedas, varetas or personalizar */}
             {(activeTab === 'sedas' ||
               activeTab === 'varetas' ||
@@ -3502,7 +3513,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                         Nenhuma forma adicionada ainda. Clique em um botão acima para adicionar faixas, círculos ou estrelas.
                       </p>
                     ) : (
-                      <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                      <div className="space-y-1.5 max-h-56 overflow-y-auto shop-catalog-scroll pr-2">
                         {config.shapes.map((sh, idx) => (
                           <button
                             key={sh.id}

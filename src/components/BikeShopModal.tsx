@@ -103,37 +103,37 @@ export const BikeShopModal: React.FC<BikeShopModalProps> = ({
       aria-modal="true"
       aria-label="Bicicletaria do Bairro"
       data-testid="bike-shop-modal"
-      className="fixed inset-0 z-35 flex items-center justify-center bg-[#0F172A]/80 p-3 sm:p-5"
+      className="fixed inset-0 z-35 flex items-center justify-center bg-[#0F172A]/80 p-1.5 sm:p-5 safe-area-pad"
     >
-      <div className="w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-2xl bg-[#131F2E] border-2 border-[#38BDF8] shadow-[0_24px_64px_rgba(0,0,0,0.65)] text-[#FFFBEB] p-5 sm:p-6 space-y-5">
-        <header className="flex flex-wrap items-start justify-between gap-3 border-b border-white/10 pb-3.5">
-          <div>
-            <p className="text-xs font-extrabold uppercase tracking-[0.18em] text-[#38BDF8]">
+      <div className="w-full max-w-4xl max-h-[94dvh] flex flex-col overflow-hidden rounded-2xl bg-[#131F2E] border-2 border-[#38BDF8] shadow-[0_24px_64px_rgba(0,0,0,0.65)] text-[#FFFBEB] p-3 sm:p-6 gap-3 sm:gap-4">
+        <header className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5 sm:pb-3.5">
+          <div className="min-w-0">
+            <p className="text-[10px] sm:text-xs font-extrabold uppercase tracking-[0.18em] text-[#38BDF8]">
               Bairro · Balcão do Seu Beto
             </p>
-            <h2 className="text-2xl font-black tracking-tight text-white">
+            <h2 className="text-lg sm:text-2xl font-black tracking-tight text-white">
               Bicicletaria do Bairro
             </h2>
-            <p className="text-xs sm:text-sm text-[#CBD5E1] mt-1">
+            <p className="hidden sm:block text-xs sm:text-sm text-[#CBD5E1] mt-1">
               Compre sua bicicleta e use <strong className="text-[#FACC15]">[B]</strong> para montar em primeira pessoa pelo bairro e pela favela.
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <div
               data-testid="bike-shop-coins"
-              className="px-3.5 py-2 rounded-lg bg-[#0F1926] border border-[#EAB308]/50 text-right tabular-nums"
+              className="px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-lg bg-[#0F1926] border border-[#EAB308]/50 text-right tabular-nums"
             >
-              <div className="text-[10px] uppercase tracking-wider text-[#94A3B8]">
+              <div className="text-[9px] sm:text-[10px] uppercase tracking-wider text-[#94A3B8]">
                 Suas Moedas
               </div>
-              <div className="text-base font-black text-[#FACC15]">R$ {inventory.coins}</div>
+              <div className="text-sm sm:text-base font-black text-[#FACC15]">R$ {inventory.coins}</div>
             </div>
             <button
               type="button"
               data-testid="bike-shop-close-btn"
               onClick={onClose}
-              className="px-4 py-2 rounded-lg bg-[#1E2F42] hover:bg-[#293F57] text-[#FDE68A] font-bold text-sm cursor-pointer"
+              className="px-3 py-2 sm:px-4 rounded-lg bg-[#1E2F42] hover:bg-[#293F57] text-[#FDE68A] font-bold text-xs sm:text-sm cursor-pointer touch-manipulation"
             >
               Voltar [ESC]
             </button>
@@ -143,13 +143,13 @@ export const BikeShopModal: React.FC<BikeShopModalProps> = ({
         {feedback && (
           <div
             data-testid="bike-shop-feedback"
-            className="px-3.5 py-2.5 rounded-lg bg-[#0F1926] border border-[#38BDF8]/60 text-xs sm:text-sm font-bold text-[#BAE6FD]"
+            className="shrink-0 px-3 py-2 rounded-lg bg-[#0F1926] border border-[#38BDF8]/60 text-xs sm:text-sm font-bold text-[#BAE6FD]"
           >
             {feedback}
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="flex-1 min-h-0 overflow-y-auto shop-catalog-scroll pr-2 grid grid-cols-1 min-[540px]:grid-cols-2 gap-3 sm:gap-4 content-start">
           {bikes.map((bike) => {
             const owned = inventory.ownedBikes.includes(bike.id);
             const equipped = inventory.equippedBikeId === bike.id;

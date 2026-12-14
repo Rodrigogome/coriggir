@@ -521,15 +521,22 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
   };
 
   return (
-    <div className="relative w-full h-full min-h-[260px] rounded-xl overflow-hidden border-2 border-[#334155] bg-[#162230] select-none">
+    <div
+      onTouchStart={(e) => e.stopPropagation()}
+      onTouchMove={(e) => e.stopPropagation()}
+      onTouchEnd={(e) => e.stopPropagation()}
+      className="relative w-full h-full min-h-[140px] sm:min-h-[180px] lg:min-h-[260px] rounded-xl overflow-hidden border-2 border-[#334155] bg-[#162230] select-none touch-none overscroll-none"
+    >
       <div
         ref={mountRef}
         className="w-full h-full cursor-grab active:cursor-grabbing touch-none"
         onPointerDown={(e) => {
+          e.stopPropagation();
           e.currentTarget.setPointerCapture(e.pointerId);
           dragRef.current = { active: true, x: e.clientX, y: e.clientY };
         }}
         onPointerMove={(e) => {
+          e.stopPropagation();
           if (!dragRef.current.active) return;
           const dx = e.clientX - dragRef.current.x;
           const dy = e.clientY - dragRef.current.y;
@@ -544,20 +551,26 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
           renderNow();
         }}
         onPointerUp={(e) => {
+          e.stopPropagation();
           dragRef.current.active = false;
           if (e.currentTarget.hasPointerCapture(e.pointerId)) {
             e.currentTarget.releasePointerCapture(e.pointerId);
           }
         }}
+        onPointerCancel={(e) => {
+          e.stopPropagation();
+          dragRef.current.active = false;
+        }}
         onWheel={(e) => {
           e.preventDefault();
+          e.stopPropagation();
           adjustZoom(e.deltaY > 0 ? 0.16 : -0.16);
         }}
       />
 
       {/* Top badges & Studio Dia/Noite toggle */}
-      <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 pointer-events-none">
-        <div className="px-2.5 py-1 rounded bg-[#0F172A]/85 border border-[#EAB308]/50 text-[11px] font-bold text-[#FDE68A]">
+      <div className="absolute top-2 left-2 right-2 flex items-center justify-between gap-2 pointer-events-none">
+        <div className="px-2 py-0.5 sm:px-2.5 sm:py-1 rounded bg-[#0F172A]/85 border border-[#EAB308]/50 text-[10px] sm:text-[11px] font-bold text-[#FDE68A] truncate">
           {previewMode === 'carretilha'
             ? 'Carretilha 3D'
             : previewMode === 'manivela'
@@ -586,7 +599,7 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
           onClick={() =>
             setStudioLighting((prev) => (prev === 'dia' ? 'noite' : 'dia'))
           }
-          className={`pointer-events-auto px-2.5 py-1 rounded border text-[11px] font-black cursor-pointer transition-colors ${
+          className={`pointer-events-auto shrink-0 touch-manipulation px-2 py-1 sm:px-2.5 rounded border text-[10px] sm:text-[11px] font-black cursor-pointer transition-colors ${
             studioLighting === 'noite'
               ? 'bg-[#082F49]/95 border-[#38BDF8] text-[#7DD3FC] shadow-[0_0_12px_rgba(56,189,248,0.35)]'
               : 'bg-[#0F172A]/90 hover:bg-[#1E293B] border-[#FACC15]/60 text-[#FDE047]'
@@ -598,26 +611,26 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
       </div>
 
       {/* Bottom Camera Controls */}
-      <div className="absolute bottom-2.5 inset-x-2.5 flex flex-wrap items-center justify-between gap-1.5 pointer-events-auto">
+      <div className="absolute bottom-2 inset-x-2 flex flex-wrap items-center justify-between gap-1 pointer-events-auto">
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => setPresetView('front')}
-            className="px-2 py-1 rounded bg-[#0F172A]/90 hover:bg-[#1E293B] border border-[#475569] text-[11px] font-bold text-white cursor-pointer"
+            className="px-2 py-1 min-h-[28px] rounded bg-[#0F172A]/90 hover:bg-[#1E293B] border border-[#475569] text-[10px] sm:text-[11px] font-bold text-white cursor-pointer touch-manipulation"
           >
             Frente
           </button>
           <button
             type="button"
             onClick={() => setPresetView('back')}
-            className="px-2 py-1 rounded bg-[#0F172A]/90 hover:bg-[#1E293B] border border-[#475569] text-[11px] font-bold text-white cursor-pointer"
+            className="px-2 py-1 min-h-[28px] rounded bg-[#0F172A]/90 hover:bg-[#1E293B] border border-[#475569] text-[10px] sm:text-[11px] font-bold text-white cursor-pointer touch-manipulation"
           >
             Verso
           </button>
           <button
             type="button"
             onClick={() => setPresetView('side')}
-            className="px-2 py-1 rounded bg-[#0F172A]/90 hover:bg-[#1E293B] border border-[#475569] text-[11px] font-bold text-white cursor-pointer"
+            className="px-2 py-1 min-h-[28px] rounded bg-[#0F172A]/90 hover:bg-[#1E293B] border border-[#475569] text-[10px] sm:text-[11px] font-bold text-white cursor-pointer touch-manipulation"
           >
             Lado
           </button>
@@ -628,7 +641,7 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
             type="button"
             aria-label="Aproximar câmera"
             onClick={() => adjustZoom(-0.22)}
-            className="w-7 h-7 rounded bg-[#0F172A]/90 hover:bg-[#1E293B] border border-[#475569] text-xs font-black text-white cursor-pointer"
+            className="w-7 h-7 rounded bg-[#0F172A]/90 hover:bg-[#1E293B] border border-[#475569] text-xs font-black text-white cursor-pointer touch-manipulation"
           >
             +
           </button>
@@ -636,14 +649,14 @@ export const KitePreview3D: React.FC<KitePreview3DProps> = ({
             type="button"
             aria-label="Afastar câmera"
             onClick={() => adjustZoom(0.22)}
-            className="w-7 h-7 rounded bg-[#0F172A]/90 hover:bg-[#1E293B] border border-[#475569] text-xs font-black text-white cursor-pointer"
+            className="w-7 h-7 rounded bg-[#0F172A]/90 hover:bg-[#1E293B] border border-[#475569] text-xs font-black text-white cursor-pointer touch-manipulation"
           >
             −
           </button>
           <button
             type="button"
             onClick={() => setPresetView('reset')}
-            className="px-2 py-1 rounded bg-[#0F172A]/90 hover:bg-[#1E293B] border border-[#475569] text-[11px] font-bold text-[#FDE68A] cursor-pointer"
+            className="px-2 py-1 min-h-[28px] rounded bg-[#0F172A]/90 hover:bg-[#1E293B] border border-[#475569] text-[10px] sm:text-[11px] font-bold text-[#FDE68A] cursor-pointer touch-manipulation"
           >
             Resetar
           </button>

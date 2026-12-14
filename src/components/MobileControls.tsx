@@ -54,6 +54,9 @@ interface MobileControlsProps {
   onOpenInventory?: () => void;
   onOpenSettings?: () => void;
   onToggleSpin?: () => void;
+  onZoomInChange?: (held: boolean) => void;
+  onZoomOutChange?: (held: boolean) => void;
+  onTenteioHoldChange?: (side: -1 | 0 | 1) => void;
 }
 
 export const MobileControls: React.FC<MobileControlsProps> = ({
@@ -100,6 +103,9 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onOpenInventory,
   onOpenSettings,
   onToggleSpin,
+  onZoomInChange,
+  onZoomOutChange,
+  onTenteioHoldChange,
 }) => {
   const stickRef = useRef<HTMLDivElement>(null);
   const stickTouchId = useRef<number | null>(null);
@@ -611,6 +617,154 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
       );
     }
 
+    if (widgetId === 'zoomIn') {
+      return (
+        <button
+          key={widgetId}
+          type="button"
+          data-testid="mobile-zoom-in"
+          aria-label="Aproximar Zoom"
+          style={commonPosStyle}
+          onTouchStart={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onZoomInChange?.(true);
+          }}
+          onTouchEnd={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onZoomInChange?.(false);
+          }}
+          onTouchCancel={() => onZoomInChange?.(false)}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            onZoomInChange?.(true);
+          }}
+          onMouseUp={() => onZoomInChange?.(false)}
+          onMouseLeave={() => onZoomInChange?.(false)}
+          className="fixed z-10 pointer-events-auto touch-none cursor-pointer"
+        >
+          <MobileHudWidgetView
+            widgetId="zoomIn"
+            widthPx={rect.width}
+            heightPx={rect.height}
+            state={visualState}
+          />
+        </button>
+      );
+    }
+
+    if (widgetId === 'zoomOut') {
+      return (
+        <button
+          key={widgetId}
+          type="button"
+          data-testid="mobile-zoom-out"
+          aria-label="Afastar Zoom"
+          style={commonPosStyle}
+          onTouchStart={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onZoomOutChange?.(true);
+          }}
+          onTouchEnd={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onZoomOutChange?.(false);
+          }}
+          onTouchCancel={() => onZoomOutChange?.(false)}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            onZoomOutChange?.(true);
+          }}
+          onMouseUp={() => onZoomOutChange?.(false)}
+          onMouseLeave={() => onZoomOutChange?.(false)}
+          className="fixed z-10 pointer-events-auto touch-none cursor-pointer"
+        >
+          <MobileHudWidgetView
+            widgetId="zoomOut"
+            widthPx={rect.width}
+            heightPx={rect.height}
+            state={visualState}
+          />
+        </button>
+      );
+    }
+
+    if (widgetId === 'tenteioLeft') {
+      return (
+        <button
+          key={widgetId}
+          type="button"
+          data-testid="mobile-tenteio-left"
+          aria-label="Tenteio para esquerda"
+          style={commonPosStyle}
+          onTouchStart={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onTenteioHoldChange?.(-1);
+          }}
+          onTouchEnd={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onTenteioHoldChange?.(0);
+          }}
+          onTouchCancel={() => onTenteioHoldChange?.(0)}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            onTenteioHoldChange?.(-1);
+          }}
+          onMouseUp={() => onTenteioHoldChange?.(0)}
+          onMouseLeave={() => onTenteioHoldChange?.(0)}
+          className="fixed z-10 pointer-events-auto touch-none cursor-pointer"
+        >
+          <MobileHudWidgetView
+            widgetId="tenteioLeft"
+            widthPx={rect.width}
+            heightPx={rect.height}
+            state={visualState}
+          />
+        </button>
+      );
+    }
+
+    if (widgetId === 'tenteioRight') {
+      return (
+        <button
+          key={widgetId}
+          type="button"
+          data-testid="mobile-tenteio-right"
+          aria-label="Tenteio para direita"
+          style={commonPosStyle}
+          onTouchStart={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onTenteioHoldChange?.(1);
+          }}
+          onTouchEnd={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onTenteioHoldChange?.(0);
+          }}
+          onTouchCancel={() => onTenteioHoldChange?.(0)}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            onTenteioHoldChange?.(1);
+          }}
+          onMouseUp={() => onTenteioHoldChange?.(0)}
+          onMouseLeave={() => onTenteioHoldChange?.(0)}
+          className="fixed z-10 pointer-events-auto touch-none cursor-pointer"
+        >
+          <MobileHudWidgetView
+            widgetId="tenteioRight"
+            widthPx={rect.width}
+            heightPx={rect.height}
+            state={visualState}
+          />
+        </button>
+      );
+    }
+
     // descarregar
     return (
       <button
@@ -692,7 +846,15 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
       />
 
       {/* Contextual Action Dock (shops, vehicles, marimba, bamboo, loose lines) */}
-      <div className="fixed left-3 top-[186px] z-10 flex flex-col gap-1.5 max-w-[180px] pointer-events-auto">
+      <div
+        className={`fixed left-1/2 -translate-x-1/2 z-10 flex flex-wrap items-center justify-center gap-1.5 pointer-events-auto ${
+          viewport.width >= viewport.height
+            ? kiteMode === 'flying'
+              ? 'bottom-[68px] max-w-[180px]'
+              : 'bottom-3 max-w-[230px]'
+            : 'top-[224px] max-w-[300px]'
+        }`}
+      >
         {equippedMarimbaName &&
           onMarimbaPressStart &&
           onMarimbaPressEnd &&

@@ -288,24 +288,24 @@ export const CharacterCustomizeModal: React.FC<CharacterCustomizeModalProps> = (
   return (
     <div
       data-testid="character-customize-modal"
-      className="fixed inset-0 z-40 flex items-center justify-center bg-[#090F17]/82 backdrop-blur-sm p-2 sm:p-5"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-[#090F17]/82 backdrop-blur-sm p-1.5 sm:p-5 safe-area-pad"
     >
-      <div className="w-full max-w-6xl h-[92vh] max-h-[820px] flex flex-col rounded-2xl bg-[#111A26] border-2 border-[#FACC15]/85 shadow-[0_24px_70px_rgba(0,0,0,0.75)] overflow-hidden text-[#FFFBEB]">
+      <div className="w-full max-w-6xl h-[95dvh] max-h-[820px] flex flex-col rounded-2xl bg-[#111A26] border-2 border-[#FACC15]/85 shadow-[0_24px_70px_rgba(0,0,0,0.75)] overflow-hidden text-[#FFFBEB]">
         {/* Header */}
-        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 bg-[#0C131D] border-b border-white/10">
-          <div>
-            <h2 className="text-lg sm:text-xl font-black tracking-wide text-[#FACC15]">
+        <div className="shrink-0 flex items-center justify-between px-3 sm:px-6 py-2 sm:py-3.5 bg-[#0C131D] border-b border-white/10">
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-xl font-black tracking-wide text-[#FACC15] truncate">
               PERSONALIZAR PERSONAGEM
             </h2>
-            <p className="text-xs text-[#94A3B8]">
-              Gire o personagem em 360° com o mouse · Suas escolhas são salvas automaticamente
+            <p className="hidden sm:block text-xs text-[#94A3B8]">
+              Gire o personagem em 360° · Suas escolhas são salvas automaticamente
             </p>
           </div>
           <button
             type="button"
             data-testid="character-customize-close"
             onClick={onClose}
-            className="p-2 rounded-lg bg-white/5 hover:bg-white/15 text-[#CBD5E1] hover:text-white cursor-pointer"
+            className="p-1.5 sm:p-2 rounded-lg bg-white/5 hover:bg-white/15 text-[#CBD5E1] hover:text-white cursor-pointer shrink-0 touch-manipulation"
             aria-label="Fechar"
           >
             <X className="w-5 h-5" />
@@ -313,16 +313,23 @@ export const CharacterCustomizeModal: React.FC<CharacterCustomizeModalProps> = (
         </div>
 
         {/* Main Split Body */}
-        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12">
+        <div className="flex-1 min-h-0 grid grid-cols-1 min-[540px]:grid-cols-12 overflow-hidden">
           {/* Left: 3D Interactive Viewport */}
-          <div className="lg:col-span-5 relative flex flex-col bg-[#131D29] border-b lg:border-b-0 lg:border-r border-white/10 min-h-[290px]">
+          <div
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchMove={(e) => e.stopPropagation()}
+            onTouchEnd={(e) => e.stopPropagation()}
+            className="min-[540px]:col-span-5 relative flex flex-col bg-[#131D29] border-b min-[540px]:border-b-0 min-[540px]:border-r border-white/10 h-[185px] min-[540px]:h-full min-h-0 overflow-hidden touch-none"
+          >
             <div
               ref={mountRef}
               onPointerDown={(e) => {
+                e.stopPropagation();
                 dragRef.current = { active: true, x: e.clientX, y: e.clientY };
                 e.currentTarget.setPointerCapture?.(e.pointerId);
               }}
               onPointerMove={(e) => {
+                e.stopPropagation();
                 if (!dragRef.current.active) return;
                 const dx = e.clientX - dragRef.current.x;
                 const dy = e.clientY - dragRef.current.y;
@@ -333,24 +340,27 @@ export const CharacterCustomizeModal: React.FC<CharacterCustomizeModalProps> = (
                   Math.min(1.05, orbitRef.current.pitch + dy * 0.008),
                 );
               }}
-              onPointerUp={() => {
+              onPointerUp={(e) => {
+                e.stopPropagation();
                 dragRef.current.active = false;
               }}
-              onPointerCancel={() => {
+              onPointerCancel={(e) => {
+                e.stopPropagation();
                 dragRef.current.active = false;
               }}
               onWheel={(e) => {
                 e.preventDefault();
+                e.stopPropagation();
                 orbitRef.current.dist = Math.max(
                   0.75,
                   Math.min(3.8, orbitRef.current.dist + e.deltaY * 0.002),
                 );
               }}
-              className="flex-1 w-full h-full cursor-grab active:cursor-grabbing select-none touch-none"
+              className="flex-1 w-full h-full min-h-0 cursor-grab active:cursor-grabbing select-none touch-none"
             />
 
             {/* Top camera angle controls */}
-            <div className="absolute top-3 left-3 right-3 flex flex-wrap items-center justify-between gap-1.5 pointer-events-none">
+            <div className="absolute top-2 left-2 right-2 flex flex-wrap items-center justify-between gap-1 pointer-events-none">
               <div className="flex flex-wrap items-center gap-1 pointer-events-auto">
                 {(
                   [
@@ -365,7 +375,7 @@ export const CharacterCustomizeModal: React.FC<CharacterCustomizeModalProps> = (
                     key={p.id}
                     type="button"
                     onClick={() => setCameraPreset(p.id)}
-                    className="px-2.5 py-1 rounded bg-[#0C141F]/90 hover:bg-[#1E293B] border border-white/20 text-[11px] font-bold uppercase tracking-wider text-[#E2E8F0] cursor-pointer"
+                    className="px-2 py-1 rounded bg-[#0C141F]/90 hover:bg-[#1E293B] border border-white/20 text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[#E2E8F0] cursor-pointer touch-manipulation"
                   >
                     {p.label}
                   </button>
@@ -375,7 +385,7 @@ export const CharacterCustomizeModal: React.FC<CharacterCustomizeModalProps> = (
                 <button
                   type="button"
                   onClick={() => setShowBackKite((v) => !v)}
-                  className={`pointer-events-auto px-2.5 py-1 rounded border text-[11px] font-bold cursor-pointer ${
+                  className={`pointer-events-auto px-2 py-1 rounded border text-[10px] sm:text-[11px] font-bold cursor-pointer touch-manipulation ${
                     showBackKite
                       ? 'bg-[#EAB308]/90 border-[#FEF08A] text-[#0F172A]'
                       : 'bg-[#0C141F]/90 border-white/20 text-[#94A3B8]'
@@ -387,11 +397,11 @@ export const CharacterCustomizeModal: React.FC<CharacterCustomizeModalProps> = (
             </div>
 
             {/* Bottom pose preview bar */}
-            <div className="px-3 py-2 bg-[#0C131D]/90 border-t border-white/10 flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-[#94A3B8] uppercase">
+            <div className="shrink-0 px-2.5 sm:px-3 py-1.5 sm:py-2 bg-[#0C131D]/90 border-t border-white/10 flex items-center justify-between gap-1.5">
+              <span className="hidden sm:inline text-[11px] font-bold text-[#94A3B8] uppercase">
                 Animação:
               </span>
-              <div className="flex gap-1.5">
+              <div className="flex flex-wrap gap-1 sm:gap-1.5">
                 {(
                   [
                     { id: 'idle', label: 'Parado' },
@@ -403,7 +413,7 @@ export const CharacterCustomizeModal: React.FC<CharacterCustomizeModalProps> = (
                     key={p.id}
                     type="button"
                     onClick={() => setPoseMode(p.id)}
-                    className={`px-2.5 py-1 rounded text-xs font-extrabold border cursor-pointer ${
+                    className={`px-2 py-1 sm:px-2.5 rounded text-[11px] sm:text-xs font-extrabold border cursor-pointer touch-manipulation ${
                       poseMode === p.id
                         ? 'bg-[#38BDF8] border-[#BAE6FD] text-[#082F49]'
                         : 'bg-[#162230] border-white/15 text-[#CBD5E1] hover:bg-[#1E2F42]'
@@ -417,16 +427,16 @@ export const CharacterCustomizeModal: React.FC<CharacterCustomizeModalProps> = (
           </div>
 
           {/* Right: Customization Options */}
-          <div className="lg:col-span-7 flex flex-col min-h-0">
+          <div className="min-[540px]:col-span-7 flex flex-col min-h-0 h-full overflow-hidden">
             {/* Tabs */}
-            <div className="flex flex-wrap gap-1 px-4 py-2.5 bg-[#0F1824] border-b border-white/10">
+            <div className="shrink-0 flex items-center gap-1 overflow-x-auto no-scrollbar lg:flex-wrap lg:overflow-visible px-3 sm:px-4 py-2 bg-[#0F1824] border-b border-white/10">
               {tabs.map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
                   data-testid={`customize-tab-${tab.id}`}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-black tracking-wide transition cursor-pointer ${
+                  className={`shrink-0 whitespace-nowrap px-2.5 sm:px-3 py-1.5 rounded-lg text-xs sm:text-sm font-black tracking-wide transition cursor-pointer touch-manipulation ${
                     activeTab === tab.id
                       ? 'bg-[#FACC15] text-[#0E1218]'
                       : 'bg-[#1A2636] text-[#CBD5E1] hover:bg-[#243448]'
@@ -438,7 +448,7 @@ export const CharacterCustomizeModal: React.FC<CharacterCustomizeModalProps> = (
             </div>
 
             {/* Scrollable Panel */}
-            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
+            <div className="flex-1 min-h-0 overflow-y-auto shop-catalog-scroll p-3 sm:p-5 space-y-4 sm:space-y-5">
               {activeTab === 'pele' && (
                 <>
                   <section>
@@ -787,12 +797,12 @@ export const CharacterCustomizeModal: React.FC<CharacterCustomizeModalProps> = (
         </div>
 
         {/* Footer Actions */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3 bg-[#0C131D] border-t border-white/10">
-          <div className="flex items-center gap-2">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 sm:px-6 py-2 sm:py-3 bg-[#0C131D] border-t border-white/10">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => setDraft(randomizePlayerAppearance())}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#1E293B] hover:bg-[#334155] border border-white/15 text-xs font-extrabold cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#1E293B] hover:bg-[#334155] border border-white/15 text-xs font-extrabold cursor-pointer touch-manipulation"
             >
               <Shuffle className="w-4 h-4 text-[#38BDF8]" />
               <span>Aleatório</span>
@@ -800,18 +810,18 @@ export const CharacterCustomizeModal: React.FC<CharacterCustomizeModalProps> = (
             <button
               type="button"
               onClick={() => setDraft(createDefaultPlayerAppearance())}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#1E293B] hover:bg-[#334155] border border-white/15 text-xs font-extrabold cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#1E293B] hover:bg-[#334155] border border-white/15 text-xs font-extrabold cursor-pointer touch-manipulation"
             >
               <RotateCcw className="w-4 h-4 text-[#94A3B8]" />
               <span>Padrão</span>
             </button>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-lg bg-[#1E293B] hover:bg-[#334155] border border-white/20 text-xs sm:text-sm font-bold text-[#E2E8F0] cursor-pointer"
+              className="px-3 sm:px-4 py-1.5 sm:py-2 rounded-lg bg-[#1E293B] hover:bg-[#334155] border border-white/20 text-xs sm:text-sm font-bold text-[#E2E8F0] cursor-pointer touch-manipulation"
             >
               Cancelar
             </button>
@@ -819,7 +829,7 @@ export const CharacterCustomizeModal: React.FC<CharacterCustomizeModalProps> = (
               type="button"
               data-testid="character-customize-save"
               onClick={() => onSave(draft)}
-              className="px-5 py-2 rounded-lg bg-[#22C55E] hover:bg-[#4ADE80] border-2 border-[#052E16] text-xs sm:text-sm font-black text-[#052E16] shadow-md cursor-pointer"
+              className="px-4 sm:px-5 py-1.5 sm:py-2 rounded-lg bg-[#22C55E] hover:bg-[#4ADE80] border-2 border-[#052E16] text-xs sm:text-sm font-black text-[#052E16] shadow-md cursor-pointer touch-manipulation"
             >
               Salvar Personagem
             </button>
