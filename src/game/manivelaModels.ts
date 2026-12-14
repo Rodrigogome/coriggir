@@ -481,13 +481,12 @@ export function buildCustomManivela(
   knobGroup.add(knobBolt);
   disposables.push(knobShaftGeo, knobBulbGeo, knobBoltGeo);
 
-  // Crank contact point for right index fingertip on the radial wheel slats (aligned with spoke 13)
+  // Crank contact point centered on the protruding crank handle knob ("cabo da manivela"), clear of blades & outer line
   const crankAnchor = new THREE.Object3D();
-  const crankDriveR = 0.088;
   crankAnchor.position.set(
-    0.009,
-    Math.cos(crankTheta) * crankDriveR,
-    Math.sin(crankTheta) * crankDriveR,
+    0.012 + 0.018,
+    Math.cos(crankTheta) * knobRadiusPos,
+    Math.sin(crankTheta) * knobRadiusPos,
   );
   wheelGroup.add(crankAnchor);
 

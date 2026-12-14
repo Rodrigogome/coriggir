@@ -79,6 +79,7 @@ export interface KitePhysicsState {
   snagWireStrain?: number;
   snagQuickTugPulse?: number;
   snagTapCooldownSec?: number;
+  puxaoHoldSec?: number;
 }
 
 export interface KiteControlInput {
@@ -1243,24 +1244,57 @@ export function stepKitePhysics(
     !input.titleTour &&
     input.letOutSteps <= 0;
 
+  const snagContactEarly = input.lineObstacleContact;
+  const hasActiveSnag =
+    Boolean(snagContactEarly?.snagged && snagContactEarly.snagPoint) && !input.titleTour;
+  let snagPathMinLine = effectiveMinLine;
+  if (hasActiveSnag && snagContactEarly?.snagPoint) {
+    const handNow = getPlayerHandPosition(player);
+    const sp = snagContactEarly.snagPoint;
+    const hToS = Math.hypot(sp.x - handNow.x, sp.y - handNow.y, sp.z - handNow.z);
+    const sToK = Math.hypot(kite.x - sp.x, kite.y - sp.y, kite.z - sp.z);
+    const dragNorm = clamp(snagContactEarly.dragStrength, 0.2, 1.0);
+    // When snagged, player can reel out existing slack, but snag friction prevents collapsing line past the bent snag path
+    snagPathMinLine = clamp(
+      (hToS + sToK) * (0.94 + dragNorm * 0.045) - 0.15,
+      effectiveMinLine,
+      effectiveMaxLine,
+    );
+  }
+  const activeReelMinLine = hasActiveSnag
+    ? Math.min(kite.lineLength, Math.max(effectiveMinLine, snagPathMinLine))
+    : effectiveMinLine;
+
+  let reelResistanceForce = 0;
   if (isManivelaCrankPull || isCarretilhaCrankPull) {
     // Holding LMB with a Manivela or Carretilha cranks line in continuously through the single reeling solver
     const longLineCrankScale = Math.min(2.8, Math.sqrt(longLineScale));
+    const snagSpeedScale = hasActiveSnag
+      ? Math.max(0.18, 1 - clamp(snagContactEarly?.dragStrength ?? 0.6, 0.15, 1) * 0.72)
+      : 1.0;
     const crankMetersPerSec =
-      (isManivelaCrankPull ? 5.35 : 3.60) * reelSpeedMult * longLineCrankScale;
+      (isManivelaCrankPull ? 5.35 : 3.60) * reelSpeedMult * longLineCrankScale * snagSpeedScale;
     const baseTarget = Math.min(kite.targetLineLength, kite.lineLength);
-    kite.targetLineLength = Math.max(
-      effectiveMinLine,
-      baseTarget - crankMetersPerSec * dt,
-    );
+    const nextTarget = Math.max(activeReelMinLine, baseTarget - crankMetersPerSec * dt);
+    if (hasActiveSnag && nextTarget <= activeReelMinLine + 0.05) {
+      reelResistanceForce = Math.max(reelResistanceForce, 0.42);
+    }
+    kite.targetLineLength = nextTarget;
   }
 
   if (input.reelInSteps > 0) {
     const baseTarget = Math.min(kite.targetLineLength, kite.lineLength);
-    kite.targetLineLength = Math.max(
-      effectiveMinLine,
-      baseTarget - input.reelInSteps * wheelStep,
+    const snagReelFactor = hasActiveSnag
+      ? Math.max(0.22, 1 - clamp(snagContactEarly?.dragStrength ?? 0.6, 0.15, 1) * 0.68)
+      : 1.0;
+    const nextTarget = Math.max(
+      activeReelMinLine,
+      baseTarget - input.reelInSteps * wheelStep * snagReelFactor,
     );
+    if (hasActiveSnag && nextTarget <= activeReelMinLine + 0.05) {
+      reelResistanceForce = Math.max(reelResistanceForce, 0.36);
+    }
+    kite.targetLineLength = nextTarget;
   }
   let letOutBlocked = false;
   if (input.letOutSteps > 0) {
@@ -1273,7 +1307,7 @@ export function stepKitePhysics(
       baseTarget + input.letOutSteps * wheelStep,
     );
   }
-  kite.targetLineLength = clamp(kite.targetLineLength, effectiveMinLine, effectiveMaxLine);
+  kite.targetLineLength = clamp(kite.targetLineLength, activeReelMinLine, effectiveMaxLine);
 
   const prevLen = kite.lineLength;
   const lenDiff = kite.targetLineLength - kite.lineLength;
@@ -1300,16 +1334,16 @@ export function stepKitePhysics(
   } else {
     kite.lineLength = kite.targetLineLength;
   }
-  kite.lineLength = clamp(kite.lineLength, effectiveMinLine, effectiveMaxLine);
+  kite.lineLength = clamp(kite.lineLength, activeReelMinLine, effectiveMaxLine);
 
   const reeledDelta = Math.max(0, prevLen - kite.lineLength);
   const letOutDelta = Math.max(0, kite.lineLength - prevLen);
   kite.reelVelocity = dt > 1e-5 ? (prevLen - kite.lineLength) / dt : 0;
 
   if (letOutDelta > 0) {
-    kite.letOutSlack = Math.min(0.75, kite.letOutSlack + letOutDelta * 1.15);
+    kite.letOutSlack = Math.min(0.85, kite.letOutSlack + letOutDelta * 1.12);
   } else {
-    const slackRecoveryRate = input.isPulling ? 3.8 : 1.45;
+    const slackRecoveryRate = input.isPulling ? 3.8 : 1.35;
     kite.letOutSlack = Math.max(0, kite.letOutSlack - dt * slackRecoveryRate);
   }
 
@@ -1345,20 +1379,23 @@ export function stepKitePhysics(
   const rabLoss = computeRabiolaLossProfile(kite.rabiolaMeters, kite.initialRabiolaMeters);
   const windNormAloft = clamp(relSpeed / 7.5, 0.35, 1.35);
 
-  // Aerodynamic multi-harmonic snake weave driven by kite balance, weight inertia, and airflow
-  const f1 = elapsedTime * balanceProfile.snakeFreqRad;
-  const f2 = elapsedTime * (balanceProfile.snakeFreqRad * 1.67) + 0.95;
-  const f3 = elapsedTime * (balanceProfile.snakeFreqRad * 0.61) - 0.55;
+  // Aerodynamic vortex weave driven by local airspeed, spatial wind eddies, and frame inertia
+  const spatialPhase = kite.x * 0.045 - kite.z * 0.038;
+  const f1 = elapsedTime * balanceProfile.snakeFreqRad + spatialPhase * 0.4;
+  const f2 = elapsedTime * (balanceProfile.snakeFreqRad * 1.61) + 0.95 + spatialPhase;
+  const f3 = elapsedTime * (balanceProfile.snakeFreqRad * 0.58) - 0.55;
+  const airWeaveScale = clamp(windNormAloft * 0.72 + clamp(relSpeed / 12, 0, 0.35), 0.25, 1.25);
   const snakeWave =
-    (Math.sin(f1) * 0.64 + Math.sin(f2) * 0.26 + Math.cos(f3) * 0.14) *
-    (0.68 + 0.32 * windNormAloft);
+    (Math.sin(f1) * 0.62 + Math.sin(f2) * 0.24 + Math.cos(f3) * 0.14) *
+    airWeaveScale;
 
   // 4. Direct State Machine:
-  //    LMB PRESSED  => PUXÃO (lock bico immediately, stretch line, accelerate along bico)
+  //    LMB PRESSED  => PUXÃO (lock bico cleanly, ramp line tension, accelerate smoothly along bico)
   //    LMB RELEASED => DESBIQUE (slack line; bico spins ONLY when RMB spin toggle is ON,
-  //                    otherwise returns smoothly to normal upright position)
+  //                    otherwise returns naturally to upright balance via aerodynamic damping)
   if (input.titleTour) {
     kite.isPulling = false;
+    kite.puxaoHoldSec = 0;
     kite.desbiqueActive = false;
     kite.isSpinning = false;
     kite.desbiqueSlack = 0;
@@ -1368,14 +1405,16 @@ export function stepKitePhysics(
     kite.bicoAngle = wrapAngle(kite.bicoAngle + kite.bicoAngVel * dt);
   } else if (input.isPulling) {
     if (!kite.isPulling) {
-      // Transition into PUXÃO: freeze bico rotation immediately & snap line taut
+      // Transition into PUXÃO: lock bico direction cleanly & begin progressive tension ramp
       kite.lockedBicoAngle = kite.bicoAngle;
       kite.lockedTrimYaw = kite.diagonalTrimYaw;
       kite.bicoAngVel = 0;
       kite.desbiqueActive = false;
       kite.desbiqueSlack = 0;
+      kite.puxaoHoldSec = 0;
       enteredPuxao = true;
     }
+    kite.puxaoHoldSec = (kite.puxaoHoldSec ?? 0) + dt;
     kite.isPulling = true;
     kite.isSpinning = Boolean(input.isSpinning);
     kite.desbiqueActive = false;
@@ -1394,14 +1433,16 @@ export function stepKitePhysics(
   } else {
     // Left Button is RELEASED => DESBIQUE active (preserves slack line & low tension)
     if (kite.isPulling) {
-      // Released after Puxão: alternate spin side so player can steer both directions fast
+      // Released after Puxão: alternate tenteio bias based on actual tension & airspeed (never mechanical loop)
       kite.desbiqueSide = kite.desbiqueSide >= 0 ? -1 : 1;
-      kite.desbiquePulse = 1.0;
+      const pullEnergy = clamp(prevTension * 0.8 + Math.min(0.45, Math.hypot(kite.vx, kite.vy, kite.vz) * 0.025), 0.35, 1.0);
+      kite.desbiquePulse = pullEnergy;
       enteredDesbique = true;
     } else if (!kite.desbiqueActive) {
-      kite.desbiquePulse = 0.65;
+      kite.desbiquePulse = 0.45;
       enteredDesbique = true;
     }
+    kite.puxaoHoldSec = 0;
     kite.isPulling = false;
     kite.desbiqueActive = true;
     const wantsSpin = Boolean(input.isSpinning);
@@ -1504,32 +1545,35 @@ export function stepKitePhysics(
   const lateralVel = kite.vx * rightX + kite.vz * rightZ;
 
   if (kite.isPulling) {
-    // Strictly lock bico orientation while Puxão is held; front face angled toward player/line (+pitch)
+    // Smoothly align trim & lock bico orientation while Puxão is held; front face angled toward player/line (+pitch)
     kite.diagonalTrimYaw = kite.lockedTrimYaw;
-    kite.yaw = lineYaw + kite.lockedTrimYaw;
-    kite.roll = -kite.lockedBicoAngle;
-    const targetPitch = clamp(0.36 + Math.min(0.2, prevSpeed * 0.011), 0.24, 0.56);
-    kite.pitch += (targetPitch - kite.pitch) * (1 - Math.exp(-16.0 * dt));
+    const targetPullYaw = lineYaw + kite.lockedTrimYaw;
+    const pullYawDiff = wrapAngle(targetPullYaw - kite.yaw);
+    kite.yaw = wrapAngle(kite.yaw + pullYawDiff * (1 - Math.exp(-16.0 * dt)));
+    const pullRollErr = wrapAngle(-kite.lockedBicoAngle - kite.roll);
+    kite.roll = wrapAngle(kite.roll + pullRollErr * (1 - Math.exp(-26.0 * dt)));
+    const targetPitch = clamp(0.34 + Math.min(0.22, prevSpeed * 0.011), 0.24, 0.56);
+    kite.pitch += (targetPitch - kite.pitch) * (1 - Math.exp(-11.5 * dt));
   } else {
-    const turnBankYaw = clamp(lateralVel * 0.038, -0.24, 0.24);
+    const turnBankYaw = clamp(lateralVel * 0.036, -0.24, 0.24);
     const calmSnakeYaw =
       !kite.isSpinning && !input.titleTour
         ? snakeWave * balanceProfile.snakeYawCoupling
         : 0;
     const desiredTrimYaw = kite.desbiqueActive
       ? clamp(
-          Math.sin(kite.bicoAngle) * 0.34 + crossWind * 0.055 + turnBankYaw + calmSnakeYaw,
+          Math.sin(kite.bicoAngle) * 0.32 + crossWind * 0.055 + turnBankYaw + calmSnakeYaw,
           -0.65,
           0.65,
         )
       : clamp(crossWind * 0.055 + turnBankYaw + calmSnakeYaw, -0.42, 0.42);
     kite.diagonalTrimYaw +=
-      (desiredTrimYaw - kite.diagonalTrimYaw) * (1 - Math.exp(-11.0 * dt));
+      (desiredTrimYaw - kite.diagonalTrimYaw) * (1 - Math.exp(-8.8 * dt));
 
     const targetYaw = lineYaw + kite.diagonalTrimYaw;
     const yawDiff = wrapAngle(targetYaw - kite.yaw);
-    const rotBlend = 1 - Math.exp(-12.5 * dt);
-    kite.yaw += yawDiff * rotBlend;
+    const rotBlend = 1 - Math.exp(-9.5 * dt);
+    kite.yaw = wrapAngle(kite.yaw + yawDiff * rotBlend);
 
     // Check discharged line availability so the kite trims up and rides the wind outward naturally
     const preAvailableSlack = Math.max(0, kite.lineLength - dist);
@@ -1539,16 +1583,23 @@ export function stepKitePhysics(
         ? clamp(Math.max(0, preAvailableSlack - 0.5) / 8.0 + (letOutDelta > 0 ? 0.45 : 0), 0, 1)
         : 0;
 
-    // During Desbique, gentle pitch drop while staying clearly visible in 3D; during line discharge, hold clean climbing trim
-    const baseDesbiquePitch = clamp((kite.isSpinning ? 0.18 : 0.24) + Math.sin(elapsedTime * 3.1) * 0.045, 0.12, 0.34);
-    const sailPitch = clamp(0.35 + Math.sin(elapsedTime * 2.2) * 0.03, 0.28, 0.40);
+    // During Desbique, gentle pitch drop coupled to downward velocity; during line discharge, hold clean climbing trim
+    const divePitchDrop = clamp(kite.vy * 0.014, -0.09, 0.07);
+    const baseDesbiquePitch = clamp(
+      (kite.isSpinning ? 0.19 : 0.25) + divePitchDrop + Math.sin(elapsedTime * 2.4 + kite.yaw) * 0.025,
+      0.11,
+      0.36,
+    );
+    const sailPitch = clamp(0.35 + divePitchDrop * 0.5 + Math.sin(elapsedTime * 1.9) * 0.02, 0.28, 0.42);
     const targetPitch = kite.desbiqueActive
       ? baseDesbiquePitch + (sailPitch - baseDesbiquePitch) * preSailAlpha
       : clamp(0.26 + Math.min(0.14, speedHoriz * 0.014), 0.16, 0.48);
     kite.pitch += (targetPitch - kite.pitch) * rotBlend;
 
-    // Immediate crisp roll tracking bicoAngle so visual rotation matches aim timing 1:1
-    kite.roll = -kite.bicoAngle;
+    // Smoothly damped aerodynamic roll tracking bicoAngle (crisp responsiveness without single-frame snaps)
+    const rollErr = wrapAngle(-kite.bicoAngle - kite.roll);
+    const rollTrackSpeed = kite.isSpinning ? 30.0 : 18.0;
+    kite.roll = wrapAngle(kite.roll + rollErr * (1 - Math.exp(-rollTrackSpeed * dt)));
   }
 
   const bicoWorld = computeBicoWorldDir(kite.yaw, kite.pitch, kite.roll);
@@ -1684,18 +1735,26 @@ export function stepKitePhysics(
     }
   }
 
-  // Air resistance (reduced subtly on active carving/pulling so momentum flows cleanly)
-  const effectiveDrag = KITE_PHYSICS_CONSTANTS.airDrag * (kite.isPulling ? 0.88 : 1.0) * modelTuning.dragMult;
-  ax -= kite.vx * effectiveDrag;
-  ay -= kite.vy * effectiveDrag;
-  az -= kite.vz * effectiveDrag;
+  // Anisotropic aerodynamic air resistance: strong alignment damping perpendicular to nose/sail glide
+  const effectiveDrag =
+    (KITE_PHYSICS_CONSTANTS.airDrag * (kite.isPulling ? 0.88 : 1.02) * modelTuning.dragMult) /
+    Math.pow(balanceProfile.massInertia, 0.18);
+  const vAlongBico = kite.vx * kite.bicoDirX + kite.vy * kite.bicoDirY + kite.vz * kite.bicoDirZ;
+  const sideVx = kite.vx - kite.bicoDirX * vAlongBico;
+  const sideVy = kite.vy - kite.bicoDirY * vAlongBico;
+  const sideVz = kite.vz - kite.bicoDirZ * vAlongBico;
+  const crossDampExtra = effectiveDrag * (kite.isPulling ? 0.28 : 0.46);
+  ax -= kite.vx * effectiveDrag + sideVx * crossDampExtra;
+  ay -= kite.vy * effectiveDrag + sideVy * crossDampExtra;
+  az -= kite.vz * effectiveDrag + sideVz * crossDampExtra;
 
-  // Organic wind eddy turbulence & gentle buoyant sway
-  ax += Math.sin(elapsedTime * 1.55) * 0.82 + Math.cos(elapsedTime * 3.2 + kite.x * 0.14) * 0.32;
-  ay += Math.cos(elapsedTime * 1.95) * 0.38 + Math.sin(elapsedTime * 2.85) * 0.16;
+  // Organic spatially-varying wind eddy turbulence & gentle buoyant thermal sway
+  const eddyX = kite.x * 0.06 + kite.z * 0.04;
+  ax += Math.sin(elapsedTime * 1.15 + eddyX) * 0.68 + Math.cos(elapsedTime * 2.4 + eddyX * 0.7) * 0.26;
+  ay += Math.cos(elapsedTime * 1.45 + eddyX * 0.5) * 0.32 + Math.sin(elapsedTime * 2.35) * 0.14;
 
-  // Progressive reeling pulls the kite smoothly along the line toward the player (no teleport)
-  if (kite.reelVelocity > 0.05) {
+  // Progressive reeling pulls the kite smoothly along the line toward the player (resist snag friction)
+  if (kite.reelVelocity > 0.05 && !hasActiveSnag) {
     const reelPull = Math.min(
       KITE_PHYSICS_CONSTANTS.reelPullMaxAccel * reelSpeedMult,
       kite.reelVelocity * KITE_PHYSICS_CONSTANTS.reelPullGain * (0.75 + 0.25 * pullResponseMult),
@@ -1721,28 +1780,32 @@ export function stepKitePhysics(
     !activeManivelaCrankPull && Boolean(input.isCarretilhaEquipped) && kite.isPulling && !input.titleTour;
 
   if (kite.isPulling) {
-    // PUXÃO: Stretch line taut & accelerate powerfully straight along the locked bico direction
+    // PUXÃO: Stretch line taut & accelerate smoothly with progressive thrust build along the locked bico direction
+    const inertiaAccelScale = 1 / Math.pow(balanceProfile.massInertia, 0.22);
     if (enteredPuxao) {
-      // Immediate crisp impulse when clicking/pressing LMB
+      // Initial tactile tug impulse (cleanly kicks into bico flight without jarring robotic snap)
       const clickImpulse =
-        8.4 *
+        6.8 *
         pullResponseMult *
+        inertiaAccelScale *
         (activeManivelaCrankPull ? 1.12 : activeCarretilhaCrankPull ? 1.05 : 1.0);
       kite.vx += kite.bicoDirX * clickImpulse;
       kite.vy += kite.bicoDirY * clickImpulse;
       kite.vz += kite.bicoDirZ * clickImpulse;
     }
 
+    const holdBuild = smoothstep(0.0, 0.14, kite.puxaoHoldSec ?? 0);
+    const progressiveRamp = 0.66 + 0.34 * holdBuild;
     const crankPower = activeManivelaCrankPull ? 1.20 : activeCarretilhaCrankPull ? 1.08 : 1.0;
-    const puxaoThrust = 64.0 * pullResponseMult * crankPower * modelTuning.thrustMult;
+    const puxaoThrust = 64.0 * pullResponseMult * crankPower * modelTuning.thrustMult * progressiveRamp;
     const tautLinePull =
-      (kite.bicoDirY < -0.2 ? 5.2 : 9.8) * (0.75 + 0.25 * pullResponseMult) * crankPower;
+      (kite.bicoDirY < -0.2 ? 5.2 : 9.8) * (0.75 + 0.25 * pullResponseMult) * crankPower * progressiveRamp;
 
     ax += kite.bicoDirX * puxaoThrust - dirX * tautLinePull;
     ay += kite.bicoDirY * puxaoThrust - dirY * (tautLinePull * 0.45);
     az += kite.bicoDirZ * puxaoThrust - dirZ * tautLinePull;
 
-    activePullScale = activeManivelaCrankPull ? 0.96 : activeCarretilhaCrankPull ? 0.92 : 0.88;
+    activePullScale = (activeManivelaCrankPull ? 0.96 : activeCarretilhaCrankPull ? 0.92 : 0.88) * (0.72 + 0.28 * holdBuild);
     targetSlack = 0;
   } else if (kite.desbiqueActive) {
     // DESBIQUE: Line loses tension (folga), no forward pull impulse
@@ -1753,11 +1816,11 @@ export function stepKitePhysics(
     );
   }
 
-  // Smoothly blend slack (instant tightening when Puxão engages, smooth slack on release)
+  // Smoothly blend slack (tightens cleanly when Puxão engages, relaxes organically on release)
   if (kite.isPulling) {
     kite.desbiqueSlack = 0;
   } else {
-    const slackBlend = targetSlack > kite.desbiqueSlack ? 20.0 : 14.0;
+    const slackBlend = targetSlack > kite.desbiqueSlack ? 15.0 : 12.0;
     kite.desbiqueSlack += (targetSlack - kite.desbiqueSlack) * (1 - Math.exp(-slackBlend * dt));
   }
 
@@ -1875,16 +1938,17 @@ export function stepKitePhysics(
     reeledDelta > 0 || kite.reelVelocity > 0.2
       ? Math.min(0.45, Math.max(reeledDelta * 0.8, kite.reelVelocity * 0.045) + 0.16)
       : 0;
+  const snagReelStrain = hasActiveSnag ? reelResistanceForce : 0;
 
   const targetTension = clamp(
     Math.max(
-      obstacleTensionFloor,
-      geometricTension * slackTensionRelief + activePullScale * 0.62 + reelTensionBoost,
+      obstacleTensionFloor + snagReelStrain * 0.35,
+      geometricTension * slackTensionRelief + activePullScale * 0.62 + reelTensionBoost + snagReelStrain,
     ),
     0.03,
     1.0,
   );
-  const tensionLerp = kite.isPulling ? 18.0 : 12.0;
+  const tensionLerp = kite.isPulling ? 14.5 : 11.5;
   kite.tension += (targetTension - kite.tension) * (1 - Math.exp(-tensionLerp * dt));
 
   // 8. Wing Flex / Armação Deformation (strong during Puxão, subtle wind-gust breathing when idle)

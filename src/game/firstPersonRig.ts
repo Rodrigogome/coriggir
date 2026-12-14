@@ -2467,10 +2467,10 @@ export class FirstPersonRig {
     const normalYaw = 0.18 - st.giveLineBlend * 0.18 + st.puxaoBlend * 0.06;
     const normalRoll = baseSideTilt + st.rightPalmRollRad;
 
-    // Cranking orientation aims right index finger cleanly onto the carretilha dedeira pin or onto the radial manivela wheel
-    const crankPitch = (hasManivela ? 0.04 : 0.10) - st.zoomFactor * 0.25;
-    const crankYaw = hasManivela ? 0.40 : 0.14;
-    const crankRoll = hasManivela ? -Math.PI * 0.42 : -Math.PI * 0.36;
+    // Cranking orientation aims right index finger cleanly onto the front carretilha crank hole (+X) or Manivela crank knob
+    const crankPitch = (hasManivela ? 0.08 : 0.14) - st.zoomFactor * 0.25;
+    const crankYaw = hasManivela ? 0.52 : 0.72;
+    const crankRoll = hasManivela ? -Math.PI * 0.40 : -Math.PI * 0.44;
 
     this.rightPalmGroup.rotation.set(
       normalPitch * (1 - reelEase) + crankPitch * reelEase,
@@ -2479,12 +2479,16 @@ export class FirstPersonRig {
       'YXZ',
     );
 
-    // Three lower fingers (Middle, Ring, Pinky): natural gentle cascade underneath pinch
+    // Three lower fingers (Middle, Ring, Pinky): natural gentle cascade normally; tucked safely clear of disc/line/blades when cranking
     const threeCurlProx =
-      -(0.98 + pinchTight - cup * 0.62 - desbiqueRelax * 0.42) * (1 - reelEase) + -1.26 * reelEase;
+      -(0.98 + pinchTight - cup * 0.62 - desbiqueRelax * 0.42) * (1 - reelEase) +
+      (hasManivela ? -1.32 : -1.46) * reelEase;
     const threeCurlMid =
-      -(1.10 + pinchTight * 0.8 - cup * 0.72 - desbiqueRelax * 0.35) * (1 - reelEase) + -1.36 * reelEase;
-    const threeCurlDist = -(0.62 + pinchTight * 0.4 - cup * 0.42) * (1 - reelEase) + -0.82 * reelEase;
+      -(1.10 + pinchTight * 0.8 - cup * 0.72 - desbiqueRelax * 0.35) * (1 - reelEase) +
+      (hasManivela ? -1.38 : -1.54) * reelEase;
+    const threeCurlDist =
+      -(0.62 + pinchTight * 0.4 - cup * 0.42) * (1 - reelEase) +
+      (hasManivela ? -0.84 : -0.94) * reelEase;
 
     this.rightMiddle.root.rotation.set(0, 0.02 * cup * (1 - reelEase), 0);
     this.rightMiddle.proximal.rotation.x = threeCurlProx;
@@ -2501,30 +2505,34 @@ export class FirstPersonRig {
     this.rightPinky.middle.rotation.x = threeCurlMid - 0.06;
     this.rightPinky.distal.rotation.x = threeCurlDist;
 
-    // Index finger: relaxed curl forming soft O-pinch with thumb normally, reaches cleanly onto dedeira pin while cranking!
+    // Index finger: relaxed curl forming soft O-pinch with thumb normally, engages outer crank hole / knob cleanly when cranking
     const normalIdxProx = -(0.72 + pinchTight * 0.65 - cup * 0.35 - desbiqueRelax * 0.28);
     const normalIdxMid = -(0.86 + pinchTight * 0.55 - cup * 0.45 - desbiqueRelax * 0.22);
     const normalIdxDist = -(0.46 + pinchTight * 0.40 - cup * 0.24);
 
-    const crankIdxProx = hasManivela ? -0.14 : -0.22;
-    const crankIdxMid = hasManivela ? -0.16 : -0.26;
-    const crankIdxDist = hasManivela ? -0.08 : -0.14;
+    const crankIdxProx = hasManivela ? -0.34 : -0.26;
+    const crankIdxMid = hasManivela ? -0.44 : -0.34;
+    const crankIdxDist = hasManivela ? -0.24 : -0.18;
 
     this.rightIndex.root.rotation.set(0, (0.08 * cup + 0.04) * (1 - reelEase), 0);
     this.rightIndex.proximal.rotation.x = normalIdxProx * (1 - reelEase) + crankIdxProx * reelEase;
     this.rightIndex.middle.rotation.x = normalIdxMid * (1 - reelEase) + crankIdxMid * reelEase;
     this.rightIndex.distal.rotation.x = normalIdxDist * (1 - reelEase) + crankIdxDist * reelEase;
 
-    // Thumb: opposes index finger in relaxed kite-line pinch normally, tucks clear during cranking
+    // Thumb: opposes index finger normally, lightly opposes crank knob on Manivela or tucks safely clear on Carretilha
     this.rightThumb.root.rotation.set(
-      (-0.22 - cup * 0.12) * (1 - reelEase) - 0.32 * reelEase,
-      (-0.42 + cup * 0.72) * (1 - reelEase) - 0.52 * reelEase,
-      (-0.12 + cup * 0.34) * (1 - reelEase) + 0.12 * reelEase,
+      (-0.22 - cup * 0.12) * (1 - reelEase) + (hasManivela ? -0.24 : -0.38) * reelEase,
+      (-0.42 + cup * 0.72) * (1 - reelEase) + (hasManivela ? -0.38 : -0.62) * reelEase,
+      (-0.12 + cup * 0.34) * (1 - reelEase) + 0.14 * reelEase,
       'YXZ',
     );
-    this.rightThumb.proximal.rotation.x = -(0.44 + pinchTight * 0.42 - cup * 0.30) * (1 - reelEase) - 0.68 * reelEase;
-    this.rightThumb.middle.rotation.x = -(0.42 + pinchTight * 0.35 - cup * 0.24) * (1 - reelEase) - 0.58 * reelEase;
-    this.rightThumb.distal.rotation.x = -0.22 * (1 - reelEase) - 0.28 * reelEase;
+    this.rightThumb.proximal.rotation.x =
+      -(0.44 + pinchTight * 0.42 - cup * 0.30) * (1 - reelEase) +
+      (hasManivela ? -0.54 : -0.78) * reelEase;
+    this.rightThumb.middle.rotation.x =
+      -(0.42 + pinchTight * 0.35 - cup * 0.24) * (1 - reelEase) +
+      (hasManivela ? -0.48 : -0.66) * reelEase;
+    this.rightThumb.distal.rotation.x = -0.22 * (1 - reelEase) - 0.30 * reelEase;
 
     // Line passage channel inside the right hand pinch
     this.rightLineAnchor.position.set(
@@ -2533,22 +2541,22 @@ export class FirstPersonRig {
       -0.052 + cup * 0.022,
     );
 
-    // 3. Exact Finger-On-Dedeira / Finger-On-Wheel Circular Cranking Solver
+    // 3. Exact Finger-On-Dedeira / Finger-On-Knob Circular Cranking Solver (always strictly on +X exterior face)
     if (reelEase > 0.005 && !st.bareHandMode) {
       this.rootGroup.updateMatrixWorld(true);
       if (this.manivela) {
         this.manivela.crankAnchor.getWorldPosition(_tmpHoleWorld);
         this.rightIndexTipMarker.getWorldPosition(_tmpTipWorld);
-        // Touch front face of rotating wheel cleanly without penetrating wood (Image 4)
+        // Grip protruding crank knob cleanly from the +X exterior face without touching blades or outer line
         this.manivela.group.getWorldQuaternion(_tmpQuatA);
-        _tmpV1.set(0.005, 0, 0).applyQuaternion(_tmpQuatA);
+        _tmpV1.set(0.007, 0, 0).applyQuaternion(_tmpQuatA);
         _tmpHoleWorld.add(_tmpV1);
       } else {
         this.carretilha.crankHoleAnchor.getWorldPosition(_tmpHoleWorld);
         this.rightIndexTipMarker.getWorldPosition(_tmpTipWorld);
-        // Offset radially outward (-Z of crankHoleAnchor) by finger radius so fingertip rides cleanly around the rear rim without clipping wood
-        this.carretilha.crankHoleAnchor.getWorldQuaternion(_tmpQuatA);
-        _tmpV1.set(0.004, 0, -0.008).applyQuaternion(_tmpQuatA);
+        // Contact front perforated wheel hole cleanly along +X exterior normal (zero penetration into disc/drum/line)
+        this.carretilha.group.getWorldQuaternion(_tmpQuatA);
+        _tmpV1.set(0.0075, 0, 0).applyQuaternion(_tmpQuatA);
         _tmpHoleWorld.add(_tmpV1);
       }
       _tmpTipWorld.subVectors(_tmpHoleWorld, _tmpTipWorld); // delta needed in world space

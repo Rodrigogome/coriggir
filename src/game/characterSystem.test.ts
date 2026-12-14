@@ -24,8 +24,13 @@ import {
   buildHumanCharacterRig,
 } from './humanCharacterRig';
 import { createDefaultCustomizationForModel } from './kiteCustomization';
+import type { CustomManivelaInstance } from './manivelaModels';
 import { buildManualBotActor, buildManualXepeiroActor } from './manualNpcVisuals';
-import { computeThirdPersonCameraPlacement } from './thirdPersonCamera';
+import { createInitialPlayerState, stepPlayer } from './physics';
+import {
+  computeKiteChaseCameraPlacement,
+  computeThirdPersonCameraPlacement,
+} from './thirdPersonCamera';
 
 test('1. characterAppearance presets cover all requested hairstyles, colors, hats, clothes, shoes, and persistence', () => {
   assert.equal(HAIR_STYLE_OPTIONS.length, 10);
@@ -484,3 +489,149 @@ test('6. Manual Bot & Bike Xepeiro actors build realistic HumanCharacterRig with
   assert.equal(xepActor.humanRig.backKiteMount.visible, true);
   xepActor.dispose();
 });
+
+test('7. HumanCharacterRig displays and swaps Carretilha, Manivela, Marimba, and Bamboo in 3rd person and syncs holdingLeftGear', () => {
+  const rig = buildHumanCharacterRig({
+    appearance: createDefaultPlayerAppearance(),
+    castShadow: false,
+    withCarretilha: true,
+  });
+
+  // Default Carretilha visible and swappable
+  rig.setCarretilhaVariant('carretilha-sorriso-ouro');
+  assert.equal(rig.manivela, null);
+  assert.ok(rig.carretilha.group.children.length > 0);
+
+  // Swap to Manivela: hides carretilha and mounts real manivela on leftHand
+  rig.setManivelaVariant('manivela-tigre-selvagem');
+  const manivela = rig.manivela as CustomManivelaInstance | null;
+  assert.ok(manivela, 'Expected real Manivela instance built in 3rd person');
+  if (!manivela) throw new Error('Expected manivela');
+  assert.equal(rig.carretilha.group.visible, false);
+  assert.equal(manivela.group.visible, true);
+  assert.equal(manivela.group.parent, rig.leftHand);
+
+  // Apply kite_flying animation with Manivela and verify finite anchor positions & cranking arm motion
+  applyHumanCharacterAnimation(rig, {
+    mode: 'kite_flying',
+    elapsedTime: 1.2,
+    walkDistance: 0,
+    speedMps: 0,
+    isReelingIn: true,
+    windingPhase: 1.4,
+    hasManivelaEquipped: true,
+    holdingLeftGear: true,
+  });
+  rig.updateAnchorMatrices(true);
+  assert.ok(Number.isFinite(rig.spoolWorld.x) && Number.isFinite(rig.cupLipWorld.y));
+
+  // Idle holdingLeftGear lifts left arm gently so stowed carretilha/manivela stays visible & clear of thigh
+  applyHumanCharacterAnimation(rig, {
+    mode: 'idle',
+    elapsedTime: 0.8,
+    walkDistance: 0,
+    speedMps: 0,
+    holdingLeftGear: true,
+  });
+  assert.ok(rig.leftArm.rotation.x > 0.35, `Expected left arm raised slightly while holding stowed reel gear, got ${rig.leftArm.rotation.x}`);
+
+  // Unequip Manivela & equip Bamboo + Marimba
+  rig.setManivelaVariant(null);
+  assert.equal(rig.manivela, null);
+  rig.setBambooAppearance('bambu-medio', 0.72, 0.25);
+  const bambooMount = rig.rightHand.getObjectByName('right_hand_bamboo_mount');
+  assert.ok(bambooMount && bambooMount.children.length > 0 && bambooMount.visible);
+  rig.setBambooAppearance(null);
+  assert.equal(bambooMount.visible, false);
+
+  rig.setMarimbaAppearance('marimba-carretel-pro', 'preta', true, 0.9);
+  const marimbaMount = rig.leftHand.getObjectByName('left_hand_marimba_mount');
+  assert.ok(marimbaMount && marimbaMount.visible);
+  rig.updateAnchorMatrices(true);
+  assert.ok(Number.isFinite(rig.marimbaExitWorld.x));
+
+  rig.dispose();
+});
+
+test('8. stepPlayer with moveYaw decouples movement direction from stationary player.yaw for free 3P orbit', () => {
+  const player = createInitialPlayerState();
+  player.yaw = 0; // facing -Z
+  const orbitYaw = Math.PI * 0.5; // camera orbited 90° left (looking toward -X)
+
+  for (let i = 0; i < 6; i++) {
+    stepPlayer(
+      player,
+      { forward: 1, strafe: 0, sprint: false, jumpPressed: false, jumpHeld: false },
+      0.016,
+      [],
+      [],
+      undefined,
+      orbitYaw,
+    );
+  }
+
+  // Player moves along -sin(orbitYaw) = -1 in X, while player.yaw wasn't overwritten by stepPlayer
+  assert.ok(player.vx < -0.5, `Expected movement along camera orbit -X, got vx=${player.vx}`);
+  assert.ok(Math.abs(player.vz) < 0.05, `Expected near-zero Z drift, got vz=${player.vz}`);
+  assert.equal(player.yaw, 0, 'stepPlayer must not alter player.yaw directly');
+});
+
+test('9. 3P capsule guard and Câmera da Pipa aerial chase framing stay clear of kite, terrain, and buildings', () => {
+  // 3P steep overhead orbit must stay clear of player capsule (horizontal radius >= 0.44m when within capsule height)
+  const steepOrbit = computeThirdPersonCameraPlacement({
+    pivotX: 0,
+    pivotY: 1.44,
+    pivotZ: 0,
+    yaw: 0,
+    pitch: -1.16,
+    desiredDistance: 0.7,
+    minDistance: 0.62,
+    shoulderOffsetX: 0.05,
+    boxColliders: [{ id: 'ceiling', minX: -5, maxX: 5, minY: 1.65, maxY: 4, minZ: -5, maxZ: 5 }],
+    cylinderColliders: [],
+    groundHeightFn: () => 0,
+  });
+  const distXZ = Math.hypot(steepOrbit.x, steepOrbit.z);
+  assert.ok(
+    distXZ >= 0.43 || steepOrbit.y > 1.86 || steepOrbit.y < 0.19,
+    `3P camera must clear player capsule (r=${distXZ.toFixed(3)}, y=${steepOrbit.y.toFixed(3)})`,
+  );
+
+  // Câmera da Pipa in open sky sits behind (+Z relative to player->kite) & above kite, looking down toward kite + player
+  const kiteCamOpen = computeKiteChaseCameraPlacement({
+    kiteX: 0,
+    kiteY: 22,
+    kiteZ: -35,
+    kiteScale: 2.2,
+    playerX: 0,
+    playerY: 0,
+    playerZ: 0,
+    windX: 0,
+    windZ: -5,
+    boxColliders: [],
+    cylinderColliders: [],
+    groundHeightFn: () => 0,
+  });
+  assert.ok(kiteCamOpen.z < -35, `Kite cam should sit behind kite beyond player->kite axis (z < -35), got z=${kiteCamOpen.z.toFixed(2)}`);
+  assert.ok(kiteCamOpen.y > 22, `Kite cam should sit above kite (y > 22), got y=${kiteCamOpen.y.toFixed(2)}`);
+  assert.ok(kiteCamOpen.lookAtY < 22 && kiteCamOpen.lookAtZ > -35, 'Kite cam should angle downward/forward toward kite & ground below');
+  assert.ok(kiteCamOpen.effectiveDistance >= 2.0, `Expected min clearance from kite, got ${kiteCamOpen.effectiveDistance.toFixed(2)}`);
+
+  // Câmera da Pipa respects tall building wall behind kite and preserves minimum kite clearance
+  const kiteCamWall = computeKiteChaseCameraPlacement({
+    kiteX: 0,
+    kiteY: 12,
+    kiteZ: -20,
+    kiteScale: 2.2,
+    playerX: 0,
+    playerY: 0,
+    playerZ: 0,
+    boxColliders: [{ id: 'tall-bldg', minX: -10, maxX: 10, minY: 0, maxY: 30, minZ: -23.6, maxZ: -22.2 }],
+    cylinderColliders: [],
+    groundHeightFn: () => 0,
+  });
+  assert.equal(kiteCamWall.collided, true);
+  assert.ok(kiteCamWall.z > -22.2, `Kite cam must stop in front of tall building (z > -22.2), got z=${kiteCamWall.z.toFixed(2)}`);
+  assert.ok(kiteCamWall.effectiveDistance >= 2.0, `Kite cam must maintain >= 2.0m clearance from kite`);
+});
+

@@ -198,6 +198,7 @@ export function stepPlayer(
   boxColliders: BoxCollider[],
   cylinderColliders: CylinderCollider[],
   worldBounds: { minX: number; maxX: number; minZ: number; maxZ: number } = WORLD_BOUNDS,
+  moveYaw?: number,
 ): StepResult {
   const clampedDt = Math.min(dt, 0.05);
   let justJumped = false;
@@ -219,8 +220,9 @@ export function stepPlayer(
 
   // Forward direction in Three.js camera space when rotation.order === 'YXZ' and rotation.y === yaw:
   // forward = (-sin(yaw), 0, -cos(yaw)), right = (cos(yaw), 0, -sin(yaw))
-  const sinY = Math.sin(player.yaw);
-  const cosY = Math.cos(player.yaw);
+  const basisYaw = moveYaw ?? player.yaw;
+  const sinY = Math.sin(basisYaw);
+  const cosY = Math.cos(basisYaw);
 
   const wishX = (-sinY * fwd + cosY * str) * targetSpeed;
   const wishZ = (-cosY * fwd - sinY * str) * targetSpeed;

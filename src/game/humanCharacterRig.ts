@@ -18,6 +18,10 @@ import {
 import { buildBrazilianKite, type BrazilianKiteInstance } from './kiteModel';
 import { buildMarimbaModel, type MarimbaModelInstance } from './marimbaModels';
 import type { MarimbaColorId, MarimbaId } from './marimbaCatalog';
+import { getCarretilhaShopSpecById, getBambooSpecById, type BambooId } from './shopCatalog';
+import { getManivelaShopSpecById } from './manivelaCatalog';
+import { buildCustomManivela, type CustomManivelaInstance } from './manivelaModels';
+import { buildBambooPoleModel, type BambooModelInstance } from './bambooModels';
 import { buildTubinhoSpool3D, type TubinhoSpoolInstance } from './tubinhoModel';
 import type { KiteCustomizationConfig } from './kiteCustomization';
 import { kiteHasRabiola } from './kiteInventory';
@@ -55,6 +59,9 @@ export interface HumanCharacterAnimationInput {
   launchProgress?: number;
   collectProgress?: number;
   pickupProgress?: number;
+  /** Left hand holding carretilha/manivela while walking/idle on foot */
+  holdingLeftGear?: boolean;
+  hasManivelaEquipped?: boolean;
   /** Bike / Car steering details */
   pedalPhase?: number;
   steerAngle?: number;
@@ -64,6 +71,8 @@ export interface HumanCharacterAnimationInput {
   headOffsetZ?: number;
   /** Bamboo poke alpha 0..1 */
   bambooSwingAlpha?: number;
+  bambooBlockedFraction?: number;
+  bambooBendX?: number;
   /** Marimba phase & charge/reel kinematics */
   marimbaPhase?: string;
   marimbaChargeAlpha?: number;
@@ -1627,6 +1636,7 @@ export interface HumanCharacterRig {
   rightShin: THREE.Group;
   rightFoot: THREE.Group;
   carretilha: CustomCarretilhaInstance;
+  manivela: CustomManivelaInstance | null;
   tubinho: TubinhoSpoolInstance;
   handLineLocal: THREE.Vector3;
   handLineWorld: THREE.Vector3;
@@ -1635,6 +1645,13 @@ export interface HumanCharacterRig {
   marimbaExitWorld: THREE.Vector3;
   backKiteMount: THREE.Group;
   setAppearance: (cfg: PlayerAppearanceConfig) => void;
+  setCarretilhaVariant: (shopCarretilhaId: string | null) => void;
+  setManivelaVariant: (shopManivelaId: string | null) => void;
+  setBambooAppearance: (
+    bambooId: BambooId | null,
+    blockedFraction?: number,
+    bendX?: number,
+  ) => void;
   setBackKite: (
     config: KiteCustomizationConfig | null,
     hasRabiola?: boolean,
@@ -1976,26 +1993,36 @@ export function buildHumanCharacterRig(
   const leftArmParts = buildArm(-1);
   const rightArmParts = buildArm(1);
 
-  // Carretilha inside left hand (hidden if withCarretilha === false, shown in flight)
-  const carretilha = buildCustomCarretilha(
+  // Carretilha inside left hand (swappable live via setCarretilhaVariant)
+  let carretilhaDisposables: Array<{ dispose: () => void }> = [];
+  let currentCarretilha = buildCustomCarretilha(
     getBotCarretilhaVariantById(opts.carretilhaVariantId ?? 'madeira-ouro'),
-    disposables,
+    carretilhaDisposables,
     1.18,
   );
-  carretilha.group.rotation.set(Math.PI * 0.42, 0.25, 0.12, 'YXZ');
-  const manoplaOffset = carretilha.manoplaLocalCenter
-    .clone()
-    .multiplyScalar(carretilha.group.scale.x)
-    .applyQuaternion(carretilha.group.quaternion);
-  carretilha.group.position.set(
-    0.004 - manoplaOffset.x,
-    -0.062 - manoplaOffset.y,
-    -0.018 - manoplaOffset.z,
-  );
+  const attachLeftHandCarretilha = (inst: CustomCarretilhaInstance) => {
+    inst.group.rotation.set(Math.PI * 0.42, 0.25, 0.12, 'YXZ');
+    const offset = inst.manoplaLocalCenter
+      .clone()
+      .multiplyScalar(inst.group.scale.x)
+      .applyQuaternion(inst.group.quaternion);
+    inst.group.position.set(
+      0.004 - offset.x,
+      -0.062 - offset.y,
+      -0.018 - offset.z,
+    );
+    leftArmParts.handGroup.add(inst.group);
+  };
+  attachLeftHandCarretilha(currentCarretilha);
   if (opts.withCarretilha === false) {
-    carretilha.group.visible = false;
+    currentCarretilha.group.visible = false;
   }
-  leftArmParts.handGroup.add(carretilha.group);
+  let currentCarretilhaVariantSig = opts.carretilhaVariantId ?? 'madeira-ouro';
+
+  // Manivela inside left hand (swappable live via setManivelaVariant)
+  let currentManivela: CustomManivelaInstance | null = null;
+  let currentManivelaSig: string | null = null;
+  let manivelaDisposables: Array<{ dispose: () => void }> = [];
 
   const tubinho = buildTubinhoSpool3D({
     colorHex: 0xffffff,
@@ -2020,6 +2047,17 @@ export function buildHumanCharacterRig(
   let currentMarimbaModel: MarimbaModelInstance | null = null;
   let currentMarimbaSig = '';
   let marimbaDisposables: Array<{ dispose: () => void }> = [];
+
+  // Bamboo pole mount inside right hand (swappable live via setBambooAppearance)
+  const bambooMount = new THREE.Group();
+  bambooMount.name = 'right_hand_bamboo_mount';
+  bambooMount.rotation.set(-Math.PI * 0.48, -0.04, 0.04, 'YXZ');
+  bambooMount.position.set(-0.004, -0.062, 0.14);
+  bambooMount.visible = false;
+  rightArmParts.handGroup.add(bambooMount);
+  let currentBambooModel: BambooModelInstance | null = null;
+  let currentBambooId: BambooId | null = null;
+  let bambooDisposables: Array<{ dispose: () => void }> = [];
 
   // Legs (left = -X, right = +X)
   interface LegRigParts {
@@ -2378,6 +2416,125 @@ export function buildHumanCharacterRig(
     marimbaMount.visible = true;
   };
 
+  const setCarretilhaVariant = (shopCarretilhaId: string | null) => {
+    const targetSig = shopCarretilhaId ?? '__none__';
+    if (targetSig === currentCarretilhaVariantSig) {
+      if (!shopCarretilhaId) currentCarretilha.group.visible = false;
+      return;
+    }
+    currentCarretilhaVariantSig = targetSig;
+    if (!shopCarretilhaId) {
+      currentCarretilha.group.visible = false;
+      return;
+    }
+    const wasVisible = currentCarretilha.group.visible;
+    leftArmParts.handGroup.remove(currentCarretilha.group);
+    currentCarretilha.dispose();
+    carretilhaDisposables.forEach((d) => d.dispose());
+    carretilhaDisposables = [];
+
+    const variant =
+      shopCarretilhaId === 'carretilha-vermelha'
+        ? {
+            id: 'carretilha-vermelha',
+            label: 'Carretilha Vermelha 5 Furos',
+            tier: 'simple' as const,
+            cutStyle: 'classic_5_hole' as const,
+            holeCount: 5,
+            wheelHex: 0xdc2626,
+            cupHex: 0xb88954,
+            rimAccentHex: null,
+            hubHex: 0x101318,
+            lineHex: 0xf8fafc,
+            metalness: 0.12,
+            roughness: 0.28,
+            showCenterHub: true,
+            showRimTorus: false,
+          }
+        : getBotCarretilhaVariantById(
+            getCarretilhaShopSpecById(shopCarretilhaId).variantId,
+          );
+    currentCarretilha = buildCustomCarretilha(variant, carretilhaDisposables, 1.12);
+    attachLeftHandCarretilha(currentCarretilha);
+    currentCarretilha.group.visible = wasVisible;
+    rigInstance.carretilha = currentCarretilha;
+  };
+
+  const setManivelaVariant = (shopManivelaId: string | null) => {
+    if (shopManivelaId === currentManivelaSig) return;
+    currentManivelaSig = shopManivelaId;
+
+    if (currentManivela) {
+      leftArmParts.handGroup.remove(currentManivela.group);
+      currentManivela.dispose();
+      currentManivela = null;
+    }
+    manivelaDisposables.forEach((d) => d.dispose());
+    manivelaDisposables = [];
+
+    if (shopManivelaId) {
+      const spec = getManivelaShopSpecById(shopManivelaId);
+      if (spec) {
+        const built = buildCustomManivela(spec, manivelaDisposables, 0.90);
+        built.group.rotation.set(Math.PI * 0.44, 0.22, 0.10, 'YXZ');
+        const offset = built.manoplaLocalCenter
+          .clone()
+          .multiplyScalar(built.group.scale.x)
+          .applyQuaternion(built.group.quaternion);
+        built.group.position.set(
+          0.004 - offset.x,
+          -0.062 - offset.y,
+          -0.018 - offset.z,
+        );
+        built.group.visible = true;
+        leftArmParts.handGroup.add(built.group);
+        currentManivela = built;
+        currentCarretilha.group.visible = false;
+      } else {
+        currentManivelaSig = null;
+      }
+    }
+    if (!currentManivela) {
+      currentCarretilha.group.visible = Boolean(
+        currentCarretilhaVariantSig && currentCarretilhaVariantSig !== '__none__',
+      );
+    }
+    rigInstance.manivela = currentManivela;
+  };
+
+  const setBambooAppearance = (
+    bambooId: BambooId | null,
+    blockedFraction = 1.0,
+    bendX = 0,
+  ) => {
+    if (!bambooId) {
+      bambooMount.visible = false;
+      return;
+    }
+    if (!currentBambooModel || currentBambooId !== bambooId) {
+      if (currentBambooModel) {
+        bambooMount.remove(currentBambooModel.group);
+        currentBambooModel = null;
+      }
+      bambooDisposables.forEach((d) => d.dispose());
+      bambooDisposables = [];
+      const droop = bambooId === 'bambu-pequeno' ? -0.05 : bambooId === 'bambu-medio' ? -0.18 : -0.46;
+      currentBambooModel = buildBambooPoleModel(bambooId, bambooDisposables, {
+        scale: 1.0,
+        droopMeters: droop,
+      });
+      bambooMount.add(currentBambooModel.group);
+      currentBambooId = bambooId;
+    }
+    const spec = getBambooSpecById(bambooId);
+    const len = spec?.lengthMeters ?? 4.5;
+    const clampedFrac = Math.max(0.18, Math.min(1.0, blockedFraction));
+    const slideBack = (1.0 - clampedFrac) * len;
+    currentBambooModel.group.position.set(0, -slideBack, 0);
+    bambooMount.rotation.set(-Math.PI * 0.48, -0.04 + bendX * 0.14, 0.04, 'YXZ');
+    bambooMount.visible = true;
+  };
+
   setAppearance(opts.appearance);
 
   const handLineLocal = new THREE.Vector3(0, -0.072, -0.025);
@@ -2426,15 +2583,27 @@ export function buildHumanCharacterRig(
       leftArmParts.handGroup.matrix,
     );
 
-    carretilha.group.updateMatrix();
-    carretilha.group.matrixWorld.multiplyMatrices(
+    currentCarretilha.group.updateMatrix();
+    currentCarretilha.group.matrixWorld.multiplyMatrices(
       leftArmParts.handGroup.matrixWorld,
-      carretilha.group.matrix,
+      currentCarretilha.group.matrix,
     );
-    carretilha.spoolExitAnchor.updateMatrixWorld(true);
-    carretilha.cupLipAnchor.updateMatrixWorld(true);
+    currentCarretilha.spoolExitAnchor.updateMatrixWorld(true);
+    currentCarretilha.cupLipAnchor.updateMatrixWorld(true);
     if (includeCrank) {
-      carretilha.crankHoleAnchor.updateMatrixWorld(true);
+      currentCarretilha.crankHoleAnchor.updateMatrixWorld(true);
+    }
+    if (currentManivela && currentManivela.group.visible) {
+      currentManivela.group.updateMatrix();
+      currentManivela.group.matrixWorld.multiplyMatrices(
+        leftArmParts.handGroup.matrixWorld,
+        currentManivela.group.matrix,
+      );
+      currentManivela.spoolExitAnchor.updateMatrixWorld(true);
+      currentManivela.guideAnchor.updateMatrixWorld(true);
+      if (includeCrank) {
+        currentManivela.crankAnchor.updateMatrixWorld(true);
+      }
     }
     tubinho.group.updateMatrix();
     tubinho.group.matrixWorld.multiplyMatrices(
@@ -2454,16 +2623,19 @@ export function buildHumanCharacterRig(
       marimbaExitWorld.copy(handLineLocal).applyMatrix4(leftArmParts.handGroup.matrixWorld);
     }
     handLineWorld.copy(handLineLocal).applyMatrix4(rightArmParts.handGroup.matrixWorld);
-    if (tubinho.group.visible && !carretilha.group.visible) {
+    if (currentManivela && currentManivela.group.visible) {
+      currentManivela.spoolExitAnchor.getWorldPosition(spoolWorld);
+      currentManivela.guideAnchor.getWorldPosition(cupLipWorld);
+    } else if (tubinho.group.visible && !currentCarretilha.group.visible) {
       tubinho.lineExitAnchor.getWorldPosition(spoolWorld);
       cupLipWorld.copy(spoolWorld);
     } else {
-      carretilha.spoolExitAnchor.getWorldPosition(spoolWorld);
-      carretilha.cupLipAnchor.getWorldPosition(cupLipWorld);
+      currentCarretilha.spoolExitAnchor.getWorldPosition(spoolWorld);
+      currentCarretilha.cupLipAnchor.getWorldPosition(cupLipWorld);
     }
   };
 
-  return {
+  const rigInstance: HumanCharacterRig = {
     group,
     bodyGroup,
     pelvisGroup,
@@ -2481,7 +2653,8 @@ export function buildHumanCharacterRig(
     rightLeg: rightLegParts.legPivot,
     rightShin: rightLegParts.shinPivot,
     rightFoot: rightLegParts.footGroup,
-    carretilha,
+    carretilha: currentCarretilha,
+    manivela: currentManivela,
     tubinho,
     handLineLocal,
     handLineWorld,
@@ -2490,6 +2663,9 @@ export function buildHumanCharacterRig(
     marimbaExitWorld,
     backKiteMount,
     setAppearance,
+    setCarretilhaVariant,
+    setManivelaVariant,
+    setBambooAppearance,
     setBackKite,
     setBackKiteVisible,
     setHeldHandKite,
@@ -2511,13 +2687,28 @@ export function buildHumanCharacterRig(
         currentMarimbaModel.dispose();
         currentMarimbaModel = null;
       }
+      if (currentBambooModel) {
+        bambooMount.remove(currentBambooModel.group);
+        currentBambooModel = null;
+      }
+      bambooDisposables.forEach((d) => d.dispose());
+      bambooDisposables = [];
       marimbaDisposables.forEach((d) => d.dispose());
       marimbaDisposables = [];
-      carretilha.dispose();
+      currentCarretilha.dispose();
+      carretilhaDisposables.forEach((d) => d.dispose());
+      carretilhaDisposables = [];
+      if (currentManivela) {
+        currentManivela.dispose();
+        currentManivela = null;
+      }
+      manivelaDisposables.forEach((d) => d.dispose());
+      manivelaDisposables = [];
       tubinho.dispose();
       disposables.forEach((d) => d.dispose());
     },
   };
+  return rigInstance;
 }
 
 /**
@@ -2880,22 +3071,28 @@ export function applyHumanCharacterAnimation(
     rig.torsoPivot.rotation.set(torsoLean, 0, 0, 'YXZ');
     rig.headGroup.rotation.set(headPitch, headYaw, 0, 'YXZ');
 
-    // Left arm holds carretilha upright in front
-    rig.leftArm.rotation.set(0.68, -0.24, 0, 'YXZ');
+    // Left arm cradles carretilha or manivela stably in front-left
+    rig.leftArm.rotation.set(0.68, -0.24, 0.04, 'YXZ');
     rig.leftForearm.rotation.set(0.62, 0.08, 0, 'YXZ');
 
-    if (input.isReelingIn && !input.isPulling) {
+    const isCrankingManivela = Boolean(input.hasManivelaEquipped && input.isLettingOut);
+    if ((input.isReelingIn && !input.isPulling) || isCrankingManivela) {
       const crankAng = input.windingPhase ?? t * 7;
-      rig.rightArm.rotation.set(0.64 + Math.sin(crankAng) * 0.14, 0.34, 0, 'YXZ');
-      rig.rightForearm.rotation.set(0.78 + Math.cos(crankAng) * 0.16, 0, 0, 'YXZ');
+      // Right hand orbits just outside the +X crank wheel / knob without passing into the wound line drum
+      rig.rightArm.rotation.set(0.68 + Math.sin(crankAng) * 0.11, 0.28 + Math.cos(crankAng) * 0.08, 0.06, 'YXZ');
+      rig.rightForearm.rotation.set(0.84 + Math.cos(crankAng) * 0.13, -0.14, 0, 'YXZ');
     } else if (input.isPulling) {
       rig.rightArm.rotation.set(0.95 + pullWave * 0.26, 0.08, pullWave * 0.08, 'YXZ');
       rig.rightForearm.rotation.set(0.68 - pullWave * 0.28, 0, 0, 'YXZ');
+    } else if (input.isLettingOut) {
+      const feedWave = Math.sin(t * 5.2 + seed);
+      rig.rightArm.rotation.set(0.84 + feedWave * 0.08, -0.04, -0.08, 'YXZ');
+      rig.rightForearm.rotation.set(0.42 + feedWave * 0.10, 0.04, 0, 'YXZ');
     } else {
       const flickSide = Math.sin(t * 4.8 + seed);
       const flickPitch = Math.sin(t * 2.9 + seed * 0.7);
       rig.rightArm.rotation.set(
-        0.92 + flickPitch * 0.14 + (input.isLettingOut ? -0.12 : 0.04),
+        0.92 + flickPitch * 0.14,
         0.08 + flickSide * 0.14,
         flickSide * 0.1,
         'YXZ',
@@ -2920,8 +3117,13 @@ export function applyHumanCharacterAnimation(
       'YXZ',
     );
     rig.headGroup.rotation.set(headPitch, headYaw + s * 0.04, 0, 'YXZ');
-    rig.leftArm.rotation.set(-s * amp * 0.75, 0, 0.06, 'YXZ');
-    rig.leftForearm.rotation.set((isRun ? 0.92 : 0.36) + Math.max(0, -s) * 0.25, 0, 0, 'YXZ');
+    if (input.holdingLeftGear) {
+      rig.leftArm.rotation.set(0.38 - s * amp * 0.18, -0.14, 0.08, 'YXZ');
+      rig.leftForearm.rotation.set(0.56, 0.05, 0, 'YXZ');
+    } else {
+      rig.leftArm.rotation.set(-s * amp * 0.75, 0, 0.06, 'YXZ');
+      rig.leftForearm.rotation.set((isRun ? 0.92 : 0.36) + Math.max(0, -s) * 0.25, 0, 0, 'YXZ');
+    }
     rig.rightArm.rotation.set(s * amp * 0.75, 0, -0.06, 'YXZ');
     rig.rightForearm.rotation.set((isRun ? 0.92 : 0.36) + Math.max(0, s) * 0.25, 0, 0, 'YXZ');
     return;
@@ -2935,8 +3137,13 @@ export function applyHumanCharacterAnimation(
   rig.leftShin.rotation.set(-0.03, 0, 0, 'YXZ');
   rig.rightLeg.rotation.set(-0.02, 0, -0.025, 'YXZ');
   rig.rightShin.rotation.set(-0.03, 0, 0, 'YXZ');
-  rig.leftArm.rotation.set(0.04 + breath * 0.02, 0, 0.055, 'YXZ');
-  rig.leftForearm.rotation.set(0.14, 0, 0, 'YXZ');
+  if (input.holdingLeftGear) {
+    rig.leftArm.rotation.set(0.42 + breath * 0.02, -0.16, 0.08, 'YXZ');
+    rig.leftForearm.rotation.set(0.54, 0.04, 0, 'YXZ');
+  } else {
+    rig.leftArm.rotation.set(0.04 + breath * 0.02, 0, 0.055, 'YXZ');
+    rig.leftForearm.rotation.set(0.14, 0, 0, 'YXZ');
+  }
   rig.rightArm.rotation.set(-0.03 - breath * 0.02, 0, -0.055, 'YXZ');
   rig.rightForearm.rotation.set(0.14, 0, 0, 'YXZ');
 }

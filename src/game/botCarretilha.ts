@@ -2073,14 +2073,37 @@ export function buildCustomCarretilha(
     disposables.push(hubCapGeo);
   }
 
-  // Crank contact anchor on the rotating rear outer rim edge
+  // Crank contact anchor on the front perforated wheel face (+X, clear of wound line drum)
+  let crankHoleRadius = 0.0535 * wScale;
+  let crankHoleAng = 0;
+  if (variant.cutStyle === 'simple_3_cutout' || variant.cutStyle === 'radial_6_slot') {
+    crankHoleRadius = 0.055 * wScale;
+  } else if (variant.cutStyle === 'dual_16_12' || variant.cutStyle === 'outer_16') {
+    crankHoleRadius = outerRadius * 0.755;
+  } else if (variant.cutStyle === 'radial_16') {
+    crankHoleRadius = outerRadius * 0.74;
+  } else if (variant.cutStyle === 'wood_12') {
+    crankHoleRadius = outerRadius * 0.745;
+  } else {
+    const hc = variant.holeCount;
+    const phaseOff = hasArtwork || hc === 8 ? 0.5 : 0;
+    crankHoleAng = (phaseOff * Math.PI * 2) / hc;
+    crankHoleRadius = hasArtwork
+      ? outerRadius * 0.706
+      : hc >= 8
+        ? 0.0575 * wScale
+        : hc === 6
+          ? 0.055 * wScale
+          : 0.0535 * wScale;
+  }
   const crankHoleAnchor = new THREE.Object3D();
   crankHoleAnchor.position.set(
-    crankAnchorX,
-    0,
-    -(rearOuterRadius + 0.004),
+    wheelDepth + bevelThickness * 0.4,
+    Math.sin(crankHoleAng) * crankHoleRadius,
+    -Math.cos(crankHoleAng) * crankHoleRadius,
   );
   spoolGroup.add(crankHoleAnchor);
+  void crankAnchorX;
 
   disposables.push(coreLineGeo, ridgeGeo, wheelGeo);
 

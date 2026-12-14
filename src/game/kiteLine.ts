@@ -2350,9 +2350,9 @@ export type KiteThreadVisualOptions = Pick<
 
 export const BOT_LINE_THREAD_VISUAL_OPTS: Readonly<Omit<KiteThreadVisualOptions, 'color'>> = {
   opacity: 0.92,
-  nearAlpha: 0.40,
-  farAlpha: 0.23,
-  attenRate: 0.038,
+  nearAlpha: 0.46,
+  farAlpha: 0.30,
+  attenRate: 0.036,
 };
 
 export type DelicateThreadMaterial = THREE.ShaderMaterial & {
@@ -2594,8 +2594,8 @@ export class KitePhysicalLine {
     this.material = createDelicateThreadMaterial({
       color: visualOpts.color ?? 0xffffff,
       opacity: visualOpts.opacity ?? 1.0,
-      nearAlpha: visualOpts.nearAlpha ?? 0.44,
-      farAlpha: visualOpts.farAlpha ?? 0.25,
+      nearAlpha: visualOpts.nearAlpha ?? 0.50,
+      farAlpha: visualOpts.farAlpha ?? 0.32,
       attenRate: visualOpts.attenRate ?? 0.036,
       enableVibration: true,
       enableSegments: true,

@@ -896,3 +896,162 @@ test('12. first-person rig animates kite launch, collect/stow, and ground crouch
 
   rig.dispose();
 });
+
+test('13. right hand and fingers never clip wound line, drum cavity, discs, or manivela blades during idle, reel, and let-out', () => {
+  const player = createInitialPlayerState();
+  const kite = createInitialKiteState(player);
+  const v = new THREE.Vector3();
+
+  for (const variantId of [
+    'carretilha-vermelha',
+    'carretilha-sorriso-ouro',
+    'carretilha-coringa-classico-g',
+  ]) {
+    const rig = new FirstPersonRig(1);
+    rig.setCarretilhaVariant(variantId);
+    const vSpec =
+      variantId === 'carretilha-vermelha'
+        ? null
+        : getBotCarretilhaVariantById(getCarretilhaShopSpecById(variantId).variantId);
+    const wScale = vSpec?.wheelRadiusScale ?? 1.0;
+    const bScale = vSpec?.barrelWidthScale ?? 1.0;
+    const halfBarrel = 0.078 * bScale * 0.5;
+    const outerRadius = 0.086 * wScale;
+    const rearOuterRadius = outerRadius * 0.985;
+    const drumInnerRadius = 0.065 * wScale;
+    const lineOuterRadius = 0.077 * wScale;
+    const wheelDepth = 0.0074 * (1 + (wScale - 1) * 0.35);
+    const bevelThickness = 0.0018;
+    const rearPlateThickness = 0.0068 * (1 + (wScale - 1) * 0.3);
+    const rearBevel = 0.0014;
+    const frontDiscMinX = halfBarrel - bevelThickness;
+    const frontDiscMaxX = halfBarrel + wheelDepth + bevelThickness;
+    const rearPlateMinX = -halfBarrel - rearPlateThickness - rearBevel;
+    const rearPlateMaxX = -halfBarrel + rearBevel;
+
+    for (const modeSpec of [
+      { label: 'idle', vel: 0, slack: 0 },
+      { label: 'reel', vel: 9.0, slack: 0 },
+      { label: 'letout', vel: -8.5, slack: 0.4 },
+    ]) {
+      kite.reelVelocity = modeSpec.vel;
+      kite.letOutSlack = modeSpec.slack;
+      for (let i = 0; i < 18; i++) {
+        rig.update(
+          player,
+          kite,
+          {
+            exitPosition: { x: 0, y: 1.3, z: 0 },
+            forwardDir: { x: 0, y: 0.4, z: -1 },
+            connectedToKite: true,
+            isRetracting: false,
+            isWinding: Math.abs(modeSpec.vel) > 0.1,
+            windingDirection: modeSpec.vel >= 0 ? 1 : -1,
+            windingSpeed: Math.abs(modeSpec.vel) * 1.1,
+            windingPhase: (modeSpec.vel >= 0 ? 1 : -1) * i * 0.42,
+            tension: 0.35,
+            remainingLength: 14,
+          },
+          false,
+          true,
+          i * 0.03,
+          0.03,
+        );
+      }
+
+      rig.rootGroup.updateMatrixWorld(true);
+      const invCar = rig.carretilha.group.matrixWorld.clone().invert();
+      const rightArm = (rig as unknown as { rightArmGroup: THREE.Object3D }).rightArmGroup;
+      let drumHits = 0;
+      let frontHits = 0;
+      let rearHits = 0;
+      rightArm.traverse((node) => {
+        if (!(node as THREE.Mesh).isMesh || !node.visible) return;
+        const mesh = node as THREE.Mesh;
+        const pos = mesh.geometry.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld).applyMatrix4(invCar);
+          const r = Math.hypot(v.y, v.z);
+          if (
+            v.x >= -halfBarrel + 0.001 &&
+            v.x <= halfBarrel - 0.001 &&
+            r >= drumInnerRadius - 0.001 &&
+            r <= lineOuterRadius
+          ) {
+            drumHits++;
+          }
+          if (
+            v.x >= frontDiscMinX + 0.002 &&
+            v.x <= frontDiscMaxX - 0.001 &&
+            r <= outerRadius - 0.001 &&
+            modeSpec.label !== 'reel'
+          ) {
+            frontHits++;
+          }
+          if (
+            v.x >= rearPlateMinX &&
+            v.x <= rearPlateMaxX &&
+            r >= drumInnerRadius - 0.001 &&
+            r <= rearOuterRadius
+          ) {
+            rearHits++;
+          }
+        }
+      });
+
+      assert.strictEqual(drumHits, 0, `${variantId} ${modeSpec.label} right-hand drum/line hits must be 0, got ${drumHits}`);
+      assert.strictEqual(frontHits, 0, `${variantId} ${modeSpec.label} right-hand front-disc hits must be 0, got ${frontHits}`);
+      assert.strictEqual(rearHits, 0, `${variantId} ${modeSpec.label} right-hand rear-flange hits must be 0, got ${rearHits}`);
+    }
+    rig.dispose();
+  }
+
+  // Also test Manivela cranking right-hand clearance from polygonal outer line & blades
+  const mRig = new FirstPersonRig(1);
+  mRig.setManivelaVariant('manivela-tigre-selvagem');
+  for (const vel of [0, 9.0, -8.5]) {
+    kite.reelVelocity = vel;
+    for (let i = 0; i < 18; i++) {
+      mRig.update(
+        player,
+        kite,
+        {
+          exitPosition: { x: 0, y: 1.3, z: 0 },
+          forwardDir: { x: 0, y: 0.4, z: -1 },
+          connectedToKite: true,
+          isRetracting: false,
+          isWinding: Math.abs(vel) > 0.1,
+          windingDirection: vel >= 0 ? 1 : -1,
+          windingSpeed: Math.abs(vel) * 1.1,
+          windingPhase: (vel >= 0 ? 1 : -1) * i * 0.42,
+          tension: 0.35,
+          remainingLength: 14,
+        },
+        false,
+        true,
+        i * 0.03,
+        0.03,
+      );
+    }
+    mRig.rootGroup.updateMatrixWorld(true);
+    assert.ok(mRig.manivela, 'Expected active manivela instance');
+    const invMan = mRig.manivela.group.matrixWorld.clone().invert();
+    const rightArm = (mRig as unknown as { rightArmGroup: THREE.Object3D }).rightArmGroup;
+    let bladeOrLineHits = 0;
+    rightArm.traverse((node) => {
+      if (!(node as THREE.Mesh).isMesh || !node.visible) return;
+      const mesh = node as THREE.Mesh;
+      const pos = mesh.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld).applyMatrix4(invMan);
+        const r = Math.hypot(v.y, v.z);
+        if (Math.abs(v.x) < 0.008 && r >= 0.145 && r <= 0.175) {
+          bladeOrLineHits++;
+        }
+      }
+    });
+    assert.strictEqual(bladeOrLineHits, 0, `Manivela vel=${vel} right-hand blade/line hits must be 0, got ${bladeOrLineHits}`);
+  }
+  mRig.dispose();
+});
+

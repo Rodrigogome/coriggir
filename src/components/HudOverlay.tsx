@@ -134,18 +134,26 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               data-testid="hud-camera-btn"
               data-camera-mode={hud.cameraMode ?? 'first_person'}
               aria-label="Alternar câmera (C)"
-              title="Alternar câmera 1ª / 3ª pessoa (C)"
+              title="Alternar câmera 1ª / 3ª / Pipa (C)"
               onClick={(e) => {
                 e.currentTarget.blur();
                 onToggleCameraMode();
               }}
               className={`h-10 px-2.5 rounded-lg border-2 flex items-center gap-1.5 shadow-[0_4px_10px_rgba(0,0,0,0.3)] cursor-pointer text-xs font-black ${
-                hud.cameraMode === 'third_person'
-                  ? 'bg-[#0F2A3A]/95 hover:bg-[#173A4F] border-[#38BDF8] text-[#7DD3FC]'
-                  : 'bg-[#162230]/90 hover:bg-[#1E2F42] border-[#E2E8F0]/40 text-[#FFFBEB]'
+                hud.cameraMode === 'kite_cam'
+                  ? 'bg-[#2C1842]/95 hover:bg-[#3B2158] border-[#C084FC] text-[#E9D5FF]'
+                  : hud.cameraMode === 'third_person'
+                    ? 'bg-[#0F2A3A]/95 hover:bg-[#173A4F] border-[#38BDF8] text-[#7DD3FC]'
+                    : 'bg-[#162230]/90 hover:bg-[#1E2F42] border-[#E2E8F0]/40 text-[#FFFBEB]'
               }`}
             >
-              <span>{hud.cameraMode === 'third_person' ? '3ª' : '1ª'}</span>
+              <span>
+                {hud.cameraMode === 'kite_cam'
+                  ? 'Pipa'
+                  : hud.cameraMode === 'third_person'
+                    ? '3ª'
+                    : '1ª'}
+              </span>
               <span className="hidden sm:inline text-[10px] opacity-80">[C]</span>
             </button>
           )}
@@ -248,7 +256,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <li><strong className="text-white">{kPull} (Pipa Voada):</strong> Pegar linha caída</li>
             <li><strong className="text-white">B (com linha pega):</strong> Amarrar na carretilha</li>
             <li><strong className="text-white">Tecla {kBike}:</strong> Subir / Descer da Bicicleta</li>
-            <li><strong className="text-white">Tecla C:</strong> Alternar 1ª / 3ª Pessoa</li>
+            <li><strong className="text-white">Tecla C:</strong> Alternar 1ª / 3ª / Câmera da Pipa</li>
             <li><strong className="text-white">Esc / P:</strong> Pausar · <strong className="text-white">M:</strong> Som</li>
           </ul>
         </div>

@@ -432,7 +432,7 @@ export interface HudSnapshot {
   marimbaDeployedM?: number;
   marimbaHookedKiteName?: string | null;
   marimbaUntanglePct?: number;
-  cameraMode?: 'first_person' | 'third_person';
+  cameraMode?: 'first_person' | 'third_person' | 'kite_cam';
   mobileSprintActive?: boolean;
   fps?: number;
 }

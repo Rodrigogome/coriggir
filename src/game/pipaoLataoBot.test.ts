@@ -411,7 +411,7 @@ test('Bot Pipa Latão-Festival and Bot Pipa Aleatória confront with real physic
   let prevLenR = botRand.kite.targetLineLength;
   let elapsed = 0;
 
-  for (let i = 0; i < 360; i++) {
+  for (let i = 0; i < 450; i++) {
     const dt = 1 / 30;
     elapsed += dt;
     const prevLX = botLatao.kite.x;
