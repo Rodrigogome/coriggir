@@ -19,7 +19,7 @@ import {
 import { CutTrailingLineSim, type PowerWireSpan } from './kiteLine';
 import { resolveTActionDecision } from './recoveredLine';
 import { createDefaultCustomizationForModel } from './kiteCustomization';
-import type { BoxCollider, PlayerState, TreeSpec } from './types';
+import type { PlayerState, TreeSpec } from './types';
 
 const flatGround = () => 0;
 
@@ -257,15 +257,30 @@ test('3 & 4. Pipa presa no fio elétrico permite aproximação e recuperação f
 });
 
 test('5. Pipa presa no telhado com linha caída sobre a construção permite recuperação com [T]', () => {
-  const roofBox: BoxCollider = { id: 'house-roof-1', minX: -4, maxX: 4, minY: 0, maxY: 4.2, minZ: -8, maxZ: -2 };
-  const index = new WorldObstacleSnagIndex({ boxColliders: [roofBox], groundHeightFn: flatGround });
+  const index = new WorldObstacleSnagIndex({
+    walls: [
+      {
+        id: 'house-roof-1',
+        x: 0,
+        z: -5,
+        baseY: 0,
+        length: 8,
+        height: 4.2,
+        thickness: 6,
+        rotationY: 0,
+        style: 'alvenaria',
+        color: '#cccccc',
+      },
+    ],
+    groundHeightFn: flatGround,
+  });
 
   // Simulate trailing line draping over roof edge (-2) down to street (z = +0.5)
   const sim = new CutTrailingLineSim(10);
   const kitePos = { x: 0, y: 4.5, z: -5.5 };
   sim.resetHanging(kitePos, { x: 0, y: 0, z: 2.5 }, 10);
   for (let i = 0; i < 60; i++) {
-    sim.step(kitePos, { x: 0, y: 0, z: 2.5 }, i * 0.02, 0.02, flatGround, null, null, index);
+    sim.step(kitePos, { x: 0, y: 0, z: 2.5 }, i * 0.02, 0.02, flatGround, false, null, null, index);
   }
   // Verify trailing line stays on/above roof instead of cutting straight underground through box
   let insideBox = false;
@@ -323,8 +338,23 @@ test('5. Pipa presa no telhado com linha caída sobre a construção permite rec
 });
 
 test('6. Pipa presa em prédio/muro bloqueia pega através da parede sólida e aceita trecho acessível pelo lado aberto', () => {
-  const wall: BoxCollider = { id: 'building-wall-1', minX: -5, maxX: 5, minY: 0, maxY: 6.0, minZ: -3, maxZ: -1.5 };
-  const index = new WorldObstacleSnagIndex({ boxColliders: [wall], groundHeightFn: flatGround });
+  const index = new WorldObstacleSnagIndex({
+    walls: [
+      {
+        id: 'building-wall-1',
+        x: 0,
+        z: -2.25,
+        baseY: 0,
+        length: 10,
+        height: 6.0,
+        thickness: 1.5,
+        rotationY: 0,
+        style: 'alvenaria',
+        color: '#cccccc',
+      },
+    ],
+    groundHeightFn: flatGround,
+  });
 
   const buildingCut = makeSnaggedCutKite({
     cutId: 'wall-cut-1',
@@ -368,7 +398,7 @@ test('7 & 8. Sistema de alcance e altura aceita trecho baixo/acessível, escolhe
     x: 0,
     y: 9.0,
     z: -5,
-    snagKind: 'building_eave',
+    snagKind: 'balcony_eave',
     snagPartLabel: 'sacada',
   });
 

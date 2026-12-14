@@ -2252,6 +2252,37 @@ export class TailPhysics {
             }
           }
           this.resolveSpineSegments(obsResolver, true, false);
+          for (let i = Math.max(1, startSpineIdx); i < this.spineNodeCount; i++) {
+            const idx = i * 3;
+            const sx = this.spinePos[idx];
+            const sy = this.spinePos[idx + 1];
+            const sz = this.spinePos[idx + 2];
+            if (!hasNearbyFn || hasNearbyFn(sx, sy, sz, spineGuardRadius)) {
+              const hit = obsResolver.resolvePoint(
+                sx,
+                sy,
+                sz,
+                sx,
+                sy,
+                sz,
+                0.055,
+                this.tmpObsPt,
+                true,
+              );
+              if (hit && this.tmpObsPt.collided) {
+                this.spinePos[idx] = this.tmpObsPt.x;
+                this.spinePos[idx + 1] = this.tmpObsPt.y;
+                this.spinePos[idx + 2] = this.tmpObsPt.z;
+                this.recordSpineContact(
+                  i,
+                  this.tmpObsPt.nx,
+                  this.tmpObsPt.ny,
+                  this.tmpObsPt.nz,
+                  Boolean(this.tmpObsPt.softContact),
+                );
+              }
+            }
+          }
         }
       }
 
@@ -2843,18 +2874,25 @@ export class TailPhysics {
       let nx = contactNorm[idx];
       let ny = contactNorm[idx + 1];
       let nz = contactNorm[idx + 2];
-      const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
-      if (nLen <= 1e-5) continue;
-      nx /= nLen;
-      ny /= nLen;
-      nz /= nLen;
-
       const px = pos[idx];
       const py = pos[idx + 1];
       const pz = pos[idx + 2];
       const vx = px - prev[idx];
       const vy = py - prev[idx + 1];
       const vz = pz - prev[idx + 2];
+
+      const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      if (nLen <= 1e-5) {
+        const cornerDamp = softMask[i] ? 0.6 : 0.38;
+        prev[idx] = px - vx * cornerDamp;
+        prev[idx + 1] = py - vy * cornerDamp;
+        prev[idx + 2] = pz - vz * cornerDamp;
+        continue;
+      }
+      nx /= nLen;
+      ny /= nLen;
+      nz /= nLen;
+
       const vn = vx * nx + vy * ny + vz * nz;
       const slideDamp = softMask[i] ? 0.91 : 0.95;
       let tvx = (vx - nx * vn) * slideDamp;

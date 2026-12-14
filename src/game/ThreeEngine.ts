@@ -147,11 +147,15 @@ import {
   consumeChainFromCut,
   createCapturedSegmentFromCutKite,
   createCarretilhaLineChain,
+  extractSavedRecoveredSegments,
   formatLineColorBadgeHex,
   getLineVisualProfile,
+  hasRecoveredCutId,
+  hydrateCarretilhaLineChain,
   KNOT_TIE_ANIM_DURATION_SEC,
+  measureGrabbedTrailingStretch,
+  resolveChainSegmentAtAirborneParam,
   resolveTActionDecision,
-  syncCarretilhaBaseLine,
   type CapturedVoadaSession,
   type CarretilhaLineChain,
 } from './recoveredLine';
@@ -983,10 +987,10 @@ export class ThreeEngine {
       this.inventoryState,
       this.inventoryState.equippedLinhaId,
     );
-    this.carretilhaLineChain = createCarretilhaLineChain(
+    this.carretilhaLineChain = hydrateCarretilhaLineChain(
       this.inventoryState.equippedLinhaId,
-      null,
       initialLineStock,
+      this.inventoryState.recoveredLineSegments,
     );
     this.kitePhysics = createInitialKiteState(this.player);
     // Start stowed unless an equipped kite is present (player spawns on map without flying)
@@ -3584,10 +3588,10 @@ export class ThreeEngine {
       this.kiteVisualScale = 2.2;
       const lineSpec = getLineTypeSpec(this.inventoryState.equippedLinhaId);
       const baseRemainingStock = getLineRemainingStockMeters(this.inventoryState, lineSpec.id);
-      this.carretilhaLineChain = createCarretilhaLineChain(
+      this.carretilhaLineChain = hydrateCarretilhaLineChain(
         lineSpec.id,
-        null,
         baseRemainingStock,
+        this.inventoryState.recoveredLineSegments,
       );
       this.kitePhysics.maxLineLength = this.carretilhaLineChain.totalLengthMeters;
       const eq = getEquippedKite(this.inventoryState);
@@ -3843,6 +3847,12 @@ export class ThreeEngine {
     }
 
     const st = extracted.state;
+    const grabbed = measureGrabbedTrailingStretch(
+      extracted.trailingPositions,
+      extracted.trailingNodeCount,
+      extracted.trailingLengthMeters,
+      nearbyMatch?.paramU ?? 1,
+    );
     const kiteScale = st.kiteScale ?? 2.2;
     this.kiteVisualScale = kiteScale;
     this.rebuildKiteMeshFromConfig(st.customization, kiteScale);
@@ -3855,7 +3865,7 @@ export class ThreeEngine {
       }
     }
 
-    const capturedSegment = createCapturedSegmentFromCutKite(st, extracted.trailingLengthMeters);
+    const capturedSegment = createCapturedSegmentFromCutKite(st, grabbed.recoveredMeters);
     this.recoveredVoada = {
       cutId: st.cutId,
       modelId: st.modelId,
@@ -3882,7 +3892,7 @@ export class ThreeEngine {
       this.kitePhysics,
       this.player,
       st,
-      extracted.trailingLengthMeters,
+      grabbed.recoveredMeters,
       surfaceHeightAt,
     );
 
@@ -3891,8 +3901,8 @@ export class ThreeEngine {
       this.physicalLine.resetFromTrailingLine(
         reelExit,
         { x: st.x, y: st.y, z: st.z },
-        extracted.trailingPositions,
-        extracted.trailingNodeCount,
+        grabbed.positions,
+        grabbed.nodeCount,
       );
     }
 
@@ -3918,6 +3928,22 @@ export class ThreeEngine {
       this.pushHudSnapshot(true);
       return;
     }
+    if (
+      this.recoveredVoada &&
+      !this.recoveredVoada.isTiedToCarretilha &&
+      hasRecoveredCutId(
+        this.carretilhaLineChain,
+        this.recoveredVoada.cutId,
+        this.inventoryState.recoveredLineCutIds,
+      )
+    ) {
+      this.setKiteHint(
+        'Este trecho de linha já foi recuperado anteriormente — não é possível duplicar metros.',
+        2.8,
+      );
+      this.pushHudSnapshot(true);
+      return;
+    }
     const distToKite = Math.hypot(
       this.kitePhysics.x - this.player.x,
       this.kitePhysics.y - (this.player.y + 1.3),
@@ -3935,6 +3961,20 @@ export class ThreeEngine {
       this.pushHudSnapshot(true);
       return;
     }
+
+    const tiedCutId = this.recoveredVoada?.cutId;
+    const prevCutIds = this.inventoryState.recoveredLineCutIds ?? [];
+    const nextCutIds =
+      tiedCutId && !prevCutIds.includes(tiedCutId)
+        ? [...prevCutIds, tiedCutId].slice(-250)
+        : prevCutIds;
+    this.inventoryState = {
+      ...this.inventoryState,
+      recoveredLineSegments: extractSavedRecoveredSegments(this.carretilhaLineChain),
+      recoveredLineCutIds: nextCutIds,
+    };
+    this.persistActiveInventory();
+    this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
 
     this.kitePhysics.maxLineLength = res.newTotalMeters;
     this.kitePhysics.lineLength = res.initialCombinedLineLength;
@@ -4004,10 +4044,10 @@ export class ThreeEngine {
       this.inventoryState,
       this.inventoryState.equippedLinhaId,
     );
-    this.carretilhaLineChain = createCarretilhaLineChain(
+    this.carretilhaLineChain = hydrateCarretilhaLineChain(
       this.inventoryState.equippedLinhaId,
-      null,
       baseRemainingStock,
+      this.inventoryState.recoveredLineSegments,
     );
     if (this.carretilhaLineChain.totalLengthMeters < 2.0) {
       this.setKiteHint(
@@ -4044,10 +4084,10 @@ export class ThreeEngine {
       this.inventoryState,
       this.inventoryState.equippedLinhaId,
     );
-    this.carretilhaLineChain = createCarretilhaLineChain(
+    this.carretilhaLineChain = hydrateCarretilhaLineChain(
       this.inventoryState.equippedLinhaId,
-      null,
       baseRemainingStock,
+      this.inventoryState.recoveredLineSegments,
     );
 
     this.kiteVisualScale = 2.2;
@@ -4172,13 +4212,17 @@ export class ThreeEngine {
       if (this.recoveredVoada) {
         if (this.recoveredVoada.isTiedToCarretilha && lostOuterMeters > 0) {
           const cutRes = consumeChainFromCut(this.carretilhaLineChain, lostOuterMeters);
+          this.inventoryState = {
+            ...this.inventoryState,
+            recoveredLineSegments: extractSavedRecoveredSegments(this.carretilhaLineChain),
+          };
+          inventoryDirty = true;
           if (cutRes.baseLostMeters > 0) {
             this.inventoryState = consumeLineStockMeters(
               this.inventoryState,
               this.inventoryState.equippedLinhaId,
               cutRes.baseLostMeters,
             );
-            inventoryDirty = true;
           }
         }
         this.recoveredVoada = null;
@@ -4186,13 +4230,17 @@ export class ThreeEngine {
       } else {
         if (lostOuterMeters > 0) {
           const cutRes = consumeChainFromCut(this.carretilhaLineChain, lostOuterMeters);
+          this.inventoryState = {
+            ...this.inventoryState,
+            recoveredLineSegments: extractSavedRecoveredSegments(this.carretilhaLineChain),
+          };
+          inventoryDirty = true;
           if (cutRes.baseLostMeters > 0) {
             this.inventoryState = consumeLineStockMeters(
               this.inventoryState,
               this.inventoryState.equippedLinhaId,
               cutRes.baseLostMeters,
             );
-            inventoryDirty = true;
           }
         }
         if (equipped) {
@@ -5575,10 +5623,10 @@ export class ThreeEngine {
       this.inventoryState,
       this.inventoryState.equippedLinhaId,
     );
-    this.carretilhaLineChain = createCarretilhaLineChain(
+    this.carretilhaLineChain = hydrateCarretilhaLineChain(
       this.inventoryState.equippedLinhaId,
-      null,
       baseRemainingStock,
+      this.inventoryState.recoveredLineSegments,
     );
     this.kitePhysics = createInitialKiteState(this.player);
     this.kitePhysics.maxLineLength = this.carretilhaLineChain.totalLengthMeters;
@@ -6052,7 +6100,11 @@ export class ThreeEngine {
     this.recoveredVoada = null;
     const eqLineSpec = getLineTypeSpec(this.inventoryState.equippedLinhaId);
     const eqBaseStock = getLineRemainingStockMeters(this.inventoryState, eqLineSpec.id);
-    this.carretilhaLineChain = createCarretilhaLineChain(eqLineSpec.id, null, eqBaseStock);
+    this.carretilhaLineChain = hydrateCarretilhaLineChain(
+      eqLineSpec.id,
+      eqBaseStock,
+      this.inventoryState.recoveredLineSegments,
+    );
     this.kiteLaunchAnim = null;
     this.kiteCollectAnim = null;
     this.autoCollectingKite = false;
@@ -6081,7 +6133,11 @@ export class ThreeEngine {
     this.recoveredVoada = null;
     const uqLineSpec = getLineTypeSpec(this.inventoryState.equippedLinhaId);
     const uqBaseStock = getLineRemainingStockMeters(this.inventoryState, uqLineSpec.id);
-    this.carretilhaLineChain = createCarretilhaLineChain(uqLineSpec.id, null, uqBaseStock);
+    this.carretilhaLineChain = hydrateCarretilhaLineChain(
+      uqLineSpec.id,
+      uqBaseStock,
+      this.inventoryState.recoveredLineSegments,
+    );
     this.kiteLaunchAnim = null;
     this.kiteCollectAnim = null;
     this.autoCollectingKite = false;
@@ -6106,11 +6162,11 @@ export class ThreeEngine {
     const manivelaId = this.inventoryState.equippedManivelaId ?? null;
     const lineSpec = getLineTypeSpec(this.inventoryState.equippedLinhaId);
     const baseRemainingStock = getLineRemainingStockMeters(this.inventoryState, lineSpec.id);
-    if (this.recoveredVoada?.isTiedToCarretilha) {
-      syncCarretilhaBaseLine(this.carretilhaLineChain, lineSpec.id, baseRemainingStock);
-    } else {
-      this.carretilhaLineChain = createCarretilhaLineChain(lineSpec.id, null, baseRemainingStock);
-    }
+    this.carretilhaLineChain = hydrateCarretilhaLineChain(
+      lineSpec.id,
+      baseRemainingStock,
+      this.inventoryState.recoveredLineSegments,
+    );
     this.firstPersonRig?.setCarretilhaVariant(manivelaId ? null : carretilhaId);
     this.firstPersonRig?.setManivelaVariant(manivelaId);
     this.firstPersonRig?.setLineColor(lineSpec.colorHex, lineSpec.thicknessMm, lineSpec.tier);
@@ -9317,6 +9373,10 @@ export class ThreeEngine {
         }
       } else if (this.botManager) {
         const playerLineId = this.getActiveOuterLineSpec().lineId;
+        const heldUntiedSegment =
+          this.recoveredVoada && !this.recoveredVoada.isTiedToCarretilha
+            ? this.recoveredVoada.capturedSegment
+            : null;
         const botRes = this.botManager.update(
           this.tourTime,
           dt,
@@ -9338,6 +9398,13 @@ export class ThreeEngine {
           playerModelForBotCombat,
           playerScaleForBotCombat,
           this.hunterManager?.getExternalFlyingBots(),
+          (paramU) =>
+            resolveChainSegmentAtAirborneParam(
+              this.carretilhaLineChain,
+              this.kitePhysics.lineLength,
+              paramU,
+              heldUntiedSegment,
+            ),
         );
         this.processBotManagerStepResult(botRes);
 

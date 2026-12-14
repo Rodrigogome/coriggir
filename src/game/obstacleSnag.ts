@@ -660,6 +660,7 @@ export class WorldObstacleSnagIndex {
   private _regionHasAny = false;
   private _regionMinY = Infinity;
   private _regionMaxY = -Infinity;
+  private readonly _regWires: ObstacleWireSegment[] = [];
   private readonly _regCaps: ObstacleCapsule[] = [];
   private readonly _regSpheres: ObstacleSphere[] = [];
   private readonly _regBoxes: ObstacleOrientedBox[] = [];
@@ -920,7 +921,7 @@ export class WorldObstacleSnagIndex {
     const toWorld = (lx: number, ly: number, lz: number) =>
       rotateLocalPointEuler(lx, ly, lz, pole.x, baseY, pole.z, cosY, sinY);
 
-    // 1. Concrete pole shaft (h=8.6, r=0.24)
+    // 1. Concrete pole shaft (h=8.6, visual r=0.14..0.20)
     this.pushCapsule({
       id: pole.id,
       kind: 'pole',
@@ -933,10 +934,10 @@ export class WorldObstacleSnagIndex {
       bx: pole.x,
       by: baseY + 8.6,
       bz: pole.z,
-      radius: 0.25,
+      radius: 0.2,
     });
 
-    // 2. Crossarm (1.9m wide at y=8.15)
+    // 2. Crossarm (1.9m wide, 0.12x0.12 steel beam at y=8.15)
     const cL = toWorld(-0.95, 8.15, 0);
     const cR = toWorld(0.95, 8.15, 0);
     this.pushCapsule({
@@ -951,13 +952,13 @@ export class WorldObstacleSnagIndex {
       bx: cR.x,
       by: cR.y,
       bz: cR.z,
-      radius: 0.14,
+      radius: 0.08,
     });
 
-    // 3. Insulator pins (-0.82, 0, +0.82 at y=8.29)
+    // 3. Insulator pins (-0.82, 0, +0.82 at y=8.22..8.39, visual r=0.06..0.07)
     for (const ix of [-0.82, 0, 0.82]) {
-      const iBot = toWorld(ix, 8.15, 0);
-      const iTop = toWorld(ix, 8.38, 0);
+      const iBot = toWorld(ix, 8.22, 0);
+      const iTop = toWorld(ix, 8.39, 0);
       this.pushCapsule({
         id: pole.id,
         kind: 'pole',
@@ -970,13 +971,13 @@ export class WorldObstacleSnagIndex {
         bx: iTop.x,
         by: iTop.y,
         bz: iTop.z,
-        radius: 0.12,
+        radius: 0.068,
       });
     }
 
-    // 4. Lamp arm + hood (y=6.62..6.92, z=0.05..1.42)
-    const armStart = toWorld(0, 6.62, 0.08);
-    const armEnd = toWorld(0, 6.92, 1.42);
+    // 4. Lamp arm + luminaire hood (arm z=0.18..1.24, hood z=1.18..1.56 at y=6.90)
+    const armStart = toWorld(0, 6.62, 0.18);
+    const armEnd = toWorld(0, 6.89, 1.24);
     this.pushCapsule({
       id: pole.id,
       kind: 'pole',
@@ -989,10 +990,26 @@ export class WorldObstacleSnagIndex {
       bx: armEnd.x,
       by: armEnd.y,
       bz: armEnd.z,
-      radius: 0.16,
+      radius: 0.068,
+    });
+    const hoodStart = toWorld(0, 6.9, 1.18);
+    const hoodEnd = toWorld(0, 6.9, 1.56);
+    this.pushCapsule({
+      id: pole.id,
+      kind: 'pole',
+      partLabel: 'luminária do poste',
+      solid: true,
+      resistance: 1.05,
+      ax: hoodStart.x,
+      ay: hoodStart.y,
+      az: hoodStart.z,
+      bx: hoodEnd.x,
+      by: hoodEnd.y,
+      bz: hoodEnd.z,
+      radius: 0.13,
     });
 
-    // 5. Optional transformer drum (y=5.38..6.42, z=-0.45)
+    // 5. Optional transformer drum (y=5.38..6.42, z=-0.45, visual r=0.34)
     if (pole.hasTransformer) {
       const trBot = toWorld(0, 5.38, -0.45);
       const trTop = toWorld(0, 6.42, -0.45);
@@ -1008,7 +1025,7 @@ export class WorldObstacleSnagIndex {
         bx: trTop.x,
         by: trTop.y,
         bz: trTop.z,
-        radius: 0.36,
+        radius: 0.35,
       });
     }
   }
@@ -1969,7 +1986,9 @@ export class WorldObstacleSnagIndex {
       const penX = box.halfW - Math.abs(lx);
       const penY = box.halfH - Math.abs(ly);
       const penZ = box.halfD - Math.abs(lz);
-      if (penY <= penX && penY <= penZ) {
+      const canPushDown = box.cy - box.halfH > 0.35 || ly >= 0;
+      const effectivePenY = canPushDown ? penY : Infinity;
+      if (effectivePenY <= penX && effectivePenY <= penZ) {
         ny = ly >= 0 ? 1 : -1;
         nx = 0;
         nz = 0;
@@ -2046,7 +2065,8 @@ export class WorldObstacleSnagIndex {
     maxZ: number,
   ): boolean {
     this._regionActive = true;
-    if (minY > this.maxSolidAndRabiolaY) {
+    const maxAnyY = Math.max(this.maxSolidAndRabiolaY, this.maxObstacleY);
+    if (minY > maxAnyY) {
       this._regionHasAny = false;
       this._regionMinY = Infinity;
       this._regionMaxY = -Infinity;
@@ -2064,13 +2084,15 @@ export class WorldObstacleSnagIndex {
       this._qBoxes,
       this._qHouses,
       minY,
-      false,
+      true,
     );
 
+    const rWires = this._regWires;
     const rCaps = this._regCaps;
     const rSpheres = this._regSpheres;
     const rBoxes = this._regBoxes;
     const rHouses = this._regHouses;
+    rWires.length = 0;
     rCaps.length = 0;
     rSpheres.length = 0;
     rBoxes.length = 0;
@@ -2078,6 +2100,23 @@ export class WorldObstacleSnagIndex {
 
     let regMinY = Infinity;
     let regMaxY = -Infinity;
+
+    for (let i = 0; i < this._qWires.length; i++) {
+      const w = this._qWires[i];
+      const pad = w.radius + 0.15;
+      const wMinY = (w.ay < w.by ? w.ay : w.by) - pad;
+      const wMaxY = (w.ay > w.by ? w.ay : w.by) + pad;
+      if (wMaxY < minY || wMinY > maxY) continue;
+      const wMinX = (w.ax < w.bx ? w.ax : w.bx) - pad;
+      const wMaxX = (w.ax > w.bx ? w.ax : w.bx) + pad;
+      if (wMaxX < minX || wMinX > maxX) continue;
+      const wMinZ = (w.az < w.bz ? w.az : w.bz) - pad;
+      const wMaxZ = (w.az > w.bz ? w.az : w.bz) + pad;
+      if (wMaxZ < minZ || wMinZ > maxZ) continue;
+      rWires.push(w);
+      if (wMinY < regMinY) regMinY = wMinY;
+      if (wMaxY > regMaxY) regMaxY = wMaxY;
+    }
 
     for (let i = 0; i < this._qCaps.length; i++) {
       const c = this._qCaps[i];
@@ -2141,7 +2180,11 @@ export class WorldObstacleSnagIndex {
     this._regionMinY = regMinY;
     this._regionMaxY = regMaxY;
     this._regionHasAny =
-      rCaps.length > 0 || rSpheres.length > 0 || rBoxes.length > 0 || rHouses.length > 0;
+      rWires.length > 0 ||
+      rCaps.length > 0 ||
+      rSpheres.length > 0 ||
+      rBoxes.length > 0 ||
+      rHouses.length > 0;
     return this._regionHasAny;
   }
 
@@ -2149,6 +2192,22 @@ export class WorldObstacleSnagIndex {
     if (!this._regionActive) return true;
     if (!this._regionHasAny) return false;
     if (y - radius > this._regionMaxY || y + radius < this._regionMinY) return false;
+
+    const rWires = this._regWires;
+    for (let i = 0; i < rWires.length; i++) {
+      const w = rWires[i];
+      const pad = w.radius + radius;
+      if (
+        y + pad >= (w.ay < w.by ? w.ay : w.by) &&
+        y - pad <= (w.ay > w.by ? w.ay : w.by) &&
+        x + pad >= (w.ax < w.bx ? w.ax : w.bx) &&
+        x - pad <= (w.ax > w.bx ? w.ax : w.bx) &&
+        z + pad >= (w.az < w.bz ? w.az : w.bz) &&
+        z - pad <= (w.az > w.bz ? w.az : w.bz)
+      ) {
+        return true;
+      }
+    }
 
     const rCaps = this._regCaps;
     for (let i = 0; i < rCaps.length; i++) {
@@ -2595,7 +2654,10 @@ export class WorldObstacleSnagIndex {
           }
           if (
             params.ignoreRabiolaTreeSnag &&
-            (c.kind === 'tree_branch' || c.kind === 'palm' || c.kind === 'tree_canopy')
+            (c.kind === 'tree_branch' ||
+              c.kind === 'palm' ||
+              c.kind === 'tree_canopy' ||
+              c.kind === 'pole')
           ) {
             continue;
           }
@@ -2776,7 +2838,8 @@ export class WorldObstacleSnagIndex {
     };
     const qMinY = Math.min(py, prevY) - radius - 0.3;
     const regionActive = this._regionActive;
-    if ((regionActive && !this._regionHasAny) || qMinY > this.maxSolidAndRabiolaY) {
+    const maxAnyY = Math.max(this.maxSolidAndRabiolaY, this.maxObstacleY);
+    if ((regionActive && !this._regionHasAny) || qMinY > maxAnyY) {
       res.collided = false;
       res.x = px;
       res.y = py;
@@ -2788,6 +2851,7 @@ export class WorldObstacleSnagIndex {
       return res;
     }
 
+    const qWires = regionActive ? this._regWires : this._qWires;
     const qCaps = regionActive ? this._regCaps : this._qCaps;
     const qSpheres = regionActive ? this._regSpheres : this._qSpheres;
     const qBoxes = regionActive ? this._regBoxes : this._qBoxes;
@@ -2806,11 +2870,12 @@ export class WorldObstacleSnagIndex {
         this._qBoxes,
         this._qHouses,
         qMinY,
-        false,
+        true,
       );
     }
 
     if (
+      qWires.length === 0 &&
       qCaps.length === 0 &&
       qSpheres.length === 0 &&
       qBoxes.length === 0 &&
@@ -2911,17 +2976,18 @@ export class WorldObstacleSnagIndex {
       }
     }
 
-    // 2. Capsules: soft palm fronds first, then wooden tree trunks/branches and solid structures
+    // 2. Capsules: soft palm fronds first, then wooden tree trunks/branches and solid structures (2 solid iterations for overlapping pole parts)
     if (qCaps.length > 0) {
       const cp = this._cpPtScratch;
       const pCp = this._cpPtPrevScratch;
-      for (let pass = 0; pass < 2; pass++) {
+      for (let pass = 0; pass < 3; pass++) {
+        const isWoodPass = pass >= 1;
         for (let i = 0; i < qCaps.length; i++) {
           const c = qCaps[i];
           const isTreeLimb = c.kind === 'tree_branch' || c.kind === 'palm';
           if (!c.solid && !isTreeLimb) continue;
           const isWoodOrSolid = c.solid || c.kind === 'tree_branch';
-          if ((pass === 0 && isWoodOrSolid) || (pass === 1 && !isWoodOrSolid)) continue;
+          if ((!isWoodPass && isWoodOrSolid) || (isWoodPass && !isWoodOrSolid)) continue;
           const cR = c.radius;
           if (
             bMaxY < (c.ay < c.by ? c.ay : c.by) - cR ||
@@ -2942,7 +3008,7 @@ export class WorldObstacleSnagIndex {
             const d = Math.sqrt(dirX * dirX + dirY * dirY + dirZ * dirZ);
 
             // Smooth circumferential slide on swept centerline crossing (never snap straight back behind trunk/branch)
-            if (hasPrev && isWoodOrSolid) {
+            if (hasPrev && pass === 1 && isWoodOrSolid) {
               closestPointOnSegmentInto(prevX, prevY, prevZ, c.ax, c.ay, c.az, c.bx, c.by, c.bz, pCp);
               const pdx = prevX - pCp.x;
               const pdy = prevY - pCp.y;
@@ -2996,7 +3062,7 @@ export class WorldObstacleSnagIndex {
                 x += sdx * sc;
                 y += sdy * sc;
                 z += sdz * sc;
-                // Guarantee radial clearance outside solid trunk/branch radius
+                // Guarantee radial clearance outside solid trunk/branch/pole radius
                 closestPointOnSegmentInto(x, y, z, c.ax, c.ay, c.az, c.bx, c.by, c.bz, cp);
                 const rdx = x - cp.x;
                 const rdy = y - cp.y;
@@ -3022,7 +3088,7 @@ export class WorldObstacleSnagIndex {
               const ny = dirY * inv;
               const nz = dirZ * inv;
               const push = minDist - d;
-              // Full clearance for trunks & wooden branches; gentle glide on palm fronds
+              // Full clearance for trunks, wooden branches & poles; gentle glide on palm fronds
               const stepPush = isWoodOrSolid ? push : Math.min(push, 0.14);
               x += nx * stepPush;
               y += ny * stepPush;
@@ -3057,6 +3123,48 @@ export class WorldObstacleSnagIndex {
             collided = true;
             if (!isWoodOrSolid) softContact = true;
           }
+        }
+      }
+    }
+
+    // 2b. Power wires: smooth thin-cylinder deflection without snagging or snapping inward
+    if (qWires.length > 0) {
+      const cp = this._cpPtScratch;
+      for (let i = 0; i < qWires.length; i++) {
+        const w = qWires[i];
+        const minDist = w.radius + radius;
+        if (
+          bMaxY < (w.ay < w.by ? w.ay : w.by) - w.radius ||
+          bMinY > (w.ay > w.by ? w.ay : w.by) + w.radius ||
+          bMaxX < (w.ax < w.bx ? w.ax : w.bx) - w.radius ||
+          bMinX > (w.ax > w.bx ? w.ax : w.bx) + w.radius ||
+          bMaxZ < (w.az < w.bz ? w.az : w.bz) - w.radius ||
+          bMinZ > (w.az > w.bz ? w.az : w.bz) + w.radius
+        ) {
+          continue;
+        }
+        closestPointOnSegmentInto(x, y, z, w.ax, w.ay, w.az, w.bx, w.by, w.bz, cp);
+        if (cp.distSq < minDist * minDist) {
+          const dx = x - cp.x;
+          const dy = y - cp.y;
+          const dz = z - cp.z;
+          const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          let nx = 0;
+          let ny = 1;
+          let nz = 0;
+          if (d > 1e-4) {
+            nx = dx / d;
+            ny = dy / d;
+            nz = dz / d;
+          }
+          const push = minDist - d;
+          x += nx * push;
+          y += ny * push;
+          z += nz * push;
+          accNx += nx;
+          accNy += ny;
+          accNz += nz;
+          collided = true;
         }
       }
     }
@@ -3177,7 +3285,8 @@ export class WorldObstacleSnagIndex {
 
     const segMinY = Math.min(ay, by, pay, pby) - radius - 0.3;
     const regionActive = this._regionActive;
-    if ((regionActive && !this._regionHasAny) || segMinY > this.maxSolidAndRabiolaY) {
+    const maxAnyY = Math.max(this.maxSolidAndRabiolaY, this.maxObstacleY);
+    if ((regionActive && !this._regionHasAny) || segMinY > maxAnyY) {
       res.collided = false;
       res.ax = ax;
       res.ay = ay;
@@ -3192,6 +3301,7 @@ export class WorldObstacleSnagIndex {
       return res;
     }
 
+    const qWires = regionActive ? this._regWires : this._qWires;
     const qCaps = regionActive ? this._regCaps : this._qCaps;
     const qSpheres = regionActive ? this._regSpheres : this._qSpheres;
 
@@ -3211,11 +3321,11 @@ export class WorldObstacleSnagIndex {
         this._qBoxes,
         this._qHouses,
         segMinY,
-        false,
+        true,
       );
     }
 
-    if (qCaps.length === 0 && qSpheres.length === 0) {
+    if (qWires.length === 0 && qCaps.length === 0 && qSpheres.length === 0) {
       res.collided = false;
       res.ax = ax;
       res.ay = ay;
@@ -3518,7 +3628,11 @@ export class WorldObstacleSnagIndex {
               nz /= nL;
             }
             const push = minDist - d;
-            const stepPush = isWoodOrSolid ? Math.min(push, 0.28) : Math.min(push, 0.14);
+            const stepPush = isWoodOrSolid
+              ? sub === innerPasses - 1
+                ? push
+                : Math.min(push, 0.35)
+              : Math.min(push, 0.14);
             const wA = lockA ? 0 : 1 - pair.tA;
             const wB = pair.tA;
             const wSumSq = wA * wA + wB * wB;
@@ -3539,6 +3653,72 @@ export class WorldObstacleSnagIndex {
               if (!isWoodOrSolid) softContact = true;
             }
           }
+        }
+      }
+    }
+
+    // 3. Segment vs Power wires (gentle thin-cylinder deflection so cords/ribbons glide around wires)
+    if (qWires.length > 0) {
+      const pair = this._cpSegScratchA;
+      for (let i = 0; i < qWires.length; i++) {
+        const w = qWires[i];
+        const minDist = w.radius + radius;
+        if (
+          sMaxY < (w.ay < w.by ? w.ay : w.by) - w.radius ||
+          sMinY > (w.ay > w.by ? w.ay : w.by) + w.radius ||
+          sMaxX < (w.ax < w.bx ? w.ax : w.bx) - w.radius ||
+          sMinX > (w.ax > w.bx ? w.ax : w.bx) + w.radius ||
+          sMaxZ < (w.az < w.bz ? w.az : w.bz) - w.radius ||
+          sMinZ > (w.az > w.bz ? w.az : w.bz) + w.radius
+        ) {
+          continue;
+        }
+        closestSegmentPairInto(
+          curAx,
+          curAy,
+          curAz,
+          curBx,
+          curBy,
+          curBz,
+          w.ax,
+          w.ay,
+          w.az,
+          w.bx,
+          w.by,
+          w.bz,
+          pair,
+        );
+        if (pair.distSq >= minDist * minDist) continue;
+        const dx = pair.ptAx - pair.ptBx;
+        const dy = pair.ptAy - pair.ptBy;
+        const dz = pair.ptAz - pair.ptBz;
+        const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        let nx = 0;
+        let ny = 1;
+        let nz = 0;
+        if (d > 1e-4) {
+          nx = dx / d;
+          ny = dy / d;
+          nz = dz / d;
+        }
+        const push = minDist - d;
+        const wA = lockA ? 0 : 1 - pair.tA;
+        const wB = pair.tA;
+        const wSumSq = wA * wA + wB * wB;
+        if (wSumSq > 1e-6 && push > 1e-5) {
+          const maxScale = 1.05;
+          const sA = Math.min(maxScale, wA / wSumSq);
+          const sB = Math.min(maxScale, wB / wSumSq);
+          curAx += nx * push * sA;
+          curAy += ny * push * sA;
+          curAz += nz * push * sA;
+          curBx += nx * push * sB;
+          curBy += ny * push * sB;
+          curBz += nz * push * sB;
+          accNx += nx;
+          accNy += ny;
+          accNz += nz;
+          collided = true;
         }
       }
     }

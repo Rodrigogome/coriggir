@@ -839,7 +839,7 @@ export function initKitePhysicsFromRecoveredVoada(
     snagNormal?: { x: number; y: number; z: number } | null;
     snagTangent?: { x: number; y: number; z: number } | null;
     snagResistance?: number;
-    snagRabiolaParamU?: number;
+    snagRabiolaParamU?: number | null;
     snagWindLoad?: number;
   },
   trailingLengthMeters: number,

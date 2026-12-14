@@ -1014,6 +1014,10 @@ export interface StepCruzoOptions {
   playerPrevPositions?: Float32Array;
   playerModelId?: string;
   playerKiteScale?: number;
+  resolvePlayerLineAtParam?: (paramU: number) => {
+    lineId: string;
+    playerDurabilityMult?: number;
+  };
 }
 
 /**
@@ -1474,8 +1478,14 @@ export function stepCruzoSystem(
       0,
       1,
     );
+    const resolvedPlayerSeg = options?.resolvePlayerLineAtParam?.(cruzo.sPlayer);
+    const activePlayerLineId = resolvedPlayerSeg?.lineId ?? playerLineId;
+    const playerKnotDurabilityMult = Math.max(
+      0.35,
+      Math.min(2.0, resolvedPlayerSeg?.playerDurabilityMult ?? 1.0),
+    );
     const rates = computeLineDuelRates({
-      playerLineId,
+      playerLineId: activePlayerLineId,
       botLineId: matched.botLineId,
       playerTension: playerKite.tension,
       botTension: matched.botKite.tension,
@@ -1491,6 +1501,7 @@ export function stepCruzoSystem(
       botModelId: matched.modelId,
       botKiteScale: matched.kiteScale,
     });
+    const playerKnotWearScale = 1 / playerKnotDurabilityMult;
 
     const lockWearMult =
       cruzo.contactPhase === 'locked_two' ? 1.16 : cruzo.contactPhase === 'sliding' ? 0.88 : 1.02;
@@ -1503,7 +1514,7 @@ export function stepCruzoSystem(
     );
     cruzo.playerCutDamage = Math.min(
       maxPlayerPt,
-      cruzo.playerCutDamage + rates.playerDamagePerSec * lockWearMult * dt,
+      cruzo.playerCutDamage + rates.playerDamagePerSec * lockWearMult * playerKnotWearScale * dt,
     );
 
     if (cruzo.hasSecondaryContact && secondaryMatch) {
@@ -1519,7 +1530,8 @@ export function stepCruzoSystem(
       );
       cruzo.playerCutDamage2 = Math.min(
         maxPlayerPt,
-        (cruzo.playerCutDamage2 ?? 0) + rates.playerDamagePerSec * pt2TightMult * dt,
+        (cruzo.playerCutDamage2 ?? 0) +
+          rates.playerDamagePerSec * pt2TightMult * playerKnotWearScale * dt,
       );
     }
   } else {

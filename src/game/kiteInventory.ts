@@ -184,6 +184,18 @@ export interface OwnedMarimbaItem {
   subtitle: string;
 }
 
+export interface SerializedRecoveredLineSegment {
+  id: string;
+  lineId: string;
+  label: string;
+  colorHex: number;
+  thickness: number;
+  fiberScale: number;
+  lengthMeters: number;
+  source: 'captured';
+  cutId?: string;
+}
+
 export interface InventoryState {
   coins: number;
   kites: OwnedKiteItem[];
@@ -204,6 +216,8 @@ export interface InventoryState {
   equippedManivelaId: string | null;
   equippedLinhaId: string;
   lineStockMetersById?: Record<string, number>;
+  recoveredLineSegments?: SerializedRecoveredLineSegment[];
+  recoveredLineCutIds?: string[];
   maxSlots: number;
 }
 
@@ -258,6 +272,8 @@ export function createInitialInventoryState(): InventoryState {
     lineStockMetersById: {
       [starterLinha.id]: starterLinha.maxLineMeters,
     },
+    recoveredLineSegments: [],
+    recoveredLineCutIds: [],
     maxSlots: 100,
   };
 }
@@ -286,6 +302,8 @@ export function cloneInventoryState(state: InventoryState): InventoryState {
     equippedManivelaId: state.equippedManivelaId ?? null,
     equippedLinhaId: state.equippedLinhaId,
     lineStockMetersById: { ...(state.lineStockMetersById || {}) },
+    recoveredLineSegments: (state.recoveredLineSegments ?? []).map((s) => ({ ...s })),
+    recoveredLineCutIds: [...(state.recoveredLineCutIds ?? [])],
     maxSlots: state.maxSlots,
   };
 }
@@ -1840,6 +1858,65 @@ export function loadSavedInventory(): InventoryState {
           : lSpec.maxLineMeters;
     }
 
+    const recoveredLineSegments: SerializedRecoveredLineSegment[] = [];
+    const seenRecIds = new Set<string>();
+    if (Array.isArray(parsed.recoveredLineSegments)) {
+      for (const rawSeg of parsed.recoveredLineSegments) {
+        if (!rawSeg || typeof rawSeg !== 'object') continue;
+        const r = rawSeg as Partial<SerializedRecoveredLineSegment>;
+        if (
+          typeof r.id !== 'string' ||
+          !r.id ||
+          seenRecIds.has(r.id) ||
+          typeof r.lengthMeters !== 'number' ||
+          !Number.isFinite(r.lengthMeters) ||
+          r.lengthMeters < 0.1
+        ) {
+          continue;
+        }
+        seenRecIds.add(r.id);
+        const lSpec = getLineTypeSpec(typeof r.lineId === 'string' ? r.lineId : 'linha-zorvex');
+        const clampedLen = Math.min(400, Math.round(r.lengthMeters * 100) / 100);
+        recoveredLineSegments.push({
+          id: r.id,
+          lineId: lSpec.id,
+          label: typeof r.label === 'string' && r.label ? r.label : lSpec.name,
+          colorHex:
+            typeof r.colorHex === 'number' && Number.isFinite(r.colorHex)
+              ? Math.max(0, Math.min(0xffffff, Math.round(r.colorHex)))
+              : lSpec.colorHex,
+          thickness:
+            typeof r.thickness === 'number' && Number.isFinite(r.thickness)
+              ? Math.max(0.5, Math.min(2.5, r.thickness))
+              : 1.15,
+          fiberScale:
+            typeof r.fiberScale === 'number' && Number.isFinite(r.fiberScale)
+              ? Math.max(0.5, Math.min(2.5, r.fiberScale))
+              : 1.15,
+          lengthMeters: clampedLen,
+          source: 'captured',
+          ...(typeof r.cutId === 'string' && r.cutId ? { cutId: r.cutId } : {}),
+        });
+        if (recoveredLineSegments.length >= 40) break;
+      }
+    }
+    const recoveredLineCutIds: string[] = [];
+    const seenRecCutIds = new Set<string>();
+    if (Array.isArray(parsed.recoveredLineCutIds)) {
+      for (const rawCid of parsed.recoveredLineCutIds) {
+        if (typeof rawCid === 'string' && rawCid && !seenRecCutIds.has(rawCid)) {
+          seenRecCutIds.add(rawCid);
+          recoveredLineCutIds.push(rawCid);
+        }
+      }
+    }
+    for (const seg of recoveredLineSegments) {
+      if (seg.cutId && !seenRecCutIds.has(seg.cutId)) {
+        seenRecCutIds.add(seg.cutId);
+        recoveredLineCutIds.push(seg.cutId);
+      }
+    }
+
     return {
       coins: typeof parsed.coins === 'number' && Number.isFinite(parsed.coins) ? Math.max(0, Math.floor(parsed.coins)) : def.coins,
       kites,
@@ -1861,6 +1938,8 @@ export function loadSavedInventory(): InventoryState {
       equippedManivelaId,
       equippedLinhaId,
       lineStockMetersById,
+      recoveredLineSegments,
+      recoveredLineCutIds: recoveredLineCutIds.slice(-250),
       maxSlots: def.maxSlots,
     };
   } catch {

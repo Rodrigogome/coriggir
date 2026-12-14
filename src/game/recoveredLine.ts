@@ -2,6 +2,8 @@ import type { KiteCustomizationConfig, KiteModelId } from './kiteCustomization';
 import { getLineTypeSpec } from './kiteLineTypes';
 import type { CutKiteEntityState } from './kiteCruzo';
 
+import type { SerializedRecoveredLineSegment } from './kiteInventory';
+
 export interface LineVisualProfile {
   lineId: string;
   label: string;
@@ -19,6 +21,7 @@ export interface LineChainSegment {
   fiberScale: number;
   lengthMeters: number;
   source: 'carretilha' | 'captured';
+  cutId?: string;
 }
 
 export interface CarretilhaLineChain {
@@ -186,6 +189,147 @@ export function syncCarretilhaBaseLine(
   return chain;
 }
 
+export function hydrateCarretilhaLineChain(
+  baseLineId?: string | null,
+  availableBaseMeters?: number,
+  savedRecoveredSegments?: readonly SerializedRecoveredLineSegment[] | null,
+): CarretilhaLineChain {
+  const chain = createCarretilhaLineChain(baseLineId, null, availableBaseMeters);
+  if (savedRecoveredSegments && savedRecoveredSegments.length > 0) {
+    const seenIds = new Set<string>(chain.segments.map((s) => s.id));
+    for (let i = 0; i < savedRecoveredSegments.length; i++) {
+      const seg = savedRecoveredSegments[i];
+      if (!seg || seg.lengthMeters < 0.1 || seenIds.has(seg.id)) continue;
+      seenIds.add(seg.id);
+      const profile = getLineVisualProfile(seg.lineId, seg.colorHex);
+      chain.segments.push({
+        id: seg.id,
+        lineId: profile.lineId,
+        label: seg.label || profile.label,
+        colorHex: seg.colorHex ?? profile.colorHex,
+        thickness: seg.thickness ?? profile.thickness,
+        fiberScale: seg.fiberScale ?? profile.fiberScale,
+        lengthMeters: Math.round(seg.lengthMeters * 100) / 100,
+        source: 'captured',
+        ...(seg.cutId ? { cutId: seg.cutId } : {}),
+      });
+    }
+    recomputeChainTotal(chain);
+  }
+  return chain;
+}
+
+export function extractSavedRecoveredSegments(
+  chain: CarretilhaLineChain,
+): SerializedRecoveredLineSegment[] {
+  const out: SerializedRecoveredLineSegment[] = [];
+  for (let i = 0; i < chain.segments.length; i++) {
+    const s = chain.segments[i];
+    if (s.source !== 'captured' || s.lengthMeters < 0.1) continue;
+    out.push({
+      id: s.id,
+      lineId: s.lineId,
+      label: s.label,
+      colorHex: s.colorHex,
+      thickness: s.thickness,
+      fiberScale: s.fiberScale,
+      lengthMeters: Math.round(s.lengthMeters * 100) / 100,
+      source: 'captured',
+      ...(s.cutId ? { cutId: s.cutId } : {}),
+    });
+  }
+  return out;
+}
+
+export function hasRecoveredCutId(
+  chain: CarretilhaLineChain,
+  cutId: string | null | undefined,
+  savedCutIds?: readonly string[] | null,
+): boolean {
+  if (!cutId) return false;
+  if (savedCutIds && savedCutIds.includes(cutId)) return true;
+  const prefix = `voada-${cutId}-`;
+  for (let i = 0; i < chain.segments.length; i++) {
+    const seg = chain.segments[i];
+    if (seg.source !== 'captured') continue;
+    if (seg.cutId === cutId || seg.id.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+export interface GrabbedTrailingStretchResult {
+  recoveredMeters: number;
+  positions: Float32Array;
+  nodeCount: number;
+  grabParamU: number;
+}
+
+/**
+ * Computes the physically reachable/gathered stretch of a voada trailing line (from kite bridle
+ * node 0 up to the grabbed point paramU), clamping strictly to [0.5, totalTrailingMeters] so no
+ * extra meters can ever be invented. When the player reaches near the severed tip (u >= 0.88),
+ * the full trailing line is gathered.
+ */
+export function measureGrabbedTrailingStretch(
+  trailingPositions: Float32Array,
+  trailingNodeCount: number,
+  totalTrailingMeters: number,
+  grabParamU: number,
+): GrabbedTrailingStretchResult {
+  const safeTotal = Math.max(0.5, totalTrailingMeters);
+  const clampedU = Math.max(0.05, Math.min(1, Number.isFinite(grabParamU) ? grabParamU : 1));
+  const effectiveU = clampedU >= 0.88 ? 1.0 : clampedU;
+  const recoveredMeters = Math.max(
+    0.5,
+    Math.min(safeTotal, Math.round(safeTotal * effectiveU * 100) / 100),
+  );
+
+  if (trailingNodeCount < 2 || trailingPositions.length < trailingNodeCount * 3) {
+    return {
+      recoveredMeters,
+      positions: trailingPositions,
+      nodeCount: trailingNodeCount,
+      grabParamU: effectiveU,
+    };
+  }
+
+  if (effectiveU >= 0.999) {
+    return {
+      recoveredMeters: safeTotal,
+      positions: trailingPositions,
+      nodeCount: trailingNodeCount,
+      grabParamU: 1.0,
+    };
+  }
+
+  const span = trailingNodeCount - 1;
+  const exactIdx = effectiveU * span;
+  const lastFullIdx = Math.min(span - 1, Math.floor(exactIdx));
+  const frac = Math.max(0, Math.min(1, exactIdx - lastFullIdx));
+  const outCount = Math.max(2, lastFullIdx + 2);
+  const sliced = new Float32Array(outCount * 3);
+  for (let i = 0; i <= lastFullIdx; i++) {
+    sliced[i * 3] = trailingPositions[i * 3];
+    sliced[i * 3 + 1] = trailingPositions[i * 3 + 1];
+    sliced[i * 3 + 2] = trailingPositions[i * 3 + 2];
+  }
+  const a0 = lastFullIdx * 3;
+  const b0 = Math.min(span, lastFullIdx + 1) * 3;
+  const endIdx = (outCount - 1) * 3;
+  sliced[endIdx] = trailingPositions[a0] + (trailingPositions[b0] - trailingPositions[a0]) * frac;
+  sliced[endIdx + 1] =
+    trailingPositions[a0 + 1] + (trailingPositions[b0 + 1] - trailingPositions[a0 + 1]) * frac;
+  sliced[endIdx + 2] =
+    trailingPositions[a0 + 2] + (trailingPositions[b0 + 2] - trailingPositions[a0 + 2]) * frac;
+
+  return {
+    recoveredMeters,
+    positions: sliced,
+    nodeCount: outCount,
+    grabParamU: effectiveU,
+  };
+}
+
 export function createCapturedSegmentFromCutKite(
   cutState: Pick<CutKiteEntityState, 'cutId' | 'lineId' | 'lineColorHex' | 'trailingLineMeters'>,
   trailingLengthMeters: number,
@@ -202,6 +346,7 @@ export function createCapturedSegmentFromCutKite(
     fiberScale: profile.fiberScale,
     lengthMeters: len,
     source: 'captured',
+    cutId: cutState.cutId,
   };
 }
 
@@ -209,7 +354,9 @@ export function incorporateCapturedLineSegment(
   chain: CarretilhaLineChain,
   captured: LineChainSegment,
 ): { added: boolean; segmentId: string; newTotalMeters: number } {
-  const existing = chain.segments.find((s) => s.id === captured.id);
+  const existing = chain.segments.find(
+    (s) => s.id === captured.id || (captured.cutId && s.cutId === captured.cutId),
+  );
   if (existing) {
     return {
       added: false,
@@ -407,6 +554,43 @@ export function computeAirborneLineLayout(
     totalWoundMeters,
     totalChainMeters,
     airborneMeters,
+  };
+}
+
+export function resolveChainSegmentAtAirborneParam(
+  chain: CarretilhaLineChain,
+  activeLineLengthMeters: number,
+  paramU: number,
+  heldUntiedSegment: LineChainSegment | null = null,
+): { lineId: string; isNearKnot: boolean; playerDurabilityMult: number } {
+  if (heldUntiedSegment) {
+    return {
+      lineId: heldUntiedSegment.lineId,
+      isNearKnot: false,
+      playerDurabilityMult: 1.0,
+    };
+  }
+  const layout = computeAirborneLineLayout(chain, activeLineLengthMeters, null);
+  const u = Math.max(0, Math.min(1, Number.isFinite(paramU) ? paramU : 0.5));
+  let matched = layout.spans[layout.spans.length - 1]?.segment;
+  for (let i = 0; i < layout.spans.length; i++) {
+    const sp = layout.spans[i];
+    if (u >= sp.uStart - 1e-4 && u <= sp.uEnd + 1e-4) {
+      matched = sp.segment;
+      break;
+    }
+  }
+  let isNearKnot = false;
+  for (let i = 0; i < layout.knotParamsU.length; i++) {
+    if (Math.abs(u - layout.knotParamsU[i]) <= 0.045) {
+      isNearKnot = true;
+      break;
+    }
+  }
+  return {
+    lineId: matched?.lineId ?? chain.segments[chain.segments.length - 1]?.lineId ?? 'linha-krypton-x',
+    isNearKnot,
+    playerDurabilityMult: isNearKnot ? 0.88 : 1.0,
   };
 }
 
