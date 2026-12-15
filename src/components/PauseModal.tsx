@@ -1,11 +1,13 @@
 import React from 'react';
-import { Maximize2, Minimize2, Settings } from 'lucide-react';
+import { Camera, Maximize2, Minimize2, Settings } from 'lucide-react';
 import type { GameSettings } from '../game/types';
 
 interface PauseModalProps {
   settings: GameSettings;
   isMultiplayer?: boolean;
   roomName?: string | null;
+  cameraMode?: 'first_person' | 'third_person' | 'kite_cam';
+  onToggleCameraMode?: () => void;
   isFullscreen?: boolean;
   showFullscreenToggle?: boolean;
   onToggleFullscreen?: () => void;
@@ -21,6 +23,8 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   settings,
   isMultiplayer = false,
   roomName = null,
+  cameraMode = 'first_person',
+  onToggleCameraMode,
   isFullscreen = false,
   showFullscreenToggle = false,
   onToggleFullscreen,
@@ -83,6 +87,27 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               {settings.muted ? 'Desligado' : 'Ligado'}
             </button>
           </div>
+
+          {onToggleCameraMode && (
+            <div className="flex items-center justify-between pt-1 border-t border-white/10">
+              <span className="text-xs font-bold">Modo de Câmera</span>
+              <button
+                type="button"
+                data-testid="pause-camera-btn"
+                onClick={onToggleCameraMode}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-extrabold bg-[#1E2430] hover:bg-[#2A3242] border border-[#38BDF8]/50 text-[#7DD3FC] cursor-pointer"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>
+                  {cameraMode === 'kite_cam'
+                    ? 'Câmera da Pipa'
+                    : cameraMode === 'third_person'
+                      ? '3ª Pessoa'
+                      : '1ª Pessoa'}
+                </span>
+              </button>
+            </div>
+          )}
 
           {showFullscreenToggle && onToggleFullscreen && (
             <div className="flex items-center justify-between pt-1 border-t border-white/10">

@@ -3888,12 +3888,14 @@ export function severBotKite(
     snagWindLoad: sim.kite.snagWindLoad ?? 0,
   };
 
-  const currentStock = Math.max(0, sim.lineStockMeters ?? sim.maxLineLength);
-  const nextStock = Math.max(0, Math.round((currentStock - resolvedLostMeters) * 100) / 100);
-  sim.lineStockMeters = nextStock;
-  sim.maxLineLength = nextStock;
+  const preservedStock = Math.max(
+    0,
+    sim.lineStockMeters ?? sim.initialLineStockMeters ?? sim.maxLineLength,
+  );
+  sim.lineStockMeters = preservedStock;
+  sim.maxLineLength = preservedStock;
   loseKite(sim.kite);
-  sim.kite.maxLineLength = nextStock;
+  sim.kite.maxLineLength = preservedStock;
   sim.aiMode = 'cut_shock';
   sim.aiTargetId = null;
   sim.cutReactionTimer = 2.4;
@@ -5602,6 +5604,13 @@ export class KiteBotWorldManager {
       );
     }
 
+    const farDistM = Math.max(25, visualLodOpts?.farDistM ?? 90);
+    const farDistSq = farDistM * farDistM;
+    const farStride = Math.max(1, Math.round(visualLodOpts?.farStride ?? 2));
+    const obsX = playerPos ? playerPos.x : 0;
+    const obsY = playerPos ? playerPos.y : 0;
+    const obsZ = playerPos ? playerPos.z : 0;
+
     // 1. Step all bot AIs and kite physics
     for (let i = 0; i < this.bots.length; i++) {
       const b = this.bots[i];
@@ -5668,8 +5677,18 @@ export class KiteBotWorldManager {
           continue;
         }
         const obsIndex = this.getEffectiveObstacleIndex();
+        const bdx = b.sim.kite.x - obsX;
+        const bdz = b.sim.kite.z - obsZ;
+        const bDistSq = bdx * bdx + bdz * bdz;
+        const skipDistantSnag =
+          playerPos != null &&
+          farStride > 1 &&
+          bDistSq > farDistSq &&
+          b.sim.kite.y >= 14 &&
+          (i + this._visualTick) % farStride !== 0;
         if (
           obsIndex &&
+          !skipDistantSnag &&
           !b.sim.kite.obstacleSnagged &&
           !(b.sim.kite.snagReleaseCooldownSec && b.sim.kite.snagReleaseCooldownSec > 0)
         ) {
@@ -5712,13 +5731,7 @@ export class KiteBotWorldManager {
     // 1b. Sync bot rigs, kites, rabiolas, and physical lines BEFORE combat/cruzo/picotada
     // so all line & rabiola polylines (plus preStepPositions) match current-frame kinematics with zero 1-frame lag.
     this._visualTick = (this._visualTick + 1) & 1023;
-    const allowDistThrottle = !skipVisualUploads && playerPos != null && getSharedTailCameraZoom() < 2.2;
-    const farDistM = Math.max(25, visualLodOpts?.farDistM ?? 90);
-    const farDistSq = farDistM * farDistM;
-    const farStride = Math.max(1, Math.round(visualLodOpts?.farStride ?? 2));
-    const obsX = playerPos ? playerPos.x : 0;
-    const obsY = playerPos ? playerPos.y : 0;
-    const obsZ = playerPos ? playerPos.z : 0;
+    const allowDistThrottle = !skipVisualUploads && playerPos != null && getSharedTailCameraZoom() < 2.6;
 
     // Precompute padded player line AABB so distant bots whose mid-line crosses the player or another bot NEVER throttle
     const aabbPadThrottle = 24;

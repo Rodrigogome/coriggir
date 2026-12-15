@@ -31,7 +31,12 @@ export const InitialLoadingScreen: React.FC<InitialLoadingScreenProps> = ({
   return (
     <div
       data-testid="initial-loading-screen"
-      onPointerDown={onUserGesture}
+      onPointerDown={(e) => {
+        if (e.pointerType !== 'touch') {
+          onUserGesture();
+        }
+      }}
+      onTouchEnd={onUserGesture}
       onKeyDown={onUserGesture}
       className="fixed inset-0 z-30 flex flex-col justify-between overflow-hidden"
     >

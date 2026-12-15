@@ -2,22 +2,18 @@ export type MobileHudStateKey = 'stowed' | 'flying';
 
 export type MobileHudWidgetId =
   | 'joystick'
-  | 'walk'
-  | 'jump'
   | 'sprint'
+  | 'jump'
   | 'inventory'
   | 'money'
   | 'settings'
-  | 'zoomIn'
-  | 'zoomOut'
   | 'kiteAction'
+  | 'interact'
   | 'pull'
   | 'spin'
   | 'descarregar'
   | 'reel'
-  | 'desbicar'
-  | 'tenteioLeft'
-  | 'tenteioRight';
+  | 'desbicar';
 
 export interface MobileHudWidgetLayout {
   xPct: number;
@@ -53,32 +49,24 @@ export const MOBILE_HUD_WIDGET_SPECS: Record<MobileHudWidgetId, MobileHudWidgetS
     id: 'joystick',
     label: 'Joystick de Movimento',
     shortLabel: 'Joystick',
-    baseWidth: 88,
-    baseHeight: 88,
-    states: ['stowed', 'flying'],
-  },
-  walk: {
-    id: 'walk',
-    label: 'Botão Andar',
-    shortLabel: 'Andar',
-    baseWidth: 58,
-    baseHeight: 40,
+    baseWidth: 84,
+    baseHeight: 84,
     states: ['stowed', 'flying'],
   },
   sprint: {
     id: 'sprint',
-    label: 'Correr Mais Rápido',
+    label: 'Botão Correr',
     shortLabel: 'Correr',
-    baseWidth: 60,
-    baseHeight: 40,
+    baseWidth: 44,
+    baseHeight: 44,
     states: ['stowed', 'flying'],
   },
   jump: {
     id: 'jump',
     label: 'Botão Pular',
     shortLabel: 'Pular',
-    baseWidth: 64,
-    baseHeight: 46,
+    baseWidth: 44,
+    baseHeight: 44,
     states: ['stowed', 'flying'],
   },
   money: {
@@ -86,117 +74,92 @@ export const MOBILE_HUD_WIDGET_SPECS: Record<MobileHudWidgetId, MobileHudWidgetS
     label: 'Dinheiro (R$)',
     shortLabel: 'Dinheiro',
     baseWidth: 84,
-    baseHeight: 32,
+    baseHeight: 34,
     states: ['stowed', 'flying'],
   },
   inventory: {
     id: 'inventory',
     label: 'Botão Inventário',
     shortLabel: 'Inventário',
-    baseWidth: 64,
-    baseHeight: 40,
+    baseWidth: 42,
+    baseHeight: 42,
     states: ['stowed', 'flying'],
   },
   settings: {
     id: 'settings',
     label: 'Botão Configurações',
     shortLabel: 'Config.',
-    baseWidth: 58,
-    baseHeight: 40,
-    states: ['stowed', 'flying'],
-  },
-  zoomIn: {
-    id: 'zoomIn',
-    label: 'Aproximar Zoom',
-    shortLabel: 'Zoom +',
-    baseWidth: 46,
-    baseHeight: 34,
-    states: ['stowed', 'flying'],
-  },
-  zoomOut: {
-    id: 'zoomOut',
-    label: 'Afastar Zoom',
-    shortLabel: 'Zoom -',
-    baseWidth: 46,
-    baseHeight: 34,
+    baseWidth: 42,
+    baseHeight: 42,
     states: ['stowed', 'flying'],
   },
   kiteAction: {
     id: 'kiteAction',
     label: 'Empinar / Guardar Pipa',
     shortLabel: 'Empinar Pipa',
-    baseWidth: 84,
-    baseHeight: 48,
+    baseWidth: 66,
+    baseHeight: 66,
     states: ['stowed', 'flying'],
-    note: 'Empinar Pipa sem pipa / Guardar ao voar',
+    note: 'Empinar Pipa sem pipa / Guardar Pipa no alto',
+  },
+  interact: {
+    id: 'interact',
+    label: 'Interação Contextual',
+    shortLabel: 'Interagir',
+    baseWidth: 82,
+    baseHeight: 42,
+    states: ['stowed', 'flying'],
+    note: 'Aparece apenas perto de lojas, veículos ou objetos',
   },
   pull: {
     id: 'pull',
-    label: 'Botão Puxar Linha',
+    label: 'Botão Puxar (deslizar = tenteio)',
     shortLabel: 'Puxar',
     baseWidth: 78,
-    baseHeight: 64,
+    baseHeight: 78,
     states: ['flying'],
+    note: 'Toque para puxar · deslize para os lados para dar tenteio',
   },
   spin: {
     id: 'spin',
-    label: 'Botão Girar Pipa',
-    shortLabel: 'Girar',
-    baseWidth: 66,
-    baseHeight: 46,
+    label: 'Botão Girar / Girando',
+    shortLabel: 'Girando',
+    baseWidth: 74,
+    baseHeight: 38,
     states: ['flying'],
   },
   desbicar: {
     id: 'desbicar',
     label: 'Botão Desbicar',
     shortLabel: 'Desbicar',
-    baseWidth: 70,
-    baseHeight: 42,
+    baseWidth: 74,
+    baseHeight: 38,
     states: ['flying'],
-    note: 'Aparece apenas com Girar ativado',
   },
   reel: {
     id: 'reel',
     label: 'Botão Enrolar Linha',
     shortLabel: 'Enrolar',
-    baseWidth: 66,
-    baseHeight: 44,
+    baseWidth: 74,
+    baseHeight: 38,
     states: ['flying'],
   },
   descarregar: {
     id: 'descarregar',
     label: 'Botão Descarregar Linha',
     shortLabel: 'Descarregar',
-    baseWidth: 74,
-    baseHeight: 44,
-    states: ['flying'],
-  },
-  tenteioLeft: {
-    id: 'tenteioLeft',
-    label: 'Tenteio Esquerda',
-    shortLabel: 'Tenteio ◄',
-    baseWidth: 52,
-    baseHeight: 40,
-    states: ['flying'],
-  },
-  tenteioRight: {
-    id: 'tenteioRight',
-    label: 'Tenteio Direita',
-    shortLabel: 'Tenteio ►',
-    baseWidth: 52,
-    baseHeight: 40,
+    baseWidth: 82,
+    baseHeight: 38,
     states: ['flying'],
   },
 };
 
 export const STOWED_WIDGET_IDS: readonly MobileHudWidgetId[] = [
   'joystick',
-  'walk',
   'sprint',
   'jump',
   'kiteAction',
-  'zoomOut',
-  'zoomIn',
+  'interact',
   'money',
   'inventory',
   'settings',
@@ -204,22 +167,18 @@ export const STOWED_WIDGET_IDS: readonly MobileHudWidgetId[] = [
 
 export const FLYING_WIDGET_IDS: readonly MobileHudWidgetId[] = [
   'joystick',
-  'walk',
   'sprint',
   'jump',
   'kiteAction',
-  'zoomOut',
-  'zoomIn',
-  'money',
-  'inventory',
-  'settings',
-  'tenteioLeft',
-  'tenteioRight',
+  'interact',
   'pull',
   'spin',
   'desbicar',
   'reel',
   'descarregar',
+  'money',
+  'inventory',
+  'settings',
 ];
 
 export function getWidgetIdsForHudState(state: MobileHudStateKey): readonly MobileHudWidgetId[] {
@@ -228,46 +187,38 @@ export function getWidgetIdsForHudState(state: MobileHudStateKey): readonly Mobi
 
 export function createDefaultStowedLayout(): MobileHudStateLayout {
   return {
-    joystick: { xPct: 14, yPct: 81, scale: 1, opacity: 0.92 },
-    walk: { xPct: 11, yPct: 58, scale: 1, opacity: 0.92 },
-    sprint: { xPct: 29, yPct: 58, scale: 1, opacity: 0.92 },
-    jump: { xPct: 88, yPct: 84, scale: 1, opacity: 0.94 },
-    kiteAction: { xPct: 64, yPct: 84, scale: 1, opacity: 0.96 },
-    zoomOut: { xPct: 47, yPct: 17, scale: 1, opacity: 0.92 },
-    zoomIn: { xPct: 63, yPct: 17, scale: 1, opacity: 0.92 },
-    money: { xPct: 87, yPct: 17, scale: 1, opacity: 0.95 },
-    inventory: { xPct: 71, yPct: 30, scale: 1, opacity: 0.94 },
-    settings: { xPct: 90, yPct: 30, scale: 1, opacity: 0.94 },
+    joystick: { xPct: 12, yPct: 83, scale: 1, opacity: 0.92 },
+    sprint: { xPct: 33, yPct: 86, scale: 1, opacity: 0.92 },
+    jump: { xPct: 47, yPct: 86, scale: 1, opacity: 0.94 },
+    interact: { xPct: 66, yPct: 85, scale: 1, opacity: 0.95 },
+    kiteAction: { xPct: 88, yPct: 83, scale: 1, opacity: 0.96 },
+    money: { xPct: 58, yPct: 10, scale: 1, opacity: 0.95 },
+    inventory: { xPct: 78, yPct: 10, scale: 1, opacity: 0.94 },
+    settings: { xPct: 92, yPct: 10, scale: 1, opacity: 0.94 },
     // Unused in stowed state, kept for structural completeness
-    pull: { xPct: 88, yPct: 83, scale: 0.95, opacity: 0.96 },
-    spin: { xPct: 89, yPct: 62, scale: 0.9, opacity: 0.95 },
-    desbicar: { xPct: 66, yPct: 62, scale: 0.9, opacity: 0.96 },
-    reel: { xPct: 65, yPct: 88, scale: 0.9, opacity: 0.94 },
-    descarregar: { xPct: 64, yPct: 75, scale: 0.88, opacity: 0.94 },
-    tenteioLeft: { xPct: 50, yPct: 46, scale: 0.9, opacity: 0.94 },
-    tenteioRight: { xPct: 66, yPct: 46, scale: 0.9, opacity: 0.94 },
+    pull: { xPct: 88, yPct: 83, scale: 1, opacity: 0.96 },
+    spin: { xPct: 88, yPct: 59, scale: 1, opacity: 0.95 },
+    desbicar: { xPct: 64, yPct: 62, scale: 1, opacity: 0.96 },
+    reel: { xPct: 88, yPct: 45, scale: 1, opacity: 0.94 },
+    descarregar: { xPct: 88, yPct: 31, scale: 1, opacity: 0.94 },
   };
 }
 
 export function createDefaultFlyingLayout(): MobileHudStateLayout {
   return {
-    joystick: { xPct: 14, yPct: 81, scale: 0.92, opacity: 0.9 },
-    walk: { xPct: 11, yPct: 58, scale: 0.92, opacity: 0.9 },
-    sprint: { xPct: 28, yPct: 58, scale: 0.92, opacity: 0.9 },
-    jump: { xPct: 37, yPct: 90, scale: 0.85, opacity: 0.9 },
-    kiteAction: { xPct: 88, yPct: 46, scale: 0.85, opacity: 0.92 },
-    zoomOut: { xPct: 47, yPct: 17, scale: 1, opacity: 0.92 },
-    zoomIn: { xPct: 63, yPct: 17, scale: 1, opacity: 0.92 },
-    money: { xPct: 87, yPct: 17, scale: 1, opacity: 0.94 },
-    inventory: { xPct: 71, yPct: 30, scale: 1, opacity: 0.92 },
-    settings: { xPct: 90, yPct: 30, scale: 1, opacity: 0.92 },
-    tenteioLeft: { xPct: 50, yPct: 46, scale: 0.9, opacity: 0.94 },
-    tenteioRight: { xPct: 66, yPct: 46, scale: 0.9, opacity: 0.94 },
-    pull: { xPct: 88, yPct: 83, scale: 0.95, opacity: 0.96 },
-    spin: { xPct: 89, yPct: 62, scale: 0.9, opacity: 0.95 },
-    desbicar: { xPct: 66, yPct: 62, scale: 0.9, opacity: 0.96 },
-    reel: { xPct: 65, yPct: 88, scale: 0.9, opacity: 0.94 },
-    descarregar: { xPct: 64, yPct: 75, scale: 0.88, opacity: 0.94 },
+    joystick: { xPct: 12, yPct: 83, scale: 1, opacity: 0.92 },
+    sprint: { xPct: 33, yPct: 86, scale: 1, opacity: 0.92 },
+    jump: { xPct: 47, yPct: 86, scale: 1, opacity: 0.92 },
+    interact: { xPct: 63, yPct: 45, scale: 1, opacity: 0.94 },
+    kiteAction: { xPct: 65, yPct: 84, scale: 1, opacity: 0.94 },
+    money: { xPct: 58, yPct: 10, scale: 1, opacity: 0.95 },
+    inventory: { xPct: 78, yPct: 10, scale: 1, opacity: 0.94 },
+    settings: { xPct: 92, yPct: 10, scale: 1, opacity: 0.94 },
+    pull: { xPct: 88, yPct: 83, scale: 1, opacity: 0.96 },
+    spin: { xPct: 88, yPct: 59, scale: 1, opacity: 0.95 },
+    desbicar: { xPct: 64, yPct: 62, scale: 1, opacity: 0.96 },
+    reel: { xPct: 88, yPct: 45, scale: 1, opacity: 0.94 },
+    descarregar: { xPct: 88, yPct: 31, scale: 1, opacity: 0.94 },
   };
 }
 
@@ -384,4 +335,36 @@ export function computeMobileHudWidgetRect(
     width,
     height,
   };
+}
+
+/**
+ * Converte mensagens e instruções de teclado do motor para linguagem natural de toque
+ * quando o jogador está no modo touch/mobile, preservando os textos originais no PC.
+ */
+export function formatHintForTouch(msg: string): string {
+  if (!msg) return msg;
+  let out = msg;
+  out = out.replace(/Pressione\s+\[?E\]?\s+para\s+empinar\.?/gi, 'Toque em EMPINAR PIPA para lançar.');
+  out = out.replace(/Pressione\s+\[?E\]?\s+para\s+lançar/gi, 'Toque em EMPINAR PIPA para lançar');
+  out = out.replace(/·\s*\[?E\]?\s*Lançar/gi, '· Toque em EMPINAR PIPA');
+  out = out.replace(/Aperte\s+\[?I\]?\s+para\s+equipar\s+no\s+inventário\.?/gi, 'Toque na mochila para equipar no inventário.');
+  out = out.replace(/Aperte\s+\[?I\]?/gi, 'Toque na mochila');
+  out = out.replace(/Aperte\s+\[?B\]?\s+para\s+pedalar\.?/gi, 'Toque no botão de interação para pedalar.');
+  out = out.replace(/Segure\s+\[?T\]?\/PUXAR\s+ou\s+\[?B\]?\s+para\s+amarrar\.?/gi, 'Segure o botão de interação para puxar ou toque para amarrar.');
+  out = out.replace(/Segure\s+\[?(?:G|E|B|V|R|K|T|F|H)\]?\s+para\s+/gi, 'Segure o botão de interação para ');
+  out = out.replace(/Pressione\s+\[?(?:G|E|B|V|R|K|T|F|H)\]?\s+para\s+/gi, 'Toque no botão de interação para ');
+  out = out.replace(/Saia do carro\s+\[?V\]?/gi, 'Saia do carro');
+  out = out.replace(/Recolha sua pipa\s+\[?R\]?\s+ou solte\s+\[?K\]?/gi, 'Guarde sua pipa');
+  out = out.replace(/Recolha sua pipa\s+\[?R\]?/gi, 'Guarde sua pipa');
+  out = out.replace(/Aproxime-se do carro para entrar\s+\[?V\]?\s+ou vá ao ponto\s+\[?G\]?\s+para spawnar\.?/gi, 'Aproxime-se do carro para entrar ou do ponto para spawnar.');
+  out = out.replace(/\[?V\]?\s*Entrar/gi, 'Toque para entrar');
+  out = out.replace(/primeiro\s*\(\[?G\]?\)/gi, '');
+  out = out.replace(/\[?T\]?\s*PUXAR LINHA\s*·\s*/gi, 'Toque para puxar linha · ');
+  out = out.replace(/Aproxime-se da linha\s+\[?T\]?\s+ou use Bambu\s+\[?F\]?\s*\/\s*Marimba\s+\[?H\]?/gi, 'Aproxime-se para puxar ou use Bambu / Marimba');
+  out = out.replace(/use Bambu\s+\[?F\]?\s+ou Marimba\s+\[?H\]?\s+para soltar!?/gi, 'toque no botão para usar Bambu ou Marimba!');
+  out = out.replace(/Pegue no chão\s+\[?E\]?\s+ou puxe a linha\s+\[?T\]?/gi, 'Toque para pegar no chão ou puxar a linha');
+  out = out.replace(/Equipe um Bambu\s+\[?1\/2\/3\]?/gi, 'Equipe um Bambu no inventário');
+  out = out.replace(/\s*\[(?:[A-Z0-9]|1\/2\/3|Espaço)\]/g, '');
+  out = out.replace(/\s{2,}/g, ' ').replace(/\s+([.!?,])/g, '$1').trim();
+  return out;
 }

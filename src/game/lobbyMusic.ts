@@ -243,10 +243,19 @@ export class LobbyMusicController {
         if (primeResult && typeof primeResult.then === 'function') {
           primeResult.then(
             () => {
+              if (this.audio !== el) {
+                el.muted = false;
+                try {
+                  el.pause();
+                } catch {
+                  // ignore pause errors on detached element
+                }
+                return;
+              }
               this.primingInFlight = false;
               this.elPrimed = true;
               el.muted = false;
-              if (this.targetPlaying && this.audio === el) {
+              if (this.targetPlaying && !this.disposed) {
                 this.awaitingGesture = false;
                 try {
                   if (el.currentTime > 0.25) {
@@ -266,8 +275,11 @@ export class LobbyMusicController {
               }
             },
             () => {
-              this.primingInFlight = false;
               el.muted = false;
+              if (this.audio !== el) {
+                return;
+              }
+              this.primingInFlight = false;
             },
           );
         } else {
@@ -355,7 +367,7 @@ export class LobbyMusicController {
 
     if (!playResult || typeof playResult.then !== 'function') {
       this.playPromiseInFlight = false;
-      if (this.targetPlaying) {
+      if (this.targetPlaying && !this.disposed && this.audio === el) {
         this.awaitingGesture = false;
         this.beginFade('in', initialVol, this.targetVolume, FADE_IN_MS, false);
       } else {
@@ -366,8 +378,18 @@ export class LobbyMusicController {
 
     playResult.then(
       () => {
+        if (this.audio !== el) {
+          try {
+            el.pause();
+          } catch {
+            // ignore pause errors on detached element
+          }
+          return;
+        }
         this.playPromiseInFlight = false;
         if (!this.targetPlaying || this.disposed) {
+          this.cancelFade();
+          this.setOutputVolume(0);
           el.pause();
           if (this.resetOnStop) {
             try {
@@ -376,6 +398,7 @@ export class LobbyMusicController {
               // Ignore seek errors before metadata loads
             }
           }
+          this.resetOnStop = false;
           return;
         }
         this.awaitingGesture = false;
@@ -387,6 +410,9 @@ export class LobbyMusicController {
         this.beginFade('in', el.volume, this.targetVolume, FADE_IN_MS, false);
       },
       () => {
+        if (this.audio !== el) {
+          return;
+        }
         this.playPromiseInFlight = false;
         this.setOutputVolume(0);
         if (el.error) {
@@ -410,14 +436,16 @@ export class LobbyMusicController {
     if (isStopped) {
       this.cancelFade();
       this.setOutputVolume(0);
-      if (el && this.resetOnStop) {
+      if (el && this.resetOnStop && !this.playPromiseInFlight && !this.primingInFlight) {
         try {
           el.currentTime = 0;
         } catch {
           // Ignore seek errors before metadata loads
         }
       }
-      this.resetOnStop = false;
+      if (!this.playPromiseInFlight && !this.primingInFlight) {
+        this.resetOnStop = false;
+      }
       return;
     }
 

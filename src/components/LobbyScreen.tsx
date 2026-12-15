@@ -49,7 +49,12 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   return (
     <div
       data-testid="lobby-screen"
-      onPointerDown={onUserGesture}
+      onPointerDown={(e) => {
+        if (e.pointerType !== 'touch') {
+          onUserGesture();
+        }
+      }}
+      onTouchEnd={onUserGesture}
       className="fixed inset-0 z-20 flex flex-col justify-between p-4 sm:p-10 [@media(max-height:500px)]:p-3 bg-[#0F1E33] overflow-hidden safe-area-pad"
     >
       {/* Exact User-Provided Lobby Background Image (undistorted cover framing across resolutions) */}

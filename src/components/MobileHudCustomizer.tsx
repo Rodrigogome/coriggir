@@ -266,18 +266,13 @@ export const MobileHudCustomizer: React.FC<MobileHudCustomizerProps> = ({
               isPulling: false,
               isSpinning: editState === 'flying',
               isSprintActive: false,
-              isWalkHeld: false,
               coins: 150,
               nearbyCutKiteName: null,
+              interactLabel: 'TOQUE P/ INTERAGIR',
               isEditing: true,
               isSelected: selectedId === widgetId,
             }}
           />
-          {widgetId === 'desbicar' && (
-            <span className="pointer-events-none absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-[#0F172A]/90 px-1.5 py-0.5 text-[8px] font-black uppercase tracking-wider text-[#FACC15] border border-[#FACC15]/50">
-              Ao Girar
-            </span>
-          )}
         </div>
       );
     });

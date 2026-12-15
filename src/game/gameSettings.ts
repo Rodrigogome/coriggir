@@ -87,9 +87,9 @@ export const GRAPHICS_QUALITY_PROFILES: Record<GraphicsQuality, GraphicsQualityP
     skyCloudDetail: 0,
     triplanarWeight: 0,
     foliageWindDetail: 0,
-    anisotropyCap: 1,
+    anisotropyCap: 2,
     desktopPixelRatioCap: 0.78,
-    mobilePixelRatioCap: 0.74,
+    mobilePixelRatioCap: 0.90,
     botLodFarDistM: 48,
     botVisualStrideFar: 4,
     targetFpsHint: 30,
@@ -118,9 +118,9 @@ export const GRAPHICS_QUALITY_PROFILES: Record<GraphicsQuality, GraphicsQualityP
     skyCloudDetail: 1,
     triplanarWeight: 0,
     foliageWindDetail: 1,
-    anisotropyCap: 2,
+    anisotropyCap: 4,
     desktopPixelRatioCap: 0.88,
-    mobilePixelRatioCap: 0.9,
+    mobilePixelRatioCap: 1.05,
     botLodFarDistM: 65,
     botVisualStrideFar: 3,
     targetFpsHint: 30,
@@ -151,7 +151,7 @@ export const GRAPHICS_QUALITY_PROFILES: Record<GraphicsQuality, GraphicsQualityP
     foliageWindDetail: 1,
     anisotropyCap: 4,
     desktopPixelRatioCap: 1.15,
-    mobilePixelRatioCap: 1.15,
+    mobilePixelRatioCap: 1.25,
     botLodFarDistM: 85,
     botVisualStrideFar: 3,
     targetFpsHint: 45,
@@ -182,7 +182,7 @@ export const GRAPHICS_QUALITY_PROFILES: Record<GraphicsQuality, GraphicsQualityP
     foliageWindDetail: 2,
     anisotropyCap: 8,
     desktopPixelRatioCap: 2.0,
-    mobilePixelRatioCap: 1.35,
+    mobilePixelRatioCap: 1.45,
     botLodFarDistM: 105,
     botVisualStrideFar: 2,
     targetFpsHint: 60,
@@ -213,7 +213,7 @@ export const GRAPHICS_QUALITY_PROFILES: Record<GraphicsQuality, GraphicsQualityP
     foliageWindDetail: 2,
     anisotropyCap: 16,
     desktopPixelRatioCap: 2.0,
-    mobilePixelRatioCap: 1.55,
+    mobilePixelRatioCap: 1.7,
     botLodFarDistM: 135,
     botVisualStrideFar: 2,
     targetFpsHint: 60,
@@ -226,11 +226,12 @@ export function getGraphicsQualityProfile(
 ): GraphicsQualityProfile {
   const base = GRAPHICS_QUALITY_PROFILES[quality] ?? GRAPHICS_QUALITY_PROFILES.alta;
   if (!isMobile) return base;
-  // On mobile GPUs even high/ultra manual overrides avoid heavy full-screen GTAO/Bloom passes unless Ultra is explicitly chosen
+  // On mobile GPUs, render directly to the default framebuffer so hardware tile-memory MSAA stays crisp and zero-copy
   return {
     ...base,
-    composerEnabled: quality === 'ultra' || quality === 'alta' || quality === 'media',
-    gtaoEnabled: quality === 'ultra',
+    composerEnabled: false,
+    gtaoEnabled: false,
+    smaaEnabled: false,
     bloomEnabled: false,
     caneReceiveShadow: quality === 'ultra',
     foliageShadowEnabled: quality === 'ultra',
@@ -294,7 +295,7 @@ export function evaluateAdaptiveQualityStep(
     return null;
   }
 
-  const downThreshold = isMobile ? 25 : 42;
+  const downThreshold = isMobile ? 28 : 42;
   const upThreshold = isMobile ? 52 : 58;
 
   if (state.smoothedFps < downThreshold) {
@@ -811,17 +812,18 @@ export function computeTargetPixelRatio(
   const profile = GRAPHICS_QUALITY_PROFILES[quality] ?? GRAPHICS_QUALITY_PROFILES.alta;
   const profileCap = isMobile ? profile.mobilePixelRatioCap : profile.desktopPixelRatioCap;
   const qualityCap = Math.min(dpr, profileCap);
+  const minFloor = isMobile ? 0.85 : 0.65;
   if (resolution === 'nativa') {
-    return clamp(qualityCap, 0.65, 2.0);
+    return clamp(qualityCap, minFloor, 2.0);
   }
   const target = RESOLUTION_OPTIONS.find((r) => r.id === resolution);
   if (!target || target.width <= 0 || viewportWidth <= 0 || viewportHeight <= 0) {
-    return clamp(qualityCap, 0.65, 2.0);
+    return clamp(qualityCap, minFloor, 2.0);
   }
   const scaleX = target.width / viewportWidth;
   const scaleY = target.height / viewportHeight;
   const desired = Math.min(scaleX, scaleY);
-  return clamp(Math.min(desired, qualityCap), 0.65, 2.0);
+  return clamp(Math.min(desired, qualityCap), minFloor, 2.0);
 }
 
 export function formatKeyCodeLabel(code: string): string {

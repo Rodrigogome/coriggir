@@ -241,6 +241,9 @@ function createBambooTextureForFinish(
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
   tex.anisotropy = maxAnisotropy;
   tex.needsUpdate = true;
   sharedBambooTextureCache.set(cacheKey, tex);
@@ -431,6 +434,9 @@ function createClassicSilkTexture(maxAnisotropy: number): THREE.CanvasTexture | 
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
   tex.anisotropy = maxAnisotropy;
   tex.needsUpdate = true;
   sharedClassicSilkTexCache.set(maxAnisotropy, tex);
@@ -538,12 +544,18 @@ function getSharedSilkSurfaceMaps(maxAnisotropy: number): SilkSurfaceMaps | null
   const normalMap = new THREE.CanvasTexture(nCanvas);
   normalMap.wrapS = THREE.ClampToEdgeWrapping;
   normalMap.wrapT = THREE.ClampToEdgeWrapping;
+  normalMap.magFilter = THREE.LinearFilter;
+  normalMap.minFilter = THREE.LinearMipmapLinearFilter;
+  normalMap.generateMipmaps = true;
   normalMap.anisotropy = maxAnisotropy;
   normalMap.needsUpdate = true;
 
   const roughnessMap = new THREE.CanvasTexture(rCanvas);
   roughnessMap.wrapS = THREE.ClampToEdgeWrapping;
   roughnessMap.wrapT = THREE.ClampToEdgeWrapping;
+  roughnessMap.magFilter = THREE.LinearFilter;
+  roughnessMap.minFilter = THREE.LinearMipmapLinearFilter;
+  roughnessMap.generateMipmaps = true;
   roughnessMap.anisotropy = maxAnisotropy;
   roughnessMap.needsUpdate = true;
 
@@ -749,6 +761,9 @@ function createCustomSilkTexture(
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
   tex.anisotropy = maxAnisotropy;
   tex.needsUpdate = true;
   if (canCache) {
@@ -1270,6 +1285,9 @@ function createPeixinhoClassicTexture(maxAnisotropy: number): THREE.CanvasTextur
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
   tex.anisotropy = maxAnisotropy;
   tex.needsUpdate = true;
   sharedPeixinhoSilkTexCache.set(maxAnisotropy, tex);
@@ -1350,6 +1368,9 @@ function createRaiaVelosterClassicTexture(maxAnisotropy: number): THREE.CanvasTe
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
   tex.anisotropy = maxAnisotropy;
   tex.needsUpdate = true;
   sharedRaiaVelosterSilkTexCache.set(maxAnisotropy, tex);
@@ -1442,6 +1463,9 @@ function createCleanVariantSilkTexture(
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
   tex.anisotropy = maxAnisotropy;
   tex.needsUpdate = true;
   if (canCache) {
@@ -1963,8 +1987,8 @@ export function buildBrazilianKite(options: BuildKiteOptions = {}): BrazilianKit
     roughness: isLuminousSilk ? 0.28 : 0.66,
     metalness: isLuminousSilk ? 0.22 : 0.015,
     side: THREE.DoubleSide,
-    transparent: true,
-    opacity: 0.98,
+    transparent: false,
+    opacity: 1.0,
   });
   const silkUniforms = applySilkWindAndTranslucencyShader(silkMat, scale, true, 'tradicional', {
     strength: isLuminousSilk ? (silkSedaSpec?.glowIntensity ?? 0.9) : 0,

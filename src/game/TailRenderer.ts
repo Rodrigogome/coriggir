@@ -69,19 +69,24 @@ function getSharedPaperGrainTexture(strength: number): THREE.DataTexture {
 function getSharedSerratedAlphaTexture(): THREE.DataTexture {
   if (sharedSerratedAlphaTex) return sharedSerratedAlphaTex;
 
-  const width = 32;
-  const height = 64;
+  const width = 64;
+  const height = 128;
   const data = new Uint8Array(width * height * 4);
+  const smoothEdge = (val: number, edge: number, feather: number) => {
+    const t = Math.max(0, Math.min(1, (val - (edge - feather)) / (2 * feather)));
+    return t * t * (3 - 2 * t);
+  };
   for (let y = 0; y < height; y++) {
     const v = y / (height - 1); // 0 = nó na linha, 1 = ponta livre
     for (let x = 0; x < width; x++) {
       const u = x / (width - 1);
       const edgeDist = Math.min(u, 1 - u);
-      // Borda cortada à mão preservando a largura visível da fitinha
+      // Borda cortada à mão anti-serrilhada preservando a largura visível da fitinha à distância
       const edgeSerra = 0.015 + Math.sin(v * Math.PI * 10) * 0.011;
       const tipV = 1.0 - Math.abs(u - 0.5) * 0.14;
-      const inside = edgeDist > edgeSerra && v < tipV;
-      const alpha = inside ? 255 : 0;
+      const latCoverage = smoothEdge(edgeDist, edgeSerra, 0.032);
+      const tipCoverage = smoothEdge(tipV, v, 0.025);
+      const alpha = Math.round(latCoverage * tipCoverage * 255);
       const idx = (y * width + x) * 4;
       data[idx] = alpha;
       data[idx + 1] = alpha;
@@ -93,7 +98,8 @@ function getSharedSerratedAlphaTexture(): THREE.DataTexture {
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
   tex.needsUpdate = true;
   sharedSerratedAlphaTex = tex;
   return tex;
@@ -107,10 +113,10 @@ function getSharedSerratedAlphaTexture(): THREE.DataTexture {
  */
 export const RABIOLA_LOD_TUNING = {
   cacheKey: 'rabiola_paper_lod_std_v10',
-  maxFarHalfWidthM: 0.046,
-  distHalfWidthSlope: 0.00024,
-  maxLodScale: 4.2,
-  farGroupPull: 0.38,
+  maxFarHalfWidthM: 0.052,
+  distHalfWidthSlope: 0.00028,
+  maxLodScale: 4.4,
+  farGroupPull: 0.36,
   minWorldGapSlope: RABIOLA_LOD_MIN_WORLD_GAP_SLOPE,
 } as const;
 
@@ -178,7 +184,8 @@ export class TailRenderer {
       color: 0xffffff,
       map: this.paperTex,
       alphaMap: this.alphaTex,
-      alphaTest: 0.10,
+      alphaTest: 0.14,
+      alphaToCoverage: true,
       vertexColors: true,
       roughness: 0.94,
       metalness: 0.0,

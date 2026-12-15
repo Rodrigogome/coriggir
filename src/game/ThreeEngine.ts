@@ -334,6 +334,7 @@ import {
 } from './cameraZoom';
 import { KiteRabiola, setGlobalBotTailQuality, type RabiolaSnagPin, type RabiolaWindState } from './kiteRabiola';
 import { setSharedTailCameraZoom } from './TailRenderer';
+import { formatHintForTouch } from './mobileHudLayout';
 import { buildWireKiteDecorationsLayer } from './wireDecorations';
 import {
   applyTerrainTriplanarRockDetail,
@@ -814,6 +815,7 @@ export class ThreeEngine {
   private touchZoomInHeld = false;
   private touchZoomOutHeld = false;
   private touchTenteioSide: -1 | 0 | 1 = 0;
+  private touchInputMode = false;
 
   // Loop & timing
   private frameId = 0;
@@ -834,6 +836,9 @@ export class ThreeEngine {
   private hemiLight: THREE.HemisphereLight | null = null;
   private sunDir = new THREE.Vector3();
   private shadowOrthoRadius = 95;
+  private lastShadowFocusX = NaN;
+  private lastShadowFocusY = NaN;
+  private lastShadowFocusZ = NaN;
   private disposeSceneAssets: (() => void) | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private resizeRafId = 0;
@@ -1023,9 +1028,9 @@ export class ThreeEngine {
       this.kitePhysics.mode = 'stowed';
     }
 
-    // 1. Renderer
+    // 1. Renderer (keep hardware MSAA enabled on mobile GPUs since mobile renders directly to the default framebuffer)
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && !this.deviceProfile.isMobile,
+      antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -1098,7 +1103,18 @@ export class ThreeEngine {
         false,
         this.deviceProfile.isMobile,
       );
-      const composer = new EffectComposer(this.renderer);
+      const renderTarget =
+        !this.deviceProfile.isMobile && this.renderer.capabilities.isWebGL2
+          ? new THREE.WebGLRenderTarget(
+              Math.max(1, Math.round(width * pr)),
+              Math.max(1, Math.round(height * pr)),
+              {
+                type: THREE.HalfFloatType,
+                samples: 4,
+              },
+            )
+          : undefined;
+      const composer = new EffectComposer(this.renderer, renderTarget);
       composer.setPixelRatio(pr);
       composer.setSize(width, height);
 
@@ -1278,6 +1294,16 @@ export class ThreeEngine {
     const sx = Math.round(fx / texelWorld) * texelWorld;
     const sy = Math.round(fy / texelWorld) * texelWorld;
     const sz = Math.round(fz / texelWorld) * texelWorld;
+    if (
+      sx === this.lastShadowFocusX &&
+      sy === this.lastShadowFocusY &&
+      sz === this.lastShadowFocusZ
+    ) {
+      return;
+    }
+    this.lastShadowFocusX = sx;
+    this.lastShadowFocusY = sy;
+    this.lastShadowFocusZ = sz;
     this.sunLight.target.position.set(sx, sy, sz);
     this.sunLight.position.set(
       sx + this.sunDir.x * 155,
@@ -1382,7 +1408,7 @@ export class ThreeEngine {
     this.scene.add(this.editorPreviewGroup);
 
     // Shared Floating Afternoon Dust / Breeze Particles
-    const moteCount = 128;
+    const moteCount = this.deviceProfile.isMobile ? 42 : 128;
     const positions = new Float32Array(moteCount * 3);
     for (let i = 0; i < moteCount; i++) {
       positions[i * 3] = (Math.random() - 0.5) * 116;
@@ -1477,9 +1503,9 @@ export class ThreeEngine {
     );
     const cabrestoMat = createDelicateThreadMaterial({
       color: 0xe8eff7,
-      nearAlpha: 0.34,
-      farAlpha: 0.18,
-      attenRate: 0.042,
+      nearAlpha: 0.36,
+      farAlpha: 0.25,
+      attenRate: 0.032,
     });
     this.cabrestoMesh = new THREE.Line(this.cabrestoGeo, cabrestoMat);
     this.cabrestoMesh.frustumCulled = false;
@@ -2580,7 +2606,7 @@ export class ThreeEngine {
           maxZ: b.maxZ,
           minY: b.minY,
           maxY: b.maxY,
-          label: 'Loja de Pipas',
+          partLabel: 'Loja de Pipas',
         });
       }
       const ks = KITE_SHOP_BOUNDS;
@@ -2598,7 +2624,7 @@ export class ThreeEngine {
           maxZ: ks.maxZ + 0.1,
           minY: ks.ceilingY,
           maxY: ksRoofY,
-          label: 'Loja de Pipas (2º Piso)',
+          partLabel: 'Loja de Pipas (2º Piso)',
         },
         {
           id: 'kiteshop-top-slab',
@@ -2608,7 +2634,7 @@ export class ThreeEngine {
           maxZ: ksCz + (ksDz + 0.36) * 0.5,
           minY: ksRoofY,
           maxY: ksRoofY + 0.22,
-          label: 'Laje da Loja de Pipas',
+          partLabel: 'Laje da Loja de Pipas',
         },
         {
           id: 'kiteshop-roof-tank',
@@ -2618,7 +2644,7 @@ export class ThreeEngine {
           maxZ: ksCz - 1.6 + 0.65,
           minY: ksRoofY + 0.22,
           maxY: ksRoofY + 1.45,
-          label: "Caixa d'Água (Loja de Pipas)",
+          partLabel: "Caixa d'Água (Loja de Pipas)",
         },
         {
           id: 'kiteshop-awning',
@@ -2628,7 +2654,7 @@ export class ThreeEngine {
           maxZ: ksCz + ksDz * 0.39,
           minY: ks.baseY + 2.95,
           maxY: ks.baseY + 3.38,
-          label: 'Toldo da Loja',
+          partLabel: 'Toldo da Loja',
         },
       );
 
@@ -2642,7 +2668,7 @@ export class ThreeEngine {
           maxZ: b.maxZ,
           minY: b.minY,
           maxY: b.maxY,
-          label: 'Bicicletaria',
+          partLabel: 'Bicicletaria',
         });
       }
       const bs = BIKE_SHOP_BOUNDS;
@@ -2659,7 +2685,7 @@ export class ThreeEngine {
           maxZ: bsCz - 0.1 + (bsD + 0.7) * 0.5,
           minY: bs.ceilingY,
           maxY: bs.ceilingY + 0.35,
-          label: 'Telhado da Bicicletaria',
+          partLabel: 'Telhado da Bicicletaria',
         },
         {
           id: 'bikeshop-awning',
@@ -2669,7 +2695,7 @@ export class ThreeEngine {
           maxZ: bs.minZ + 0.08,
           minY: bs.baseY + 2.92,
           maxY: bs.baseY + 3.24,
-          label: 'Toldo da Bicicletaria',
+          partLabel: 'Toldo da Bicicletaria',
         },
       );
     } else if (this.activeMapId === 'festival') {
@@ -2683,7 +2709,7 @@ export class ThreeEngine {
           maxZ: b.maxZ,
           minY: b.minY,
           maxY: b.maxY,
-          label: 'Barraca de Bambu',
+          partLabel: 'Barraca de Bambu',
         });
       }
       const bb = BAMBOO_SHOP_BOUNDS;
@@ -2696,7 +2722,7 @@ export class ThreeEngine {
           maxZ: bb.centerZ + 1.9,
           minY: bb.baseY + 2.25,
           maxY: bb.baseY + 2.95,
-          label: 'Telhado da Barraca de Bambu',
+          partLabel: 'Telhado da Barraca de Bambu',
         },
         {
           id: 'bambooshop-sign',
@@ -2706,7 +2732,7 @@ export class ThreeEngine {
           maxZ: bb.centerZ - 1.56,
           minY: bb.baseY + 2.98,
           maxY: bb.baseY + 3.98,
-          label: 'Placa Barraca de Bambu',
+          partLabel: 'Placa Barraca de Bambu',
         },
       );
 
@@ -2725,7 +2751,7 @@ export class ThreeEngine {
             minY: gy + 2.36,
             maxY: gy + 3.28,
             rotationY: t.rot,
-            label: 'Tenda do Festival',
+            partLabel: 'Tenda do Festival',
           },
           {
             id: `${t.id}-table`,
@@ -2736,7 +2762,7 @@ export class ThreeEngine {
             minY: gy,
             maxY: gy + 0.8,
             rotationY: t.rot,
-            label: 'Mesa de Barraca',
+            partLabel: 'Mesa de Barraca',
           },
         );
         for (const [lx, lz] of [
@@ -2755,7 +2781,7 @@ export class ThreeEngine {
             maxZ: wz + 0.08,
             minY: gy,
             maxY: gy + 2.5,
-            label: 'Poste de Tenda',
+            partLabel: 'Poste de Tenda',
           });
         }
       }
@@ -2778,7 +2804,7 @@ export class ThreeEngine {
           maxZ: pz + 0.1,
           minY: py,
           maxY: py + 4.4,
-          label: 'Poste de Bandeirolas',
+          partLabel: 'Poste de Bandeirolas',
         });
       }
     }
@@ -3716,7 +3742,7 @@ export class ThreeEngine {
   }
 
   private setKiteHint(msg: string, durationSec = 2.4): void {
-    this.kiteHintText = msg;
+    this.kiteHintText = this.touchInputMode ? formatHintForTouch(msg) : msg;
     this.kiteHintTimer = durationSec;
   }
 
@@ -6061,7 +6087,7 @@ export class ThreeEngine {
     setGlobalLineSimQuality(profile.id);
     setGlobalBotTailQuality(profile.id);
     if (this.dustPoints) {
-      this.dustPoints.visible = !next.reducedParticles;
+      this.dustPoints.visible = !next.reducedParticles && profile.id !== 'muito_baixo';
     }
 
     this.syncShowcaseVisibilityAndSky();
@@ -6077,6 +6103,22 @@ export class ThreeEngine {
   }
 
   // Mobile touch control hooks
+  public setTouchInputMode(isTouch: boolean): void {
+    if (this.touchInputMode === isTouch) return;
+    this.touchInputMode = isTouch;
+    if (isTouch && this.kiteHintText) {
+      this.kiteHintText = formatHintForTouch(this.kiteHintText);
+    }
+    if (this.phase === 'playing') {
+      this.pushHudSnapshot(true);
+    }
+  }
+
+  public nudgeTouchZoom(delta: number): void {
+    if (this.phase !== 'playing' || !Number.isFinite(delta) || Math.abs(delta) < 1e-4) return;
+    nudgeCameraZoom(this.cameraZoom, delta * this.settings.zoomSensitivity);
+  }
+
   public setTouchMove(x: number, y: number): void {
     this.touchMoveX = x;
     this.touchMoveY = y;
@@ -7676,7 +7718,11 @@ export class ThreeEngine {
     const bambooLineTautInBranches = this.bambooLineTautInBranches;
     const bambooBlockedKind = this.bambooBlockedKind;
     const bambooInFoliage = this.bambooInFoliage;
-    const forestKiteHint = this.forestKiteHintText;
+    const forestKiteHint = this.forestKiteHintText
+      ? this.touchInputMode
+        ? formatHintForTouch(this.forestKiteHintText)
+        : this.forestKiteHintText
+      : null;
     const recoveredForestKitesCount = this.forestKiteManager?.recoveredCount ?? 0;
 
     const equippedMarimba = getEquippedMarimba(this.inventoryState);
@@ -8874,7 +8920,7 @@ export class ThreeEngine {
         Math.min(1.55, windMag / 8.0),
       );
 
-      if (this.dustPoints && this.dustPositions && !this.settings.reducedParticles) {
+      if (this.dustPoints && this.dustPositions && this.dustPoints.visible) {
         const spanXZ = 116;
         const halfXZ = 58;
         const spanY = 24;

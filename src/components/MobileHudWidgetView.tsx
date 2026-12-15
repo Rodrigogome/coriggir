@@ -1,20 +1,13 @@
 import React from 'react';
 import {
   ArrowDownToLine,
-  ArrowLeft,
-  ArrowRight,
-  ArrowUp,
   Backpack,
-  Coins,
-  Footprints,
-  HandGrab,
+  Banknote,
+  Hand,
   RotateCw,
   Settings,
   SlidersHorizontal,
   Wind,
-  Zap,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
 import type { KiteFlightMode } from '../game/kitePhysics';
 import type { MobileHudWidgetId } from '../game/mobileHudLayout';
@@ -25,28 +18,69 @@ export interface MobileHudWidgetVisualState {
   isPulling: boolean;
   isSpinning: boolean;
   isSprintActive: boolean;
-  isWalkHeld: boolean;
   coins: number;
   nearbyCutKiteName: string | null;
+  interactLabel?: string | null;
   knobOffset?: { x: number; y: number };
   isEditing?: boolean;
   isSelected?: boolean;
 }
 
-const KiteGlyph: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+const KiteGlyph: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
   <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
     <path
-      d="M12 2L21 9.5L12 22L3 9.5L12 2Z"
+      d="M12 2L20.5 9.2L12 21.5L3.5 9.2L12 2Z"
       fill="currentColor"
-      fillOpacity="0.22"
+      fillOpacity="0.28"
       stroke="currentColor"
-      strokeWidth="2"
+      strokeWidth="1.9"
       strokeLinejoin="round"
     />
-    <line x1="12" y1="2" x2="12" y2="22" stroke="currentColor" strokeWidth="1.7" />
-    <path d="M3.5 9.5Q12 6.8 20.5 9.5" fill="none" stroke="currentColor" strokeWidth="1.6" />
+    <line x1="12" y1="2" x2="12" y2="21.5" stroke="currentColor" strokeWidth="1.6" />
+    <path d="M4 9.2Q12 6.8 20 9.2" fill="none" stroke="currentColor" strokeWidth="1.5" />
+    <path
+      d="M12 21.5C13.6 22.4 15.2 21.8 16.5 23"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+    />
   </svg>
 );
+
+const RunnerGlyph: React.FC<{ className?: string }> = ({ className = 'w-6 h-6' }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <circle cx="14.5" cy="4.5" r="2" fill="currentColor" stroke="none" />
+    <path d="M9.5 9.5L13 8l2.5 3 3 .5" />
+    <path d="M13 8l-2 5 3.5 2.5L13 20.5" />
+    <path d="M11 13l-3.5 3-2.5-.5" />
+  </svg>
+);
+
+const JumpGlyph: React.FC<{ className?: string }> = ({ className = 'w-6 h-6' }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <circle cx="12" cy="4.5" r="2" fill="currentColor" stroke="none" />
+    <path d="M7 7l5 3 5-3" />
+    <path d="M12 10v5" />
+    <path d="M12 15l-3.5 5" />
+    <path d="M12 15l3.5 5" />
+  </svg>
+);
+
+const SpoolGlyph: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <line x1="6" y1="6" x2="18" y2="6" />
+    <line x1="6" y1="18" x2="18" y2="18" />
+    <rect x="7.5" y="6" width="9" height="12" rx="1" />
+    <line x1="7.5" y1="9.5" x2="16.5" y2="9.5" />
+    <line x1="7.5" y1="12" x2="16.5" y2="12" />
+    <line x1="7.5" y1="14.5" x2="16.5" y2="14.5" />
+  </svg>
+);
+
+const FROST_SURFACE =
+  'bg-white/22 active:bg-white/38 border-[1.5px] border-white/75 text-white backdrop-blur-[3px] shadow-[0_2px_10px_rgba(0,0,0,0.24)]';
+const TEXT_DROP_SHADOW = 'drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]';
 
 export const MobileHudWidgetView: React.FC<{
   widgetId: MobileHudWidgetId;
@@ -55,28 +89,40 @@ export const MobileHudWidgetView: React.FC<{
   state: MobileHudWidgetVisualState;
 }> = ({ widgetId, widthPx, heightPx, state }) => {
   const editRing = state.isSelected
-    ? 'ring-2 ring-[#FACC15] ring-offset-2 ring-offset-[#091019] shadow-[0_0_20px_rgba(250,204,21,0.45)]'
+    ? 'ring-2 ring-[#FACC15] ring-offset-2 ring-offset-[#091019] shadow-[0_0_20px_rgba(250,204,21,0.5)]'
     : state.isEditing
-      ? 'ring-1 ring-white/40'
+      ? 'ring-1 ring-white/55'
       : '';
 
   if (widgetId === 'joystick') {
-    const knobSize = Math.max(24, Math.round(widthPx * 0.36));
+    const knobSize = Math.max(26, Math.round(widthPx * 0.36));
     const kx = state.knobOffset?.x ?? 0;
     const ky = state.knobOffset?.y ?? 0;
     return (
       <div
         style={{ width: widthPx, height: heightPx }}
-        className={`relative rounded-full bg-[#0F1B29]/80 border-2 border-[#EAB308]/85 shadow-[0_8px_22px_rgba(0,0,0,0.48)] flex items-center justify-center backdrop-blur-[2px] ${editRing}`}
+        className={`relative rounded-full bg-white/16 border-[1.5px] border-white/75 shadow-[0_4px_16px_rgba(0,0,0,0.25)] flex items-center justify-center backdrop-blur-[3px] ${editRing}`}
       >
-        <div className="absolute inset-2 rounded-full border border-white/12 pointer-events-none" />
+        <div className="absolute inset-2 rounded-full border border-white/25 pointer-events-none" />
+        <span className="absolute top-1.5 left-1/2 -translate-x-1/2 text-[9px] leading-none text-white/75 pointer-events-none">
+          ▲
+        </span>
+        <span className="absolute bottom-1.5 left-1/2 -translate-x-1/2 text-[9px] leading-none text-white/75 pointer-events-none">
+          ▼
+        </span>
+        <span className="absolute left-1.5 top-1/2 -translate-y-1/2 text-[9px] leading-none text-white/75 pointer-events-none">
+          ◀
+        </span>
+        <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] leading-none text-white/75 pointer-events-none">
+          ▶
+        </span>
         <div
           style={{
             width: knobSize,
             height: knobSize,
             transform: `translate(${kx}px, ${ky}px)`,
           }}
-          className="rounded-full bg-gradient-to-b from-[#FDE047] to-[#CA8A04] border-2 border-[#0F172A] shadow-md pointer-events-none"
+          className="rounded-full bg-white/72 border-[1.5px] border-white shadow-[0_2px_8px_rgba(0,0,0,0.25)] pointer-events-none"
         />
       </div>
     );
@@ -86,10 +132,12 @@ export const MobileHudWidgetView: React.FC<{
     return (
       <div
         style={{ width: widthPx, height: heightPx }}
-        className={`rounded-xl bg-[#0D2119]/92 border-2 border-[#22C55E]/85 text-[#4ADE80] px-2 flex items-center justify-center gap-1.5 shadow-[0_4px_14px_rgba(0,0,0,0.4)] font-black tabular-nums ${editRing}`}
+        className={`rounded-xl bg-white/22 border-[1.5px] border-white/70 backdrop-blur-[3px] text-white px-2.5 flex items-center justify-center gap-1.5 shadow-[0_2px_10px_rgba(0,0,0,0.22)] font-extrabold tabular-nums ${editRing}`}
       >
-        <Coins className="w-4 h-4 shrink-0 text-[#4ADE80]" />
-        <span className="text-[12px] leading-none truncate">R$ {state.coins}</span>
+        <Banknote className={`w-4 h-4 shrink-0 text-[#4ADE80] ${TEXT_DROP_SHADOW}`} />
+        <span className={`text-[12px] leading-none truncate ${TEXT_DROP_SHADOW}`}>
+          R$ {state.coins}
+        </span>
       </div>
     );
   }
@@ -98,10 +146,9 @@ export const MobileHudWidgetView: React.FC<{
     return (
       <div
         style={{ width: widthPx, height: heightPx }}
-        className={`rounded-xl bg-[#11243A]/92 active:bg-[#193454] border-2 border-[#38BDF8]/85 text-[#E0F2FE] flex flex-col items-center justify-center gap-0.5 shadow-[0_4px_14px_rgba(0,0,0,0.42)] font-black ${editRing}`}
+        className={`rounded-xl ${FROST_SURFACE} flex items-center justify-center ${editRing}`}
       >
-        <Backpack className="w-4 h-4 text-[#38BDF8]" />
-        <span className="text-[9px] leading-none tracking-wide uppercase">Inventário</span>
+        <Backpack className={`w-5 h-5 ${TEXT_DROP_SHADOW}`} strokeWidth={2.1} />
       </div>
     );
   }
@@ -110,26 +157,9 @@ export const MobileHudWidgetView: React.FC<{
     return (
       <div
         style={{ width: widthPx, height: heightPx }}
-        className={`rounded-xl bg-[#162230]/92 active:bg-[#233347] border-2 border-[#CBD5E1]/55 text-[#F8FAFC] flex flex-col items-center justify-center gap-0.5 shadow-[0_4px_14px_rgba(0,0,0,0.42)] font-black ${editRing}`}
+        className={`rounded-xl ${FROST_SURFACE} flex items-center justify-center ${editRing}`}
       >
-        <Settings className="w-4 h-4 text-[#FACC15]" />
-        <span className="text-[9px] leading-none tracking-wide uppercase">Config.</span>
-      </div>
-    );
-  }
-
-  if (widgetId === 'walk') {
-    return (
-      <div
-        style={{ width: widthPx, height: heightPx }}
-        className={`rounded-xl border-2 flex flex-col items-center justify-center gap-0.5 shadow-[0_4px_14px_rgba(0,0,0,0.42)] font-black transition-colors ${
-          state.isWalkHeld
-            ? 'bg-[#FACC15] border-[#FEF08A] text-[#0F172A]'
-            : 'bg-[#162230]/92 border-[#E2E8F0]/45 text-[#F8FAFC]'
-        } ${editRing}`}
-      >
-        <Footprints className="w-4 h-4" />
-        <span className="text-[9px] leading-none tracking-wide uppercase">Andar</span>
+        <Settings className={`w-5 h-5 ${TEXT_DROP_SHADOW}`} strokeWidth={2.1} />
       </div>
     );
   }
@@ -138,16 +168,13 @@ export const MobileHudWidgetView: React.FC<{
     return (
       <div
         style={{ width: widthPx, height: heightPx }}
-        className={`rounded-xl border-2 flex flex-col items-center justify-center gap-0.5 shadow-[0_4px_14px_rgba(0,0,0,0.42)] font-black transition-colors ${
+        className={`rounded-full border-[1.5px] backdrop-blur-[3px] flex items-center justify-center transition-colors shadow-[0_2px_10px_rgba(0,0,0,0.24)] ${
           state.isSprintActive
-            ? 'bg-[#0EA5E9] border-[#BAE6FD] text-[#041E2F] shadow-[0_0_14px_rgba(14,165,233,0.45)]'
-            : 'bg-[#162230]/92 border-[#38BDF8]/65 text-[#BAE6FD]'
+            ? 'bg-white/42 border-white text-white shadow-[0_0_14px_rgba(255,255,255,0.45)]'
+            : 'bg-white/22 border-white/75 text-white'
         } ${editRing}`}
       >
-        <Zap className="w-4 h-4" />
-        <span className="text-[9px] leading-none tracking-wide uppercase">
-          {state.isSprintActive ? 'Correndo' : 'Correr'}
-        </span>
+        <RunnerGlyph className={`w-6 h-6 ${TEXT_DROP_SHADOW}`} />
       </div>
     );
   }
@@ -156,38 +183,51 @@ export const MobileHudWidgetView: React.FC<{
     return (
       <div
         style={{ width: widthPx, height: heightPx }}
-        className={`rounded-xl bg-[#162230]/92 active:bg-[#24364B] border-2 border-[#EAB308]/85 text-[#FACC15] flex flex-col items-center justify-center gap-0.5 shadow-[0_4px_14px_rgba(0,0,0,0.42)] font-black ${editRing}`}
+        className={`rounded-full ${FROST_SURFACE} flex items-center justify-center ${editRing}`}
       >
-        <ArrowUp className="w-4 h-4 stroke-[2.8]" />
-        <span className="text-[9px] leading-none tracking-wide uppercase">Pular</span>
+        <JumpGlyph className={`w-6 h-6 ${TEXT_DROP_SHADOW}`} />
       </div>
     );
   }
 
   if (widgetId === 'kiteAction') {
     const label = state.nearbyCutKiteName
-      ? 'Pegar Pipa'
+      ? 'PEGAR PIPA'
       : state.kiteMode === 'flying'
-        ? 'Guardar Pipa'
+        ? 'GUARDAR PIPA'
         : state.kiteMode === 'lost'
-          ? 'Pipa Perdida'
-          : 'Empinar Pipa';
-    const toneClass = state.nearbyCutKiteName
-      ? 'bg-[#4ADE80] border-[#052E16] text-[#052E16]'
-      : state.kiteMode === 'stowed'
-        ? 'bg-[#22C55E] border-[#052E16] text-[#052E16]'
+          ? 'PERDIDA'
+          : 'EMPINAR PIPA';
+    const activeTone =
+      state.nearbyCutKiteName || (state.kiteMode === 'flying' && state.canCollect)
+        ? 'bg-white/36 border-white shadow-[0_0_14px_rgba(255,255,255,0.35)]'
         : state.kiteMode === 'lost'
-          ? 'bg-[#7F1D1D] border-[#450A0A] text-[#FECACA]'
-          : state.canCollect
-            ? 'bg-[#FACC15] border-[#131E29] text-[#131E29]'
-            : 'bg-[#162230]/92 border-[#94A3B8]/80 text-[#E2E8F0]';
+          ? 'bg-red-500/35 border-red-200/80'
+          : 'bg-white/22 border-white/75';
     return (
       <div
         style={{ width: widthPx, height: heightPx }}
-        className={`rounded-xl border-2 px-1.5 flex flex-col items-center justify-center gap-0.5 shadow-[0_6px_16px_rgba(0,0,0,0.42)] font-black text-center ${toneClass} ${editRing}`}
+        className={`rounded-full border-[1.5px] backdrop-blur-[3px] text-white px-1.5 flex flex-col items-center justify-center gap-0.5 shadow-[0_2px_10px_rgba(0,0,0,0.25)] font-extrabold text-center ${activeTone} ${editRing}`}
       >
-        <KiteGlyph className="w-4 h-4 shrink-0" />
-        <span className="text-[9.5px] leading-tight tracking-wide uppercase">{label}</span>
+        <KiteGlyph className={`w-5 h-5 shrink-0 ${TEXT_DROP_SHADOW}`} />
+        <span className={`text-[8.5px] leading-[1.05] tracking-wide uppercase ${TEXT_DROP_SHADOW}`}>
+          {label}
+        </span>
+      </div>
+    );
+  }
+
+  if (widgetId === 'interact') {
+    const label = state.interactLabel ?? 'TOQUE PARA INTERAGIR';
+    return (
+      <div
+        style={{ width: widthPx, height: heightPx }}
+        className={`rounded-2xl bg-white/26 active:bg-white/42 border-[1.5px] border-white/85 backdrop-blur-[3px] text-white px-3 flex items-center justify-center gap-1.5 shadow-[0_3px_12px_rgba(0,0,0,0.28)] font-extrabold text-center ${editRing}`}
+      >
+        <Hand className={`w-4 h-4 shrink-0 ${TEXT_DROP_SHADOW}`} />
+        <span className={`text-[10px] leading-tight tracking-wide uppercase truncate ${TEXT_DROP_SHADOW}`}>
+          {label}
+        </span>
       </div>
     );
   }
@@ -196,14 +236,16 @@ export const MobileHudWidgetView: React.FC<{
     return (
       <div
         style={{ width: widthPx, height: heightPx }}
-        className={`rounded-2xl border-2 flex flex-col items-center justify-center gap-0.5 shadow-[0_8px_18px_rgba(0,0,0,0.45)] font-black transition-colors ${
+        className={`rounded-full border-[1.5px] backdrop-blur-[3px] flex flex-col items-center justify-center gap-0.5 shadow-[0_3px_12px_rgba(0,0,0,0.28)] font-extrabold transition-transform ${
           state.isPulling
-            ? 'bg-[#4ADE80] border-[#052E16] text-[#052E16] scale-[0.97]'
-            : 'bg-[#22C55E] border-[#0F172A] text-[#052E16]'
+            ? 'bg-white/42 border-white text-white scale-[0.96] shadow-[0_0_16px_rgba(255,255,255,0.45)]'
+            : 'bg-white/24 border-white/80 text-white'
         } ${editRing}`}
       >
-        <HandGrab className="w-5 h-5" />
-        <span className="text-[11px] leading-none tracking-wide uppercase">Puxar</span>
+        <SpoolGlyph className={`w-6 h-6 ${TEXT_DROP_SHADOW}`} />
+        <span className={`text-[10px] leading-none tracking-wide uppercase ${TEXT_DROP_SHADOW}`}>
+          PUXAR
+        </span>
       </div>
     );
   }
@@ -212,15 +254,17 @@ export const MobileHudWidgetView: React.FC<{
     return (
       <div
         style={{ width: widthPx, height: heightPx }}
-        className={`rounded-xl border-2 flex flex-col items-center justify-center gap-0.5 shadow-[0_6px_14px_rgba(0,0,0,0.42)] font-black transition-colors ${
+        className={`rounded-2xl border-[1.5px] backdrop-blur-[3px] flex flex-col items-center justify-center gap-0.5 shadow-[0_2px_10px_rgba(0,0,0,0.24)] font-extrabold transition-colors ${
           state.isSpinning
-            ? 'bg-[#38BDF8] border-[#082F49] text-[#082F49] shadow-[0_0_16px_rgba(56,189,248,0.45)]'
-            : 'bg-[#162230]/92 border-[#EAB308]/85 text-[#FDE68A]'
+            ? 'bg-white/38 border-white text-white shadow-[0_0_12px_rgba(255,255,255,0.35)]'
+            : 'bg-white/22 border-white/75 text-white'
         } ${editRing}`}
       >
-        <RotateCw className={`w-4 h-4 ${state.isSpinning ? 'animate-spin' : ''}`} />
-        <span className="text-[9.5px] leading-none tracking-wide uppercase">
-          {state.isSpinning ? 'Girando' : 'Girar'}
+        <RotateCw
+          className={`w-4 h-4 ${TEXT_DROP_SHADOW} ${state.isSpinning ? 'animate-spin' : ''}`}
+        />
+        <span className={`text-[9px] leading-none tracking-wide uppercase ${TEXT_DROP_SHADOW}`}>
+          {state.isSpinning ? 'GIRANDO' : 'GIRAR'}
         </span>
       </div>
     );
@@ -230,10 +274,12 @@ export const MobileHudWidgetView: React.FC<{
     return (
       <div
         style={{ width: widthPx, height: heightPx }}
-        className={`rounded-xl bg-[#FACC15] active:bg-[#FDE047] border-2 border-[#131E29] text-[#131E29] flex flex-col items-center justify-center gap-0.5 shadow-[0_6px_16px_rgba(250,204,21,0.35)] font-black ${editRing}`}
+        className={`rounded-2xl ${FROST_SURFACE} flex flex-col items-center justify-center gap-0.5 font-extrabold ${editRing}`}
       >
-        <SlidersHorizontal className="w-4 h-4" />
-        <span className="text-[9.5px] leading-none tracking-wide uppercase">Desbicar</span>
+        <SlidersHorizontal className={`w-4 h-4 ${TEXT_DROP_SHADOW}`} />
+        <span className={`text-[9px] leading-none tracking-wide uppercase ${TEXT_DROP_SHADOW}`}>
+          DESBICAR
+        </span>
       </div>
     );
   }
@@ -242,58 +288,12 @@ export const MobileHudWidgetView: React.FC<{
     return (
       <div
         style={{ width: widthPx, height: heightPx }}
-        className={`rounded-xl bg-[#162230]/92 active:bg-[#1E354D] border-2 border-[#38BDF8]/85 text-[#BAE6FD] flex flex-col items-center justify-center gap-0.5 shadow-[0_4px_14px_rgba(0,0,0,0.42)] font-black ${editRing}`}
+        className={`rounded-2xl ${FROST_SURFACE} flex flex-col items-center justify-center gap-0.5 font-extrabold ${editRing}`}
       >
-        <ArrowDownToLine className="w-4 h-4 text-[#38BDF8]" />
-        <span className="text-[9.5px] leading-none tracking-wide uppercase">Enrolar</span>
-      </div>
-    );
-  }
-
-  if (widgetId === 'zoomIn') {
-    return (
-      <div
-        style={{ width: widthPx, height: heightPx }}
-        className={`rounded-xl bg-[#162230]/92 active:bg-[#23364B] border-2 border-[#38BDF8]/80 text-[#E0F2FE] flex items-center justify-center gap-1 shadow-[0_4px_12px_rgba(0,0,0,0.4)] font-black ${editRing}`}
-      >
-        <ZoomIn className="w-3.5 h-3.5 text-[#38BDF8]" />
-        <span className="text-[10px] leading-none">+</span>
-      </div>
-    );
-  }
-
-  if (widgetId === 'zoomOut') {
-    return (
-      <div
-        style={{ width: widthPx, height: heightPx }}
-        className={`rounded-xl bg-[#162230]/92 active:bg-[#23364B] border-2 border-[#94A3B8]/70 text-[#E2E8F0] flex items-center justify-center gap-1 shadow-[0_4px_12px_rgba(0,0,0,0.4)] font-black ${editRing}`}
-      >
-        <ZoomOut className="w-3.5 h-3.5 text-[#CBD5E1]" />
-        <span className="text-[10px] leading-none">-</span>
-      </div>
-    );
-  }
-
-  if (widgetId === 'tenteioLeft') {
-    return (
-      <div
-        style={{ width: widthPx, height: heightPx }}
-        className={`rounded-xl bg-[#162230]/92 active:bg-[#EAB308] active:text-[#0E1218] border-2 border-[#FACC15]/85 text-[#FEF08A] flex flex-col items-center justify-center gap-0.5 shadow-[0_4px_12px_rgba(0,0,0,0.42)] font-black ${editRing}`}
-      >
-        <ArrowLeft className="w-4 h-4 stroke-[2.8]" />
-        <span className="text-[8px] leading-none tracking-wide uppercase">Tenteio</span>
-      </div>
-    );
-  }
-
-  if (widgetId === 'tenteioRight') {
-    return (
-      <div
-        style={{ width: widthPx, height: heightPx }}
-        className={`rounded-xl bg-[#162230]/92 active:bg-[#EAB308] active:text-[#0E1218] border-2 border-[#FACC15]/85 text-[#FEF08A] flex flex-col items-center justify-center gap-0.5 shadow-[0_4px_12px_rgba(0,0,0,0.42)] font-black ${editRing}`}
-      >
-        <ArrowRight className="w-4 h-4 stroke-[2.8]" />
-        <span className="text-[8px] leading-none tracking-wide uppercase">Tenteio</span>
+        <ArrowDownToLine className={`w-4 h-4 ${TEXT_DROP_SHADOW}`} />
+        <span className={`text-[9px] leading-none tracking-wide uppercase ${TEXT_DROP_SHADOW}`}>
+          ENROLAR
+        </span>
       </div>
     );
   }
@@ -302,10 +302,12 @@ export const MobileHudWidgetView: React.FC<{
   return (
     <div
       style={{ width: widthPx, height: heightPx }}
-      className={`rounded-xl bg-[#162230]/92 active:bg-[#263547] border-2 border-[#FB923C]/85 text-[#FED7AA] flex flex-col items-center justify-center gap-0.5 shadow-[0_4px_14px_rgba(0,0,0,0.42)] font-black ${editRing}`}
+      className={`rounded-2xl ${FROST_SURFACE} flex flex-col items-center justify-center gap-0.5 font-extrabold ${editRing}`}
     >
-      <Wind className="w-4 h-4 text-[#FB923C]" />
-      <span className="text-[9px] leading-none tracking-wide uppercase">Descarregar</span>
+      <Wind className={`w-4 h-4 ${TEXT_DROP_SHADOW}`} />
+      <span className={`text-[8.5px] leading-none tracking-wide uppercase ${TEXT_DROP_SHADOW}`}>
+        DESCARREGAR
+      </span>
     </div>
   );
 };

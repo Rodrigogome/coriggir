@@ -376,7 +376,7 @@ test('Etapa 4.8 & 4.6: Save/load & map switch preserve exact meters, and bots en
     );
     assert.equal(chainAfterMapSwitch.totalLengthMeters, 400);
 
-    // Bot independent stock: losing 100m permanently deducts only that bot's spool stock and carries over across relaunch
+    // Bot independent stock: losing a kite & trailing meters preserves the bot's carretilha stock intact
     const bots = createInitialBotSims(() => 0.5);
     const bot0 = bots[0];
     const bot1 = bots[1];
@@ -388,19 +388,20 @@ test('Etapa 4.8 & 4.6: Save/load & map switch preserve exact meters, and bots en
     bot0.kite.targetLineLength = 180;
     const cut = severBotKite(bot0, 1, 100);
     assert.equal(cut.trailingLineMeters, 100);
-    assert.equal(bot0.lineStockMeters, initBot0Stock - 100);
-    assert.equal(bot0.maxLineLength, initBot0Stock - 100);
+    assert.equal(bot0.lineStockMeters, initBot0Stock);
+    assert.equal(bot0.maxLineLength, initBot0Stock);
+    assert.equal(bot0.kite.maxLineLength, initBot0Stock);
     assert.equal(bot1.lineStockMeters, initBot1Stock, 'Other bots must keep independent line stocks');
 
-    // Simulate cooldown expiry & relaunch: bot0 continues with (initBot0Stock - 100), NOT reset!
+    // Simulate cooldown expiry & relaunch: bot0 continues with its intact initBot0Stock
     bot0.cutCooldown = 0.01;
     stepBotSim(bot0, 10, 0.05, false, flatGround, [], () => 0.5);
     assert.equal(bot0.kite.mode, 'flying');
-    assert.equal(bot0.lineStockMeters, initBot0Stock - 100);
-    assert.equal(bot0.maxLineLength, initBot0Stock - 100);
-    assert.equal(bot0.kite.maxLineLength, initBot0Stock - 100);
+    assert.equal(bot0.lineStockMeters, initBot0Stock);
+    assert.equal(bot0.maxLineLength, initBot0Stock);
+    assert.equal(bot0.kite.maxLineLength, initBot0Stock);
 
-    // Attempting to push bot kite past remaining bot stock stays strictly capped
+    // Attempting to push bot kite past its available stock stays strictly capped (no infinite line)
     bot0.kite.lineLength = bot0.lineStockMeters;
     bot0.kite.targetLineLength = bot0.lineStockMeters;
     stepKitePhysics(
@@ -420,3 +421,69 @@ test('Etapa 4.8 & 4.6: Save/load & map switch preserve exact meters, and bots en
     }
   }
 });
+
+test('Mandatory Bot Line Stock Preservation: 2000m stock with 500m unspooled remains 2000m after cut across multiple bots', () => {
+  const bots = createInitialBotSims(() => 0.5);
+  assert.ok(bots.length >= 3);
+
+  const testBots = [bots[0], bots[1], bots[2]];
+  for (const bot of testBots) {
+    bot.lineStockMeters = 2000;
+    bot.initialLineStockMeters = 2000;
+    bot.maxLineLength = 2000;
+    bot.kite.maxLineLength = 2000;
+    bot.desiredLineLength = 500;
+  }
+
+  // Unspool 500m on bot 0 and verify stock cap is respected (not infinite)
+  testBots[0].kite.lineLength = 500;
+  testBots[0].kite.targetLineLength = 500;
+  assert.equal(testBots[0].kite.lineLength, 500);
+
+  // Cut bot 0 with all 500m airborne line carried away on the cut kite
+  const cut0 = severBotKite(testBots[0], 1, 500);
+  assert.equal(cut0.trailingLineMeters, 500);
+  assert.equal(testBots[0].kite.mode, 'lost');
+  assert.equal(testBots[0].lineStockMeters, 2000);
+  assert.equal(testBots[0].maxLineLength, 2000);
+  assert.equal(testBots[0].kite.maxLineLength, 2000);
+  assert.equal(testBots[1].lineStockMeters, 2000);
+  assert.equal(testBots[2].lineStockMeters, 2000);
+
+  // Relaunch bot 0 and verify 2000m stock and 2000m flight limit remain enforced
+  testBots[0].cutCooldown = 0.01;
+  stepBotSim(testBots[0], 10, 0.05, false, flatGround, [], () => 0.5);
+  assert.equal(testBots[0].kite.mode, 'flying');
+  assert.equal(testBots[0].lineStockMeters, 2000);
+  assert.equal(testBots[0].maxLineLength, 2000);
+  assert.equal(testBots[0].kite.maxLineLength, 2000);
+
+  testBots[0].kite.lineLength = 2000;
+  testBots[0].kite.targetLineLength = 2000;
+  stepKitePhysics(
+    testBots[0].kite,
+    testBots[0].player,
+    { isPulling: false, isSpinning: false, reelInSteps: 0, letOutSteps: 10 },
+    12,
+    0.05,
+    flatGround,
+  );
+  assert.ok(testBots[0].kite.lineLength <= 2000 + 1e-6);
+
+  // Repeat with bot 1 and bot 2 individually
+  for (let i = 1; i < testBots.length; i += 1) {
+    const bot = testBots[i];
+    bot.kite.lineLength = 500;
+    bot.kite.targetLineLength = 500;
+    const cut = severBotKite(bot, i + 1, 500);
+    assert.equal(cut.trailingLineMeters, 500);
+    assert.equal(bot.kite.mode, 'lost');
+    assert.equal(bot.lineStockMeters, 2000);
+    assert.equal(bot.maxLineLength, 2000);
+    assert.equal(bot.kite.maxLineLength, 2000);
+    for (let j = 0; j < testBots.length; j += 1) {
+      assert.equal(testBots[j].lineStockMeters, 2000);
+    }
+  }
+});
+

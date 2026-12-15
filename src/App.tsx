@@ -236,7 +236,6 @@ export default function App() {
     multiplayerClient.getState(),
   );
   const [pauseSettingsOpen, setPauseSettingsOpen] = useState(false);
-  const [pauseSettingsDirectFromHud, setPauseSettingsDirectFromHud] = useState(false);
   const [selectedMapId, setSelectedMapId] = useState<PlayableMapId>(
     getInitialMapIdFromUrl,
   );
@@ -287,6 +286,8 @@ export default function App() {
 
   const phaseRef = useRef<GamePhase>(phase);
   phaseRef.current = phase;
+  const settingsRef = useRef<GameSettings>(settings);
+  settingsRef.current = settings;
   const adminTokenRef = useRef<string | null>(adminToken);
   adminTokenRef.current = adminToken;
   const editorToolRef = useRef<EditorToolState>(editorTool);
@@ -362,10 +363,12 @@ export default function App() {
     }
   }, [phase, initProgress.enginePct, initProgress.visualPct]);
 
-  // Unlock WebAudio & lobby music on first user gesture during menu/loading screens
+  // Unlock WebAudio & lobby music on genuine user activation gestures during menu/loading screens
   const handleUnlockMenuAudio = useCallback(() => {
     engineRef.current?.unlockAudio();
-    lobbyMusic.unlockFromGesture();
+    if (phaseRef.current === 'initial_loading' || phaseRef.current === 'lobby') {
+      lobbyMusic.unlockFromGesture();
+    }
   }, []);
 
   const handleLobbyAudioPreview = useCallback((preview: GameSettings) => {
@@ -380,8 +383,19 @@ export default function App() {
     ) {
       return;
     }
-    const onGesture = () => {
+    const onGesture = (ev: Event) => {
       engineRef.current?.unlockAudio();
+      if (phase !== 'initial_loading' && phase !== 'lobby') {
+        return;
+      }
+      if (
+        typeof PointerEvent !== 'undefined' &&
+        ev instanceof PointerEvent &&
+        ev.type === 'pointerdown' &&
+        ev.pointerType === 'touch'
+      ) {
+        return;
+      }
       lobbyMusic.unlockFromGesture();
     };
     const events: ReadonlyArray<keyof WindowEventMap> = [
@@ -389,7 +403,6 @@ export default function App() {
       'mousedown',
       'pointerup',
       'click',
-      'touchstart',
       'touchend',
       'keydown',
     ];
@@ -417,7 +430,11 @@ export default function App() {
     });
   }, [phase, editorTool, editorSelection]);
 
-  // Track responsive touch layout on resize & orientationchange
+  // Track responsive touch layout on resize & orientationchange and keep engine touch mode synced
+  useEffect(() => {
+    engineRef.current?.setTouchInputMode(isTouchLayout);
+  }, [isTouchLayout]);
+
   useEffect(() => {
     const onResize = () => setIsTouchLayout(detectTouchLayout());
     window.addEventListener('resize', onResize);
@@ -1297,6 +1314,7 @@ export default function App() {
     engineRef.current = engine;
     setInventory(engine.getInventoryState());
     engine.setPlayerAppearance(loadSavedPlayerAppearance());
+    engine.setTouchInputMode(detectTouchLayout());
     engine.setPhase(phaseRef.current);
 
     return () => {
@@ -1321,6 +1339,8 @@ export default function App() {
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
+    // Begin lobby music fade-out immediately upon entering a map
+    lobbyMusic.sync('map_loading', settingsRef.current);
     // Preserve offline single-player isolation
     if (multiplayerClient.getState().currentRoom) {
       await multiplayerClient.leaveRoom();
@@ -1358,6 +1378,7 @@ export default function App() {
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
+    lobbyMusic.sync('map_loading', settingsRef.current);
     engineRef.current?.unlockAudio();
     multiplayerClient.setInGameOnline(true);
     setSelectedMapId(mapId);
@@ -1392,17 +1413,8 @@ export default function App() {
       document.activeElement.blur();
     }
     setPauseSettingsOpen(false);
-    setPauseSettingsDirectFromHud(false);
     document.body.dataset.state = 'playing';
     setPhase('playing');
-  }, []);
-
-  const handleOpenSettingsFromHud = useCallback(() => {
-    engineRef.current?.exitPointerLock();
-    setPauseSettingsDirectFromHud(true);
-    setPauseSettingsOpen(true);
-    document.body.dataset.state = 'paused';
-    setPhase('paused');
   }, []);
 
   const handleResetPosition = useCallback(() => {
@@ -1424,13 +1436,14 @@ export default function App() {
     setPauseSettingsOpen(false);
     setLobbyModal('none');
     document.body.dataset.state = 'lobby';
-    lobbyMusic.sync('lobby', settings);
+    lobbyMusic.sync('lobby', settingsRef.current);
     setPhase('lobby');
-  }, [settings]);
+  }, []);
 
   const handleExitGame = useCallback(() => {
     setLobbyModal('none');
     document.body.dataset.state = 'exited';
+    lobbyMusic.sync('exited', settingsRef.current);
     setPhase('exited');
   }, []);
 
@@ -1507,11 +1520,17 @@ export default function App() {
               onToggleFullscreen={() => {
                 void toggleFullscreen();
               }}
-              onApply={(next) => setSettings(next)}
-              onSaveImmediate={(next) => setSettings(next)}
+              onApply={(next) => {
+                settingsRef.current = next;
+                setSettings(next);
+              }}
+              onSaveImmediate={(next) => {
+                settingsRef.current = next;
+                setSettings(next);
+              }}
               onAudioPreview={handleLobbyAudioPreview}
               onClose={() => {
-                lobbyMusic.sync(phase, settings);
+                lobbyMusic.sync(phaseRef.current, settingsRef.current);
                 setLobbyModal('none');
               }}
             />
@@ -1566,7 +1585,9 @@ export default function App() {
                 type="button"
                 data-testid="reopen-lobby-btn"
                 onClick={() => {
-                  handleUnlockMenuAudio();
+                  engineRef.current?.unlockAudio();
+                  document.body.dataset.state = 'lobby';
+                  lobbyMusic.sync('lobby', settingsRef.current);
                   setPhase('lobby');
                 }}
                 className="px-6 py-2.5 rounded-lg bg-[#FACC15] hover:bg-[#FDE047] text-[#0E1218] font-black text-sm border-2 border-[#0A0D12] cursor-pointer"
@@ -1604,9 +1625,11 @@ export default function App() {
             <MobileControls
               kiteMode={hud.kiteMode}
               canCollect={hud.canCollect}
+              canLaunchKite={Boolean(hud.equippedKiteName) && !hud.isDrivingCar && !hud.isRidingBike}
               nearShopCounter={hud.nearShopCounter}
               nearF10KiteStall={Boolean(hud.nearF10KiteStall)}
               nearBikeShopCounter={hud.nearBikeShopCounter}
+              nearBambooShopCounter={Boolean(hud.nearBambooShopCounter)}
               nearCarSpawner={hud.nearCarSpawner}
               nearPlayerCar={hud.nearPlayerCar}
               isDrivingCar={hud.isDrivingCar}
@@ -1624,9 +1647,9 @@ export default function App() {
               nearbyGrabbableLineKiteName={hud.nearbyGrabbableLineKiteName}
               canTieRecoveredLine={Boolean(hud.isHoldingRecoveredLine && !hud.recoveredLineTied)}
               onMove={(x, y) => engineRef.current?.setTouchMove(x, y)}
-              onWalkChange={(held) => engineRef.current?.setTouchWalk(held)}
               onSprintToggle={() => engineRef.current?.toggleTouchSprint()}
               onLook={(dx, dy) => engineRef.current?.applyTouchLook(dx, dy)}
+              onPinchZoom={(delta) => engineRef.current?.nudgeTouchZoom(delta)}
               onJumpChange={(held) => engineRef.current?.triggerTouchJump(held)}
               onPullChange={(held) => engineRef.current?.setTouchPull(held)}
               onReelIn={() => engineRef.current?.triggerTouchReelIn()}
@@ -1644,10 +1667,8 @@ export default function App() {
               onSwitchCarSeat={() => engineRef.current?.switchCarSeat()}
               onToggleBikeMount={() => engineRef.current?.toggleBikeMount()}
               onOpenInventory={() => engineRef.current?.triggerTouchInventory()}
-              onOpenSettings={handleOpenSettingsFromHud}
+              onOpenSettings={handlePauseRequested}
               onToggleSpin={() => engineRef.current?.triggerTouchSpinToggle()}
-              onZoomInChange={(held) => engineRef.current?.setTouchZoomIn(held)}
-              onZoomOutChange={(held) => engineRef.current?.setTouchZoomOut(held)}
               onTenteioHoldChange={(side) => engineRef.current?.setTouchTenteioHold(side)}
             />
           )}
@@ -1666,6 +1687,8 @@ export default function App() {
           settings={settings}
           isMultiplayer={mpState.inGameOnline}
           roomName={mpState.currentRoom?.name ?? null}
+          cameraMode={hud.cameraMode}
+          onToggleCameraMode={() => engineRef.current?.toggleCameraMode()}
           isFullscreen={isFullscreen}
           showFullscreenToggle={isTouchLayout || fullscreenSupported}
           onToggleFullscreen={() => {
@@ -1674,7 +1697,6 @@ export default function App() {
           onResume={handleResume}
           onResetPosition={handleResetPosition}
           onOpenSettings={() => {
-            setPauseSettingsDirectFromHud(false);
             setPauseSettingsOpen(true);
           }}
           onReturnLobby={handleReturnLobby}
@@ -1697,11 +1719,6 @@ export default function App() {
           onSaveImmediate={(next) => setSettings(next)}
           onClose={() => {
             setPauseSettingsOpen(false);
-            if (pauseSettingsDirectFromHud) {
-              setPauseSettingsDirectFromHud(false);
-              document.body.dataset.state = 'playing';
-              setPhase('playing');
-            }
           }}
         />
       )}

@@ -6,6 +6,7 @@ import {
   createDefaultMobileHudConfig,
   createDefaultStowedLayout,
   FLYING_WIDGET_IDS,
+  formatHintForTouch,
   getWidgetIdsForHudState,
   MOBILE_HUD_OPACITY_MAX,
   MOBILE_HUD_OPACITY_MIN,
@@ -45,50 +46,50 @@ function rectsOverlap(
   );
 }
 
-test('Etapa 11 — HUD sem pipa inclui apenas os controles iniciais e exclui botões de voo', () => {
+test('Etapa 11 — HUD sem pipa inclui apenas os controles iniciais e exclui botões de voo e tenteio', () => {
   const stowedIds = getWidgetIdsForHudState('stowed');
   for (const required of [
     'joystick',
-    'walk',
     'sprint',
     'jump',
     'inventory',
     'money',
     'settings',
     'kiteAction',
-    'zoomIn',
-    'zoomOut',
+    'interact',
   ] as const) {
     assert.ok(stowedIds.includes(required), `Esperado ${required} no HUD sem pipa`);
   }
-  for (const flightOnly of ['pull', 'spin', 'desbicar', 'reel', 'descarregar', 'tenteioLeft', 'tenteioRight'] as const) {
+  for (const flightOnly of ['pull', 'spin', 'desbicar', 'reel', 'descarregar'] as const) {
     assert.ok(!stowedIds.includes(flightOnly), `${flightOnly} não deve aparecer sem pipa no alto`);
+  }
+  for (const removed of ['tenteioLeft', 'tenteioRight', 'walk', 'zoomIn', 'zoomOut']) {
+    assert.ok(!(stowedIds as readonly string[]).includes(removed), `${removed} não deve estar no HUD mobile`);
   }
   assert.equal(stowedIds.length, STOWED_WIDGET_IDS.length);
 });
 
-test('Etapa 11 — HUD de voo inclui Puxar, Girar, Descarregar, Enrolar, Desbicar, Zoom e Tenteio lateral', () => {
+test('Etapa 11 — HUD de voo inclui Puxar, Girar, Descarregar, Enrolar, Desbicar, Interação e exclui botões de tenteio', () => {
   const flyingIds = getWidgetIdsForHudState('flying');
   for (const required of [
     'joystick',
-    'walk',
     'sprint',
     'jump',
     'inventory',
     'money',
     'settings',
     'kiteAction',
+    'interact',
     'pull',
     'spin',
     'desbicar',
     'reel',
     'descarregar',
-    'zoomIn',
-    'zoomOut',
-    'tenteioLeft',
-    'tenteioRight',
   ] as const) {
     assert.ok(flyingIds.includes(required), `Esperado ${required} no HUD de voo`);
+  }
+  for (const removed of ['tenteioLeft', 'tenteioRight', 'walk', 'zoomIn', 'zoomOut']) {
+    assert.ok(!(flyingIds as readonly string[]).includes(removed), `${removed} não deve estar no HUD de voo mobile`);
   }
   assert.equal(flyingIds.length, FLYING_WIDGET_IDS.length);
 });
@@ -191,25 +192,48 @@ test('Etapa 11 — Personalização independente para sem pipa e com pipa, com p
   assert.equal(reloaded.mobileHud.flying.pull.scale, 1.4);
 });
 
-test('Etapa 11 — Sanitização limita coordenadas, escala e transparência com segurança', () => {
+test('Etapa 11 — Sanitização limita coordenadas, escala e transparência com segurança e ignora chaves antigas', () => {
   const sanitized = sanitizeMobileHudConfig({
     stowed: {
-      walk: { xPct: -50, yPct: 140, scale: 9.9, opacity: 0.05 },
+      sprint: { xPct: -50, yPct: 140, scale: 9.9, opacity: 0.05 },
+      walk: { xPct: 20, yPct: 20, scale: 1, opacity: 1 },
     },
     flying: {
       pull: { xPct: 120, yPct: -10, scale: 0.1, opacity: 4 },
+      tenteioLeft: { xPct: 50, yPct: 50, scale: 1, opacity: 1 },
     },
   });
 
-  assert.equal(sanitized.stowed.walk.xPct, 4);
-  assert.equal(sanitized.stowed.walk.yPct, 95);
-  assert.equal(sanitized.stowed.walk.scale, MOBILE_HUD_SCALE_MAX);
-  assert.equal(sanitized.stowed.walk.opacity, MOBILE_HUD_OPACITY_MIN);
+  assert.equal(sanitized.stowed.sprint.xPct, 4);
+  assert.equal(sanitized.stowed.sprint.yPct, 95);
+  assert.equal(sanitized.stowed.sprint.scale, MOBILE_HUD_SCALE_MAX);
+  assert.equal(sanitized.stowed.sprint.opacity, MOBILE_HUD_OPACITY_MIN);
+  assert.equal('walk' in sanitized.stowed, false);
+  assert.equal('tenteioLeft' in sanitized.flying, false);
 
   assert.equal(sanitized.flying.pull.xPct, 96);
   assert.equal(sanitized.flying.pull.yPct, 5);
   assert.equal(sanitized.flying.pull.scale, MOBILE_HUD_SCALE_MIN);
   assert.equal(sanitized.flying.pull.opacity, MOBILE_HUD_OPACITY_MAX);
+});
+
+test('Mobile Touch Hints — formatHintForTouch remove atalhos de teclado e adapta instruções para toque', () => {
+  assert.equal(
+    formatHintForTouch('Pressione G para abrir a loja.'),
+    'Toque no botão de interação para abrir a loja.',
+  );
+  assert.equal(
+    formatHintForTouch('Pressione B para amarrar na carretilha.'),
+    'Toque no botão de interação para amarrar na carretilha.',
+  );
+  assert.equal(
+    formatHintForTouch('Segure F para puxar a linha da pipa voada até você.'),
+    'Segure o botão de interação para puxar a linha da pipa voada até você.',
+  );
+  assert.equal(
+    formatHintForTouch('Aperte [I] e equipe uma pipa.'),
+    'Toque na mochila e equipe uma pipa.',
+  );
 });
 
 test('Etapa 11 — Ações reais de Andar, Correr Mais Rápido, Puxar, Girar, Desbicar, Enrolar e Descarregar na física', () => {

@@ -1016,3 +1016,159 @@ test('7. Releasing pull, switching to passive flight, or silencing stops kite so
   assert.equal(rt.internal.kiteDesbiqueVoices.size, 0);
 });
 
+test('8. Lobby music handles Bairro + Favela, Canavial de Pipão, and Festival round-trips without duplicates, loops continuously, and cancels mid-flight starts', async () => {
+  const gitignorePath = path.resolve(process.cwd(), '.gitignore');
+  const gitignoreText = fs.readFileSync(gitignorePath, 'utf8');
+  assert.equal(gitignoreText.includes('.wav'), false, '.gitignore must not ignore WAV audio files');
+  assert.equal(gitignoreText.includes('public/assets'), false, '.gitignore must not ignore public/assets');
+
+  const g = globalThis as unknown as Record<string, unknown>;
+  const prevWindow = g.window;
+  const prevAudio = g.Audio;
+  let rafIdCounter = 0;
+  const rafQueue = new Map<number, (now: number) => void>();
+  const createdAudios: MockAudioElement[] = [];
+  let deferPlay = false;
+  let resolveDeferredPlay: (() => void) | null = null;
+
+  class MockAudioElement {
+    public src: string;
+    public loop = false;
+    public preload = 'auto';
+    public volume = 0;
+    public muted = false;
+    public paused = true;
+    public currentTime = 0;
+    public error: null = null;
+    public playCount = 0;
+    public pauseCount = 0;
+    private listeners = new Map<string, Array<() => void>>();
+
+    constructor(src: string) {
+      this.src = src;
+      createdAudios.push(this);
+    }
+    addEventListener(ev: string, cb: () => void) {
+      const list = this.listeners.get(ev) ?? [];
+      list.push(cb);
+      this.listeners.set(ev, list);
+    }
+    dispatchEvent(ev: string) {
+      for (const cb of this.listeners.get(ev) ?? []) {
+        cb();
+      }
+    }
+    removeAttribute() {}
+    load() {}
+    play() {
+      this.playCount += 1;
+      if (deferPlay) {
+        return new Promise<void>((resolve) => {
+          resolveDeferredPlay = () => {
+            this.paused = false;
+            resolve();
+          };
+        });
+      }
+      this.paused = false;
+      return Promise.resolve();
+    }
+    pause() {
+      this.pauseCount += 1;
+      this.paused = true;
+    }
+  }
+
+  g.window = {
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    requestAnimationFrame: (cb: (now: number) => void) => {
+      const id = ++rafIdCounter;
+      rafQueue.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id: number) => {
+      rafQueue.delete(id);
+    },
+  };
+  g.Audio = MockAudioElement;
+
+  const flushRafToCompletion = () => {
+    const callbacks = Array.from(rafQueue.entries());
+    rafQueue.clear();
+    const farFutureMs = performance.now() + 2500;
+    for (const [, cb] of callbacks) {
+      cb(farFutureMs);
+    }
+  };
+
+  const settings = createDefaultGameSettings();
+  const ctrl = new LobbyMusicController();
+  try {
+    // 1. Enter Lobby
+    ctrl.sync('initial_loading', settings);
+    ctrl.sync('lobby', settings);
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(createdAudios.length, 1);
+    const audioEl = createdAudios[0];
+    assert.equal(audioEl.loop, true);
+    assert.equal(audioEl.paused, false);
+    flushRafToCompletion();
+    assert.ok(audioEl.volume > 0.5);
+
+    // Confirm continuous loop fallback if ended ever fires while in lobby
+    audioEl.currentTime = 212;
+    audioEl.dispatchEvent('ended');
+    await Promise.resolve();
+    assert.equal(audioEl.currentTime, 0);
+    assert.equal(audioEl.paused, false);
+    assert.equal(createdAudios.length, 1);
+
+    // 2. Round-trips across all 3 maps: Bairro + Favela, Canavial de Pipão, Festival
+    for (const mapLabel of ['Bairro + Favela', 'Canavial de Pipão', 'Festival']) {
+      audioEl.currentTime = 42;
+      ctrl.sync('map_loading', settings);
+      ctrl.sync('playing', settings);
+      flushRafToCompletion();
+      assert.equal(audioEl.volume, 0, `${mapLabel}: lobby music volume must fade to 0`);
+      assert.equal(audioEl.paused, true, `${mapLabel}: lobby music must pause completely`);
+      assert.equal(audioEl.currentTime, 0, `${mapLabel}: lobby music must reset position`);
+
+      // Returning to lobby starts a single looping playback without duplicates
+      ctrl.sync('lobby', settings);
+      await Promise.resolve();
+      await Promise.resolve();
+      flushRafToCompletion();
+      assert.equal(ctrl.isPlaying(), true, `Must resume lobby music after ${mapLabel}`);
+      assert.equal(audioEl.loop, true);
+      assert.ok(audioEl.volume > 0.5);
+      assert.equal(createdAudios.length, 1, `No duplicate Audio elements after ${mapLabel}`);
+    }
+
+    // 3. Mid-flight play() cancellation when immediately entering a map before play resolves
+    ctrl.sync('map_loading', settings);
+    flushRafToCompletion();
+    assert.equal(audioEl.paused, true);
+
+    deferPlay = true;
+    resolveDeferredPlay = null;
+    ctrl.sync('lobby', settings);
+    // Enter map before deferred play promise resolves
+    ctrl.sync('map_loading', settings);
+    const finishPlay = resolveDeferredPlay as (() => void) | null;
+    assert.ok(finishPlay);
+    finishPlay();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(audioEl.paused, true, 'Cancelled mid-flight play must not leak audio into map');
+    assert.equal(audioEl.volume, 0);
+  } finally {
+    ctrl.dispose();
+    rafQueue.clear();
+    g.window = prevWindow;
+    g.Audio = prevAudio;
+  }
+});
+
+

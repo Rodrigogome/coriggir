@@ -237,7 +237,7 @@ test('5-tier graphics profiles scale render distance, cane density, shadows, and
   assert.equal(mobileHigh.foliageShadowEnabled, false);
   assert.equal(
     computeTargetPixelRatio('nativa', 'muito_baixo', 1920, 1080, 2, false, true),
-    0.74,
+    0.9,
   );
 });
 
