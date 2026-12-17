@@ -204,6 +204,58 @@ function setCachedProceduralSilkTex(key: string, tex: THREE.CanvasTexture): void
   sharedProceduralSilkTexCache.set(key, tex);
 }
 
+const sharedBambooBumpCache = new Map<number, THREE.CanvasTexture>();
+
+function getSharedBambooBumpTexture(maxAnisotropy: number): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const cached = sharedBambooBumpCache.get(maxAnisotropy);
+  if (cached) return cached;
+
+  const width = 64;
+  const height = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(width, height);
+  const data = img.data;
+  for (let y = 0; y < height; y++) {
+    // Internode bamboo ridges at 48, 128, 208
+    let nodeBump = 0;
+    for (const ny of [48, 128, 208]) {
+      const d = Math.abs(y - ny);
+      if (d < 5) {
+        nodeBump = Math.max(nodeBump, (1 - d / 5) * 48);
+      }
+    }
+    for (let x = 0; x < width; x++) {
+      const fiber =
+        Math.sin(x * 1.45 + Math.sin(y * 0.06) * 0.8) * 14 +
+        Math.cos(x * 3.1 - y * 0.14) * 6;
+      const v = Math.max(0, Math.min(255, Math.round(128 + fiber + nodeBump)));
+      const idx = (y * width + x) * 4;
+      data[idx] = v;
+      data[idx + 1] = v;
+      data[idx + 2] = v;
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  sharedBambooBumpCache.set(maxAnisotropy, tex);
+  return tex;
+}
+
 function createBambooTextureForFinish(
   finish: RodFinishId,
   maxAnisotropy: number,
@@ -214,27 +266,39 @@ function createBambooTextureForFinish(
   if (existing) return existing;
 
   const canvas = document.createElement('canvas');
-  canvas.width = 64;
-  canvas.height = 256;
+  canvas.width = 128;
+  canvas.height = 512;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
   const isToasted = finish === 'bambu_tostado';
   const isVarnished = finish === 'envernizada';
-  ctx.fillStyle = isToasted ? '#5a3d20' : isVarnished ? '#a26c31' : '#8b6838';
-  ctx.fillRect(0, 0, 64, 256);
+  ctx.fillStyle = isToasted ? '#583b1d' : isVarnished ? '#a36b2f' : '#8d6939';
+  ctx.fillRect(0, 0, 128, 512);
 
-  for (let x = 0; x < 64; x += 2) {
-    const shade = (isToasted ? 96 : isVarnished ? 154 : 135) + Math.floor((Math.sin(x * 0.9) + 1) * 20);
-    ctx.fillStyle = `rgba(${shade}, ${Math.floor(shade * (isToasted ? 0.68 : 0.78))}, ${Math.floor(shade * 0.45)}, 0.35)`;
-    ctx.fillRect(x, 0, 1, 256);
+  for (let x = 0; x < 128; x += 2) {
+    const fiberWave = Math.sin(x * 0.72) * 14 + Math.cos(x * 1.95) * 9;
+    const shade = (isToasted ? 92 : isVarnished ? 158 : 138) + Math.floor(fiberWave);
+    ctx.fillStyle = `rgba(${shade}, ${Math.floor(shade * (isToasted ? 0.66 : 0.78))}, ${Math.floor(shade * 0.44)}, 0.36)`;
+    ctx.fillRect(x, 0, 1, 512);
   }
 
-  [48, 128, 208].forEach((ny) => {
-    ctx.fillStyle = isToasted ? 'rgba(42, 24, 10, 0.82)' : 'rgba(84, 58, 28, 0.72)';
-    ctx.fillRect(0, ny, 64, 4);
-    ctx.fillStyle = isToasted ? 'rgba(155, 112, 68, 0.42)' : 'rgba(218, 192, 138, 0.45)';
-    ctx.fillRect(0, ny + 4, 64, 2);
+  // Subtle vascular bamboo flecks along vertical culm grain
+  for (let i = 0; i < 420; i++) {
+    const fx = (i * 53) % 128;
+    const fy = (i * 97) % 512;
+    const fh = 8 + (i % 18);
+    ctx.fillStyle = isToasted
+      ? 'rgba(34, 20, 8, 0.24)'
+      : 'rgba(78, 54, 24, 0.16)';
+    ctx.fillRect(fx, fy, 1, fh);
+  }
+
+  [96, 256, 416].forEach((ny) => {
+    ctx.fillStyle = isToasted ? 'rgba(38, 22, 9, 0.85)' : 'rgba(78, 52, 24, 0.74)';
+    ctx.fillRect(0, ny, 128, 6);
+    ctx.fillStyle = isToasted ? 'rgba(155, 112, 68, 0.44)' : 'rgba(222, 196, 142, 0.46)';
+    ctx.fillRect(0, ny + 6, 128, 3);
   });
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -323,6 +387,7 @@ function getSharedRodMaterial(
   }
 
   const map = useBambooGrain ? createBambooTextureForFinish(finish, maxAnisotropy) : null;
+  const bumpMap = useBambooGrain ? getSharedBambooBumpTexture(maxAnisotropy) : null;
   const matColor: THREE.ColorRepresentation =
     colorKey === 'tex_natural'
       ? map
@@ -335,6 +400,7 @@ function getSharedRodMaterial(
   const mat = new THREE.MeshStandardMaterial({
     color: matColor,
     map,
+    ...(bumpMap ? { bumpMap, bumpScale: 0.0022 } : {}),
     roughness,
     metalness,
   });
@@ -456,7 +522,7 @@ function getSharedSilkSurfaceMaps(maxAnisotropy: number): SilkSurfaceMaps | null
   if (typeof document === 'undefined') return null;
   const cached = sharedSilkMapsCache.get(maxAnisotropy);
   if (cached) return cached;
-  const size = 256;
+  const size = 384;
 
   const nCanvas = document.createElement('canvas');
   nCanvas.width = size;
@@ -479,27 +545,31 @@ function getSharedSilkSurfaceMaps(maxAnisotropy: number): SilkSurfaceMaps | null
     const dxL = u - 0.05;
     const dyL = v - 0.56;
     const angL = Math.atan2(dyL, dxL);
-    const foldL = Math.sin(angL * 14.0 + Math.hypot(dxL, dyL) * 8.0) * Math.exp(-Math.hypot(dxL, dyL) * 2.1);
+    const distL = Math.hypot(dxL, dyL);
+    const foldL = Math.sin(angL * 15.0 + distL * 8.5) * Math.exp(-distL * 2.05);
 
     const dxR = u - 0.95;
     const dyR = v - 0.56;
     const angR = Math.atan2(dyR, dxR);
-    const foldR = Math.sin(angR * 14.0 - Math.hypot(dxR, dyR) * 8.0) * Math.exp(-Math.hypot(dxR, dyR) * 2.1);
+    const distR = Math.hypot(dxR, dyR);
+    const foldR = Math.sin(angR * 15.0 - distR * 8.5) * Math.exp(-distR * 2.05);
 
     const dxB = u - 0.5;
     const dyB = v - 0.04;
     const angB = Math.atan2(dyB, dxB);
-    const foldB = Math.sin(angB * 12.0) * Math.exp(-Math.hypot(dxB, dyB) * 2.8);
+    const distB = Math.hypot(dxB, dyB);
+    const foldB = Math.sin(angB * 13.0) * Math.exp(-distB * 2.75);
 
-    // Subtle tissue-paper ripples & fine cellulose fiber texture
+    // Tissue-paper ripples & crisscrossed cellulose micro-fiber mesh
     const ripple =
-      Math.sin(u * 19.0 + Math.cos(v * 15.0) * 1.4) * 0.38 +
-      Math.cos(v * 23.0 - Math.sin(u * 17.0) * 1.2) * 0.34;
+      Math.sin(u * 21.0 + Math.cos(v * 16.0) * 1.45) * 0.40 +
+      Math.cos(v * 25.0 - Math.sin(u * 18.0) * 1.25) * 0.36;
     const fiber =
-      Math.sin(u * 96.0 + v * 58.0) * 0.14 +
-      Math.cos(u * 64.0 - v * 102.0) * 0.12;
+      Math.sin(u * 112.0 + v * 64.0) * 0.16 +
+      Math.cos(u * 74.0 - v * 118.0) * 0.14 +
+      Math.sin((u + v) * 168.0) * 0.08;
 
-    return (foldL + foldR) * 0.55 + foldB * 0.4 + ripple * 0.45 + fiber * 0.35;
+    return (foldL + foldR) * 0.58 + foldB * 0.42 + ripple * 0.46 + fiber * 0.42;
   };
 
   const eps = 1 / size;
@@ -511,7 +581,7 @@ function getSharedSilkSurfaceMaps(maxAnisotropy: number): SilkSurfaceMaps | null
       const hX = heightAt(Math.min(1, u + eps), v);
       const hY = heightAt(u, Math.min(1, v + eps));
 
-      const strength = 3.8;
+      const strength = 4.2;
       let nx = (hC - hX) * strength;
       let ny = (hC - hY) * strength;
       const nz = 1.0;
@@ -526,10 +596,10 @@ function getSharedSilkSurfaceMaps(maxAnisotropy: number): SilkSurfaceMaps | null
       nData[idx + 2] = Math.round((nzz * 0.5 + 0.5) * 255);
       nData[idx + 3] = 255;
 
-      // Natural satin-paper roughness variation (0.46..0.76 -> 117..194 grayscale)
+      // Natural satin-paper roughness variation (0.40..0.82 -> 102..209 grayscale)
       const fiberR =
-        Math.sin(u * 84.0 + v * 48.0) * 0.04 + Math.cos(v * 72.0 - u * 56.0) * 0.04;
-      const roughVal = Math.max(0.42, Math.min(0.82, 0.62 - hC * 0.09 + fiberR));
+        Math.sin(u * 96.0 + v * 54.0) * 0.045 + Math.cos(v * 82.0 - u * 64.0) * 0.045;
+      const roughVal = Math.max(0.40, Math.min(0.84, 0.61 - hC * 0.10 + fiberR));
       const rv = Math.round(roughVal * 255);
       rData[idx] = rv;
       rData[idx + 1] = rv;
@@ -656,19 +726,20 @@ function applySilkWindAndTranslucencyShader(
       // Warm sunlit paper translucency when light shines from behind the kite
       float sunAlign = max(dot(viewDirW, -normalize(uSunDir)), 0.0);
       float dayAtten = mix(1.0, 0.25, clamp(uNightMix, 0.0, 1.0));
-      float backlit = pow(sunAlign, 2.3) * ${isTradicional ? '0.46' : '0.34'} * dayAtten;
+      float backlit = pow(sunAlign, 2.15) * ${isTradicional ? '0.52' : '0.38'} * dayAtten;
       // Subtle translucent bamboo silhouette when sun strongly backlights the paper
-      float centerStickShadow = 1.0 - (1.0 - smoothstep(0.0, 0.018, abs(vSilkPanelUv.x - 0.5))) * 0.42;
+      float centerStickShadow = 1.0 - (1.0 - smoothstep(0.0, 0.018, abs(vSilkPanelUv.x - 0.5))) * 0.44;
       ${
         isTradicional
-          ? 'float crossStickShadow = 1.0 - (1.0 - smoothstep(0.0, 0.022, abs(vSilkPanelUv.y - 0.36))) * 0.28;'
+          ? 'float crossStickShadow = 1.0 - (1.0 - smoothstep(0.0, 0.022, abs(vSilkPanelUv.y - 0.36))) * 0.30;'
           : 'float crossStickShadow = 1.0;'
       }
-      float skyWrapGlow = (0.06 + 0.04 * clamp(uWindStrength, 0.0, 1.2)) * dayAtten;
-      vec3 transColor = diffuseColor.rgb * (backlit * centerStickShadow * crossStickShadow + skyWrapGlow);
+      float skyWrapGlow = (0.065 + 0.045 * clamp(uWindStrength, 0.0, 1.2)) * dayAtten;
+      vec3 warmScatterTint = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.16, 1.04, 0.86), backlit * 0.48);
+      vec3 transColor = warmScatterTint * (backlit * centerStickShadow * crossStickShadow + skyWrapGlow);
       // Soft fiber micro-glint at grazing angles
-      float grazing = pow(1.0 - abs(dot(normalize(vNormal), vec3(0.0, 0.0, 1.0))), 2.2);
-      totalEmissiveRadiance += transColor + diffuseColor.rgb * (grazing * (0.045 + uTension * 0.03) * dayAtten);
+      float grazing = pow(1.0 - abs(dot(normalize(vNormal), vec3(0.0, 0.0, 1.0))), 2.1);
+      totalEmissiveRadiance += transColor + diffuseColor.rgb * (grazing * (0.055 + uTension * 0.035) * dayAtten);
       // Localized self-glow for luminous silks (visible softly by day, vivid & balanced at night)
       if (uLuminousStrength > 0.001) {
         float lumPulse = 0.90 + 0.10 * sin(uTime * 2.4 + vSilkPanelUv.y * 5.0);

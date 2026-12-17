@@ -15,11 +15,9 @@ export function naturalizeArchitecturalColor(
   _tmpColor.set(hex);
   _tmpColor.getHSL(_tmpHsl);
 
-  // Pull down excessive saturation (especially neon blues/pinks/oranges/greens)
   const maxSat = 0.44;
   const nextS = Math.min(maxSat, _tmpHsl.s * saturationScale);
 
-  // Keep highlights off clipped pure white & shadows off dead black
   const jitter = Math.sin(variationSeed * 12.9898) * 0.035;
   const nextL = THREE.MathUtils.clamp(_tmpHsl.l * 0.94 + 0.02 + jitter, 0.16, 0.84);
 
@@ -52,7 +50,8 @@ export interface BoxWorldUvOptions {
 
 /**
  * Injects world-meter UV scaling for unitBox / scaled meshes (both regular Mesh & InstancedMesh)
- * plus realistic vertical ground-splash darkening, top eave AO, and subtle mineral patch variation.
+ * plus realistic vertical ground-splash darkening, top eave AO, subtle sun-bleach gradient,
+ * and mineral patch variation.
  */
 export function applyBoxWorldUvAndWeathering(
   material: THREE.MeshStandardMaterial,
@@ -62,7 +61,7 @@ export function applyBoxWorldUvAndWeathering(
   const weatherStr = opts.weatheringStrength ?? 0.24;
   const worldVar = opts.worldVariation ?? 0.08;
 
-  material.customProgramCacheKey = () => `${opts.cacheKey}-v2`;
+  material.customProgramCacheKey = () => `${opts.cacheKey}-v3`;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uBoxTileInv = { value: tileInv };
     shader.uniforms.uBoxWeatherStrength = { value: weatherStr };
@@ -126,21 +125,97 @@ export function applyBoxWorldUvAndWeathering(
       '#include <color_fragment>',
       `
       #include <color_fragment>
-      // Multi-scale mineral plaster & sun-bleached wall variation
       float wWaveA = sin(vBoxWeatherWorldPos.x * 0.31 + vBoxWeatherWorldPos.z * 0.27);
       float wWaveB = cos(vBoxWeatherWorldPos.y * 0.65 + vBoxWeatherWorldPos.x * 0.19 - vBoxWeatherWorldPos.z * 0.21);
       float wMicro = sin(vBoxWeatherWorldPos.x * 2.1 + vBoxWeatherWorldPos.z * 1.9) * cos(vBoxWeatherWorldPos.y * 1.7);
       float wPatch = 0.5 + 0.5 * (wWaveA * 0.52 + wWaveB * 0.34 + wMicro * 0.14);
       diffuseColor.rgb *= mix(1.0 - uBoxWorldVar, 1.0 + uBoxWorldVar * 0.45, wPatch);
 
-      // Ground splash / moisture plinth darkening + under-eave AO for crisp grounding
-      float splashFade = 1.0 - smoothstep(0.0, 0.92, vBoxLocalY);
-      float plinthContact = 1.0 - smoothstep(0.0, 0.22, vBoxLocalY);
-      float eaveFade = smoothstep(max(0.3, vBoxTotalH - 0.60), vBoxTotalH, vBoxLocalY);
-      float grime = (splashFade * 0.58 + plinthContact * 0.24 + eaveFade * 0.32) * vBoxIsSide * uBoxWeatherStrength;
-      vec3 dampEarthTint = vec3(0.86, 0.82, 0.78);
-      diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * dampEarthTint, clamp(splashFade * vBoxIsSide * uBoxWeatherStrength * 0.7, 0.0, 0.35));
-      diffuseColor.rgb *= (1.0 - clamp(grime * (0.72 + 0.28 * wPatch), 0.0, 0.48));
+      float splashFade = 1.0 - smoothstep(0.0, 0.95, vBoxLocalY);
+      float plinthContact = 1.0 - smoothstep(0.0, 0.24, vBoxLocalY);
+      float eaveFade = smoothstep(max(0.3, vBoxTotalH - 0.62), vBoxTotalH, vBoxLocalY);
+      float sunBleach = smoothstep(0.35, 0.95, vBoxLocalY / vBoxTotalH) * 0.045;
+      float grime = (splashFade * 0.58 + plinthContact * 0.26 + eaveFade * 0.34) * vBoxIsSide * uBoxWeatherStrength;
+      vec3 dampEarthTint = vec3(0.85, 0.81, 0.76);
+      diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * dampEarthTint, clamp(splashFade * vBoxIsSide * uBoxWeatherStrength * 0.72, 0.0, 0.36));
+      diffuseColor.rgb *= (1.0 - clamp(grime * (0.72 + 0.28 * wPatch), 0.0, 0.50) + sunBleach * (1.0 - eaveFade));
+      `,
+    );
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <roughnessmap_fragment>',
+      `
+      #include <roughnessmap_fragment>
+      float wRoughShift = 0.5 + 0.5 * sin(vBoxWeatherWorldPos.x * 0.47 - vBoxWeatherWorldPos.z * 0.39 + vBoxWeatherWorldPos.y * 0.51);
+      roughnessFactor = clamp(roughnessFactor + (wRoughShift - 0.5) * 0.07, 0.35, 0.99);
+      `,
+    );
+  };
+  material.needsUpdate = true;
+  return material;
+}
+
+/**
+ * Adds lightweight macro world-space weathering & roughness modulation onto pre-baked world meshes
+ * (roads, sidewalks, dirt roads, gable roofs) to break up repetitive tiling cleanly.
+ */
+export function applySurfaceWorldWeatheringShader(
+  material: THREE.MeshStandardMaterial,
+  opts: {
+    cacheKey: string;
+    patchContrast?: number;
+    warmDustStrength?: number;
+    roughnessJitter?: number;
+  },
+): THREE.MeshStandardMaterial {
+  const contrast = opts.patchContrast ?? 0.09;
+  const warmDust = opts.warmDustStrength ?? 0.08;
+  const roughJitter = opts.roughnessJitter ?? 0.08;
+
+  material.customProgramCacheKey = () => `${opts.cacheKey}-surf-v1`;
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uSurfContrast = { value: contrast };
+    shader.uniforms.uSurfWarmDust = { value: warmDust };
+    shader.uniforms.uSurfRoughJitter = { value: roughJitter };
+
+    shader.vertexShader =
+      `varying vec3 vSurfWeatherPos;\n` + shader.vertexShader;
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <worldpos_vertex>',
+      `
+      #include <worldpos_vertex>
+      #ifdef USE_INSTANCING
+        vSurfWeatherPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+      #else
+        vSurfWeatherPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+      #endif
+      `,
+    );
+
+    shader.fragmentShader =
+      `uniform float uSurfContrast;\nuniform float uSurfWarmDust;\nuniform float uSurfRoughJitter;\nvarying vec3 vSurfWeatherPos;\n` +
+      shader.fragmentShader;
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `
+      #include <color_fragment>
+      float swA = sin(vSurfWeatherPos.x * 0.085 + vSurfWeatherPos.z * 0.071);
+      float swB = cos(vSurfWeatherPos.x * 0.23 - vSurfWeatherPos.z * 0.19);
+      float swC = sin(vSurfWeatherPos.x * 0.67 + vSurfWeatherPos.z * 0.59);
+      float swPatch = 0.5 + 0.5 * (swA * 0.50 + swB * 0.34 + swC * 0.16);
+      diffuseColor.rgb *= mix(1.0 - uSurfContrast, 1.0 + uSurfContrast * 0.72, swPatch);
+      float dustZone = smoothstep(0.60, 0.96, 0.5 + 0.5 * sin(vSurfWeatherPos.x * 0.14 - vSurfWeatherPos.z * 0.11));
+      diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.08, 1.02, 0.92), dustZone * uSurfWarmDust);
+      `,
+    );
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <roughnessmap_fragment>',
+      `
+      #include <roughnessmap_fragment>
+      float srPatch = 0.5 + 0.5 * cos(vSurfWeatherPos.x * 0.17 + vSurfWeatherPos.z * 0.15);
+      roughnessFactor = clamp(roughnessFactor + (srPatch - 0.5) * uSurfRoughJitter, 0.38, 0.99);
       `,
     );
   };
@@ -152,25 +227,46 @@ export const sharedTerrainShaderUniforms = {
   uTriplanarWeight: { value: 1.0 },
 };
 
+export interface TerrainGroundTextures {
+  grassMap: THREE.Texture;
+  grassNormal: THREE.Texture;
+  caneFloorMap: THREE.Texture;
+  caneFloorNormal: THREE.Texture;
+  dirtMap: THREE.Texture;
+  dirtNormal: THREE.Texture;
+}
+
 /**
- * Adds crisp world-space triplanar granite strata on cliffs/slopes AND multi-scale organic
- * soil/grass variation across open ground so terrain never looks flat or tiled.
+ * Adds crisp world-space triplanar granite strata on cliffs/slopes AND multi-scale anti-tiled
+ * PBR biome detail (crisp grass blades, Canavial straw mulch + grass floor, and terra roxa dirt)
+ * across open terrain so ground textures never appear blurry or stretched up close.
  */
 export function applyTerrainTriplanarRockDetail(
   material: THREE.MeshStandardMaterial,
   rockMap: THREE.Texture,
   rockNormal: THREE.Texture,
   rockRoughness: THREE.Texture,
+  groundTextures?: TerrainGroundTextures,
 ): THREE.MeshStandardMaterial {
-  material.customProgramCacheKey = () => 'terrain-triplanar-rock-v3';
+  const hasGround = Boolean(groundTextures);
+  material.customProgramCacheKey = () =>
+    hasGround ? 'terrain-triplanar-biome-v4' : 'terrain-triplanar-rock-v3';
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uRockMap = { value: rockMap };
     shader.uniforms.uRockNormal = { value: rockNormal };
     shader.uniforms.uRockRoughness = { value: rockRoughness };
     shader.uniforms.uTriplanarWeight = sharedTerrainShaderUniforms.uTriplanarWeight;
+    if (groundTextures) {
+      shader.uniforms.uGrassMap = { value: groundTextures.grassMap };
+      shader.uniforms.uGrassNormal = { value: groundTextures.grassNormal };
+      shader.uniforms.uCaneFloorMap = { value: groundTextures.caneFloorMap };
+      shader.uniforms.uCaneFloorNormal = { value: groundTextures.caneFloorNormal };
+      shader.uniforms.uDirtMap = { value: groundTextures.dirtMap };
+      shader.uniforms.uDirtNormal = { value: groundTextures.dirtNormal };
+    }
 
     shader.vertexShader =
-      `varying vec3 vTerrainWorldPos;\nvarying vec3 vTerrainWorldNormal;\n` +
+      `varying vec3 vTerrainWorldPos;\nvarying vec3 vTerrainWorldNormal;\nvarying vec3 vTerrainVertexColor;\n` +
       shader.vertexShader;
 
     shader.vertexShader = shader.vertexShader.replace(
@@ -180,11 +276,19 @@ export function applyTerrainTriplanarRockDetail(
       vec4 terrainWp = modelMatrix * vec4(transformed, 1.0);
       vTerrainWorldPos = terrainWp.xyz;
       vTerrainWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
+      #ifdef USE_COLOR
+        vTerrainVertexColor = color.rgb;
+      #else
+        vTerrainVertexColor = vec3(1.0);
+      #endif
       `,
     );
 
+    const extraUniforms = groundTextures
+      ? `uniform sampler2D uGrassMap;\nuniform sampler2D uGrassNormal;\nuniform sampler2D uCaneFloorMap;\nuniform sampler2D uCaneFloorNormal;\nuniform sampler2D uDirtMap;\nuniform sampler2D uDirtNormal;\n`
+      : '';
     shader.fragmentShader =
-      `uniform sampler2D uRockMap;\nuniform sampler2D uRockNormal;\nuniform sampler2D uRockRoughness;\nuniform float uTriplanarWeight;\nvarying vec3 vTerrainWorldPos;\nvarying vec3 vTerrainWorldNormal;\n` +
+      `uniform sampler2D uRockMap;\nuniform sampler2D uRockNormal;\nuniform sampler2D uRockRoughness;\nuniform float uTriplanarWeight;\n${extraUniforms}varying vec3 vTerrainWorldPos;\nvarying vec3 vTerrainWorldNormal;\nvarying vec3 vTerrainVertexColor;\n` +
       shader.fragmentShader;
 
     shader.fragmentShader = shader.fragmentShader.replace(
@@ -202,6 +306,39 @@ export function applyTerrainTriplanarRockDetail(
       float earthMix = 0.5 + 0.5 * (macroA * 0.45 + macroB * 0.35 + medPatch * 0.20);
       float groundTone = mix(0.88, 1.09, earthMix);
       diffuseColor.rgb *= mix(groundTone, 1.0, cliffZone * 0.75);
+
+      ${
+        groundTextures
+          ? `
+      if (cliffZone < 0.98 && uTriplanarWeight > 0.05) {
+        vec2 uvFine = vTerrainWorldPos.xz * 0.24;
+        vec2 uvMacro = mat2(0.8, -0.6, 0.6, 0.8) * (vTerrainWorldPos.xz * 0.072) + vec2(0.37, 0.61);
+        float blendT = 0.35 + 0.30 * macroA;
+
+        // Classify terrain biome cleanly from vertex color ratios + Canavial domain
+        float gDom = smoothstep(0.015, 0.065, vTerrainVertexColor.g - max(vTerrainVertexColor.r, vTerrainVertexColor.b));
+        float rDom = smoothstep(0.03, 0.11, vTerrainVertexColor.r - vTerrainVertexColor.g);
+        float inEastCanavial = smoothstep(460.0, 520.0, vTerrainWorldPos.x);
+        // Dark Canavial plantation floor vs brighter Arena grass turf
+        float isCaneFloor = inEastCanavial * gDom * (1.0 - smoothstep(0.11, 0.18, vTerrainVertexColor.g));
+
+        vec3 grassSamp = mix(texture2D(uGrassMap, uvFine).rgb, texture2D(uGrassMap, uvMacro).rgb, blendT);
+        vec3 caneSamp = mix(texture2D(uCaneFloorMap, uvFine * 1.15).rgb, texture2D(uCaneFloorMap, uvMacro * 1.10).rgb, blendT);
+        vec3 dirtSamp = mix(texture2D(uDirtMap, uvFine * 0.92).rgb, texture2D(uDirtMap, uvMacro * 0.95).rgb, blendT);
+
+        vec3 activeGrass = mix(grassSamp, caneSamp, isCaneFloor * 0.92);
+        // Neutralized detail normalization so brightness matches scene daylight without darkening grass
+        vec3 grassMod = clamp(activeGrass * 1.38, vec3(0.62), vec3(1.36));
+        vec3 dirtMod = clamp(dirtSamp * 1.48, vec3(0.66), vec3(1.32));
+        vec3 neutralMod = mix(vec3(0.95), dirtMod, rDom);
+        vec3 biomeMod = mix(neutralMod, grassMod, gDom);
+
+        float biomeDetailWeight = (1.0 - cliffZone) * clamp(uTriplanarWeight * 1.15, 0.0, 1.0);
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * biomeMod, biomeDetailWeight * 0.88);
+      }
+      `
+          : ''
+      }
 
       if (cliffZone > 0.01 && uTriplanarWeight > 0.05) {
         vec3 triBlend = pow(abs(tWn), vec3(4.0));
@@ -252,6 +389,26 @@ export function applyTerrainTriplanarRockDetail(
       #include <normal_fragment_maps>
       vec3 tWnN = normalize(vTerrainWorldNormal);
       float nCliffMask = max(smoothstep(0.80, 0.46, tWnN.y), smoothstep(56.0, 74.0, vTerrainWorldPos.y));
+      ${
+        groundTextures
+          ? `
+      if (nCliffMask < 0.95 && uTriplanarWeight > 0.45) {
+        vec2 nUv = vTerrainWorldPos.xz * 0.24;
+        float ngDom = smoothstep(0.015, 0.065, vTerrainVertexColor.g - max(vTerrainVertexColor.r, vTerrainVertexColor.b));
+        float nrDom = smoothstep(0.03, 0.11, vTerrainVertexColor.r - vTerrainVertexColor.g);
+        float nCanavial = smoothstep(460.0, 520.0, vTerrainWorldPos.x) * ngDom * (1.0 - smoothstep(0.11, 0.18, vTerrainVertexColor.g));
+        vec3 nGrass = texture2D(uGrassNormal, nUv).xyz * 2.0 - 1.0;
+        vec3 nCane = texture2D(uCaneFloorNormal, nUv * 1.15).xyz * 2.0 - 1.0;
+        vec3 nDirt = texture2D(uDirtNormal, nUv * 0.92).xyz * 2.0 - 1.0;
+        vec3 nGround = mix(mix(nGrass, nDirt, nrDom), mix(nGrass, nCane, nCanavial * 0.9), ngDom);
+        vec3 worldGroundPerturb = vec3(nGround.x, 0.0, nGround.y);
+        vec3 viewGroundPerturb = normalize((viewMatrix * vec4(worldGroundPerturb, 0.0)).xyz + vec3(0.00001));
+        float groundNormStr = (1.0 - nCliffMask) * 0.22 * clamp((uTriplanarWeight - 0.35) * 1.6, 0.0, 1.0);
+        normal = normalize(normal + viewGroundPerturb * groundNormStr);
+      }
+      `
+          : ''
+      }
       if (nCliffMask > 0.01 && uTriplanarWeight > 0.75) {
         vec3 triBlendN = pow(abs(tWnN), vec3(4.0));
         triBlendN /= max(triBlendN.x + triBlendN.y + triBlendN.z, 0.0001);
@@ -427,24 +584,25 @@ export function createOutdoorEnvironmentTexture(
       varying vec3 vDir;
       void main() {
         vec3 d = normalize(vDir);
-        vec3 zenith = vec3(0.11, 0.33, 0.70);
-        vec3 horizon = vec3(0.68, 0.80, 0.90);
-        vec3 earth = vec3(0.26, 0.21, 0.16);
-        vec3 greenery = vec3(0.15, 0.24, 0.13);
+        vec3 zenith = vec3(0.10, 0.31, 0.68);
+        vec3 midSky = vec3(0.30, 0.54, 0.84);
+        vec3 horizon = vec3(0.72, 0.83, 0.92);
+        vec3 earth = vec3(0.28, 0.21, 0.16);
+        vec3 greenery = vec3(0.16, 0.25, 0.13);
 
         vec3 col;
         if (d.y >= 0.0) {
-          col = mix(horizon, zenith, smoothstep(0.0, 0.62, d.y));
-          // Soft daylight cloud lobes in PMREM reflections
-          float cloudLobe = smoothstep(0.25, 0.78, sin(d.x * 5.2 + d.z * 3.8) * cos(d.z * 4.4 - d.y * 2.1));
-          col = mix(col, vec3(0.86, 0.90, 0.94), cloudLobe * 0.26 * smoothstep(0.05, 0.35, d.y));
+          col = mix(horizon, midSky, smoothstep(0.0, 0.26, d.y));
+          col = mix(col, zenith, smoothstep(0.22, 0.84, d.y));
+          float cloudLobe = smoothstep(0.20, 0.76, sin(d.x * 5.2 + d.z * 3.8) * cos(d.z * 4.4 - d.y * 2.1));
+          col = mix(col, vec3(0.92, 0.95, 0.98), cloudLobe * 0.30 * smoothstep(0.04, 0.35, d.y));
         } else {
           float gMix = smoothstep(0.0, -0.55, d.y);
-          col = mix(horizon * 0.70, mix(greenery, earth, gMix), smoothstep(0.0, -0.18, d.y));
+          col = mix(horizon * 0.72, mix(greenery, earth, gMix), smoothstep(0.0, -0.18, d.y));
         }
 
         float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
-        col += vec3(1.0, 0.92, 0.78) * (pow(sunDot, 20.0) * 0.62 + pow(sunDot, 160.0) * 2.6);
+        col += vec3(1.0, 0.92, 0.78) * (pow(sunDot, 18.0) * 0.58 + pow(sunDot, 160.0) * 2.8);
         gl_FragColor = vec4(col, 1.0);
       }
     `,

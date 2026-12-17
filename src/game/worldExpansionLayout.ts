@@ -964,6 +964,12 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
     { id: 'bairro-beco-2', x: 96, zMin: 228, zMax: 296 },
     { id: 'bairro-beco-3', x: 96, zMin: 386, zMax: 462 },
     { id: 'bairro-beco-4', x: -94, zMin: 386, zMax: 462 },
+    { id: 'bairro-beco-5', x: -34, zMin: 152, zMax: 220 },
+    { id: 'bairro-beco-6', x: 34, zMin: 228, zMax: 296 },
+    { id: 'bairro-beco-7', x: -34, zMin: 304, zMax: 378 },
+    { id: 'bairro-beco-8', x: 34, zMin: 386, zMax: 462 },
+    { id: 'bairro-beco-9', x: -34, zMin: 470, zMax: 544 },
+    { id: 'bairro-beco-10', x: 96, zMin: 470, zMax: 544 },
   ];
   for (const beco of bairroBecos) {
     asphaltRoads.push({
@@ -978,6 +984,62 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
       baseY: 2.0,
       followTerrain: true,
     });
+  }
+
+  // East-West street utility poles & multi-span overhead wiring across Bairro intersections (Photos 2, 3, 4)
+  const ewPoleXs = [-144, -94, -32, 34, 96, 144];
+  const bairroPolesByEw: string[][] = [];
+  for (let eIdx = 0; eIdx < BAIRRO_EW_STREETS.length; eIdx++) {
+    const ez = BAIRRO_EW_STREETS[eIdx];
+    const rowIds: string[] = [];
+    for (let xIdx = 0; xIdx < ewPoleXs.length; xIdx++) {
+      const px = ewPoleXs[xIdx];
+      // Skip if right inside Avenida Brasil or NS street intersection
+      if (Math.abs(px - bairroMainAvenueCenterX(ez)) < 9.0) continue;
+      if (BAIRRO_NS_STREETS.some((sx) => Math.abs(px - sx) < 6.2)) continue;
+      const side = (eIdx + xIdx) % 2 === 0 ? -1 : 1;
+      const pz = ez + side * 4.35;
+      const pid = `bp-ew-${eIdx}-${xIdx}`;
+      poles.push({
+        id: pid,
+        x: px,
+        z: pz,
+        rotationY: side < 0 ? 0 : Math.PI,
+        hasTransformer: (eIdx + xIdx) % 5 === 2,
+        baseY: terrainHeightAt(px, pz),
+      });
+      rowIds.push(pid);
+    }
+    bairroPolesByEw.push(rowIds);
+  }
+
+  // Connect EW poles cleanly to nearest NS / Avenida poles (strictly <= 65m per span)
+  const poleByIdLocal = new Map<string, PoleSpec>();
+  for (const p of poles) {
+    if (p.id.startsWith('bp-')) poleByIdLocal.set(p.id, p);
+  }
+  const allBairroPoles = [...poleByIdLocal.values()];
+  for (let eIdx = 0; eIdx < bairroPolesByEw.length; eIdx++) {
+    const rowIds = bairroPolesByEw[eIdx];
+    for (let i = 0; i < rowIds.length; i++) {
+      const cur = poleByIdLocal.get(rowIds[i]);
+      if (!cur) continue;
+      // Wire to nearest 2 neighboring Bairro poles within 58m on different X so EW streets have realistic overhead lines
+      const neighbors = allBairroPoles
+        .filter((other) => other.id !== cur.id && Math.hypot(other.x - cur.x, other.z - cur.z) <= 56)
+        .sort(
+          (a, b) =>
+            Math.hypot(a.x - cur.x, a.z - cur.z) - Math.hypot(b.x - cur.x, b.z - cur.z),
+        );
+      let linked = 0;
+      for (const nb of neighbors) {
+        const dist = Math.hypot(nb.x - cur.x, nb.z - cur.z);
+        if (dist < 10) continue;
+        pushWire(cur.id, nb.id);
+        linked++;
+        if (linked >= 2) break;
+      }
+    }
   }
 
   // =========================================================================
@@ -1100,6 +1162,24 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
   let bHouseSeq = 0;
   let bWallSeq = 0;
 
+  const isClearOfBairroBecos = (
+    hx: number,
+    hz: number,
+    hw: number,
+    hd: number,
+  ): boolean => {
+    for (const beco of bairroBecos) {
+      if (
+        hz + hd > beco.zMin - 0.6 &&
+        hz - hd < beco.zMax + 0.6 &&
+        Math.abs(hx - beco.x) < hw + 1.85
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
+
   const tryPlaceBairroHouse = (
     hx: number,
     hz: number,
@@ -1112,55 +1192,55 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
     const isRot90 = Math.abs(Math.sin(rotY)) > 0.7;
     const hw = (isRot90 ? d : w) * 0.5;
     const hd = (isRot90 ? w : d) * 0.5;
-    if (!isClearOfBairroStreets(hx, hz, hw + 0.3, hd + 0.3)) return false;
+    if (hz + hd > 572) return false;
+    if (!isClearOfBairroStreets(hx, hz, hw + 0.25, hd + 0.25)) return false;
+    if (!isClearOfBairroBecos(hx, hz, hw, hd)) return false;
 
-    for (const beco of bairroBecos) {
-      if (
-        hz + hd > beco.zMin - 0.5 &&
-        hz - hd < beco.zMax + 0.5 &&
-        Math.abs(hx - beco.x) < hw + 1.8
-      ) {
-        return false;
-      }
-    }
-
-    const minGap = allowTightGap ? 0.08 : 0.75;
+    const minGap = allowTightGap ? 0.06 : 0.45;
     if (overlapsExpHouse(hx, hz, hw, hd, minGap)) return false;
 
     const storiesRoll = rand();
     const stories: 1 | 2 | 3 =
-      storiesRoll < 0.42 ? 1 : storiesRoll < 0.88 ? 2 : 3;
-    const height = stories === 1 ? 3.25 + rand() * 0.45 : 2.95 + rand() * 0.3;
+      storiesRoll < 0.40 ? 1 : storiesRoll < 0.87 ? 2 : 3;
+    const height = stories === 1 ? 3.2 + rand() * 0.55 : 2.9 + rand() * 0.36;
 
     const roofRoll = rand();
     const roofStyle: HouseSpec['roofStyle'] =
-      roofRoll < 0.38
+      roofRoll < 0.39
         ? 'colonial'
-        : roofRoll < 0.72
+        : roofRoll < 0.70
           ? 'laje'
           : roofRoll < 0.88
             ? 'brasilit'
             : 'platibanda';
 
     let styleVariant: HouseSpec['styleVariant'];
-    if (isCommercialFront && rand() < 0.46) {
+    if (isCommercialFront && rand() < 0.48) {
       const commRoll = rand();
-      styleVariant = commRoll < 0.45 ? 'comercio' : commRoll < 0.78 ? 'mercadinho' : 'bar';
+      styleVariant = commRoll < 0.44 ? 'comercio' : commRoll < 0.78 ? 'mercadinho' : 'bar';
     } else if (allowTightGap) {
-      styleVariant = stories >= 2 ? 'sobrado' : 'geminada';
+      const tightRoll = rand();
+      styleVariant =
+        stories >= 2
+          ? tightRoll < 0.45
+            ? 'sobrado_varanda'
+            : 'sobrado'
+          : tightRoll < 0.55
+            ? 'geminada'
+            : 'vila';
     } else {
       styleVariant =
         stories >= 2
-          ? rand() < 0.5
+          ? rand() < 0.52
             ? 'sobrado_varanda'
             : 'sobrado'
-          : rand() < 0.55
+          : rand() < 0.58
             ? 'terrea'
             : 'puxadinho';
     }
 
     const isWalkable =
-      roofStyle === 'laje' && stories <= 2 && rand() < 0.16;
+      roofStyle === 'laje' && stories <= 2 && rand() < 0.14;
 
     const houseSpec: HouseSpec = {
       id: `bh-${bHouseSeq++}`,
@@ -1176,17 +1256,17 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
       accentColor: BAIRRO_ACCENT_COLORS[Math.floor(rand() * BAIRRO_ACCENT_COLORS.length)],
       roofStyle,
       stories,
-      hasWaterTank: rand() < 0.62,
+      hasWaterTank: rand() < 0.68,
       hasAwning: styleVariant === 'comercio' || styleVariant === 'bar' || styleVariant === 'mercadinho',
-      hasBalcony: stories >= 2 && rand() < 0.48,
-      isBrickExposed: rand() < 0.18,
+      hasBalcony: stories >= 2 && rand() < 0.52,
+      isBrickExposed: rand() < 0.16,
       isWalkableLaje: isWalkable,
       hasLadder: isWalkable,
       ladderSide: 'back',
       styleVariant,
-      hasGarage: !isCommercialFront && rand() < 0.35,
-      hasVeranda: !isCommercialFront && stories === 1 && rand() < 0.35,
-      hasAntenna: rand() < 0.42,
+      hasGarage: !isCommercialFront && styleVariant !== 'comercio' && styleVariant !== 'bar' && rand() < 0.44,
+      hasVeranda: !isCommercialFront && stories === 1 && rand() < 0.36,
+      hasAntenna: rand() < 0.46,
       region: 'bairro',
     };
     houses.push(houseSpec);
@@ -1194,15 +1274,17 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
     return true;
   };
 
-  for (let z = 122; z <= 562; z += 7.6) {
+  // Continuous Avenue Frontage (shops, townhouses, and sobrados flanking Avenida Brasil)
+  for (let z = 122; z <= 562; z += 6.9) {
     const cx = bairroMainAvenueCenterX(z);
     const dx = bairroMainAvenueCenterX(z + 4) - bairroMainAvenueCenterX(z - 4);
     const aveRot = Math.atan2(dx, 8);
 
     for (const side of [-1, 1] as const) {
-      const lotW = 6.2 + rand() * 2.2;
-      const lotD = 7.4 + rand() * 2.4;
-      const offsetDist = 8.4 + lotD * 0.5 + rand() * 0.9;
+      const lotW = 5.6 + rand() * 2.2;
+      const lotD = 7.2 + rand() * 2.6;
+      const setback = rand() < 0.65 ? 8.35 : 9.4;
+      const offsetDist = setback + lotD * 0.5;
       const hx = cx + side * offsetDist;
       const rot = side === -1 ? Math.PI / 2 + aveRot * 0.5 : -Math.PI / 2 + aveRot * 0.5;
       tryPlaceBairroHouse(hx, z, lotW, lotD, rot, true, true);
@@ -1225,57 +1307,108 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
     [472, 542],
   ];
 
+  // Street-facing residential walls + metal gates (Photo 4 / bairro5) & dense block infill
   for (const [bx0, bx1] of blockXSpans) {
     for (const [bz0, bz1] of blockZSpans) {
-      for (const zEdge of [bz0 + 4.4, bz1 - 4.4]) {
-        const rot = zEdge < (bz0 + bz1) * 0.5 ? Math.PI : 0;
-        let xCursor = bx0 + 3.8;
-        while (xCursor < bx1 - 3.5) {
-          const w = 5.6 + rand() * 2.8;
-          const d = 6.8 + rand() * 2.4;
-          const tight = rand() < 0.68;
-          const placed = tryPlaceBairroHouse(xCursor, zEdge, w, d, rot, tight, false);
-          if (placed && !tight && rand() < 0.6) {
-            const wallZ = rot === Math.PI ? bz0 + 0.15 : bz1 - 0.15;
-            if (isClearOfBairroStreets(xCursor, wallZ, w * 0.5, 0.25)) {
+      // North & South EW street-facing house rows with varied setbacks & contiguous front walls/gates
+      for (const zEdgeBase of [bz0 + 3.8, bz1 - 3.8]) {
+        const isNorthFace = zEdgeBase < (bz0 + bz1) * 0.5;
+        const rot = isNorthFace ? Math.PI : 0;
+        let xCursor = bx0 + 3.2;
+        while (xCursor < bx1 - 3.0) {
+          const w = 5.0 + rand() * 3.0;
+          const d = 6.6 + rand() * 2.6;
+          const tight = rand() < 0.56;
+          const setback = tight ? 0.35 : 1.35 + rand() * 0.65;
+          const hz = isNorthFace
+            ? bz0 + d * 0.5 + setback
+            : bz1 - d * 0.5 - setback;
+          const placed = tryPlaceBairroHouse(xCursor, hz, w, d, rot, tight, rand() < 0.14);
+          if (placed && (!tight || rand() < 0.55)) {
+            const wallZ = isNorthFace ? bz0 - 0.08 : bz1 + 0.08;
+            if (
+              isClearOfBairroStreets(xCursor, wallZ, w * 0.48, 0.22) &&
+              isClearOfBairroBecos(xCursor, wallZ, w * 0.48, 0.22)
+            ) {
+              const wallStyleRand = rand();
               walls.push({
                 id: `bw-${bWallSeq++}`,
                 x: xCursor,
                 z: wallZ,
-                baseY: 2.0,
-                length: w * 0.92,
-                height: 1.65 + rand() * 0.45,
+                baseY: terrainHeightAt(xCursor, wallZ),
+                length: w * 0.96,
+                height: 1.55 + rand() * 0.55,
                 thickness: 0.24,
                 rotationY: 0,
-                style: rand() < 0.55 ? 'alvenaria' : 'grade',
-                color: BAIRRO_FACADE_COLORS[Math.floor(rand() * 4)],
-                hasGate: true,
+                style:
+                  wallStyleRand < 0.52
+                    ? 'alvenaria'
+                    : wallStyleRand < 0.88
+                      ? 'grade'
+                      : 'tijolo',
+                color: BAIRRO_FACADE_COLORS[Math.floor(rand() * 6)],
+                hasGate: rand() < 0.78,
               });
             }
           }
-          xCursor += w + (tight ? 0.18 + rand() * 0.35 : 1.1 + rand() * 1.3);
+          xCursor += w + (tight ? 0.12 + rand() * 0.28 : 0.65 + rand() * 0.95);
         }
       }
 
-      for (let z = bz0 + 13; z <= bz1 - 13; z += 7.4) {
-        for (const xEdge of [bx0 + 4.4, bx1 - 4.4]) {
-          const rot = xEdge < (bx0 + bx1) * 0.5 ? -Math.PI / 2 : Math.PI / 2;
-          const w = 5.8 + rand() * 2.4;
-          const d = 6.8 + rand() * 2.2;
-          tryPlaceBairroHouse(xEdge, z, w, d, rot, rand() < 0.64, false);
+      // West & East NS street-facing house rows with front muros & gates
+      let zEdgeCursor = bz0 + 11.2;
+      while (zEdgeCursor <= bz1 - 11.2) {
+        const w = 5.2 + rand() * 2.6;
+        const d = 6.6 + rand() * 2.4;
+        for (const xEdgeKind of ['west', 'east'] as const) {
+          const isWest = xEdgeKind === 'west';
+          const rot = isWest ? -Math.PI / 2 : Math.PI / 2;
+          const tight = rand() < 0.58;
+          const setback = tight ? 0.35 : 1.25 + rand() * 0.65;
+          const hx = isWest ? bx0 + d * 0.5 + setback : bx1 - d * 0.5 - setback;
+          const placed = tryPlaceBairroHouse(hx, zEdgeCursor, w, d, rot, tight, rand() < 0.16);
+          if (placed && (!tight || rand() < 0.50)) {
+            const wallX = isWest ? bx0 - 0.08 : bx1 + 0.08;
+            if (isClearOfBairroStreets(wallX, zEdgeCursor, 0.22, w * 0.48)) {
+              const wallStyleRand = rand();
+              walls.push({
+                id: `bw-${bWallSeq++}`,
+                x: wallX,
+                z: zEdgeCursor,
+                baseY: terrainHeightAt(wallX, zEdgeCursor),
+                length: w * 0.96,
+                height: 1.55 + rand() * 0.55,
+                thickness: 0.24,
+                rotationY: Math.PI / 2,
+                style:
+                  wallStyleRand < 0.52
+                    ? 'alvenaria'
+                    : wallStyleRand < 0.88
+                      ? 'grade'
+                      : 'tijolo',
+                color: BAIRRO_FACADE_COLORS[Math.floor(rand() * 6)],
+                hasGate: rand() < 0.76,
+              });
+            }
+          }
         }
+        zEdgeCursor += w + 0.55 + rand() * 0.85;
+      }
 
-        if (bx1 - bx0 >= 44) {
-          for (let ix = bx0 + 15; ix <= bx1 - 15; ix += 10.5) {
-            if (rand() < 0.72) {
+      // Dense interior block rows & beco-facing townhouses (eliminates hollow block interiors!)
+      if (bx1 - bx0 >= 32) {
+        const innerStepZ = 8.4;
+        for (let z = bz0 + 11.5; z <= bz1 - 11.5; z += innerStepZ) {
+          for (let ix = bx0 + 12.0; ix <= bx1 - 12.0; ix += 8.6) {
+            if (rand() < 0.84) {
               const rot = (Math.floor(rand() * 4) * Math.PI) / 2;
               tryPlaceBairroHouse(
-                ix + (rand() - 0.5) * 1.8,
-                z + (rand() - 0.5) * 1.4,
-                5.6 + rand() * 2.4,
-                6.2 + rand() * 2.0,
+                ix + (rand() - 0.5) * 1.4,
+                z + (rand() - 0.5) * 1.2,
+                5.2 + rand() * 2.4,
+                5.8 + rand() * 2.2,
                 rot,
-                rand() < 0.55,
+                rand() < 0.62,
                 false,
               );
             }
@@ -1285,23 +1418,50 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
     }
   }
 
+  // Sidewalk & Yard Trees across Bairro (Images 1, 3, 4: trees framing streets & yards without blocking traffic)
   let bTreeSeq = 0;
-  for (let i = 0; i < 120; i++) {
-    const tx = (rand() - 0.5) * 340;
-    const tz = 120 + rand() * 450;
-    if (!isClearOfBairroStreets(tx, tz, 1.3, 1.3)) continue;
-    if (overlapsExpHouse(tx, tz, 1.3, 1.3, 0.4)) continue;
+  const placedBairroTrees: Array<{ x: number; z: number }> = [];
+  const pushBairroTreeIfClear = (tx: number, tz: number, scaleMin: number, scaleMax: number) => {
+    if (!isClearOfBairroStreets(tx, tz, 1.15, 1.15)) return;
+    if (!isClearOfBairroBecos(tx, tz, 1.0, 1.0)) return;
+    if (overlapsExpHouse(tx, tz, 1.15, 1.15, 0.35)) return;
+    for (let i = 0; i < placedBairroTrees.length; i++) {
+      if (Math.hypot(placedBairroTrees[i].x - tx, placedBairroTrees[i].z - tz) < 7.5) {
+        return;
+      }
+    }
     const kindRoll = rand();
-    const kind: TreeSpec['kind'] = kindRoll < 0.55 ? 'mango' : kindRoll < 0.85 ? 'ipe' : 'palm';
+    const kind: TreeSpec['kind'] = kindRoll < 0.56 ? 'mango' : kindRoll < 0.86 ? 'ipe' : 'palm';
+    placedBairroTrees.push({ x: tx, z: tz });
     trees.push({
       id: `t-bairro-${bTreeSeq++}`,
       x: tx,
       z: tz,
       kind,
-      scale: 0.85 + rand() * 0.45,
+      scale: scaleMin + rand() * (scaleMax - scaleMin),
       rotationY: rand() * Math.PI * 2,
       baseY: terrainHeightAt(tx, tz),
     });
+  };
+
+  // Curated street-edge planter trees along Bairro block edges & Avenida Brasil shoulders
+  for (const [bx0, bx1] of blockXSpans) {
+    for (const [bz0, bz1] of blockZSpans) {
+      for (const tx of [bx0 + 2.2, (bx0 + bx1) * 0.5, bx1 - 2.2]) {
+        if (rand() < 0.65) pushBairroTreeIfClear(tx, bz0 - 0.5, 0.78, 1.08);
+        if (rand() < 0.65) pushBairroTreeIfClear(tx, bz1 + 0.5, 0.78, 1.08);
+      }
+      for (const tz of [bz0 + 18, bz1 - 18]) {
+        if (rand() < 0.6) pushBairroTreeIfClear(bx0 - 0.5, tz, 0.78, 1.05);
+        if (rand() < 0.6) pushBairroTreeIfClear(bx1 + 0.5, tz, 0.78, 1.05);
+      }
+    }
+  }
+  // Courtyard & outer green pocket trees
+  for (let i = 0; i < 160; i++) {
+    const tx = (rand() - 0.5) * 336;
+    const tz = 122 + rand() * 442;
+    pushBairroTreeIfClear(tx, tz, 0.82, 1.24);
   }
 
   props.push(
@@ -1331,6 +1491,24 @@ export function populateExpandedWorldGeometry(params: PopulateExpandedWorldParam
       baseY: terrainHeightAt(-146, 344),
       rotationY: 0,
       scale: 1.05,
+    },
+    {
+      id: 'prop-bairro-bin-1',
+      kind: 'trash_bin',
+      x: bairroMainAvenueCenterX(182) - 7.4,
+      z: 182,
+      baseY: terrainHeightAt(bairroMainAvenueCenterX(182) - 7.4, 182),
+      rotationY: 0,
+      scale: 1.0,
+    },
+    {
+      id: 'prop-bairro-bin-2',
+      kind: 'trash_bin',
+      x: bairroMainAvenueCenterX(344) + 7.4,
+      z: 344,
+      baseY: terrainHeightAt(bairroMainAvenueCenterX(344) + 7.4, 344),
+      rotationY: 0,
+      scale: 1.0,
     },
   );
 

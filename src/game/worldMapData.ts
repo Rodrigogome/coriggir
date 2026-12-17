@@ -18,7 +18,7 @@ import type {
 } from './types';
 
 export const WORLD_MAP_LOCAL_CACHE_KEY = 'rei_da_pipa_3d_world_map_v6';
-export const PIPAO_LAYOUT_REVISION = 4;
+export const PIPAO_LAYOUT_REVISION = 5;
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
@@ -612,7 +612,14 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
 }
 
 function isLegacyPipaoProceduralTree(t: TreeSpec): boolean {
-  if (t.id.startsWith('t-pipao-')) return true;
+  if (
+    t.id.startsWith('t-pipao-') ||
+    t.id.startsWith('t-bairro-') ||
+    t.id.startsWith('t-fav-') ||
+    t.id.startsWith('t-cur-')
+  ) {
+    return true;
+  }
   if (t.id.startsWith('t-road-') && t.x > 14 && t.z >= 1520 && t.z <= 1720) return true;
   return false;
 }
@@ -622,16 +629,52 @@ function isLegacyPipaoProceduralDirtRoad(r: RoadSegmentSpec): boolean {
     r.id.startsWith('pipao-') ||
     r.id.startsWith('carreador-') ||
     r.id.startsWith('trilha-') ||
-    r.id.startsWith('beco-trans-')
+    r.id.startsWith('beco-trans-') ||
+    r.id.startsWith('viela-subida-')
   );
 }
 
 function isLegacyPipaoProceduralWall(w: WallSpec): boolean {
-  return w.id.startsWith('pipao-fence-');
+  return (
+    w.id.startsWith('pipao-fence-') ||
+    w.id.startsWith('bw-') ||
+    w.id.startsWith('fav-wall-') ||
+    w.id.startsWith('wall-mirante') ||
+    w.id.startsWith('wall-campinho') ||
+    w.id.startsWith('wall-cb-')
+  );
 }
 
 function isLegacyPipaoProceduralProp(p: WorldPropSpec): boolean {
-  return p.id.startsWith('prop-pipao-rock-');
+  return (
+    p.id.startsWith('prop-pipao-rock-') ||
+    p.id.startsWith('prop-bairro-') ||
+    p.id.startsWith('prop-favela-')
+  );
+}
+
+function isLegacyUrbanProceduralHouse(h: HouseSpec): boolean {
+  return (
+    h.id.startsWith('bh-') ||
+    h.id.startsWith('favela-h-') ||
+    h.id.startsWith('favela-laje-')
+  );
+}
+
+function isLegacyUrbanProceduralPole(p: PoleSpec): boolean {
+  return (
+    p.id.startsWith('pp-') ||
+    p.id.startsWith('avp-') ||
+    p.id.startsWith('bp-') ||
+    p.id.startsWith('wp-') ||
+    p.id.startsWith('ep-s') ||
+    p.id.startsWith('ep-n') ||
+    p.id.startsWith('ep-relay')
+  );
+}
+
+function isLegacyUrbanProceduralWire(w: WireLinkSpec): boolean {
+  return w.id.startsWith('wire-');
 }
 
 function isLegacyBairroEstradaAsphalt(r: RoadSegmentSpec): boolean {
@@ -654,9 +697,9 @@ function isLegacyBairroSidewalk(s: RoadSegmentSpec): boolean {
 
 /**
  * Upgrades pre-fix saved maps (e.g. .data/world-map.json or older local caches)
- * so Pipão Rabioludo, Morro becos, and Bairro->Estrada roads, sidewalks, fences, and tree heights match
- * the updated layout while preserving 100% of user-placed bots, xepeiros, terrainMods,
- * and custom editor items.
+ * so Bairro, Favela, Morro becos, Pipão Rabioludo, and Bairro->Estrada roads,
+ * sidewalks, walls, poles/wires, and trees match the updated layout while preserving
+ * 100% of user-placed bots, xepeiros, terrainMods, and custom editor items.
  */
 export function upgradeLegacyPipaoMapEntries(
   savedDoc: WorldMapDocument,
@@ -666,9 +709,38 @@ export function upgradeLegacyPipaoMapEntries(
     return savedDoc;
   }
 
+  const nextPoles: PoleSpec[] = [
+    ...savedDoc.poles
+      .filter((p) => !isLegacyUrbanProceduralPole(p))
+      .map((p) => ({ ...p })),
+    ...freshDefaultDoc.poles
+      .filter(isLegacyUrbanProceduralPole)
+      .map((p) => ({ ...p })),
+  ];
+  const validPoleIds = new Set(nextPoles.map((p) => p.id));
+
+  const nextWireLinks: WireLinkSpec[] = [
+    ...savedDoc.wireLinks
+      .filter((w) => !isLegacyUrbanProceduralWire(w))
+      .map((w) => ({ ...w })),
+    ...freshDefaultDoc.wireLinks
+      .filter(isLegacyUrbanProceduralWire)
+      .map((w) => ({ ...w })),
+  ].filter((w) => validPoleIds.has(w.fromPoleId) && validPoleIds.has(w.toPoleId));
+
   return {
     ...cloneWorldMapDocument(savedDoc),
     pipaoLayoutRevision: PIPAO_LAYOUT_REVISION,
+    houses: [
+      ...savedDoc.houses
+        .filter((h) => !isLegacyUrbanProceduralHouse(h))
+        .map((h) => ({ ...h })),
+      ...freshDefaultDoc.houses
+        .filter(isLegacyUrbanProceduralHouse)
+        .map((h) => ({ ...h })),
+    ],
+    poles: nextPoles,
+    wireLinks: nextWireLinks,
     trees: [
       ...savedDoc.trees.filter((t) => !isLegacyPipaoProceduralTree(t)).map((t) => ({ ...t })),
       ...freshDefaultDoc.trees.filter(isLegacyPipaoProceduralTree).map((t) => ({ ...t })),

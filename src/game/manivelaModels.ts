@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-import { woundFillToRadialScale } from './botCarretilha';
+import {
+  getSharedWoodGrainBumpTexture,
+  getSharedWoundThreadBumpTexture,
+  woundFillToRadialScale,
+} from './botCarretilha';
 import type { ManivelaBladeStyle, ManivelaShopSpec } from './manivelaCatalog';
 
 export interface CustomManivelaInstance {
@@ -209,57 +213,72 @@ export function buildCustomManivela(
   const discTex = loadManivelaTexture(spec.discTextureUrl, onTextureLoaded);
   const bladesTex = loadManivelaTexture(spec.bladeTextureUrl, onTextureLoaded);
 
+  const woodBump = getSharedWoodGrainBumpTexture();
+  const threadBump = getSharedWoundThreadBumpTexture();
+
   const discFaceMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     ...(discTex ? { map: discTex } : {}),
-    roughness: 0.42,
-    metalness: 0.08,
+    roughness: 0.38,
+    metalness: 0.10,
   });
   const bladeFaceMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     ...(bladesTex ? { map: bladesTex } : {}),
-    roughness: 0.56,
+    bumpMap: woodBump,
+    bumpScale: 0.0010,
+    roughness: 0.52,
     metalness: 0.05,
   });
   const bladeEdgeMat = new THREE.MeshStandardMaterial({
     color: spec.edgeColor,
-    roughness: 0.58,
+    bumpMap: woodBump,
+    bumpScale: 0.0012,
+    roughness: 0.56,
     metalness: 0.08,
   });
   const handleMat = new THREE.MeshStandardMaterial({
     color: spec.handleColor,
-    roughness: 0.54,
-    metalness: 0.06,
+    bumpMap: woodBump,
+    bumpScale: 0.0016,
+    roughness: 0.52,
+    metalness: 0.05,
   });
   const gripWrapMat = new THREE.MeshStandardMaterial({
     color: '#18181b',
-    roughness: 0.82,
+    roughness: 0.80,
     metalness: 0.06,
   });
   const knobMat = new THREE.MeshStandardMaterial({
     color: spec.knobColor,
-    roughness: 0.44,
+    bumpMap: woodBump,
+    bumpScale: 0.0010,
+    roughness: 0.42,
     metalness: 0.10,
   });
   const metalMat = new THREE.MeshStandardMaterial({
     color: '#94a3b8',
-    roughness: 0.28,
-    metalness: 0.78,
+    roughness: 0.24,
+    metalness: 0.82,
   });
   const brassMat = new THREE.MeshStandardMaterial({
     color: '#d4a338',
-    roughness: 0.30,
-    metalness: 0.72,
+    roughness: 0.26,
+    metalness: 0.76,
   });
   const ropeMat = new THREE.MeshStandardMaterial({
     color: '#c2a376',
-    roughness: 0.88,
+    bumpMap: threadBump,
+    bumpScale: 0.0020,
+    roughness: 0.86,
     metalness: 0.02,
   });
   const lineRollMat = new THREE.MeshStandardMaterial({
     color: 0x38bdf8,
-    roughness: 0.65,
-    metalness: 0.05,
+    bumpMap: threadBump,
+    bumpScale: 0.0025,
+    roughness: 0.72,
+    metalness: 0.04,
   });
 
   disposables.push(

@@ -42,6 +42,8 @@ interface CaneChunkRecord {
   lod0: THREE.InstancedMesh;
   lod1: THREE.InstancedMesh;
   lod2: THREE.InstancedMesh;
+  grassTufts: THREE.InstancedMesh | null;
+  grassMaxCount: number;
   maxCount: number;
   cx: number;
   cz: number;
@@ -52,6 +54,7 @@ interface CaneChunkRecord {
 const LOD0_TRIS = 36;
 const LOD1_TRIS = 12;
 const LOD2_TRIS = 4;
+const GRASS_TUFT_TRIS = 4;
 
 function pushTri(
   positions: number[],
@@ -134,11 +137,11 @@ function buildSugarcaneClumpLod0Geometry(): THREE.BufferGeometry {
   const normals: number[] = [];
   const colors: number[] = [];
 
-  const cStalkBase = new THREE.Color('#6f7432');
-  const cStalkTop = new THREE.Color('#6c9e32');
-  const cBladeBase = new THREE.Color('#4c8526');
-  const cBladeMid = new THREE.Color('#67a630');
-  const cBladeTip = new THREE.Color('#86be3b');
+  const cStalkBase = new THREE.Color('#807537');
+  const cStalkTop = new THREE.Color('#6a9b31');
+  const cBladeBase = new THREE.Color('#4a8325');
+  const cBladeMid = new THREE.Color('#66a52f');
+  const cBladeTip = new THREE.Color('#87bf3d');
 
   const stalkOffsets: Array<{ ox: number; oz: number; leanX: number; leanZ: number; h: number }> = [
     { ox: -0.22, oz: -0.16, leanX: -0.07, leanZ: -0.05, h: 0.96 },
@@ -333,6 +336,21 @@ function buildSugarcaneClumpLod2Geometry(): THREE.BufferGeometry {
   return finalizeCaneGeometry(positions, normals, colors);
 }
 
+/**
+ * 4-triangle crossed ground grass & dry sugarcane straw tuft for close-range Canavial ground relief.
+ */
+function buildGroundGrassTuftGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+  const cBase = new THREE.Color('#4c5c26');
+  const cTip = new THREE.Color('#7ca236');
+  const cStraw = new THREE.Color('#a48d4e');
+  pushQuad(positions, normals, colors, -0.34, 0, -0.06, 0.34, 0, 0.06, 0.42, 0.42, 0.10, -0.42, 0.42, -0.10, cBase, cTip);
+  pushQuad(positions, normals, colors, -0.06, 0, -0.34, 0.06, 0, 0.34, 0.10, 0.36, 0.40, -0.10, 0.36, -0.40, cBase, cStraw);
+  return finalizeCaneGeometry(positions, normals, colors);
+}
+
 function buildSignCanvasTexture(line1: string, line2: string): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
@@ -374,9 +392,11 @@ export class PipaoRabioludoWorldManager {
   private readonly caneGeoLod0: THREE.BufferGeometry;
   private readonly caneGeoLod1: THREE.BufferGeometry;
   private readonly caneGeoLod2: THREE.BufferGeometry;
+  private readonly grassTuftGeo: THREE.BufferGeometry;
   private readonly caneMatLod0: THREE.MeshStandardMaterial;
   private readonly caneMatLod1: THREE.MeshLambertMaterial;
   private readonly caneMatLod2: THREE.MeshLambertMaterial;
+  private readonly grassTuftMat: THREE.MeshStandardMaterial;
   private readonly signDisposables: Array<{ dispose: () => void }> = [];
   private readonly windUniform = { value: 0 };
   private readonly focusXZUniform = { value: new THREE.Vector2(ARENA_PIPAO_BOUNDS.centerX, ARENA_PIPAO_BOUNDS.centerZ) };
@@ -406,8 +426,9 @@ export class PipaoRabioludoWorldManager {
     this.caneGeoLod0 = buildSugarcaneClumpLod0Geometry();
     this.caneGeoLod1 = buildSugarcaneClumpLod1Geometry();
     this.caneGeoLod2 = buildSugarcaneClumpLod2Geometry();
+    this.grassTuftGeo = buildGroundGrassTuftGeometry();
 
-    const applyWindShader = (mat: THREE.Material) => {
+    const applyWindShader = (mat: THREE.Material, withLeafDetail = false) => {
       mat.onBeforeCompile = (shader) => {
         shader.uniforms.uWindTime = this.windUniform;
         shader.uniforms.uWindDirXZ = sharedFoliageWindUniforms.uWindDirXZ;
@@ -416,11 +437,23 @@ export class PipaoRabioludoWorldManager {
         shader.vertexShader = shader.vertexShader
           .replace(
             '#include <common>',
-            '#include <common>\nuniform float uWindTime;\nuniform vec2 uWindDirXZ;\nuniform float uWindStrength;\nuniform float uWindDetail;',
+            `#include <common>\nuniform float uWindTime;\nuniform vec2 uWindDirXZ;\nuniform float uWindStrength;\nuniform float uWindDetail;${
+              withLeafDetail ? '\nvarying vec3 vCaneLocalPos;\nvarying vec3 vCaneWorldPos;' : ''
+            }`,
           )
           .replace(
             '#include <begin_vertex>',
             `#include <begin_vertex>
+            ${
+              withLeafDetail
+                ? `vCaneLocalPos = position;
+            #ifdef USE_INSTANCING
+              vCaneWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+            #else
+              vCaneWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+            #endif`
+                : ''
+            }
             float caneHeightFactor = max(0.0, position.y);
             vec2 instWorldXZ = vec2(0.0);
             vec2 localWind = uWindDirXZ;
@@ -449,25 +482,50 @@ export class PipaoRabioludoWorldManager {
               transformed.y += bladeRipple;
             }`,
           );
+        if (withLeafDetail) {
+          shader.fragmentShader =
+            `varying vec3 vCaneLocalPos;\nvarying vec3 vCaneWorldPos;\n` +
+            shader.fragmentShader;
+          shader.fragmentShader = shader.fragmentShader.replace(
+            '#include <color_fragment>',
+            `#include <color_fragment>
+            // Sugarcane node rings near stalk base + fibrous leaf ribs & golden straw mulch transition
+            float caneFibers = 0.92 + 0.08 * sin(vCaneWorldPos.x * 26.0 + vCaneWorldPos.z * 22.0);
+            float nodeBands = 1.0 - 0.14 * exp(-pow(fract(vCaneLocalPos.y * 5.2) - 0.5, 2.0) * 48.0) * (1.0 - smoothstep(0.15, 0.72, vCaneLocalPos.y));
+            float dryBaseMix = (1.0 - smoothstep(0.02, 0.28, vCaneLocalPos.y)) * 0.36;
+            diffuseColor.rgb = mix(diffuseColor.rgb * caneFibers * nodeBands, vec3(0.48, 0.42, 0.20), dryBaseMix);
+            `,
+          );
+        }
       };
     };
 
     this.caneMatLod0 = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
-      roughness: 0.90,
+      roughness: 0.88,
       metalness: 0.0,
       envMapIntensity: 0.28,
       side: THREE.DoubleSide,
     });
-    applyWindShader(this.caneMatLod0);
+    applyWindShader(this.caneMatLod0, true);
 
     this.caneMatLod1 = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
       side: THREE.DoubleSide,
     });
-    applyWindShader(this.caneMatLod1);
+    applyWindShader(this.caneMatLod1, false);
+
+    this.grassTuftMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.92,
+      metalness: 0.0,
+      envMapIntensity: 0.22,
+      side: THREE.DoubleSide,
+    });
+    applyWindShader(this.grassTuftMat, false);
 
     this.caneMatLod2 = new THREE.MeshLambertMaterial({
       color: 0xffffff,
@@ -662,11 +720,53 @@ export class PipaoRabioludoWorldManager {
         const cy = ySum / count + 2.6;
         const boundingSphere = new THREE.Sphere(new THREE.Vector3(cx, cy, cz), chunkSphereRadius);
 
+        // Lightweight close-range ground grass & straw tufts anchored in cane soil
+        const tuftStride = Math.max(4, Math.floor(count / 16));
+        const tuftCount = Math.min(18, Math.floor(count / tuftStride));
+        let grassTufts: THREE.InstancedMesh | null = null;
+        if (tuftCount > 0) {
+          grassTufts = new THREE.InstancedMesh(this.grassTuftGeo, this.grassTuftMat, tuftCount);
+          grassTufts.name = `canavial-chunk-${c}-${r}-grass`;
+          grassTufts.castShadow = false;
+          grassTufts.receiveShadow = this.lastReceiveShadow;
+          grassTufts.frustumCulled = false;
+          grassTufts.visible = false;
+          const gMat = grassTufts.instanceMatrix.array as Float32Array;
+          for (let ti = 0; ti < tuftCount; ti++) {
+            const p = placements[ti * tuftStride];
+            const ang = p.rotY + ti * 1.1;
+            const sc = 0.85 + (ti % 3) * 0.22;
+            const cA = Math.cos(ang);
+            const sA = Math.sin(ang);
+            const mO = ti * 16;
+            gMat[mO] = cA * sc;
+            gMat[mO + 1] = 0;
+            gMat[mO + 2] = -sA * sc;
+            gMat[mO + 3] = 0;
+            gMat[mO + 4] = 0;
+            gMat[mO + 5] = sc * 0.95;
+            gMat[mO + 6] = 0;
+            gMat[mO + 7] = 0;
+            gMat[mO + 8] = sA * sc;
+            gMat[mO + 9] = 0;
+            gMat[mO + 10] = cA * sc;
+            gMat[mO + 11] = 0;
+            gMat[mO + 12] = p.x + 0.55 * cA;
+            gMat[mO + 13] = p.y + 0.03;
+            gMat[mO + 14] = p.z + 0.55 * sA;
+            gMat[mO + 15] = 1;
+          }
+          grassTufts.instanceMatrix.needsUpdate = true;
+          this.root.add(grassTufts);
+        }
+
         this.root.add(lod0, lod1, lod2);
         this.chunks.push({
           lod0,
           lod1,
           lod2,
+          grassTufts,
+          grassMaxCount: tuftCount,
           maxCount: count,
           cx,
           cz,
@@ -799,17 +899,22 @@ export class PipaoRabioludoWorldManager {
     let visibleClumps = 0;
     let visibleTriangles = 0;
 
+    const showTuftsTier = !this.isSoftwareGl && densityScale >= 0.60;
     const fastCull = !shadowChanged && !densityChanged;
     for (let i = 0; i < this.chunks.length; i++) {
       const ch = this.chunks[i];
       if (shadowChanged) {
         ch.lod0.receiveShadow = receiveShadow;
+        if (ch.grassTufts) ch.grassTufts.receiveShadow = receiveShadow;
       }
       if (densityChanged) {
         const activeCount = Math.max(1, Math.round(ch.maxCount * densityScale));
         ch.lod0.count = activeCount;
         ch.lod1.count = activeCount;
         ch.lod2.count = activeCount;
+        if (ch.grassTufts) {
+          ch.grassTufts.count = Math.max(1, Math.round(ch.grassMaxCount * densityScale));
+        }
       }
 
       const dx = ch.cx - focusX;
@@ -819,6 +924,7 @@ export class PipaoRabioludoWorldManager {
         ch.lod0.visible = false;
         ch.lod1.visible = false;
         ch.lod2.visible = false;
+        if (ch.grassTufts) ch.grassTufts.visible = false;
         continue;
       }
       const centerDist = Math.hypot(dx, dz);
@@ -828,6 +934,7 @@ export class PipaoRabioludoWorldManager {
         ch.lod0.visible = false;
         ch.lod1.visible = false;
         ch.lod2.visible = false;
+        if (ch.grassTufts) ch.grassTufts.visible = false;
         continue;
       }
 
@@ -841,16 +948,25 @@ export class PipaoRabioludoWorldManager {
         ch.lod2.visible = false;
         lod0Chunks++;
         visibleTriangles += count * LOD0_TRIS;
+        if (ch.grassTufts) {
+          const showTufts = showTuftsTier && edgeDist <= 56;
+          ch.grassTufts.visible = showTufts;
+          if (showTufts) {
+            visibleTriangles += ch.grassTufts.count * GRASS_TUFT_TRIS;
+          }
+        }
       } else if (edgeDist <= lod1DistM) {
         ch.lod0.visible = false;
         ch.lod1.visible = true;
         ch.lod2.visible = false;
+        if (ch.grassTufts) ch.grassTufts.visible = false;
         lod1Chunks++;
         visibleTriangles += count * LOD1_TRIS;
       } else {
         ch.lod0.visible = false;
         ch.lod1.visible = false;
         ch.lod2.visible = true;
+        if (ch.grassTufts) ch.grassTufts.visible = false;
         lod2Chunks++;
         visibleTriangles += count * LOD2_TRIS;
       }
@@ -874,9 +990,11 @@ export class PipaoRabioludoWorldManager {
     this.caneGeoLod0.dispose();
     this.caneGeoLod1.dispose();
     this.caneGeoLod2.dispose();
+    this.grassTuftGeo.dispose();
     this.caneMatLod0.dispose();
     this.caneMatLod1.dispose();
     this.caneMatLod2.dispose();
+    this.grassTuftMat.dispose();
     for (const d of this.signDisposables) {
       d.dispose();
     }

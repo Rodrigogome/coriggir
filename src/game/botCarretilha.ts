@@ -1329,11 +1329,13 @@ export function attachMultiLayerCoilsToLineRoll(
   const ridgeSpan = coilSpan * 0.28;
   const innerWallR = Math.max(coreRadius - 0.0042, coreRadius * 0.94);
 
+  const woundBump = getSharedWoundThreadBumpTexture();
   for (let i = 0; i < MAX_OUTER; i++) {
     const r = coreRadius + 0.0008 * (i + 1);
     const mat = new THREE.MeshStandardMaterial({
       color: 0x38bdf8,
-      roughness: 0.76,
+      ...(woundBump ? { bumpMap: woundBump, bumpScale: 0.0024 } : {}),
+      roughness: 0.74,
       metalness: 0.02,
     });
     const sleeveProfile = [
@@ -1426,6 +1428,77 @@ interface CarretilhaImageCacheEntry {
 const carretilhaImageCache = new Map<string, CarretilhaImageCacheEntry>();
 
 const WOOD_TEXTURE_URL = '/assets/shop/carretilhas/textures/cup-wood.png';
+
+let sharedWoundThreadBumpTex: THREE.DataTexture | null = null;
+let sharedWoodGrainBumpTex: THREE.DataTexture | null = null;
+
+/**
+ * Generates a tileable procedural bump texture representing fine tightly-wound kite thread coils.
+ */
+export function getSharedWoundThreadBumpTexture(): THREE.DataTexture {
+  if (sharedWoundThreadBumpTex) return sharedWoundThreadBumpTex;
+  const size = 128;
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      // Parallel wrapped thread ridges + subtle cross-winding herringbone
+      const groove = Math.sin(v * Math.PI * 2 * 18.0 + Math.sin(u * Math.PI * 2 * 2.0) * 0.65);
+      const cross = Math.cos((v * 18.0 + u * 2.0) * Math.PI * 2) * 0.25;
+      const micro = Math.sin(u * 96.0 + v * 48.0) * 0.10;
+      const val = Math.max(0, Math.min(255, Math.round(128 + (groove * 0.68 + cross + micro) * 78)));
+      const idx = (y * size + x) * 4;
+      data[idx] = val;
+      data[idx + 1] = val;
+      data[idx + 2] = val;
+      data[idx + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 4);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  sharedWoundThreadBumpTex = tex;
+  return tex;
+}
+
+/**
+ * Generates a tileable subtle wood grain bump texture for turned handles, beams, and wooden flanges.
+ */
+export function getSharedWoodGrainBumpTexture(): THREE.DataTexture {
+  if (sharedWoodGrainBumpTex) return sharedWoodGrainBumpTex;
+  const size = 128;
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const ring = Math.sin(u * Math.PI * 2 * 7.0 + Math.sin(v * Math.PI * 2 * 2.0) * 1.3);
+      const pore = Math.cos(u * Math.PI * 2 * 23.0 + v * Math.PI * 2 * 4.0) * 0.35;
+      const val = Math.max(0, Math.min(255, Math.round(128 + (ring * 0.65 + pore) * 52)));
+      const idx = (y * size + x) * 4;
+      data[idx] = val;
+      data[idx + 1] = val;
+      data[idx + 2] = val;
+      data[idx + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 2);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  sharedWoodGrainBumpTex = tex;
+  return tex;
+}
 
 function createCarretilhaCanvasTexture(
   url: string,
@@ -1609,6 +1682,9 @@ export function buildCustomCarretilha(
     onTextureUpdate,
   );
 
+  const woodBump = getSharedWoodGrainBumpTexture();
+  const threadBump = getSharedWoundThreadBumpTexture();
+
   // Material 0: Front circular artwork/finish ONLY (never spread onto drum, back, or edges)
   const wheelMat = new THREE.MeshStandardMaterial({
     color: wheelMap ? 0xffffff : variant.wheelHex,
@@ -1621,33 +1697,41 @@ export function buildCustomCarretilha(
   const woodMat = new THREE.MeshStandardMaterial({
     color: woodMap ? 0xf6e6d0 : 0xb88954,
     map: woodMap ?? null,
-    roughness: 0.64,
+    bumpMap: woodBump,
+    bumpScale: 0.0014,
+    roughness: 0.62,
     metalness: 0.04,
   });
   const darkWoodMat = new THREE.MeshStandardMaterial({
     color: 0x24180f,
-    roughness: 0.78,
+    bumpMap: woodBump,
+    bumpScale: 0.0012,
+    roughness: 0.76,
     metalness: 0.02,
   });
   const woodHandleMat = new THREE.MeshStandardMaterial({
     color: woodMap ? 0xc89258 : 0xa57544,
     map: woodMap ?? null,
-    roughness: 0.68,
+    bumpMap: woodBump,
+    bumpScale: 0.0018,
+    roughness: 0.64,
     metalness: 0.03,
   });
   const bearingMat = new THREE.MeshStandardMaterial({
     color: 0x1b2028,
-    roughness: 0.36,
-    metalness: 0.48,
+    roughness: 0.30,
+    metalness: 0.62,
   });
   const hubMat = new THREE.MeshStandardMaterial({
     color: variant.hubHex,
-    roughness: variant.tier === 'elaborate' ? 0.24 : 0.42,
-    metalness: variant.tier === 'elaborate' ? 0.66 : 0.16,
+    roughness: variant.tier === 'elaborate' ? 0.22 : 0.40,
+    metalness: variant.tier === 'elaborate' ? 0.72 : 0.18,
   });
   const lineRollMat = new THREE.MeshStandardMaterial({
     color: variant.lineHex,
-    roughness: 0.78,
+    bumpMap: threadBump,
+    bumpScale: 0.0024,
+    roughness: 0.74,
     metalness: 0.02,
   });
   disposables.push(wheelMat, woodMat, darkWoodMat, woodHandleMat, bearingMat, hubMat, lineRollMat);

@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 
 export const SUN_SKY_CONSTANTS = {
-  horizonHex: 0xc7dff0,
-  midHex: 0x4f8cd2,
-  zenithHex: 0x1b53a8,
-  fogDensity: 0.00038,
+  horizonHex: 0xc9e1f2,
+  midHex: 0x4b8ad4,
+  zenithHex: 0x174ca4,
+  fogDensity: 0.00035,
 };
 
 export const NIGHT_SKY_CONSTANTS = {
@@ -16,7 +16,7 @@ export const NIGHT_SKY_CONSTANTS = {
 
 /**
  * Procedural sunlit afternoon Brazilian sky dome with Rayleigh horizon scattering,
- * subtle Mie solar aureole, high cirrus + shaded volumetric-style cumulus clouds,
+ * Mie solar aureole, high wispy cirrus + volumetric-lit multi-octave cumulus clouds,
  * and starry night mode via `uNightMix`.
  * When `applyInlineOutput` is false (EffectComposer + OutputPass handles ACESFilmic & sRGB),
  * the sky outputs linear HDR color so tone-mapping and gamma are never applied twice.
@@ -103,43 +103,47 @@ export function createSunnyBlueSkyDome(
         float h = clamp(dir.y, 0.0, 1.0);
         float night = clamp(uNightMix, 0.0, 1.0);
 
-        // Sky gradient: crisp Rayleigh zenith -> mid cerulean -> aerial perspective horizon
-        float midMix = smoothstep(0.0, 0.28, h);
-        float zenMix = smoothstep(0.18, 0.86, h);
+        // Rayleigh zenith-to-horizon scattering with clean tropical horizon clarity
+        float midMix = smoothstep(0.0, 0.25, h);
+        float zenMix = smoothstep(0.16, 0.84, h);
         vec3 skyCol = mix(uHorizonColor, uMidColor, midMix);
         skyCol = mix(skyCol, uZenithColor, zenMix);
 
-        // Warm directional atmospheric scattering towards sun azimuth near horizon
+        // Warm Mie atmospheric scattering towards sun azimuth near horizon
         float sunCos = max(dot(dir, sunD), 0.0);
-        float horizonBand = 1.0 - smoothstep(0.0, 0.44, h);
-        vec3 warmHorizonCol = mix(vec3(1.0, 0.90, 0.76), vec3(0.10, 0.16, 0.28), night);
-        skyCol = mix(skyCol, warmHorizonCol, pow(sunCos, 3.0) * horizonBand * mix(0.24, 0.06, night));
+        float horizonBand = 1.0 - smoothstep(0.0, 0.42, h);
+        vec3 warmHorizonCol = mix(vec3(1.0, 0.91, 0.78), vec3(0.10, 0.16, 0.28), night);
+        skyCol = mix(skyCol, warmHorizonCol, pow(sunCos, 3.2) * horizonBand * mix(0.25, 0.06, night));
 
-        // Sun aureole + disc (day) or crisp moon disc + halo (night)
-        float scatter = pow(sunCos, 5.0) * horizonBand * 0.14;
-        float halo = pow(sunCos, 18.0) * 0.16 + pow(sunCos, 160.0) * 0.44;
-        float disc = smoothstep(0.99935, 0.99975, sunCos) * 1.25;
+        // Sun aureole + crisp solar disc (day) or moon disc + halo (night)
+        float scatter = pow(sunCos, 4.5) * horizonBand * 0.14;
+        float halo = pow(sunCos, 16.0) * 0.15 + pow(sunCos, 140.0) * 0.42;
+        float disc = smoothstep(0.99935, 0.99976, sunCos) * 1.28;
         vec3 dayGlow = vec3(1.0, 0.93, 0.82) * (halo + scatter) + vec3(1.0, 0.98, 0.92) * disc;
         vec3 nightGlow = vec3(0.45, 0.62, 0.95) * (pow(sunCos, 24.0) * 0.15)
           + vec3(0.86, 0.92, 1.0) * (smoothstep(0.9992, 0.99965, sunCos) * 0.95);
         skyCol += mix(dayGlow, nightGlow, night);
 
-        // Dual-layer clouds scaled by uCloudDetail (0 = ultra-fast, 0.5 = mid, 1.0 = full)
+        // Volumetric-lit dual-layer clouds scaled by uCloudDetail (0 = ultra-fast, 0.5 = mid, 1.0 = full)
         float totalCloud = 0.0;
-        if (dir.y > 0.02) {
-          float horizonFade = smoothstep(0.02, 0.20, dir.y);
-          vec2 uv = dir.xz / (dir.y + 0.16);
-          vec2 drift = vec2(uTime * 0.0030, uTime * 0.0015);
+        if (dir.y > 0.015) {
+          float horizonFade = smoothstep(0.015, 0.19, dir.y);
+          // Slight perspective dome curvature so clouds recede naturally at the horizon
+          float projScale = 1.0 / (dir.y + 0.15);
+          vec2 uv = dir.xz * projScale;
+          vec2 drift = vec2(uTime * 0.0028, uTime * 0.0014);
 
-          vec3 dayCloudShadow = vec3(0.66, 0.76, 0.88);
-          vec3 dayCloudBright = vec3(1.02, 0.99, 0.95);
-          vec3 nightCloudShadow = vec3(0.05, 0.08, 0.15);
+          vec3 dayCloudShadow = vec3(0.62, 0.72, 0.85);
+          vec3 dayCloudMid = vec3(0.88, 0.92, 0.96);
+          vec3 dayCloudBright = vec3(1.03, 1.00, 0.95);
+          vec3 nightCloudShadow = vec3(0.04, 0.07, 0.14);
           vec3 nightCloudBright = vec3(0.14, 0.20, 0.32);
+
           vec3 cloudShadow = mix(dayCloudShadow, nightCloudShadow, night);
           vec3 cloudBright = mix(dayCloudBright, nightCloudBright, night);
 
           if (uCloudDetail < 0.25) {
-            float raw = fbm2(uv * 1.06 + drift);
+            float raw = fbm2(uv * 1.04 + drift);
             float cloudMask = smoothstep(0.56, 0.78, raw) * horizonFade;
             float wispEdge = smoothstep(0.49, 0.64, raw) * 0.22 * horizonFade;
             float cumulusCover = clamp(cloudMask + wispEdge * (1.0 - cloudMask), 0.0, 0.88);
@@ -151,41 +155,53 @@ export function createSunnyBlueSkyDome(
           } else if (uCloudDetail < 0.75) {
             float warp = fbm2(uv * 0.56 + drift * 0.62);
             float raw = fbm4(uv * 1.06 + vec2(warp * 0.52, -warp * 0.40) + drift);
-            float cloudMask = smoothstep(0.58, 0.78, raw) * horizonFade;
-            float wispEdge = smoothstep(0.51, 0.66, raw) * 0.24 * horizonFade;
+            float cloudMask = smoothstep(0.57, 0.77, raw) * horizonFade;
+            float wispEdge = smoothstep(0.50, 0.66, raw) * 0.24 * horizonFade;
             float cumulusCover = clamp(cloudMask + wispEdge * (1.0 - cloudMask), 0.0, 0.90);
             float forwardScatter = pow(sunCos, 6.0) * (1.0 - cloudMask * 0.55) * 0.30;
-            float shade = clamp(0.46 + 0.38 * raw + forwardScatter, 0.0, 1.08);
+            float shade = clamp(0.44 + 0.40 * raw + forwardScatter, 0.0, 1.08);
             vec3 cumulusCol = mix(cloudShadow, cloudBright, clamp(shade, 0.0, 1.0));
             skyCol = mix(skyCol, cumulusCol, cumulusCover * mix(0.94, 0.58, night));
             totalCloud = cumulusCover;
           } else {
+            // High feathery cirrus streaks
             vec2 uvHigh = dir.xz / (dir.y + 0.24);
-            vec2 driftHigh = vec2(uTime * 0.0018, uTime * 0.0010);
-            float cirrusNoise = fbm4(uvHigh * vec2(1.4, 3.2) + driftHigh);
-            float cirrusMask = smoothstep(0.58, 0.82, cirrusNoise) * 0.24 * horizonFade;
+            vec2 driftHigh = vec2(uTime * 0.0016, uTime * 0.0009);
+            float cirrusWarp = fbm2(uvHigh * 0.75 + driftHigh);
+            float cirrusNoise = fbm4(uvHigh * vec2(1.35, 3.1) + vec2(cirrusWarp * 0.35, 0.0) + driftHigh);
+            float cirrusMask = smoothstep(0.57, 0.82, cirrusNoise) * 0.24 * horizonFade;
 
-            float warp = fbm4(uv * 0.56 + drift * 0.62);
-            float raw = fbm4(uv * 1.06 + vec2(warp * 0.52, -warp * 0.40) + drift);
-            float detail = fbm4(uv * 2.85 - drift * 1.10);
-            // Directional derivative sample toward the sun for realistic lit upper faces vs cooler cloud bases
-            vec2 sunStep = normalize(vec2(sunD.x, sunD.z) + vec2(0.0001)) * 0.055;
-            float rawSun = fbm4((uv + sunStep) * 1.06 + vec2(warp * 0.52, -warp * 0.40) + drift);
+            // Main cumulus layer with anisotropic directional sun-marching derivative
+            float warp = fbm4(uv * 0.54 + drift * 0.62);
+            vec2 cUv = uv * 1.04 + vec2(warp * 0.54, -warp * 0.42) + drift;
+            float raw = fbm4(cUv);
+            float detail = fbm4(uv * 2.95 - drift * 1.10);
+
+            vec2 sunStep = normalize(vec2(sunD.x, sunD.z) + vec2(0.0001)) * 0.062;
+            float rawSunA = fbm4(cUv + sunStep);
+            float rawSunB = fbm4(cUv + sunStep * 2.2);
 
             float cumulusField = raw * 0.72 + detail * 0.28;
-            float cloudMask = smoothstep(0.58, 0.78, cumulusField) * horizonFade;
-            float wispEdge = smoothstep(0.51, 0.66, cumulusField) * 0.24 * horizonFade;
-            float cumulusCover = clamp(cloudMask + wispEdge * (1.0 - cloudMask), 0.0, 0.90);
+            float cloudMask = smoothstep(0.56, 0.77, cumulusField) * horizonFade;
+            float wispEdge = smoothstep(0.49, 0.65, cumulusField) * 0.26 * horizonFade;
+            float cumulusCover = clamp(cloudMask + wispEdge * (1.0 - cloudMask), 0.0, 0.92);
 
-            float lightSlope = clamp((raw - rawSun) * 3.4 + 0.52, 0.0, 1.0);
-            float forwardScatter = pow(sunCos, 6.0) * (1.0 - cloudMask * 0.55) * 0.30;
-            float shade = clamp(0.45 * lightSlope + 0.35 * detail + 0.22 + forwardScatter, 0.0, 1.08);
+            // Beer-Lambert-inspired directional optical depth + silver-lining rim
+            float opticalShadow = clamp((rawSunA * 0.65 + rawSunB * 0.35) - raw, -0.35, 0.35);
+            float lightSlope = clamp(0.54 - opticalShadow * 3.1, 0.0, 1.0);
+            float silverLining = pow(sunCos, 7.0) * (1.0 - cloudMask * 0.62) * 0.36;
+            float baseShade = clamp(0.42 * lightSlope + 0.38 * detail + 0.18 + silverLining, 0.0, 1.08);
 
-            vec3 cumulusCol = mix(cloudShadow, cloudBright, clamp(shade, 0.0, 1.0));
-            vec3 cirrusCol = mix(vec3(0.92, 0.96, 1.0), vec3(0.14, 0.20, 0.34), night);
+            vec3 cumulusCol = mix(cloudShadow, mix(dayCloudMid, cloudBright, clamp(baseShade, 0.0, 1.0)), clamp(baseShade, 0.0, 1.0));
+            if (night > 0.01) {
+              cumulusCol = mix(cumulusCol, mix(nightCloudShadow, nightCloudBright, clamp(baseShade, 0.0, 1.0)), night);
+            }
+            // Distant clouds blend subtly with aerial horizon haze
+            cumulusCol = mix(uHorizonColor, cumulusCol, smoothstep(0.015, 0.22, dir.y));
+            vec3 cirrusCol = mix(vec3(0.93, 0.96, 1.0), vec3(0.14, 0.20, 0.34), night);
 
-            skyCol = mix(skyCol, cirrusCol, cirrusMask * mix(0.85, 0.45, night));
-            skyCol = mix(skyCol, cumulusCol, cumulusCover * mix(0.94, 0.58, night));
+            skyCol = mix(skyCol, cirrusCol, cirrusMask * mix(0.84, 0.45, night));
+            skyCol = mix(skyCol, cumulusCol, cumulusCover * mix(0.95, 0.58, night));
             totalCloud = max(cumulusCover, cirrusMask);
           }
         }
@@ -207,9 +223,9 @@ export function createSunnyBlueSkyDome(
           }
         }
 
-        // Subtle atmospheric horizon band grounding far terrain into the sky
-        float lowRim = smoothstep(0.08, -0.02, dir.y);
-        skyCol = mix(skyCol, uHorizonColor, lowRim * 0.65);
+        // Atmospheric horizon mist grounding distant mountains seamlessly into FogExp2
+        float lowRim = smoothstep(0.085, -0.02, dir.y);
+        skyCol = mix(skyCol, uHorizonColor, lowRim * 0.72);
 
         gl_FragColor = vec4(skyCol, 1.0);
         if (uInlineOutput > 0.5) {

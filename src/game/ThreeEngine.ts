@@ -1123,11 +1123,11 @@ export class ThreeEngine {
 
       const gtaoPass = new GTAOPass(this.scene, this.camera, width, height);
       gtaoPass.output = GTAOPass.OUTPUT.Default;
-      gtaoPass.blendIntensity = 0.48;
+      gtaoPass.blendIntensity = 0.44;
       gtaoPass.updateGtaoMaterial({
-        radius: 0.85,
+        radius: 0.9,
         distanceExponent: 1.5,
-        thickness: 1.35,
+        thickness: 1.25,
         scale: 1.0,
         samples: 8,
         distanceFallOff: 1.0,
@@ -1146,9 +1146,9 @@ export class ThreeEngine {
 
       const bloomPass = new UnrealBloomPass(
         new THREE.Vector2(width, height),
-        0.11,
-        0.28,
-        0.94,
+        0.08,
+        0.3,
+        0.95,
       );
       composer.addPass(bloomPass);
       this.bloomPass = bloomPass;
@@ -1256,7 +1256,7 @@ export class ThreeEngine {
     this.syncSkyDomeScale();
 
     // Warm Crisp Sun Key Light with player-following shadow frustum
-    const sunLight = new THREE.DirectionalLight(0xfff3de, 2.58);
+    const sunLight = new THREE.DirectionalLight(0xfff2dc, 2.52);
     sunLight.position.copy(this.sunDir).multiplyScalar(155);
     sunLight.castShadow = !this.isSoftwareGl;
     sunLight.shadow.mapSize.width = this.isSoftwareGl ? 1024 : 2048;
@@ -1268,21 +1268,21 @@ export class ThreeEngine {
     sunLight.shadow.camera.right = d;
     sunLight.shadow.camera.top = d;
     sunLight.shadow.camera.bottom = -d;
-    sunLight.shadow.bias = -0.00045;
-    sunLight.shadow.normalBias = 0.024;
-    sunLight.shadow.radius = 2.2;
+    sunLight.shadow.bias = -0.00038;
+    sunLight.shadow.normalBias = 0.022;
+    sunLight.shadow.radius = 2.0;
     this.scene.add(sunLight);
     this.scene.add(sunLight.target);
     this.sunLight = sunLight;
 
     // Opposite sky-fill rim light so shadowed facades retain crisp architectural volume
-    const skyFillLight = new THREE.DirectionalLight(0x9ecbff, 0.48);
+    const skyFillLight = new THREE.DirectionalLight(0x9bcaff, 0.46);
     skyFillLight.position.set(-this.sunDir.x * 80, 58, -this.sunDir.z * 80);
     this.scene.add(skyFillLight);
     this.skyFillLight = skyFillLight;
 
     // Rich Sky Blue / Earth Bounce Hemisphere Fill
-    const hemi = new THREE.HemisphereLight(0x7fbcf4, 0x7a6049, 0.94);
+    const hemi = new THREE.HemisphereLight(0x82bdf2, 0x7a624a, 0.92);
     this.scene.add(hemi);
     this.hemiLight = hemi;
   }
@@ -1337,11 +1337,19 @@ export class ThreeEngine {
         vertexColors: true,
         roughness: 0.94,
         metalness: 0.0,
-        envMapIntensity: 0.28,
+        envMapIntensity: 0.24,
       }),
       textures.rockMap,
       textures.rockNormal,
       textures.rockRoughness,
+      {
+        grassMap: textures.grassHillMap,
+        grassNormal: textures.grassHillNormal,
+        caneFloorMap: textures.caneGroundMap,
+        caneFloorNormal: textures.caneGroundNormal,
+        dirtMap: textures.dirtRoadMap,
+        dirtNormal: textures.dirtRoadNormal,
+      },
     );
     this.terrainMat = terrainMat;
     disposables.push(terrainMat);
@@ -5233,19 +5241,19 @@ export class ThreeEngine {
   private applyDaylightRig(): void {
     this.renderer.toneMappingExposure = 1.03;
     if (this.sunLight) {
-      this.sunLight.color.setHex(0xfff3de);
-      this.sunLight.intensity = 2.58;
+      this.sunLight.color.setHex(0xfff2dc);
+      this.sunLight.intensity = 2.52;
     }
     if (this.skyFillLight) {
-      this.skyFillLight.color.setHex(0x9ecbff);
-      this.skyFillLight.intensity = 0.48;
+      this.skyFillLight.color.setHex(0x9bcaff);
+      this.skyFillLight.intensity = 0.46;
     }
     if (this.hemiLight) {
-      this.hemiLight.color.setHex(0x7fbcf4);
-      this.hemiLight.groundColor.setHex(0x7a6049);
-      this.hemiLight.intensity = 0.94;
+      this.hemiLight.color.setHex(0x82bdf2);
+      this.hemiLight.groundColor.setHex(0x7a624a);
+      this.hemiLight.intensity = 0.92;
     }
-    this.scene.environmentIntensity = 0.78;
+    this.scene.environmentIntensity = 0.72;
   }
 
   public unlockAudio(): void {

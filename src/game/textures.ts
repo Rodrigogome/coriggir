@@ -15,6 +15,11 @@ export interface ProceduralTextureSet {
   dirtPitchMap: THREE.CanvasTexture;
   dirtPitchNormal: THREE.CanvasTexture;
   grassHillMap: THREE.CanvasTexture;
+  grassHillNormal: THREE.CanvasTexture;
+  grassHillRoughness: THREE.CanvasTexture;
+  caneGroundMap: THREE.CanvasTexture;
+  caneGroundNormal: THREE.CanvasTexture;
+  caneGroundRoughness: THREE.CanvasTexture;
   terrainDetailMap: THREE.CanvasTexture;
   terrainBumpMap: THREE.CanvasTexture;
   rockMap: THREE.CanvasTexture;
@@ -96,6 +101,75 @@ function configureTexture(
   return tex;
 }
 
+function hashGrid(ix: number, iy: number, period: number, seed: number): number {
+  const px = ((ix % period) + period) % period;
+  const py = ((iy % period) + period) % period;
+  let h = (px * 374761393 + py * 668265263 + seed * 1442695041) | 0;
+  h = ((h ^ (h >>> 13)) * 1274126177) | 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+}
+
+function tileableValueNoise(u: number, v: number, period: number, seed: number): number {
+  const x = u * period;
+  const y = v * period;
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const a = hashGrid(ix, iy, period, seed);
+  const b = hashGrid(ix + 1, iy, period, seed);
+  const c = hashGrid(ix, iy + 1, period, seed);
+  const d = hashGrid(ix + 1, iy + 1, period, seed);
+  return (a * (1 - ux) + b * ux) * (1 - uy) + (c * (1 - ux) + d * ux) * uy;
+}
+
+function tileableFbm(
+  u: number,
+  v: number,
+  basePeriod: number,
+  octaves: number,
+  seed: number,
+): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let p = basePeriod;
+  for (let o = 0; o < octaves; o++) {
+    sum += amp * tileableValueNoise(u, v, p, seed + o * 97);
+    norm += amp;
+    amp *= 0.5;
+    p *= 2;
+  }
+  return sum / norm;
+}
+
+/**
+ * Helper to stamp seamless wrapped shapes across all 3x3 periodic offsets when near edges.
+ */
+function fillWrapped(
+  size: number,
+  x: number,
+  y: number,
+  margin: number,
+  draw: (ox: number, oy: number) => void,
+): void {
+  draw(x, y);
+  const nearL = x < margin;
+  const nearR = x > size - margin;
+  const nearT = y < margin;
+  const nearB = y > size - margin;
+  if (nearL) draw(x + size, y);
+  if (nearR) draw(x - size, y);
+  if (nearT) draw(x, y + size);
+  if (nearB) draw(x, y - size);
+  if (nearL && nearT) draw(x + size, y + size);
+  if (nearR && nearT) draw(x - size, y + size);
+  if (nearL && nearB) draw(x + size, y - size);
+  if (nearR && nearB) draw(x - size, y - size);
+}
+
 /**
  * Converts a grayscale height canvas into a tangent-space normal map via 3x3 Sobel filter.
  */
@@ -160,7 +234,7 @@ function heightCanvasToNormalTexture(
 }
 
 /**
- * Applies fast pixel-buffer micro-grain directly via ImageData (100x faster than thousands of fillRect calls).
+ * Applies fast pixel-buffer micro-grain directly via ImageData.
  */
 function applyFastGrain(
   canvas: HTMLCanvasElement,
@@ -200,54 +274,68 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const [aspC, aspCtx] = makeCanvas(512, 512);
   const [aspBC, aspBCtx] = makeCanvas(512, 512);
   const [aspRC, aspRCtx] = makeCanvas(512, 512);
-  aspCtx.fillStyle = '#40454d';
-  aspCtx.fillRect(0, 0, 512, 512);
-  aspBCtx.fillStyle = '#808080';
-  aspBCtx.fillRect(0, 0, 512, 512);
-  aspRCtx.fillStyle = '#dcdcdc'; // ~0.86 base roughness
-  aspRCtx.fillRect(0, 0, 512, 512);
+  {
+    const aspImg = aspCtx.createImageData(512, 512);
+    const aspBImg = aspBCtx.createImageData(512, 512);
+    const aspRImg = aspRCtx.createImageData(512, 512);
+    const ad = aspImg.data;
+    const bd = aspBImg.data;
+    const rd = aspRImg.data;
+    for (let y = 0; y < 512; y++) {
+      const v = y / 512;
+      for (let x = 0; x < 512; x++) {
+        const u = x / 512;
+        const macro = tileableFbm(u, v, 4, 3, 111);
+        const micro = tileableValueNoise(u, v, 96, 113);
+        const pebble = tileableValueNoise(u, v, 192, 117);
+        const edgeWear = Math.exp(-Math.pow(Math.min(u, 1 - u) * 14, 2));
+        const trackL = Math.exp(-Math.pow((u - 0.23) * 11, 2));
+        const trackR = Math.exp(-Math.pow((u - 0.77) * 11, 2));
+        const track = Math.max(trackL, trackR);
 
-  // Subtle asphalt patching & worn aggregate variation
-  for (let p = 0; p < 28; p++) {
-    const shade = 52 + Math.floor(rand() * 24);
-    aspCtx.fillStyle = `rgba(${shade},${shade + 2},${shade + 5},0.18)`;
-    aspCtx.beginPath();
-    aspCtx.ellipse(rand() * 512, rand() * 512, 18 + rand() * 44, 14 + rand() * 34, rand() * Math.PI, 0, Math.PI * 2);
-    aspCtx.fill();
+        const lum = 54 + macro * 18 + (micro - 0.5) * 16 + (pebble > 0.74 ? 10 : 0) - track * 10;
+        const dustMix = edgeWear * 0.28;
+        const idx = (y * 512 + x) * 4;
+        ad[idx] = Math.round(THREE.MathUtils.lerp(lum, 126, dustMix));
+        ad[idx + 1] = Math.round(THREE.MathUtils.lerp(lum + 2, 116, dustMix));
+        ad[idx + 2] = Math.round(THREE.MathUtils.lerp(lum + 5, 102, dustMix));
+        ad[idx + 3] = 255;
+
+        const hVal = Math.round(122 + (micro - 0.5) * 42 + (pebble > 0.72 ? 28 : -8));
+        bd[idx] = bd[idx + 1] = bd[idx + 2] = Math.max(0, Math.min(255, hVal));
+        bd[idx + 3] = 255;
+
+        const rVal = Math.round(224 - track * 34 + (micro - 0.5) * 20);
+        rd[idx] = rd[idx + 1] = rd[idx + 2] = Math.max(150, Math.min(248, rVal));
+        rd[idx + 3] = 255;
+      }
+    }
+    aspCtx.putImageData(aspImg, 0, 0);
+    aspBCtx.putImageData(aspBImg, 0, 0);
+    aspRCtx.putImageData(aspRImg, 0, 0);
   }
-  applyFastGrain(aspC, 22, 2, 101);
-  applyFastGrain(aspBC, 36, 2, 102);
-  applyFastGrain(aspC, 12, 1, 103);
-  applyFastGrain(aspRC, 18, 2, 104);
-
-  // Subtle shoulder curb-dust fade along street edges & worn rubber wheel tracks
-  const aspEdgeL = aspCtx.createLinearGradient(0, 0, 32, 0);
-  aspEdgeL.addColorStop(0, 'rgba(138, 124, 106, 0.22)');
-  aspEdgeL.addColorStop(1, 'rgba(138, 124, 106, 0)');
-  aspCtx.fillStyle = aspEdgeL;
-  aspCtx.fillRect(0, 0, 32, 512);
-  const aspEdgeR = aspCtx.createLinearGradient(480, 0, 512, 0);
-  aspEdgeR.addColorStop(0, 'rgba(138, 124, 106, 0)');
-  aspEdgeR.addColorStop(1, 'rgba(138, 124, 106, 0.22)');
-  aspCtx.fillStyle = aspEdgeR;
-  aspCtx.fillRect(480, 0, 32, 512);
-
-  // Wheel track polish (slightly smoother & darker rubber wear)
-  aspCtx.fillStyle = 'rgba(22, 25, 30, 0.16)';
-  aspCtx.fillRect(72, 0, 96, 512);
-  aspCtx.fillRect(344, 0, 96, 512);
-  aspRCtx.fillStyle = 'rgba(176, 176, 176, 0.48)';
-  aspRCtx.fillRect(72, 0, 96, 512);
-  aspRCtx.fillRect(344, 0, 96, 512);
-
-  // Sealed tar hairline cracks (darker albedo, slight ridge in height, glossy tar roughness)
+  // Subtle repaired asphalt patches & hairline tar cracks
+  for (let p = 0; p < 16; p++) {
+    const shade = 44 + Math.floor(rand() * 18);
+    aspCtx.fillStyle = `rgba(${shade},${shade + 2},${shade + 4},0.16)`;
+    const px = rand() * 512;
+    const py = rand() * 512;
+    const rx = 18 + rand() * 36;
+    const ry = 14 + rand() * 28;
+    const rot = rand() * Math.PI;
+    fillWrapped(512, px, py, 48, (ox, oy) => {
+      aspCtx.beginPath();
+      aspCtx.ellipse(ox, oy, rx, ry, rot, 0, Math.PI * 2);
+      aspCtx.fill();
+    });
+  }
   for (let c = 0; c < 6; c++) {
     let cx = rand() * 512;
     let cy = rand() * 512;
     const pts: Array<[number, number]> = [[cx, cy]];
     for (let s = 0; s < 6; s++) {
-      cx += (rand() - 0.5) * 46;
-      cy += 20 + rand() * 34;
+      cx += (rand() - 0.5) * 38;
+      cy += 18 + rand() * 28;
       pts.push([cx, cy]);
     }
     const strokePts = (ctx: CanvasRenderingContext2D, strokeStyle: string, lw: number) => {
@@ -258,46 +346,56 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
       ctx.stroke();
     };
-    strokePts(aspCtx, 'rgba(20, 22, 26, 0.50)', 2.4);
-    strokePts(aspBCtx, '#383838', 2.4);
-    strokePts(aspRCtx, '#7a7a7a', 2.8);
+    strokePts(aspCtx, 'rgba(20, 22, 26, 0.45)', 2.1);
+    strokePts(aspBCtx, '#343434', 2.2);
+    strokePts(aspRCtx, '#8a8a8a', 2.6);
   }
-  const asphaltMap = configureTexture(new THREE.CanvasTexture(aspC), maxAnisotropy, true, 1, 2);
-  const asphaltBump = configureTexture(new THREE.CanvasTexture(aspBC), maxAnisotropy, false, 1, 2);
-  const asphaltNormal = heightCanvasToNormalTexture(aspBC, 1.35, maxAnisotropy, 1, 2);
-  const asphaltRoughness = configureTexture(new THREE.CanvasTexture(aspRC), maxAnisotropy, false, 1, 2);
+  const asphaltMap = configureTexture(new THREE.CanvasTexture(aspC), maxAnisotropy, true, 1, 1);
+  const asphaltBump = configureTexture(new THREE.CanvasTexture(aspBC), maxAnisotropy, false, 1, 1);
+  const asphaltNormal = heightCanvasToNormalTexture(aspBC, 1.55, maxAnisotropy, 1, 1);
+  const asphaltRoughness = configureTexture(new THREE.CanvasTexture(aspRC), maxAnisotropy, false, 1, 1);
 
   // 2. Brazilian Sidewalk Concrete Slabs + Joint Normal + Roughness (512x512)
   const [swC, swCtx] = makeCanvas(512, 512);
   const [swBC, swBCtx] = makeCanvas(512, 512);
   const [swRC, swRCtx] = makeCanvas(512, 512);
-  swCtx.fillStyle = '#b9b2a4';
-  swCtx.fillRect(0, 0, 512, 512);
-  swBCtx.fillStyle = '#9a9a9a';
-  swBCtx.fillRect(0, 0, 512, 512);
-  swRCtx.fillStyle = '#e4e4e4';
-  swRCtx.fillRect(0, 0, 512, 512);
-  applyFastGrain(swC, 16, 2, 201);
-  applyFastGrain(swC, 10, 1, 203);
-  applyFastGrain(swBC, 24, 2, 202);
-  // Subtle damp/moss stains & pedestrian scuffs
-  for (let i = 0; i < 48; i++) {
-    const sx = rand() * 512;
-    const sy = rand() * 512;
-    const r = 10 + rand() * 28;
-    const g = 124 + Math.floor(rand() * 34);
-    swCtx.fillStyle = `rgba(${g - 4},${g},${g - 14},0.18)`;
-    swCtx.beginPath();
-    swCtx.arc(sx, sy, r, 0, Math.PI * 2);
-    swCtx.fill();
-    swRCtx.fillStyle = 'rgba(235,235,235,0.22)';
-    swRCtx.beginPath();
-    swRCtx.arc(sx, sy, r, 0, Math.PI * 2);
-    swRCtx.fill();
+  {
+    const swImg = swCtx.createImageData(512, 512);
+    const swBImg = swBCtx.createImageData(512, 512);
+    const swRImg = swRCtx.createImageData(512, 512);
+    const d = swImg.data;
+    const bd = swBImg.data;
+    const rd = swRImg.data;
+    for (let y = 0; y < 512; y++) {
+      const v = y / 512;
+      for (let x = 0; x < 512; x++) {
+        const u = x / 512;
+        const n = tileableFbm(u, v, 5, 3, 211);
+        const broom = tileableValueNoise(u * 0.25, v, 64, 213);
+        const fine = tileableValueNoise(u, v, 128, 217);
+        const idx = (y * 512 + x) * 4;
+        const base = 166 + (n - 0.5) * 28 + (broom - 0.5) * 10 + (fine - 0.5) * 12;
+        d[idx] = Math.round(base + 4);
+        d[idx + 1] = Math.round(base);
+        d[idx + 2] = Math.round(base - 10);
+        d[idx + 3] = 255;
+
+        const hVal = Math.round(142 + (broom - 0.5) * 26 + (fine - 0.5) * 22);
+        bd[idx] = bd[idx + 1] = bd[idx + 2] = Math.max(0, Math.min(255, hVal));
+        bd[idx + 3] = 255;
+
+        const rVal = Math.round(224 + (n - 0.5) * 22);
+        rd[idx] = rd[idx + 1] = rd[idx + 2] = Math.max(185, Math.min(248, rVal));
+        rd[idx + 3] = 255;
+      }
+    }
+    swCtx.putImageData(swImg, 0, 0);
+    swBCtx.putImageData(swBImg, 0, 0);
+    swRCtx.putImageData(swRImg, 0, 0);
   }
-  swCtx.strokeStyle = 'rgba(54, 50, 44, 0.58)';
+  swCtx.strokeStyle = 'rgba(62, 56, 48, 0.54)';
   swCtx.lineWidth = 4;
-  swBCtx.strokeStyle = '#3c3c3c';
+  swBCtx.strokeStyle = '#383838';
   swBCtx.lineWidth = 5;
   for (let p = 0; p <= 512; p += 128) {
     for (const targetCtx of [swCtx, swBCtx]) {
@@ -311,51 +409,69 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       targetCtx.stroke();
     }
   }
-  const sidewalkMap = configureTexture(new THREE.CanvasTexture(swC), maxAnisotropy, true, 1, 2);
-  const sidewalkNormal = heightCanvasToNormalTexture(swBC, 1.8, maxAnisotropy, 1, 2);
-  const sidewalkRoughness = configureTexture(new THREE.CanvasTexture(swRC), maxAnisotropy, false, 1, 2);
+  const sidewalkMap = configureTexture(new THREE.CanvasTexture(swC), maxAnisotropy, true, 1, 1);
+  const sidewalkNormal = heightCanvasToNormalTexture(swBC, 1.85, maxAnisotropy, 1, 1);
+  const sidewalkRoughness = configureTexture(new THREE.CanvasTexture(swRC), maxAnisotropy, false, 1, 1);
 
-  // 2b. Brazilian Estrada de Terra (512x512 packed ochre earth + pebbles + ruts + normal + roughness)
+  // 2b. Brazilian Estrada de Terra (512x512 packed red-ochre terra roxa + gravel pebbles + ruts)
   const [drC, drCtx] = makeCanvas(512, 512);
   const [drBC, drBCtx] = makeCanvas(512, 512);
   const [drRC, drRCtx] = makeCanvas(512, 512);
-  drCtx.fillStyle = '#8b573b';
-  drCtx.fillRect(0, 0, 512, 512);
-  drBCtx.fillStyle = '#868686';
-  drBCtx.fillRect(0, 0, 512, 512);
-  drRCtx.fillStyle = '#ededed';
-  drRCtx.fillRect(0, 0, 512, 512);
+  {
+    const drImg = drCtx.createImageData(512, 512);
+    const drBImg = drBCtx.createImageData(512, 512);
+    const drRImg = drRCtx.createImageData(512, 512);
+    const d = drImg.data;
+    const bd = drBImg.data;
+    const rd = drRImg.data;
+    for (let y = 0; y < 512; y++) {
+      const v = y / 512;
+      for (let x = 0; x < 512; x++) {
+        const u = x / 512;
+        const soilFbm = tileableFbm(u, v, 6, 4, 305);
+        const grit = tileableValueNoise(u, v, 112, 309);
+        const pebbles = tileableValueNoise(u, v, 72, 313);
+        const rutL = Math.exp(-Math.pow((u - 0.27) * 10, 2));
+        const rutR = Math.exp(-Math.pow((u - 0.73) * 10, 2));
+        const rut = Math.max(rutL, rutR);
+        const centerCrown = Math.exp(-Math.pow((u - 0.5) * 6, 2)) * (0.5 + 0.5 * pebbles);
+        const grassVerge = Math.max(0, 1 - Math.min(u, 1 - u) * 12);
 
-  drCtx.fillStyle = 'rgba(102, 58, 35, 0.36)';
-  drCtx.fillRect(96, 0, 88, 512);
-  drCtx.fillRect(328, 0, 88, 512);
-  drBCtx.fillStyle = '#626262';
-  drBCtx.fillRect(96, 0, 88, 512);
-  drBCtx.fillRect(328, 0, 88, 512);
-  drRCtx.fillStyle = '#cfcfcf';
-  drRCtx.fillRect(96, 0, 88, 512);
-  drRCtx.fillRect(328, 0, 88, 512);
+        const idx = (y * 512 + x) * 4;
+        let r = 136 + (soilFbm - 0.5) * 34 + (grit - 0.5) * 20 + centerCrown * 22 - rut * 22;
+        let g = 82 + (soilFbm - 0.5) * 24 + (grit - 0.5) * 14 + centerCrown * 16 - rut * 16;
+        let b = 52 + (soilFbm - 0.5) * 18 + (grit - 0.5) * 10 + centerCrown * 12 - rut * 10;
+        if (pebbles > 0.76) {
+          r += 24;
+          g += 20;
+          b += 16;
+        }
+        r = THREE.MathUtils.lerp(r, 82, grassVerge * 0.52);
+        g = THREE.MathUtils.lerp(g, 98, grassVerge * 0.52);
+        b = THREE.MathUtils.lerp(b, 48, grassVerge * 0.52);
 
-  drCtx.fillStyle = 'rgba(176, 122, 84, 0.24)';
-  drCtx.fillRect(204, 0, 104, 512);
+        d[idx] = Math.max(0, Math.min(255, Math.round(r)));
+        d[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));
+        d[idx + 2] = Math.max(0, Math.min(255, Math.round(b)));
+        d[idx + 3] = 255;
 
-  const edgeGradL = drCtx.createLinearGradient(0, 0, 56, 0);
-  edgeGradL.addColorStop(0, 'rgba(84, 96, 52, 0.45)');
-  edgeGradL.addColorStop(1, 'rgba(84, 96, 52, 0)');
-  drCtx.fillStyle = edgeGradL;
-  drCtx.fillRect(0, 0, 56, 512);
-  const edgeGradR = drCtx.createLinearGradient(456, 0, 512, 0);
-  edgeGradR.addColorStop(0, 'rgba(84, 96, 52, 0)');
-  edgeGradR.addColorStop(1, 'rgba(84, 96, 52, 0.45)');
-  drCtx.fillStyle = edgeGradR;
-  drCtx.fillRect(456, 0, 56, 512);
+        const hVal = 134 + (soilFbm - 0.5) * 38 + (grit - 0.5) * 30 + (pebbles > 0.74 ? 32 : 0) - rut * 32;
+        bd[idx] = bd[idx + 1] = bd[idx + 2] = Math.max(0, Math.min(255, Math.round(hVal)));
+        bd[idx + 3] = 255;
 
-  applyFastGrain(drC, 26, 2, 301);
-  applyFastGrain(drBC, 38, 2, 302);
-  const dirtRoadMap = configureTexture(new THREE.CanvasTexture(drC), maxAnisotropy, true, 1, 2);
-  const dirtRoadBump = configureTexture(new THREE.CanvasTexture(drBC), maxAnisotropy, false, 1, 2);
-  const dirtRoadNormal = heightCanvasToNormalTexture(drBC, 1.75, maxAnisotropy, 1, 2);
-  const dirtRoadRoughness = configureTexture(new THREE.CanvasTexture(drRC), maxAnisotropy, false, 1, 2);
+        const rVal = 236 - rut * 28 + (grit - 0.5) * 14;
+        rd[idx] = rd[idx + 1] = rd[idx + 2] = Math.max(185, Math.min(250, Math.round(rVal)));
+        rd[idx + 3] = 255;
+      }
+    }
+    drCtx.putImageData(drImg, 0, 0);
+    drBCtx.putImageData(drBImg, 0, 0);
+    drRCtx.putImageData(drRImg, 0, 0);
+  }
+  const dirtRoadMap = configureTexture(new THREE.CanvasTexture(drC), maxAnisotropy, true, 1, 1);
+  const dirtRoadBump = configureTexture(new THREE.CanvasTexture(drBC), maxAnisotropy, false, 1, 1);
+  const dirtRoadNormal = heightCanvasToNormalTexture(drBC, 1.9, maxAnisotropy, 1, 1);
+  const dirtRoadRoughness = configureTexture(new THREE.CanvasTexture(drRC), maxAnisotropy, false, 1, 1);
 
   // 3. Campinho de Terra (512x512) + Normal
   const [dpC, dpCtx] = makeCanvas(512, 512);
@@ -366,9 +482,8 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   dpBCtx.fillRect(0, 0, 512, 512);
   applyFastGrain(dpC, 24, 3, 401);
   applyFastGrain(dpBC, 34, 3, 402);
-  // Worn turf edges & scuffed goalmouth dust
   const grad = dpCtx.createRadialGradient(256, 256, 20, 256, 256, 210);
-  grad.addColorStop(0, 'rgba(176, 114, 78, 0.32)');
+  grad.addColorStop(0, 'rgba(176, 114, 78, 0.34)');
   grad.addColorStop(1, 'rgba(120, 62, 36, 0)');
   dpCtx.fillStyle = grad;
   dpCtx.fillRect(0, 0, 512, 512);
@@ -387,131 +502,259 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const dirtPitchMap = configureTexture(new THREE.CanvasTexture(dpC), maxAnisotropy, true, 1, 1, true);
   const dirtPitchNormal = heightCanvasToNormalTexture(dpBC, 1.4, maxAnisotropy, 1, 1, true);
 
-  // 4. Tropical Grass / Park Meadow (512x512 desaturated natural green)
+  // 4. Crisp Seamless Tropical Meadow / Pasture / Arena Grass Map + Normal + Roughness (512x512)
   const [grC, grCtx] = makeCanvas(512, 512);
-  grCtx.fillStyle = '#4e6c38';
-  grCtx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 180; i++) {
-    grCtx.fillStyle = i % 2 === 0 ? 'rgba(94, 118, 58, 0.22)' : 'rgba(54, 78, 38, 0.22)';
-    grCtx.beginPath();
-    grCtx.arc(rand() * 512, rand() * 512, 10 + rand() * 24, 0, Math.PI * 2);
-    grCtx.fill();
-  }
-  applyFastGrain(grC, 22, 2, 501);
-  const grassHillMap = configureTexture(new THREE.CanvasTexture(grC), maxAnisotropy, true, 24, 24);
+  const [grBC, grBCtx] = makeCanvas(512, 512);
+  const [grRC, grRCtx] = makeCanvas(512, 512);
+  {
+    const grImg = grCtx.createImageData(512, 512);
+    const grBImg = grBCtx.createImageData(512, 512);
+    const grRImg = grRCtx.createImageData(512, 512);
+    const gd = grImg.data;
+    const gbd = grBImg.data;
+    const grd = grRImg.data;
+    for (let y = 0; y < 512; y++) {
+      const v = y / 512;
+      for (let x = 0; x < 512; x++) {
+        const u = x / 512;
+        const soilPatch = tileableFbm(u, v, 5, 3, 503);
+        const tuft = tileableFbm(u, v, 24, 3, 509);
+        const fine = tileableValueNoise(u, v, 144, 521);
+        const idx = (y * 512 + x) * 4;
+        const dryMix = THREE.MathUtils.clamp((soilPatch - 0.56) * 2.1, 0, 0.55);
+        const r = THREE.MathUtils.lerp(144 + tuft * 34 + (fine - 0.5) * 18, 178, dryMix);
+        const g = THREE.MathUtils.lerp(174 + tuft * 44 + (fine - 0.5) * 22, 162, dryMix * 0.72);
+        const b = THREE.MathUtils.lerp(116 + tuft * 22 + (fine - 0.5) * 14, 108, dryMix);
+        gd[idx] = Math.max(0, Math.min(255, Math.round(r)));
+        gd[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));
+        gd[idx + 2] = Math.max(0, Math.min(255, Math.round(b)));
+        gd[idx + 3] = 255;
 
-  // 4b. Multi-Biome Terrain Detail + Bump (512x512)
+        const hVal = Math.round(112 + tuft * 72 + (fine - 0.5) * 44);
+        gbd[idx] = gbd[idx + 1] = gbd[idx + 2] = Math.max(0, Math.min(255, hVal));
+        gbd[idx + 3] = 255;
+
+        const rVal = Math.round(224 + (1 - tuft) * 22);
+        grd[idx] = grd[idx + 1] = grd[idx + 2] = Math.max(196, Math.min(248, rVal));
+        grd[idx + 3] = 255;
+      }
+    }
+    grCtx.putImageData(grImg, 0, 0);
+    grBCtx.putImageData(grBImg, 0, 0);
+    grRCtx.putImageData(grRImg, 0, 0);
+  }
+  // Crisp overlapping wrapped grass blades (neutral sunlit luminance so terrain vertexColors tint naturally!)
+  for (let i = 0; i < 2400; i++) {
+    const gx = rand() * 512;
+    const gy = rand() * 512;
+    const ang = -Math.PI * 0.5 + (rand() - 0.5) * 1.45;
+    const len = 5 + rand() * 9;
+    const tipX = Math.cos(ang) * len;
+    const tipY = Math.sin(ang) * len;
+    const lum = 165 + Math.floor(rand() * 75);
+    const isDry = rand() > 0.84;
+    const col = isDry
+      ? `rgba(${Math.min(255, lum + 18)},${lum},${Math.floor(lum * 0.68)},0.48)`
+      : `rgba(${Math.floor(lum * 0.84)},${Math.min(255, lum + 14)},${Math.floor(lum * 0.68)},0.52)`;
+    const hLum = 135 + Math.floor(rand() * 95);
+    fillWrapped(512, gx, gy, 16, (ox, oy) => {
+      grCtx.strokeStyle = col;
+      grCtx.lineWidth = 1.2 + rand() * 0.8;
+      grCtx.beginPath();
+      grCtx.moveTo(ox, oy);
+      grCtx.lineTo(ox + tipX, oy + tipY);
+      grCtx.stroke();
+
+      grBCtx.strokeStyle = `rgb(${hLum},${hLum},${hLum})`;
+      grBCtx.lineWidth = 1.4;
+      grBCtx.beginPath();
+      grBCtx.moveTo(ox, oy);
+      grBCtx.lineTo(ox + tipX, oy + tipY);
+      grBCtx.stroke();
+    });
+  }
+  const grassHillMap = configureTexture(new THREE.CanvasTexture(grC), maxAnisotropy, true, 1, 1);
+  const grassHillNormal = heightCanvasToNormalTexture(grBC, 2.05, maxAnisotropy, 1, 1);
+  const grassHillRoughness = configureTexture(new THREE.CanvasTexture(grRC), maxAnisotropy, false, 1, 1);
+
+  // 4a. Canavial Ground Floor Map + Normal + Roughness (512x512: dark tropical soil + coarse grass tufts + dry sugarcane straw mulch "palhada")
+  const [cgC, cgCtx] = makeCanvas(512, 512);
+  const [cgBC, cgBCtx] = makeCanvas(512, 512);
+  const [cgRC, cgRCtx] = makeCanvas(512, 512);
+  {
+    const cgImg = cgCtx.createImageData(512, 512);
+    const cgBImg = cgBCtx.createImageData(512, 512);
+    const cgRImg = cgRCtx.createImageData(512, 512);
+    const d = cgImg.data;
+    const bd = cgBImg.data;
+    const rd = cgRImg.data;
+    for (let y = 0; y < 512; y++) {
+      const v = y / 512;
+      for (let x = 0; x < 512; x++) {
+        const u = x / 512;
+        const soilFbm = tileableFbm(u, v, 6, 4, 541);
+        const tuftNoise = tileableFbm(u, v, 20, 3, 547);
+        const micro = tileableValueNoise(u, v, 140, 557);
+        const idx = (y * 512 + x) * 4;
+        // Neutralized organic soil + moss-green grass base that multiplies cleanly with terrain vertexColors
+        const tuftMix = THREE.MathUtils.clamp((tuftNoise - 0.42) * 2.2, 0, 1);
+        const r = THREE.MathUtils.lerp(132 + (soilFbm - 0.5) * 32, 146, tuftMix) + (micro - 0.5) * 18;
+        const g = THREE.MathUtils.lerp(118 + (soilFbm - 0.5) * 28, 184, tuftMix) + (micro - 0.5) * 22;
+        const b = THREE.MathUtils.lerp(96 + (soilFbm - 0.5) * 20, 112, tuftMix) + (micro - 0.5) * 14;
+        d[idx] = Math.max(0, Math.min(255, Math.round(r)));
+        d[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));
+        d[idx + 2] = Math.max(0, Math.min(255, Math.round(b)));
+        d[idx + 3] = 255;
+
+        const hVal = Math.round(108 + tuftMix * 68 + (micro - 0.5) * 42);
+        bd[idx] = bd[idx + 1] = bd[idx + 2] = Math.max(0, Math.min(255, hVal));
+        bd[idx + 3] = 255;
+
+        const rVal = Math.round(234 - tuftMix * 16 + (micro - 0.5) * 12);
+        rd[idx] = rd[idx + 1] = rd[idx + 2] = Math.max(198, Math.min(250, rVal));
+        rd[idx + 3] = 255;
+      }
+    }
+    cgCtx.putImageData(cgImg, 0, 0);
+    cgBCtx.putImageData(cgBImg, 0, 0);
+    cgRCtx.putImageData(cgRImg, 0, 0);
+  }
+  // Wild coarse grass clumps + fallen golden-tan sugarcane straw ("palhada")
+  for (let i = 0; i < 1650; i++) {
+    const gx = rand() * 512;
+    const gy = rand() * 512;
+    const isStraw = i % 3 === 0;
+    const ang = isStraw ? rand() * Math.PI * 2 : -Math.PI * 0.5 + (rand() - 0.5) * 1.9;
+    const len = isStraw ? 8 + rand() * 14 : 6 + rand() * 10;
+    const tipX = Math.cos(ang) * len;
+    const tipY = Math.sin(ang) * len;
+    const col = isStraw
+      ? `rgba(${196 + Math.floor(rand() * 34)},${172 + Math.floor(rand() * 28)},${114 + Math.floor(rand() * 24)},0.62)`
+      : `rgba(${128 + Math.floor(rand() * 44)},${176 + Math.floor(rand() * 48)},${96 + Math.floor(rand() * 32)},0.56)`;
+    const hVal = isStraw ? 186 + Math.floor(rand() * 46) : 148 + Math.floor(rand() * 68);
+    fillWrapped(512, gx, gy, 18, (ox, oy) => {
+      cgCtx.strokeStyle = col;
+      cgCtx.lineWidth = isStraw ? 1.8 : 1.3;
+      cgCtx.beginPath();
+      cgCtx.moveTo(ox, oy);
+      cgCtx.lineTo(ox + tipX, oy + tipY);
+      cgCtx.stroke();
+
+      cgBCtx.strokeStyle = `rgb(${hVal},${hVal},${hVal})`;
+      cgBCtx.lineWidth = isStraw ? 2.0 : 1.4;
+      cgBCtx.beginPath();
+      cgBCtx.moveTo(ox, oy);
+      cgBCtx.lineTo(ox + tipX, oy + tipY);
+      cgBCtx.stroke();
+    });
+  }
+  const caneGroundMap = configureTexture(new THREE.CanvasTexture(cgC), maxAnisotropy, true, 1, 1);
+  const caneGroundNormal = heightCanvasToNormalTexture(cgBC, 2.25, maxAnisotropy, 1, 1);
+  const caneGroundRoughness = configureTexture(new THREE.CanvasTexture(cgRC), maxAnisotropy, false, 1, 1);
+
+  // 4b. Multi-Biome Terrain Detail + Bump (512x512 seamless organic micro-contrast fallback)
   const [tdC, tdCtx] = makeCanvas(512, 512);
-  tdCtx.fillStyle = '#e2e2e2';
-  tdCtx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 320; i++) {
-    const g = 176 + Math.floor(rand() * 64);
-    tdCtx.fillStyle = `rgba(${g},${g},${g},0.22)`;
-    tdCtx.beginPath();
-    tdCtx.arc(rand() * 512, rand() * 512, 10 + rand() * 34, 0, Math.PI * 2);
-    tdCtx.fill();
-  }
-  for (let s = 0; s < 120; s++) {
-    const sx = rand() * 512;
-    const sy = rand() * 512;
-    const sh = 18 + rand() * 68;
-    const g = 152 + Math.floor(rand() * 72);
-    tdCtx.fillStyle = `rgba(${g},${g},${g},0.16)`;
-    tdCtx.fillRect(sx, sy, 2 + rand() * 4, sh);
-  }
-  applyFastGrain(tdC, 22, 2, 601);
-  const terrainDetailMap = configureTexture(new THREE.CanvasTexture(tdC), maxAnisotropy, true, 64, 64);
-
   const [tbC, tbCtx] = makeCanvas(512, 512);
-  tbCtx.fillStyle = '#808080';
-  tbCtx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 340; i++) {
-    const g = 72 + Math.floor(rand() * 110);
-    tbCtx.fillStyle = `rgba(${g},${g},${g},0.26)`;
-    tbCtx.beginPath();
-    tbCtx.arc(rand() * 512, rand() * 512, 10 + rand() * 28, 0, Math.PI * 2);
-    tbCtx.fill();
+  {
+    const tdImg = tdCtx.createImageData(512, 512);
+    const tbImg = tbCtx.createImageData(512, 512);
+    const tdd = tdImg.data;
+    const tbd = tbImg.data;
+    for (let y = 0; y < 512; y++) {
+      const v = y / 512;
+      for (let x = 0; x < 512; x++) {
+        const u = x / 512;
+        const f = tileableFbm(u, v, 8, 4, 607);
+        const micro = tileableValueNoise(u, v, 128, 613);
+        const idx = (y * 512 + x) * 4;
+        const val = Math.round(202 + (f - 0.5) * 42 + (micro - 0.5) * 24);
+        tdd[idx] = tdd[idx + 1] = tdd[idx + 2] = Math.max(150, Math.min(255, val));
+        tdd[idx + 3] = 255;
+
+        const bVal = Math.round(128 + (f - 0.5) * 70 + (micro - 0.5) * 52);
+        tbd[idx] = tbd[idx + 1] = tbd[idx + 2] = Math.max(0, Math.min(255, bVal));
+        tbd[idx + 3] = 255;
+      }
+    }
+    tdCtx.putImageData(tdImg, 0, 0);
+    tbCtx.putImageData(tbImg, 0, 0);
   }
-  for (let s = 0; s < 140; s++) {
-    const g = 64 + Math.floor(rand() * 128);
-    tbCtx.fillStyle = `rgba(${g},${g},${g},0.22)`;
-    tbCtx.fillRect(rand() * 512, rand() * 512, 3, 20 + rand() * 70);
-  }
-  applyFastGrain(tbC, 24, 2, 602);
+  const terrainDetailMap = configureTexture(new THREE.CanvasTexture(tdC), maxAnisotropy, true, 64, 64);
   const terrainBumpMap = configureTexture(new THREE.CanvasTexture(tbC), maxAnisotropy, false, 64, 64);
 
-  // 4c. Granite / Rio Gneiss Rock Map + Normal + Roughness (512x512 for Pedra Grande triplanar cliff & boulders)
+  // 4c. Granite / Rio Gneiss Rock Map + Normal + Roughness (512x512)
   const [rkC, rkCtx] = makeCanvas(512, 512);
   const [rkBC, rkBCtx] = makeCanvas(512, 512);
   const [rkRC, rkRCtx] = makeCanvas(512, 512);
-  rkCtx.fillStyle = '#8c8378';
-  rkCtx.fillRect(0, 0, 512, 512);
-  rkBCtx.fillStyle = '#828282';
-  rkBCtx.fillRect(0, 0, 512, 512);
-  rkRCtx.fillStyle = '#dedede';
-  rkRCtx.fillRect(0, 0, 512, 512);
+  {
+    const rkImg = rkCtx.createImageData(512, 512);
+    const rkBImg = rkBCtx.createImageData(512, 512);
+    const rkRImg = rkRCtx.createImageData(512, 512);
+    const rd = rkImg.data;
+    const rbd = rkBImg.data;
+    const rrd = rkRImg.data;
+    for (let y = 0; y < 512; y++) {
+      const v = y / 512;
+      for (let x = 0; x < 512; x++) {
+        const u = x / 512;
+        const strata = tileableFbm(u * 0.4, v * 1.4, 6, 4, 701);
+        const streak = tileableFbm(u * 2.2, v * 0.35, 8, 3, 709);
+        const crystal = tileableValueNoise(u, v, 128, 719);
+        const idx = (y * 512 + x) * 4;
+        const streakDark = THREE.MathUtils.clamp((streak - 0.54) * 2.2, 0, 0.48);
+        const lum = (128 + (strata - 0.5) * 58 + (crystal - 0.5) * 16) * (1 - streakDark);
+        rd[idx] = Math.round(lum + 5);
+        rd[idx + 1] = Math.round(lum);
+        rd[idx + 2] = Math.round(lum - 7);
+        rd[idx + 3] = 255;
 
-  // Diagonal gneiss strata & dark mineral weathering streaks
-  for (let i = 0; i < 140; i++) {
-    const y0 = rand() * 512;
-    const h = 8 + rand() * 24;
-    const light = rand() > 0.45;
-    const g = light ? 148 + Math.floor(rand() * 34) : 78 + Math.floor(rand() * 36);
-    rkCtx.fillStyle = `rgba(${g + 4},${g},${g - 6},0.22)`;
-    rkCtx.fillRect(0, y0, 512, h);
-    const bg = light ? 156 : 94;
-    rkBCtx.fillStyle = `rgba(${bg},${bg},${bg},0.26)`;
-    rkBCtx.fillRect(0, y0, 512, h);
+        const hVal = Math.round(128 + (strata - 0.5) * 90 + (crystal - 0.5) * 28);
+        rbd[idx] = rbd[idx + 1] = rbd[idx + 2] = Math.max(0, Math.min(255, hVal));
+        rbd[idx + 3] = 255;
+
+        const rVal = Math.round(218 + streakDark * 28 + (crystal - 0.5) * 16);
+        rrd[idx] = rrd[idx + 1] = rrd[idx + 2] = Math.max(175, Math.min(248, rVal));
+        rrd[idx + 3] = 255;
+      }
+    }
+    rkCtx.putImageData(rkImg, 0, 0);
+    rkBCtx.putImageData(rkBImg, 0, 0);
+    rkRCtx.putImageData(rkRImg, 0, 0);
   }
-  // Vertical tropical rain-wash streaks & lichen pockets
-  for (let s = 0; s < 75; s++) {
-    const sx = rand() * 512;
-    const sw = 4 + rand() * 18;
-    const sh = 60 + rand() * 220;
-    const sy = rand() * 512;
-    rkCtx.fillStyle = `rgba(38, 36, 34, ${0.14 + rand() * 0.22})`;
-    rkCtx.fillRect(sx, sy, sw, sh);
-    rkRCtx.fillStyle = `rgba(240, 240, 240, 0.3)`;
-    rkRCtx.fillRect(sx, sy, sw, sh);
-  }
-  // Sharp fractured rock crevices
   for (let c = 0; c < 18; c++) {
     let cx = rand() * 512;
     let cy = rand() * 512;
     const horiz = rand() > 0.4;
-    rkCtx.strokeStyle = 'rgba(28, 25, 23, 0.56)';
-    rkBCtx.strokeStyle = '#202020';
-    rkCtx.lineWidth = 2 + rand() * 2.2;
-    rkBCtx.lineWidth = 3 + rand() * 2.5;
+    rkCtx.strokeStyle = 'rgba(28, 25, 23, 0.52)';
+    rkBCtx.strokeStyle = '#242424';
+    rkCtx.lineWidth = 2 + rand() * 2.0;
+    rkBCtx.lineWidth = 3 + rand() * 2.2;
     for (const target of [rkCtx, rkBCtx]) {
       target.beginPath();
       target.moveTo(cx, cy);
       let px = cx;
       let py = cy;
       for (let k = 0; k < 5; k++) {
-        px += horiz ? 16 + rand() * 36 : (rand() - 0.5) * 26;
-        py += horiz ? (rand() - 0.5) * 24 : 18 + rand() * 34;
+        px += horiz ? 16 + rand() * 34 : (rand() - 0.5) * 24;
+        py += horiz ? (rand() - 0.5) * 22 : 18 + rand() * 32;
         target.lineTo(px, py);
       }
       target.stroke();
     }
   }
-  // Soft geological mineral grain (avoids noisy distant salt-and-pepper shimmer)
-  applyFastGrain(rkC, 14, 2, 701);
-  applyFastGrain(rkBC, 18, 2, 702);
   const rockMap = configureTexture(new THREE.CanvasTexture(rkC), maxAnisotropy, true, 1, 1);
-  const rockNormal = heightCanvasToNormalTexture(rkBC, 1.55, maxAnisotropy, 1, 1);
+  const rockNormal = heightCanvasToNormalTexture(rkBC, 1.75, maxAnisotropy, 1, 1);
   const rockRoughness = configureTexture(new THREE.CanvasTexture(rkRC), maxAnisotropy, false, 1, 1);
 
   // 5. Realistic Tijolo Baiano (512x512 Brick Wall + Mortar Normal + Roughness)
   const [brC, brCtx] = makeCanvas(512, 512);
   const [brBC, brBCtx] = makeCanvas(512, 512);
   const [brRC, brRCtx] = makeCanvas(512, 512);
-  brCtx.fillStyle = '#8b8378'; // Weathered gray mortar
+  brCtx.fillStyle = '#8d8479';
   brCtx.fillRect(0, 0, 512, 512);
-  brBCtx.fillStyle = '#3c3c3c'; // Recessed mortar
+  brBCtx.fillStyle = '#363636';
   brBCtx.fillRect(0, 0, 512, 512);
-  brRCtx.fillStyle = '#f2f2f2'; // Matte gritty mortar
+  brRCtx.fillStyle = '#f2f2f2';
   brRCtx.fillRect(0, 0, 512, 512);
 
   const bRows = 12;
@@ -525,87 +768,103 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       const by = r * bh + 3.5;
       const rw = bw - 7;
       const rh = bh - 7;
-      const tone = Math.floor(rand() * 32);
-      const redShift = Math.floor(rand() * 14);
-      const cr = Math.min(200, 140 + tone + redShift);
-      const cg = Math.min(130, 72 + Math.floor(tone * 0.50));
-      const cb = Math.min(100, 50 + Math.floor(tone * 0.36));
+      const tone = Math.floor(rand() * 34);
+      const redShift = Math.floor(rand() * 16);
+      const cr = Math.min(206, 138 + tone + redShift);
+      const cg = Math.min(134, 70 + Math.floor(tone * 0.52));
+      const cb = Math.min(102, 48 + Math.floor(tone * 0.36));
       brCtx.fillStyle = `rgb(${cr},${cg},${cb})`;
       brCtx.fillRect(bx, by, rw, rh);
 
-      // Hollow ceramic brick scoring grooves (tijolo furado subtle horizontal lines)
-      brCtx.fillStyle = 'rgba(245,212,182,0.12)';
+      brCtx.fillStyle = 'rgba(245,212,182,0.14)';
       brCtx.fillRect(bx, by, rw, 3);
-      brCtx.fillStyle = 'rgba(40,18,12,0.20)';
+      brCtx.fillStyle = 'rgba(38,16,10,0.24)';
       brCtx.fillRect(bx, by + rh - 4, rw, 4);
+      brCtx.fillStyle = 'rgba(72,44,32,0.18)';
+      brCtx.fillRect(bx + 2, by + rh * 0.34, rw - 4, 2);
+      brCtx.fillRect(bx + 2, by + rh * 0.68, rw - 4, 2);
 
-      const bumpBase = 175 + Math.floor(rand() * 48);
+      const bumpBase = 178 + Math.floor(rand() * 48);
       brBCtx.fillStyle = `rgb(${bumpBase},${bumpBase},${bumpBase})`;
       brBCtx.fillRect(bx, by, rw, rh);
-      brBCtx.fillStyle = 'rgba(110,110,110,0.45)';
+      brBCtx.fillStyle = 'rgba(104,104,104,0.48)';
       brBCtx.fillRect(bx + 2, by + rh * 0.34, rw - 4, 2);
       brBCtx.fillRect(bx + 2, by + rh * 0.68, rw - 4, 2);
 
-      const rg = 205 + Math.floor(rand() * 28);
+      const rg = 204 + Math.floor(rand() * 28);
       brRCtx.fillStyle = `rgb(${rg},${rg},${rg})`;
       brRCtx.fillRect(bx, by, rw, rh);
     }
   }
-  applyFastGrain(brC, 16, 2, 801);
-  // Subtle damp/soot patches on aged brick
-  for (let i = 0; i < 18; i++) {
+  applyFastGrain(brC, 18, 2, 801);
+  applyFastGrain(brBC, 14, 2, 803);
+  for (let i = 0; i < 16; i++) {
+    const px = rand() * 512;
+    const py = rand() * 512;
+    const rad = 16 + rand() * 34;
     brCtx.fillStyle = 'rgba(42, 34, 28, 0.14)';
-    brCtx.beginPath();
-    brCtx.arc(rand() * 512, rand() * 512, 16 + rand() * 34, 0, Math.PI * 2);
-    brCtx.fill();
+    fillWrapped(512, px, py, 50, (ox, oy) => {
+      brCtx.beginPath();
+      brCtx.arc(ox, oy, rad, 0, Math.PI * 2);
+      brCtx.fill();
+    });
   }
   const brickMap = configureTexture(new THREE.CanvasTexture(brC), maxAnisotropy, true, 1, 1);
   const brickBump = configureTexture(new THREE.CanvasTexture(brBC), maxAnisotropy, false, 1, 1);
-  const brickNormal = heightCanvasToNormalTexture(brBC, 2.2, maxAnisotropy, 1, 1);
+  const brickNormal = heightCanvasToNormalTexture(brBC, 2.35, maxAnisotropy, 1, 1);
   const brickRoughness = configureTexture(new THREE.CanvasTexture(brRC), maxAnisotropy, false, 1, 1);
 
-  // 6. Plaster Stucco Map + Normal + Roughness (512x512 neutral off-white w/ patina & hairline cracks)
+  // 6. Plaster Stucco Map + Normal + Roughness (512x512 seamless weathered Brazilian reboco)
   const [pmC, pmCtx] = makeCanvas(512, 512);
   const [plC, plCtx] = makeCanvas(512, 512);
   const [plRC, plRCtx] = makeCanvas(512, 512);
-  pmCtx.fillStyle = '#e8e5df';
-  pmCtx.fillRect(0, 0, 512, 512);
-  plCtx.fillStyle = '#828282';
-  plCtx.fillRect(0, 0, 512, 512);
-  plRCtx.fillStyle = '#dedede';
-  plRCtx.fillRect(0, 0, 512, 512);
+  {
+    const pmImg = pmCtx.createImageData(512, 512);
+    const plImg = plCtx.createImageData(512, 512);
+    const plRImg = plRCtx.createImageData(512, 512);
+    const d = pmImg.data;
+    const bd = plImg.data;
+    const rd = plRImg.data;
+    for (let y = 0; y < 512; y++) {
+      const v = y / 512;
+      for (let x = 0; x < 512; x++) {
+        const u = x / 512;
+        const trowel = tileableFbm(u, v, 5, 3, 907);
+        const sand = tileableValueNoise(u, v, 144, 911);
+        const idx = (y * 512 + x) * 4;
+        const lum = 228 + (trowel - 0.5) * 26 + (sand - 0.5) * 14;
+        d[idx] = Math.round(lum + 2);
+        d[idx + 1] = Math.round(lum);
+        d[idx + 2] = Math.round(lum - 5);
+        d[idx + 3] = 255;
 
-  for (let i = 0; i < 160; i++) {
-    const sx = rand() * 512;
-    const sy = rand() * 512;
-    const rad = 14 + rand() * 44;
-    const g = 210 + Math.floor(rand() * 36);
-    pmCtx.fillStyle = `rgba(${g},${g - 2},${g - 5},0.24)`;
-    pmCtx.beginPath();
-    pmCtx.arc(sx, sy, rad, 0, Math.PI * 2);
-    pmCtx.fill();
+        const hVal = 128 + (trowel - 0.5) * 48 + (sand - 0.5) * 32;
+        bd[idx] = bd[idx + 1] = bd[idx + 2] = Math.max(0, Math.min(255, Math.round(hVal)));
+        bd[idx + 3] = 255;
 
-    const bg = 104 + Math.floor(rand() * 50);
-    plCtx.fillStyle = `rgba(${bg},${bg},${bg},0.22)`;
-    plCtx.beginPath();
-    plCtx.arc(sx, sy, rad * 0.7, 0, Math.PI * 2);
-    plCtx.fill();
+        const rVal = 224 + (sand - 0.5) * 24;
+        rd[idx] = rd[idx + 1] = rd[idx + 2] = Math.max(195, Math.min(248, Math.round(rVal)));
+        rd[idx + 3] = 255;
+      }
+    }
+    pmCtx.putImageData(pmImg, 0, 0);
+    plCtx.putImageData(plImg, 0, 0);
+    plRCtx.putImageData(plRImg, 0, 0);
   }
-  // Vertical tropical water stain streaks + subtle hairline stucco cracks
-  for (let s = 0; s < 26; s++) {
+  for (let s = 0; s < 24; s++) {
     const sx = rand() * 512;
     const sy = rand() * 420;
     const sg = pmCtx.createLinearGradient(sx, sy, sx, sy + 70 + rand() * 110);
-    sg.addColorStop(0, 'rgba(92, 86, 78, 0.14)');
+    sg.addColorStop(0, 'rgba(92, 86, 78, 0.13)');
     sg.addColorStop(1, 'rgba(92, 86, 78, 0)');
     pmCtx.fillStyle = sg;
     pmCtx.fillRect(sx, sy, 3 + rand() * 6, 90 + rand() * 90);
   }
-  pmCtx.strokeStyle = 'rgba(110, 104, 96, 0.24)';
+  pmCtx.strokeStyle = 'rgba(110, 104, 96, 0.22)';
   pmCtx.lineWidth = 1.2;
-  plCtx.strokeStyle = '#525252';
+  plCtx.strokeStyle = '#505050';
   plCtx.lineWidth = 1.5;
-  for (let c = 0; c < 7; c++) {
+  for (let c = 0; c < 6; c++) {
     let cx = rand() * 512;
     let cy = rand() * 512;
     const pts: Array<[number, number]> = [[cx, cy]];
@@ -621,31 +880,49 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       ctx.stroke();
     }
   }
-  applyFastGrain(pmC, 16, 2, 901);
-  applyFastGrain(plC, 22, 2, 902);
   const plasterMap = configureTexture(new THREE.CanvasTexture(pmC), maxAnisotropy, true, 1, 1);
   const plasterBump = configureTexture(new THREE.CanvasTexture(plC), maxAnisotropy, false, 1, 1);
-  const plasterNormal = heightCanvasToNormalTexture(plC, 1.35, maxAnisotropy, 1, 1);
+  const plasterNormal = heightCanvasToNormalTexture(plC, 1.55, maxAnisotropy, 1, 1);
   const plasterRoughness = configureTexture(new THREE.CanvasTexture(plRC), maxAnisotropy, false, 1, 1);
 
   // 6b. Poured Concrete / Laje Albedo + Normal + Roughness (512x512)
   const [cnC, cnCtx] = makeCanvas(512, 512);
   const [cnBC, cnBCtx] = makeCanvas(512, 512);
   const [cnRC, cnRCtx] = makeCanvas(512, 512);
-  cnCtx.fillStyle = '#b4afa4';
-  cnCtx.fillRect(0, 0, 512, 512);
-  cnBCtx.fillStyle = '#808080';
-  cnBCtx.fillRect(0, 0, 512, 512);
-  cnRCtx.fillStyle = '#e4e4e4';
-  cnRCtx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 40; i++) {
-    cnCtx.fillStyle = 'rgba(78, 74, 68, 0.14)';
-    cnCtx.beginPath();
-    cnCtx.arc(rand() * 512, rand() * 512, 16 + rand() * 40, 0, Math.PI * 2);
-    cnCtx.fill();
+  {
+    const cnImg = cnCtx.createImageData(512, 512);
+    const cnBImg = cnBCtx.createImageData(512, 512);
+    const cnRImg = cnRCtx.createImageData(512, 512);
+    const d = cnImg.data;
+    const bd = cnBImg.data;
+    const rd = cnRImg.data;
+    for (let y = 0; y < 512; y++) {
+      const v = y / 512;
+      for (let x = 0; x < 512; x++) {
+        const u = x / 512;
+        const n = tileableFbm(u, v, 5, 4, 1007);
+        const pits = tileableValueNoise(u, v, 96, 1013);
+        const idx = (y * 512 + x) * 4;
+        const pitDark = pits < 0.14 ? -18 : 0;
+        const base = 176 + (n - 0.5) * 32 + pitDark;
+        d[idx] = Math.round(base + 4);
+        d[idx + 1] = Math.round(base);
+        d[idx + 2] = Math.round(base - 8);
+        d[idx + 3] = 255;
+
+        const hVal = 132 + (n - 0.5) * 36 + (pits < 0.14 ? -44 : 0);
+        bd[idx] = bd[idx + 1] = bd[idx + 2] = Math.max(0, Math.min(255, Math.round(hVal)));
+        bd[idx + 3] = 255;
+
+        const rVal = 228 + (n - 0.5) * 20;
+        rd[idx] = rd[idx + 1] = rd[idx + 2] = Math.max(190, Math.min(248, Math.round(rVal)));
+        rd[idx + 3] = 255;
+      }
+    }
+    cnCtx.putImageData(cnImg, 0, 0);
+    cnBCtx.putImageData(cnBImg, 0, 0);
+    cnRCtx.putImageData(cnRImg, 0, 0);
   }
-  applyFastGrain(cnC, 18, 2, 1001);
-  applyFastGrain(cnBC, 24, 2, 1002);
   cnCtx.strokeStyle = 'rgba(66, 62, 56, 0.30)';
   cnCtx.lineWidth = 2;
   cnBCtx.strokeStyle = '#484848';
@@ -660,7 +937,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   const concreteMap = configureTexture(new THREE.CanvasTexture(cnC), maxAnisotropy, true, 1, 1);
   const concreteBump = configureTexture(new THREE.CanvasTexture(cnBC), maxAnisotropy, false, 1, 1);
-  const concreteNormal = heightCanvasToNormalTexture(cnBC, 1.6, maxAnisotropy, 1, 1);
+  const concreteNormal = heightCanvasToNormalTexture(cnBC, 1.75, maxAnisotropy, 1, 1);
   const concreteRoughness = configureTexture(new THREE.CanvasTexture(cnRC), maxAnisotropy, false, 1, 1);
 
   // 6c. Telha Colonial Ceramic Roof Tiles Albedo + Normal + Roughness (512x512)
@@ -685,32 +962,39 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       const tone = Math.floor(rand() * 28);
       const soot = rand() > 0.7 ? 16 : 0;
       const tileGrad = ctCtx.createLinearGradient(tx, ty, tx + tw, ty);
-      tileGrad.addColorStop(0, `rgb(${118 + tone - soot},${54 + Math.floor(tone * 0.4)},${36 + Math.floor(tone * 0.25)})`);
-      tileGrad.addColorStop(0.5, `rgb(${168 + tone - soot},${86 + Math.floor(tone * 0.45)},${54 + Math.floor(tone * 0.35)})`);
-      tileGrad.addColorStop(1, `rgb(${108 + tone - soot},${48 + Math.floor(tone * 0.4)},${32 + Math.floor(tone * 0.2)})`);
+      tileGrad.addColorStop(0, `rgb(${116 + tone - soot},${52 + Math.floor(tone * 0.4)},${35 + Math.floor(tone * 0.25)})`);
+      tileGrad.addColorStop(0.5, `rgb(${172 + tone - soot},${88 + Math.floor(tone * 0.45)},${56 + Math.floor(tone * 0.35)})`);
+      tileGrad.addColorStop(1, `rgb(${106 + tone - soot},${46 + Math.floor(tone * 0.4)},${30 + Math.floor(tone * 0.2)})`);
       ctCtx.fillStyle = tileGrad;
       ctCtx.fillRect(tx, ty, tw - 1, th - 2);
-      ctCtx.fillStyle = 'rgba(38, 18, 12, 0.42)';
+      ctCtx.fillStyle = 'rgba(38, 18, 12, 0.45)';
       ctCtx.fillRect(tx, ty + th - 5, tw, 5);
 
       const bumpGrad = ctBCtx.createLinearGradient(tx, ty, tx + tw, ty);
-      bumpGrad.addColorStop(0, '#464646');
-      bumpGrad.addColorStop(0.5, '#e2e2e2');
-      bumpGrad.addColorStop(1, '#404040');
+      bumpGrad.addColorStop(0, '#444444');
+      bumpGrad.addColorStop(0.5, '#e8e8e8');
+      bumpGrad.addColorStop(1, '#3e3e3e');
       ctBCtx.fillStyle = bumpGrad;
       ctBCtx.fillRect(tx, ty, tw - 1, th - 3);
+      ctBCtx.fillStyle = '#282828';
+      ctBCtx.fillRect(tx, ty + th - 4, tw, 4);
     }
   }
-  // Subtle roof moss/soot mottling
-  for (let i = 0; i < 60; i++) {
+  applyFastGrain(ctC, 14, 2, 1103);
+  for (let i = 0; i < 48; i++) {
+    const px = rand() * 512;
+    const py = rand() * 512;
+    const rad = 10 + rand() * 20;
     ctCtx.fillStyle = 'rgba(42, 48, 30, 0.16)';
-    ctCtx.beginPath();
-    ctCtx.arc(rand() * 512, rand() * 512, 10 + rand() * 22, 0, Math.PI * 2);
-    ctCtx.fill();
+    fillWrapped(512, px, py, 32, (ox, oy) => {
+      ctCtx.beginPath();
+      ctCtx.arc(ox, oy, rad, 0, Math.PI * 2);
+      ctCtx.fill();
+    });
   }
   const clayTileMap = configureTexture(new THREE.CanvasTexture(ctC), maxAnisotropy, true, 1, 1);
   const clayTileBump = configureTexture(new THREE.CanvasTexture(ctBC), maxAnisotropy, false, 1, 1);
-  const clayTileNormal = heightCanvasToNormalTexture(ctBC, 2.4, maxAnisotropy, 1, 1);
+  const clayTileNormal = heightCanvasToNormalTexture(ctBC, 2.55, maxAnisotropy, 1, 1);
   const clayTileRoughness = configureTexture(new THREE.CanvasTexture(ctRC), maxAnisotropy, false, 1, 1);
 
   // 6c2. Corrugated Brasilit Fiber-Cement Roof Map + Normal + Roughness (256x256)
@@ -719,19 +1003,19 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const [brsRC, brsRCtx] = makeCanvas(256, 256);
   for (let x = 0; x < 256; x++) {
     const s = Math.sin((x / 256) * Math.PI * 16);
-    const wave = Math.floor(128 + s * 110);
+    const wave = Math.floor(128 + s * 112);
     crCtx.fillStyle = `rgb(${wave},${wave},${wave})`;
     crCtx.fillRect(x, 0, 1, 256);
 
-    const alb = Math.floor(144 + s * 22);
+    const alb = Math.floor(146 + s * 24);
     brsCtx.fillStyle = `rgb(${alb},${alb + 2},${alb + 4})`;
     brsCtx.fillRect(x, 0, 1, 256);
 
-    const rg = Math.floor(195 - s * 28);
+    const rg = Math.floor(204 - s * 26);
     brsRCtx.fillStyle = `rgb(${rg},${rg},${rg})`;
     brsRCtx.fillRect(x, 0, 1, 256);
   }
-  // Sheet lap seams & mineral weathering
+  applyFastGrain(brsC, 14, 2, 1151);
   brsCtx.strokeStyle = 'rgba(54, 58, 62, 0.36)';
   brsCtx.lineWidth = 2;
   for (const y of [64, 192]) {
@@ -740,15 +1024,20 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     brsCtx.lineTo(256, y);
     brsCtx.stroke();
   }
-  for (let i = 0; i < 45; i++) {
+  for (let i = 0; i < 42; i++) {
+    const px = rand() * 256;
+    const py = rand() * 256;
+    const rad = 8 + rand() * 18;
     brsCtx.fillStyle = 'rgba(72, 76, 68, 0.14)';
-    brsCtx.beginPath();
-    brsCtx.arc(rand() * 256, rand() * 256, 8 + rand() * 18, 0, Math.PI * 2);
-    brsCtx.fill();
+    fillWrapped(256, px, py, 26, (ox, oy) => {
+      brsCtx.beginPath();
+      brsCtx.arc(ox, oy, rad, 0, Math.PI * 2);
+      brsCtx.fill();
+    });
   }
   const corrugatedBump = configureTexture(new THREE.CanvasTexture(crC), maxAnisotropy, false, 2, 1);
   const brasilitMap = configureTexture(new THREE.CanvasTexture(brsC), maxAnisotropy, true, 1, 1);
-  const brasilitNormal = heightCanvasToNormalTexture(crC, 2.5, maxAnisotropy, 1, 1);
+  const brasilitNormal = heightCanvasToNormalTexture(crC, 2.6, maxAnisotropy, 1, 1);
   const brasilitRoughness = configureTexture(new THREE.CanvasTexture(brsRC), maxAnisotropy, false, 1, 1);
 
   // 6d. Construction Lumber Wood Grain + Normal (256x256)
@@ -772,7 +1061,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   const woodMap = configureTexture(new THREE.CanvasTexture(wdC), maxAnisotropy, true, 1, 2);
   const woodBump = configureTexture(new THREE.CanvasTexture(wdBC), maxAnisotropy, false, 1, 2);
-  const woodNormal = heightCanvasToNormalTexture(wdBC, 1.6, maxAnisotropy, 1, 2);
+  const woodNormal = heightCanvasToNormalTexture(wdBC, 1.7, maxAnisotropy, 1, 2);
 
   // 6e. Tree Bark + Normal (256x256)
   const [bkC, bkCtx] = makeCanvas(256, 256);
@@ -781,11 +1070,11 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   bkCtx.fillRect(0, 0, 256, 256);
   bkBCtx.fillStyle = '#7c7c7c';
   bkBCtx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 520; i++) {
+  for (let i = 0; i < 560; i++) {
     const x = rand() * 256;
     const y = rand() * 256;
     const h = 16 + rand() * 48;
-    const shade = Math.floor(rand() * 44);
+    const shade = Math.floor(rand() * 46);
     bkCtx.fillStyle = `rgb(${64 + shade},${48 + Math.floor(shade * 0.75)},${34 + Math.floor(shade * 0.55)})`;
     bkCtx.fillRect(x, y, 3, h);
     const bg = 60 + shade * 2.2;
@@ -794,7 +1083,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   const barkMap = configureTexture(new THREE.CanvasTexture(bkC), maxAnisotropy, true, 2, 2);
   const barkBump = configureTexture(new THREE.CanvasTexture(bkBC), maxAnisotropy, false, 2, 2);
-  const barkNormal = heightCanvasToNormalTexture(bkBC, 2.2, maxAnisotropy, 2, 2);
+  const barkNormal = heightCanvasToNormalTexture(bkBC, 2.35, maxAnisotropy, 2, 2);
 
   // 6f. Organic Alpha-Cutout Tropical Leaf Cluster Texture + Normal (256x256)
   const [flC, flCtx] = makeCanvas(256, 256);
@@ -803,7 +1092,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   flBCtx.fillStyle = '#707070';
   flBCtx.fillRect(0, 0, 256, 256);
 
-  // Subtle dark woody interior twigs
   flCtx.strokeStyle = '#544634';
   flCtx.lineWidth = 4;
   for (let t = 0; t < 7; t++) {
@@ -814,19 +1102,17 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     flCtx.stroke();
   }
 
-  // Dense overlapping pointed leaves inside organic circular cluster radius (no hard box edges!)
-  for (let i = 0; i < 165; i++) {
+  for (let i = 0; i < 185; i++) {
     const rad = Math.pow(rand(), 0.58) * 102;
     const theta = rand() * Math.PI * 2;
     const lx = 128 + Math.cos(theta) * rad;
     const ly = 128 + Math.sin(theta) * rad;
-    const len = 16 + rand() * 18;
-    const wid = 7 + rand() * 7;
+    const len = 15 + rand() * 18;
+    const wid = 6.5 + rand() * 7;
     const ang = theta + (rand() - 0.5) * 1.1;
 
-    // Inner leaves slightly darker for depth AO; outer leaves luminous sage-white for per-instance color tinting
     const depthFactor = 0.62 + 0.38 * (rad / 102);
-    const val = Math.floor((182 + rand() * 68) * depthFactor);
+    const val = Math.floor((184 + rand() * 66) * depthFactor);
     const rCol = Math.min(255, Math.floor(val * 0.90));
     const gCol = Math.min(255, val);
     const bCol = Math.min(255, Math.floor(val * 0.84));
@@ -865,14 +1151,13 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const foliageBump = configureTexture(new THREE.CanvasTexture(flBC), maxAnisotropy, false, 1, 1, true);
   const foliageNormal = heightCanvasToNormalTexture(flBC, 1.9, maxAnisotropy, 1, 1, true);
 
-  // 6g. Pinnate Coconut Palm Frond Alpha-Cutout + Normal (256x256, petiole at bottom y=256 -> tip y=0)
+  // 6g. Pinnate Coconut Palm Frond Alpha-Cutout + Normal (256x256)
   const [pfC, pfCtx] = makeCanvas(256, 256);
   const [pfBC, pfBCtx] = makeCanvas(256, 256);
   pfCtx.clearRect(0, 0, 256, 256);
   pfBCtx.fillStyle = '#808080';
   pfBCtx.fillRect(0, 0, 256, 256);
 
-  // Central woody rachis spine
   pfCtx.strokeStyle = '#9aa86c';
   pfCtx.lineWidth = 5;
   pfCtx.beginPath();
@@ -886,11 +1171,11 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   pfBCtx.lineTo(128, 8);
   pfBCtx.stroke();
 
-  const leafletPairs = 26;
+  const leafletPairs = 28;
   for (let i = 0; i < leafletPairs; i++) {
-    const t = i / (leafletPairs - 1); // 0 = base, 1 = tip
+    const t = i / (leafletPairs - 1);
     const py = 240 - t * 224;
-    const span = (114 * Math.sin(Math.pow(t, 0.65) * Math.PI * 0.92 + 0.14)) * (0.85 + rand() * 0.25);
+    const span = 114 * Math.sin(Math.pow(t, 0.65) * Math.PI * 0.92 + 0.14) * (0.85 + rand() * 0.25);
     const sweepUp = 28 + t * 18;
     const shade = Math.floor(175 + rand() * 64);
 
@@ -919,9 +1204,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     }
   }
   const palmFrondMap = configureTexture(new THREE.CanvasTexture(pfC), maxAnisotropy, true, 1, 1, true);
-  const palmFrondNormal = heightCanvasToNormalTexture(pfBC, 1.8, maxAnisotropy, 1, 1, true);
+  const palmFrondNormal = heightCanvasToNormalTexture(pfBC, 1.85, maxAnisotropy, 1, 1, true);
 
-  // 7. Realistic House Window Albedo + Roughness (256x256, curtain interior depth + sash mullions)
+  // 7. Realistic House Window Albedo + Roughness (256x256)
   const [wnC, wnCtx] = makeCanvas(256, 256);
   const [wnRC, wnRCtx] = makeCanvas(256, 256);
   const winGrad = wnCtx.createLinearGradient(0, 0, 0, 256);
@@ -931,7 +1216,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   wnCtx.fillStyle = winGrad;
   wnCtx.fillRect(0, 0, 256, 256);
 
-  // Soft interior curtain / blind folds behind glass
   for (let cx = 16; cx < 112; cx += 16) {
     wnCtx.fillStyle = 'rgba(218, 212, 198, 0.14)';
     wnCtx.fillRect(cx, 16, 8, 224);
@@ -940,11 +1224,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     wnCtx.fillStyle = 'rgba(210, 204, 192, 0.10)';
     wnCtx.fillRect(cx, 16, 8, 224);
   }
-  // Glass specular smoothness (very low roughness = ~0.09)
   wnRCtx.fillStyle = '#181818';
   wnRCtx.fillRect(0, 0, 256, 256);
 
-  // Dark anodized aluminum / painted steel outer sash & central sliding mullions
   wnCtx.strokeStyle = '#252a30';
   wnCtx.lineWidth = 18;
   wnCtx.strokeRect(9, 9, 238, 238);
@@ -952,7 +1234,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   wnCtx.fillRect(122, 0, 12, 256);
   wnCtx.fillRect(0, 124, 256, 8);
 
-  // Frame bars much more matte than glass (~0.55)
   wnRCtx.strokeStyle = '#909090';
   wnRCtx.lineWidth = 18;
   wnRCtx.strokeRect(9, 9, 238, 238);
@@ -963,7 +1244,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const windowMap = configureTexture(new THREE.CanvasTexture(wnC), maxAnisotropy, true, 1, 1, true);
   const windowRoughness = configureTexture(new THREE.CanvasTexture(wnRC), maxAnisotropy, false, 1, 1, true);
 
-  // 7b. Slatted Metal Door / Portão / Awning Subtle Ribbed Detail (256x256 neutral bright for tinting)
+  // 7b. Slatted Metal Door / Portão / Awning Subtle Ribbed Detail (256x256)
   const [mdC, mdCtx] = makeCanvas(256, 256);
   const [mdBC, mdBCtx] = makeCanvas(256, 256);
   const [mdRC, mdRCtx] = makeCanvas(256, 256);
@@ -971,7 +1252,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   mdCtx.fillRect(0, 0, 256, 256);
   mdBCtx.fillStyle = '#828282';
   mdBCtx.fillRect(0, 0, 256, 256);
-  mdRCtx.fillStyle = '#8c8c8c'; // ~0.55 roughness
+  mdRCtx.fillStyle = '#8c8c8c';
   mdRCtx.fillRect(0, 0, 256, 256);
   for (let x = 0; x < 256; x += 16) {
     mdCtx.fillStyle = 'rgba(0,0,0,0.08)';
@@ -1066,6 +1347,11 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     dirtPitchMap,
     dirtPitchNormal,
     grassHillMap,
+    grassHillNormal,
+    grassHillRoughness,
+    caneGroundMap,
+    caneGroundNormal,
+    caneGroundRoughness,
     terrainDetailMap,
     terrainBumpMap,
     rockMap,
@@ -1127,6 +1413,11 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     dirtPitchMap,
     dirtPitchNormal,
     grassHillMap,
+    grassHillNormal,
+    grassHillRoughness,
+    caneGroundMap,
+    caneGroundNormal,
+    caneGroundRoughness,
     terrainDetailMap,
     terrainBumpMap,
     rockMap,

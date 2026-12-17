@@ -2524,7 +2524,9 @@ export function createDelicateThreadMaterial(
         // Close-range twisted cotton/nylon/cerol thread micro-sheen preserving true segment hue
         float closeMask = smoothstep(14.0, 1.2, vViewDist);
         float twistPhase = sin((vThreadWorldPos.x * 185.0 + vThreadWorldPos.y * 235.0 + vThreadWorldPos.z * 185.0) * activeFiber);
-        vec3 fiberColor = activeColor * (0.94 + 0.10 * twistPhase * closeMask + clamp(uTension, 0.0, 1.0) * 0.02);
+        float filamentGlint = pow(max(0.0, twistPhase), 4.0) * closeMask * (0.12 + clamp(uTension, 0.0, 1.0) * 0.10);
+        vec3 fiberColor = activeColor * (0.94 + 0.10 * twistPhase * closeMask + clamp(uTension, 0.0, 1.0) * 0.02)
+                        + vec3(0.18, 0.17, 0.15) * filamentGlint;
         fiberColor = mix(fiberColor, fiberColor * vec3(0.92, 0.94, 0.98), farLod * 0.16);
 
         float fogMix = 1.0 - exp(-pow(uFogDensity * vViewDist, 2.0));
@@ -2721,12 +2723,14 @@ export class KitePhysicalLine {
         void main() {
           float centerMask = 1.0 - smoothstep(0.14, 0.92, abs(vUv.x * 2.0 - 1.0));
           float closeMask = smoothstep(14.0, 0.9, vDist);
-          float twist = 0.90 + 0.10 * closeMask * sin((vWorldPos.x * 210.0 + vWorldPos.y * 260.0 + vWorldPos.z * 210.0) * vFiber + vUv.x * 3.14159);
+          float twistWave = sin((vWorldPos.x * 210.0 + vWorldPos.y * 260.0 + vWorldPos.z * 210.0) * vFiber + vUv.x * 3.14159);
+          float twist = 0.90 + 0.10 * closeMask * twistWave;
+          float glint = pow(max(0.0, twistWave), 4.0) * closeMask * (0.12 + clamp(uTension, 0.0, 1.0) * 0.10);
           float nearToMidAlpha = mix(0.38, 0.14, smoothstep(2.0, 95.0, vDist));
           float farFade = 1.0 - smoothstep(140.0, 390.0, vDist);
           float alpha = centerMask * nearToMidAlpha * farFade * (0.92 + clamp(uTension, 0.0, 1.0) * 0.06) * uOpacity;
           if (alpha < 0.015) discard;
-          gl_FragColor = vec4(vColor * twist, alpha);
+          gl_FragColor = vec4(vColor * twist + vec3(0.18, 0.17, 0.15) * glint, alpha);
         }
       `,
       transparent: true,

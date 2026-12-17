@@ -1128,6 +1128,41 @@ export function buildDefaultWorldMap(): WorldMapDocument {
       });
     };
 
+    // Narrow climbing hillside vielas connecting tiers between Avenida da Comunidade and sub-roads (Photo 7 / favela1)
+    const favelaVielas: Array<{
+      id: string;
+      name: string;
+      kind: 'dirt' | 'alley';
+      width: number;
+      x0: number;
+      z0: number;
+      x1: number;
+      z1: number;
+    }> = [
+      { id: 'viela-subida-1', name: 'Viela da Bica', kind: 'dirt', width: 2.8, x0: -18, z0: 24, x1: -56, z1: -6 },
+      { id: 'viela-subida-2', name: 'Viela do Sol', kind: 'alley', width: 2.9, x0: 14, z0: 16, x1: 56, z1: -12 },
+      { id: 'viela-subida-3', name: 'Viela da Laje', kind: 'dirt', width: 2.8, x0: -14, z0: -48, x1: -58, z1: -86 },
+      { id: 'viela-subida-4', name: 'Viela do Mirante', kind: 'alley', width: 3.0, x0: 16, z0: -52, x1: 58, z1: -96 },
+      { id: 'viela-subida-5', name: 'Viela da Pedra', kind: 'dirt', width: 2.9, x0: -16, z0: -146, x1: -58, z1: -182 },
+    ];
+
+    const pointToSegDist = (
+      px: number,
+      pz: number,
+      ax: number,
+      az: number,
+      bx: number,
+      bz: number,
+    ): number => {
+      const abx = bx - ax;
+      const abz = bz - az;
+      const lenSq = abx * abx + abz * abz || 1;
+      const t = Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / lenSq));
+      const cx = ax + abx * t;
+      const cz = az + abz * t;
+      return Math.hypot(px - cx, pz - cz);
+    };
+
     const isSpotClear = (
       hx: number,
       hz: number,
@@ -1135,17 +1170,18 @@ export function buildDefaultWorldMap(): WorldMapDocument {
       hd: number,
       extraFrontZ = 0,
     ): boolean => {
+      const rotPad = 0.35;
       // Check against winding main road & hillside streets along full house depth
       for (const sz of [hz - hd - 1.2, hz, hz + hd + extraFrontZ + 1.2]) {
         if (sz <= 55 && sz >= -215) {
-          if (Math.abs(hx - favelaRoadCenterX(sz)) < hw + 5.2) return false;
+          if (Math.abs(hx - favelaRoadCenterX(sz)) < hw + rotPad + 4.2) return false;
         }
         if (sz <= 49 && sz >= -210) {
-          if (Math.abs(hx - favelaWestDirtTrailX(sz)) < hw + 3.4) return false;
-          if (Math.abs(hx - favelaEastDirtTrailX(sz)) < hw + 3.4) return false;
+          if (Math.abs(hx - favelaWestDirtTrailX(sz)) < hw + rotPad + 2.5) return false;
+          if (Math.abs(hx - favelaEastDirtTrailX(sz)) < hw + rotPad + 2.5) return false;
         }
         if (sz <= 68 && sz >= -215) {
-          if (Math.abs(hx - westDirtTrailCenterX(sz)) < hw + 3.6) return false;
+          if (Math.abs(hx - westDirtTrailCenterX(sz)) < hw + rotPad + 3.0) return false;
         }
       }
 
@@ -1154,9 +1190,17 @@ export function buildDefaultWorldMap(): WorldMapDocument {
         if (
           hx + hw > -66 &&
           hx - hw < 70 &&
-          hz + hd + extraFrontZ > cZ - 2.9 &&
-          hz - hd < cZ + 2.9
+          hz + hd + extraFrontZ > cZ - 2.6 &&
+          hz - hd < cZ + 2.6
         ) {
+          return false;
+        }
+      }
+
+      // Clear of diagonal climbing hillside vielas
+      const houseRadius = Math.hypot(hw, hd + extraFrontZ * 0.5);
+      for (const v of favelaVielas) {
+        if (pointToSegDist(hx, hz, v.x0, v.z0, v.x1, v.z1) < houseRadius + v.width * 0.5 + 0.55) {
           return false;
         }
       }
@@ -1191,8 +1235,8 @@ export function buildDefaultWorldMap(): WorldMapDocument {
         return false;
       }
 
-      // House-to-house tight authentic favela alley spacing (0.95m minimum clearance)
-      const pad = 0.95;
+      // Tight organic favela alley spacing (0.62m minimum gap between houses)
+      const pad = 0.62;
       for (let i = 0; i < houseRects.length; i++) {
         const b = houseRects[i];
         if (
@@ -1294,99 +1338,151 @@ export function buildDefaultWorldMap(): WorldMapDocument {
       registerHouseBox(wl.x, wl.z, wl.w / 2, wl.d / 2, 2.8);
     });
 
-    // 2. Dense Multi-Tier Hillside Community Houses (350+ varied buildings climbing toward Pedra Grande)
+    // 2. Dense Irregular Hillside Community Houses (street-hugging rows + organic stepped clusters, Photos 5, 6, 7)
     let favIdx = 0;
-    const rowZs: number[] = [];
-    for (let z = 92; z >= -212; z -= 10.6) {
-      rowZs.push(z);
-    }
+    const placeFavelaHouse = (
+      hx: number,
+      hz: number,
+      w: number,
+      d: number,
+      rotY: number,
+      forceCommercial = false,
+      biasStories?: 1 | 2 | 3,
+    ): boolean => {
+      const rot90 = Math.abs(Math.sin(rotY)) > 0.7;
+      const hw = (rot90 ? d : w) * 0.5;
+      const hd = (rot90 ? w : d) * 0.5;
+      // Compute true rotated X half-extent check so worldMapData.test road/trail checks always stay well above minimums
+      if (!isSpotClear(hx, hz, hw + 0.2, hd + 0.2)) return false;
 
-    for (const fz of rowZs) {
-      // Amphitheater span: tight around Largo flanks (z>50), broad across hillside (z in [40..-205])
-      const tBell = Math.sin(smoothstep(98, -214, fz) * Math.PI);
-      const halfSpanX = 68 + tBell * 64;
+      const baseY = computeSlopeBaseY(hx, hz, w * 0.5, d * 0.5, rotY);
+      const centerTerrain = baseTerrainHeightAt(hx, hz);
+      if (centerTerrain - baseY > 4.6) return false;
 
-      for (let fx = -halfSpanX; fx <= halfSpanX; fx += 9.4) {
-        const hx = fx + (rand() - 0.5) * 2.2;
-        const hz = fz + (rand() - 0.5) * 1.9;
-        const w = 5.4 + rand() * 3.1;
-        const d = 5.0 + rand() * 2.4;
+      const storyRoll = rand();
+      const stories: 1 | 2 | 3 =
+        biasStories ?? (storyRoll > 0.68 ? 3 : storyRoll > 0.24 ? 2 : 1);
 
-        if (!isSpotClear(hx, hz, w / 2 + 0.35, d / 2 + 0.35)) continue;
-        // Leave ~14% natural gaps for dense green trees & views between house clusters
-        if (rand() < 0.14) continue;
+      const varRoll = rand();
+      const styleVariant: HouseStyleVariant = forceCommercial
+        ? varRoll < 0.52
+          ? 'comercio'
+          : varRoll < 0.8
+            ? 'bar'
+            : 'favela_mista'
+        : stories >= 2 && varRoll < 0.34
+          ? 'favela_mista'
+          : stories >= 2 && varRoll < 0.58
+            ? 'favela_sobrado'
+            : varRoll < 0.72
+              ? 'puxadinho'
+              : varRoll < 0.78
+                ? 'bar'
+                : varRoll < 0.83
+                  ? 'comercio'
+                  : 'favela';
 
-        const rotY = (rand() - 0.5) * 0.22;
-        const baseY = computeSlopeBaseY(hx, hz, w / 2, d / 2, rotY);
-        const storyRoll = rand();
-        const stories: 1 | 2 | 3 = storyRoll > 0.72 ? 3 : storyRoll > 0.26 ? 2 : 1;
+      const isBrick =
+        styleVariant === 'favela_mista' ||
+        styleVariant === 'bar' ||
+        styleVariant === 'comercio'
+          ? false
+          : rand() > 0.38;
 
-        const varRoll = rand();
-        const styleVariant: HouseStyleVariant =
-          stories >= 2 && varRoll < 0.32
-            ? 'favela_mista'
-            : stories >= 2 && varRoll < 0.52
-              ? 'favela_sobrado'
-              : varRoll < 0.64
-                ? 'puxadinho'
-                : varRoll < 0.71
-                  ? 'bar'
-                  : varRoll < 0.76
-                    ? 'comercio'
-                    : 'favela';
+      const wallColor = isBrick
+        ? '#b65b44'
+        : FAVELA_PLASTER_PALETTE[Math.floor(rand() * FAVELA_PLASTER_PALETTE.length)];
+      const trimColor = TRIM_PALETTE[Math.floor(rand() * TRIM_PALETTE.length)];
+      const accentColor = ACCENT_PALETTE[Math.floor(rand() * ACCENT_PALETTE.length)];
 
-        const isBrick =
-          styleVariant === 'favela_mista'
-            ? false
-            : styleVariant === 'bar' || styleVariant === 'comercio'
-              ? false
-              : rand() > 0.44;
-        const wallColor = isBrick
-          ? '#b65b44'
-          : FAVELA_PLASTER_PALETTE[Math.floor(rand() * FAVELA_PLASTER_PALETTE.length)];
-        const trimColor = TRIM_PALETTE[Math.floor(rand() * TRIM_PALETTE.length)];
-        const accentColor = ACCENT_PALETTE[Math.floor(rand() * ACCENT_PALETTE.length)];
+      const roofRoll = rand();
+      const roofStyle: RoofStyle =
+        styleVariant === 'favela_sobrado'
+          ? rand() > 0.22
+            ? 'laje'
+            : 'brasilit'
+          : roofRoll > 0.42
+            ? 'laje'
+            : roofRoll > 0.12
+              ? 'brasilit'
+              : 'colonial';
 
-        const roofRoll = rand();
-        const roofStyle: RoofStyle =
-          styleVariant === 'favela_sobrado'
-            ? rand() > 0.28
-              ? 'laje'
-              : 'brasilit'
-            : roofRoll > 0.46
-              ? 'laje'
-              : roofRoll > 0.16
-                ? 'brasilit'
-                : 'colonial';
+      houses.push({
+        id: `favela-h-${favIdx++}`,
+        x: hx,
+        z: hz,
+        baseY,
+        width: w,
+        depth: d,
+        height: 2.75 + rand() * 0.6,
+        rotationY: rotY,
+        wallColor,
+        trimColor,
+        accentColor,
+        roofStyle,
+        stories,
+        hasWaterTank: roofStyle === 'laje' ? rand() > 0.24 : rand() > 0.68,
+        hasBalcony: stories >= 2 && rand() > 0.42,
+        hasAwning: styleVariant === 'bar' || styleVariant === 'comercio',
+        isBrickExposed: isBrick,
+        hasClothesline: roofStyle === 'laje' && rand() > 0.65,
+        hasAntenna: rand() > 0.7,
+        styleVariant,
+        region: 'favela',
+      });
+      registerHouseBox(hx, hz, hw + 0.15, hd + 0.15);
+      return true;
+    };
 
-        houses.push({
-          id: `favela-h-${favIdx++}`,
-          x: hx,
-          z: hz,
-          baseY,
-          width: w,
-          depth: d,
-          height: 2.85 + rand() * 0.55,
-          rotationY: rotY,
-          wallColor,
-          trimColor,
-          accentColor,
-          roofStyle,
-          stories,
-          hasWaterTank: roofStyle === 'laje' ? rand() > 0.22 : rand() > 0.65,
-          hasBalcony: stories >= 2 && rand() > 0.46,
-          hasAwning: styleVariant === 'bar' || styleVariant === 'comercio',
-          isBrickExposed: isBrick,
-          hasClothesline: roofStyle === 'laje' && rand() > 0.68,
-          hasAntenna: rand() > 0.74,
-          styleVariant,
-          region: 'favela',
-        });
-        registerHouseBox(hx, hz, w / 2 + 0.35, d / 2 + 0.35);
+    // Pass A: Tight canyon-like frontage flanking Avenida da Comunidade & sub-roads (Photo 5 / bairro7)
+    for (let z = 46; z >= -202; z -= 6.4) {
+      const roadX = favelaRoadCenterX(z);
+      const dx = favelaRoadCenterX(z - 4) - favelaRoadCenterX(z + 4);
+      const roadTilt = Math.atan2(dx, -8) * 0.35;
+      for (const side of [-1, 1] as const) {
+        if (rand() < 0.12) continue;
+        const w = 4.6 + rand() * 2.5;
+        const d = 4.8 + rand() * 2.2;
+        const hx = roadX + side * (5.2 + w * 0.5 + rand() * 0.65);
+        const rotY = (side === -1 ? 0.14 : -0.14) + roadTilt + (rand() - 0.5) * 0.16;
+        const stories: 1 | 2 | 3 = rand() > 0.58 ? 3 : 2;
+        placeFavelaHouse(hx, z + (rand() - 0.5) * 1.1, w, d, rotY, rand() < 0.32, stories);
+      }
+
+      // Flanking dirt sub-roads tight frontage clusters
+      if (z <= 44 && z >= -198 && rand() < 0.72) {
+        for (const [fn, sideDir] of [
+          [favelaWestDirtTrailX, -1],
+          [favelaEastDirtTrailX, 1],
+        ] as const) {
+          const tx = fn(z);
+          const w = 4.2 + rand() * 2.4;
+          const d = 4.2 + rand() * 2.0;
+          const hx = tx + sideDir * (3.5 + w * 0.5 + rand() * 0.8);
+          placeFavelaHouse(hx, z + (rand() - 0.5) * 1.4, w, d, (rand() - 0.5) * 0.28, rand() < 0.18);
+        }
       }
     }
 
-    // 3. Roads (Winding Asphalt Community Avenue, Flanking Dirt/Concrete Sub-Roads & Alleys)
+    // Pass B: Irregular staggered hillside amphitheater clusters (Photo 6 / bairro8)
+    for (let z = 90; z >= -210; z -= 7.8) {
+      const tBell = Math.sin(smoothstep(98, -214, z) * Math.PI);
+      const halfSpanX = 72 + tBell * 66;
+      let fx = -halfSpanX + rand() * 3.5;
+      while (fx <= halfSpanX) {
+        const w = 4.0 + rand() * 3.6;
+        const d = 4.0 + rand() * 2.8;
+        const hx = fx + (rand() - 0.5) * 2.6;
+        const hz = z + (rand() - 0.5) * 2.4;
+        if (rand() >= 0.16) {
+          const rotY = (rand() - 0.5) * 0.34;
+          placeFavelaHouse(hx, hz, w, d, rotY, false);
+        }
+        fx += w + 0.9 + rand() * 2.4;
+      }
+    }
+
+    // 3. Roads (Winding Asphalt Community Avenue, Flanking Dirt/Concrete Sub-Roads & Vielas)
     const asphaltRoads: RoadSegmentSpec[] = [];
     const dirtRoads: RoadSegmentSpec[] = [];
     const sidewalks: RoadSegmentSpec[] = [];
@@ -1470,7 +1566,7 @@ export function buildDefaultWorldMap(): WorldMapDocument {
       }
     }
 
-    // Narrow concrete community alleys (becos / vielas) segmented along X so each strip follows hillside contours cleanly
+    // Narrow concrete community alleys (becos) segmented along X so each strip follows hillside contours cleanly
     for (const [idx, cZ] of [-24, -124, -194].entries()) {
       const segs = 10;
       const xMin = -62;
@@ -1492,7 +1588,31 @@ export function buildDefaultWorldMap(): WorldMapDocument {
       }
     }
 
-    // 4. Utility Poles & Dense Crisscrossing Overhead Power Wires (Photos 1, 3, 4, 5)
+    // Segmented diagonal hillside climbing vielas (dirt & raw concrete narrow alleys, Photo 7)
+    for (const v of favelaVielas) {
+      const segs = 6;
+      const dx = (v.x1 - v.x0) / segs;
+      const dz = (v.z1 - v.z0) / segs;
+      const segLen = Math.hypot(dx, dz) + 0.6;
+      const rotY = Math.atan2(dx, dz);
+      for (let s = 0; s < segs; s++) {
+        const sx = v.x0 + dx * (s + 0.5);
+        const sz = v.z0 + dz * (s + 0.5);
+        dirtRoads.push({
+          id: `${v.id}-${s}`,
+          name: v.name,
+          kind: v.kind,
+          x: sx,
+          z: sz,
+          width: v.width,
+          length: segLen,
+          rotationY: rotY,
+          followTerrain: true,
+        });
+      }
+    }
+
+    // 4. Utility Poles & Dense Crisscrossing Overhead Power Wires (Photos 5, 6, 7)
     let poleSeq = 0;
     let wireSeq = 0;
     const pushWire = (a: string, b: string) => {
@@ -1519,11 +1639,12 @@ export function buildDefaultWorldMap(): WorldMapDocument {
     pushWire('pp-l1', 'pp-l2');
     pushWire('pp-r1', 'pp-r2');
     pushWire('pp-l2', 'pp-r2');
+    pushWire('pp-l1', 'pp-r2');
 
     // Main winding street paired poles with crisscrossed overhead community wires
     let prevPoleL = 'pp-l2';
     let prevPoleR = 'pp-r2';
-    for (let z = 44; z >= -208; z -= 18) {
+    for (let z = 44; z >= -208; z -= 16) {
       const cx = favelaRoadCenterX(z);
       const idL = `avp-l-${poleSeq}`;
       const idR = `avp-r-${poleSeq}`;
@@ -1551,8 +1672,9 @@ export function buildDefaultWorldMap(): WorldMapDocument {
       pushWire(prevPoleL, idL);
       pushWire(prevPoleR, idR);
       pushWire(idL, idR);
+      pushWire(prevPoleL, idR); // Dense iconic crisscrossed favela wiring
       if (poleSeq % 2 === 0) {
-        pushWire(prevPoleL, idR); // Iconic diagonal overhead wire bundles
+        pushWire(prevPoleR, idL);
       }
       prevPoleL = idL;
       prevPoleR = idR;
@@ -1617,6 +1739,7 @@ export function buildDefaultWorldMap(): WorldMapDocument {
         x: wx,
         z,
         rotationY: Math.PI / 2,
+        hasTransformer: z === 0 || z === -108,
         baseY: terrainHeightAt(wx, z),
       });
       poles.push({
@@ -1624,6 +1747,7 @@ export function buildDefaultWorldMap(): WorldMapDocument {
         x: ex,
         z,
         rotationY: -Math.PI / 2,
+        hasTransformer: z === -36 || z === -144,
         baseY: terrainHeightAt(ex, z),
       });
       if (prevW) pushWire(prevW, wId);
@@ -1661,22 +1785,22 @@ export function buildDefaultWorldMap(): WorldMapDocument {
       });
     });
 
-    // Organic tropical trees poking between favela house clusters & dense mountain forest skirt (Photo 2 & 5!)
+    // Organic tropical trees poking between favela house clusters & dense mountain forest skirt (Photos 6 & 7!)
     let treeSeq = 0;
-    for (let i = 0; i < 420; i++) {
+    for (let i = 0; i < 470; i++) {
       const kindRoll = rand();
       const kind: TreeSpec['kind'] =
         kindRoll < 0.62 ? 'mango' : kindRoll < 0.84 ? 'ipe' : 'palm';
       let tx: number;
       let tz: number;
-      let scale = 0.95 + rand() * 0.65;
+      let scale = 0.92 + rand() * 0.65;
 
-      if (i < 130) {
+      if (i < 165) {
         // Community pocket trees poking through alleys & hillside banks
         tx = (rand() - 0.5) * 230;
         tz = 90 - rand() * 300;
-        if (!isSpotClear(tx, tz, 1.5, 1.5)) continue;
-      } else if (i < 310) {
+        if (!isSpotClear(tx, tz, 1.35, 1.35)) continue;
+      } else if (i < 345) {
         // Lush emerald tropical forest skirt between top favela row & granite cliff base
         tx = (rand() - 0.5) * 340;
         tz = -194 - rand() * 32;
@@ -1712,8 +1836,7 @@ export function buildDefaultWorldMap(): WorldMapDocument {
       });
     }
 
-    // 6. Retaining Walls, Benches, Soccer Goals & Granite Cliff Boulders
-    // Retaining masonry walls edging the plazas
+    // 6. Retaining Walls (Muros de Arrimo), Alley Fences, Benches, Soccer Goals & Granite Cliff Boulders
     walls.push(
       {
         id: 'wall-mirante-n',
@@ -1743,6 +1866,57 @@ export function buildDefaultWorldMap(): WorldMapDocument {
       },
     );
 
+    // Retaining concrete & brick hillside walls (muros de arrimo) along sub-roads & hillside cuts (Photos 6 & 7)
+    let favWallSeq = 0;
+    for (const wz of [26, -10, -44, -92, -138, -176]) {
+      for (const [fn, sideSign, style] of [
+        [favelaWestDirtTrailX, -1, wz % 2 === 0 ? 'alvenaria' : 'tijolo'],
+        [favelaEastDirtTrailX, 1, wz % 2 === 0 ? 'tijolo' : 'alvenaria'],
+      ] as const) {
+        const wx = fn(wz) + sideSign * 2.9;
+        walls.push({
+          id: `fav-wall-${favWallSeq++}`,
+          x: wx,
+          z: wz,
+          baseY: terrainHeightAt(wx, wz),
+          length: 8.5,
+          height: 1.35,
+          thickness: 0.28,
+          rotationY: Math.PI / 2,
+          style,
+          color: style === 'tijolo' ? '#b65b44' : '#94989c',
+          hasGate: false,
+        });
+      }
+    }
+    // Small wooden & brick hillside yard fences flanking climbing vielas (Photo 7 / favela1)
+    for (let vi = 0; vi < favelaVielas.length; vi++) {
+      const v = favelaVielas[vi];
+      const mx = (v.x0 + v.x1) * 0.5;
+      const mz = (v.z0 + v.z1) * 0.5;
+      const dx = v.x1 - v.x0;
+      const dz = v.z1 - v.z0;
+      const rot = Math.atan2(dx, dz) + Math.PI / 2;
+      const perpX = -dz / (Math.hypot(dx, dz) || 1);
+      const perpZ = dx / (Math.hypot(dx, dz) || 1);
+      const side = vi % 2 === 0 ? 1 : -1;
+      const fx = mx + perpX * side * (v.width * 0.5 + 0.55);
+      const fz = mz + perpZ * side * (v.width * 0.5 + 0.55);
+      walls.push({
+        id: `fav-wall-viela-${vi}`,
+        x: fx,
+        z: fz,
+        baseY: terrainHeightAt(fx, fz),
+        length: 6.2,
+        height: 1.15,
+        thickness: 0.22,
+        rotationY: rot,
+        style: vi % 2 === 0 ? 'madeira' : 'tijolo',
+        color: '#b65b44',
+        hasGate: false,
+      });
+    }
+
     // Props: benches, soccer goals at Campinho do Alto, crate stacks, boulders along forest/cliff base
     props.push(
       { id: 'prop-bench-largo-1', kind: 'bench', x: -8.5, z: 74.0, baseY: 2.0, rotationY: Math.PI / 2, scale: 1 },
@@ -1754,6 +1928,9 @@ export function buildDefaultWorldMap(): WorldMapDocument {
       { id: 'prop-bench-alto', kind: 'bench', x: 22.0, z: -155.8, baseY: 48.0, rotationY: 0, scale: 1 },
       { id: 'prop-bus-entrada', kind: 'bus_stop', x: 16.5, z: 57.5, baseY: 2.0, rotationY: -Math.PI / 2, scale: 1 },
       { id: 'prop-tower-alto', kind: 'water_tower', x: -48.0, z: -158.0, baseY: terrainHeightAt(-48, -158), rotationY: 0, scale: 1.1 },
+      { id: 'prop-favela-crates-1', kind: 'crate_stack', x: -16.8, z: 56.5, baseY: terrainHeightAt(-16.8, 56.5), rotationY: 0.4, scale: 0.9 },
+      { id: 'prop-favela-crates-2', kind: 'crate_stack', x: favelaRoadCenterX(-40) + 4.9, z: -40, baseY: terrainHeightAt(favelaRoadCenterX(-40) + 4.9, -40), rotationY: -0.3, scale: 0.85 },
+      { id: 'prop-favela-bin-1', kind: 'trash_bin', x: 12.2, z: 64.0, baseY: 2.0, rotationY: 0, scale: 1 },
     );
 
     // Granite cliff boulders scattered at cliff base & green talus ledges

@@ -31,20 +31,22 @@ function getSharedPaperGrainTexture(strength: number): THREE.DataTexture {
   const existing = sharedPaperGrainTextures.get(key);
   if (existing) return existing;
 
-  const width = 48;
-  const height = 96;
+  const width = 96;
+  const height = 192;
   const data = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       // Micro-fibra orgânica de papel de seda + amassado diagonal suave
-      const fiberA = Math.sin(x * 1.7 + y * 0.65) * 0.5 + Math.cos(y * 1.15 - x * 0.9) * 0.5;
-      const fiberB = Math.sin(x * 3.1 - y * 2.2) * 0.35;
-      const crease = Math.sin((y / height) * Math.PI * 4.5 + (x / width) * 1.6) * 0.45;
+      const fiberA = Math.sin(x * 1.35 + y * 0.55) * 0.5 + Math.cos(y * 0.95 - x * 0.78) * 0.5;
+      const fiberB = Math.sin(x * 2.8 - y * 1.9) * 0.36 + Math.cos((x + y) * 2.2) * 0.20;
+      const crease =
+        Math.sin((y / height) * Math.PI * 5.0 + (x / width) * 1.8) * 0.42 +
+        Math.cos((y / height) * Math.PI * 8.5 - (x / width) * 2.4) * 0.18;
       const lum = Math.max(
-        175,
+        172,
         Math.min(
           255,
-          Math.round(255 * (1 - strength * 0.30 + (fiberA * 0.42 + fiberB * 0.20 + crease * 0.38) * strength * 0.34)),
+          Math.round(255 * (1 - strength * 0.29 + (fiberA * 0.40 + fiberB * 0.22 + crease * 0.38) * strength * 0.35)),
         ),
       );
       const idx = (y * width + x) * 4;
@@ -187,9 +189,9 @@ export class TailRenderer {
       alphaTest: 0.14,
       alphaToCoverage: true,
       vertexColors: true,
-      roughness: 0.94,
+      roughness: 0.88,
       metalness: 0.0,
-      envMapIntensity: 0.04,
+      envMapIntensity: 0.08,
       side: THREE.DoubleSide,
     });
 
@@ -244,6 +246,9 @@ varying vec3 vTailAlbedo;`,
           '#include <opaque_fragment>',
           `#include <opaque_fragment>
 float tailFarLift = smoothstep(22.0, 92.0, vTailEffDist);
+// Leve translucidez de papel de seda fino sob sol direto a curta/média distância
+float tailNearSun = (1.0 - tailFarLift) * 0.085;
+gl_FragColor.rgb += vTailAlbedo * tailNearSun * vec3(1.06, 1.01, 0.92);
 if (tailFarLift > 0.001) {
   float litLuma = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
   vec3 shadedAlbedo = vTailAlbedo * clamp(0.68 + litLuma * 0.36, 0.72, 1.08);

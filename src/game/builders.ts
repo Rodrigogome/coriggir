@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import {
   applyBoxWorldUvAndWeathering,
   applyFoliageWindShader,
+  applySurfaceWorldWeatheringShader,
   naturalizeArchitecturalColor,
   naturalizeFabricColor,
 } from './materialShaders';
@@ -705,8 +706,17 @@ export function buildInstancedNeighborhoodHouses(
     }),
     { metersPerTile: 2.1, weatheringStrength: 0.14, worldVariation: 0.06, cacheKey: 'box-accent-inst-v1' },
   );
+  const planterFoliageMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: res.textures.foliageMap,
+    normalMap: res.textures.foliageNormal,
+    normalScale: new THREE.Vector2(0.65, 0.65),
+    roughness: 0.86,
+    metalness: 0.0,
+  });
 
   const concreteItems: InstanceTransformItem[] = [];
+  const microConcreteItems: InstanceTransformItem[] = [];
   const brickItems: InstanceTransformItem[] = [];
   const plasterItems: InstanceTransformItem[] = [];
   const brickGableItems: InstanceTransformItem[] = [];
@@ -718,6 +728,7 @@ export function buildInstancedNeighborhoodHouses(
   const steelItems: InstanceTransformItem[] = [];
   const woodItems: InstanceTransformItem[] = [];
   const tankItems: InstanceTransformItem[] = [];
+  const foliageItems: InstanceTransformItem[] = [];
 
   const houseRoot = new THREE.Matrix4();
   const houseQuat = new THREE.Quaternion();
@@ -727,6 +738,14 @@ export function buildInstancedNeighborhoodHouses(
   const localEuler = new THREE.Euler();
   const localScale = new THREE.Vector3();
   const localMat = new THREE.Matrix4();
+
+  const hashUnit = (seedVal: number): number => {
+    const s = Math.sin(seedVal * 12.9898 + 78.233) * 43758.5453;
+    return s - Math.floor(s);
+  };
+  const clayRoofPalette = ['#c86b4c', '#b65b41', '#d67856', '#a44d36'];
+  const brasilitZincPalette = ['#899098', '#787e86', '#9da4ac', '#c8d0d8', '#b5bec7'];
+  const foliagePalette = ['#396330', '#48753b', '#2e5427', '#538042'];
 
   const pushPart = (
     target: InstanceTransformItem[],
@@ -772,22 +791,61 @@ export function buildInstancedNeighborhoodHouses(
     const natAccentColor = naturalizeArchitecturalColor(spec.accentColor, colorSeed + 2.7, 0.70);
     const wallColor = spec.isBrickExposed ? undefined : natWallColor;
     const variant = spec.styleVariant;
+    const isFavela = spec.region === 'favela';
+    const isBairro = spec.region === 'bairro';
+    const hHash = hashUnit(spec.x * 1.13 + spec.z * 0.79 + spec.width * 2.1);
+    const hHash2 = hashUnit(spec.x * 2.41 - spec.z * 1.37 + spec.stories);
+    const hHash3 = hashUnit(spec.z * 3.17 + spec.x * 0.43 + spec.depth);
+    const clayCol = clayRoofPalette[Math.floor(hHash * clayRoofPalette.length) % clayRoofPalette.length];
+    const zincCol =
+      isBairro && hHash2 < 0.34
+        ? brasilitZincPalette[3 + (Math.floor(hHash3 * 2) % 2)]
+        : brasilitZincPalette[Math.floor(hHash * 3) % 3];
 
     // 1. Deep Concrete Embasamento (prevents floating corners on Favela mountain slopes)
     const { plinthH, plinthCenterY } = computeCornerPlinthMetrics(spec);
     pushPart(concreteItems, 0, plinthCenterY, 0, w + 0.28, plinthH, d + 0.28);
 
-    // 2. Primary Body Volume (with Favela mixed lower plaster + upper exposed brick)
-    if (variant === 'favela_mista' && spec.stories >= 2) {
+    // 2. Primary Body Volume (Favela mixed, Bairro half-brick 2nd floor, or weathered side empenas)
+    const bairroMixedUpperBrick =
+      isBairro &&
+      spec.stories >= 2 &&
+      !spec.isBrickExposed &&
+      variant !== 'comercio' &&
+      variant !== 'mercadinho' &&
+      variant !== 'bar' &&
+      hHash < 0.24;
+
+    if ((variant === 'favela_mista' || bairroMixedUpperBrick) && spec.stories >= 2) {
       pushPart(plasterItems, 0, storyH * 0.5 + 0.2, 0, w, storyH, d, 0, 0, 0, natWallColor);
       const upperH = totalH - storyH;
-      pushPart(brickItems, 0, storyH + upperH * 0.5 + 0.2, 0, w, upperH, d);
+      const upperShiftZ = isFavela && hHash2 > 0.55 ? 0.26 : 0;
+      pushPart(brickItems, 0, storyH + upperH * 0.5 + 0.2, upperShiftZ, w, upperH, d);
+    } else if (isFavela && variant === 'favela_sobrado' && spec.stories >= 2 && hHash2 > 0.48) {
+      // Staggered cantilevered upper story typical of hillside favela construction
+      pushPart(wallTarget, 0, storyH * 0.5 + 0.2, 0, w, storyH, d, 0, 0, 0, wallColor);
+      const upperH = totalH - storyH;
+      const shiftX = (hHash3 - 0.5) * 0.45;
+      pushPart(wallTarget, shiftX, storyH + upperH * 0.5 + 0.2, 0.28, w * 0.96, upperH, d + 0.36, 0, 0, 0, wallColor);
     } else {
       pushPart(wallTarget, 0, totalH / 2 + 0.2, 0, w, totalH, d, 0, 0, 0, wallColor);
     }
 
-    // 2b. Exposed concrete corner columns on Favela houses & Casarão pilasters
-    if (spec.region === 'favela' || variant === 'casarao') {
+    // 2a. Weathered gray concrete side empena / lower splash plinth on Bairro sobrados (Photos 1 & 3)
+    if (isBairro && !spec.isBrickExposed && hHash2 > 0.42) {
+      const empenaColor = '#8f9396';
+      pushPart(plasterItems, -w * 0.5 - 0.015, totalH * 0.5 + 0.2, 0, 0.05, totalH - 0.08, d * 0.96, 0, 0, 0, empenaColor);
+      if (hHash3 > 0.5) {
+        pushPart(plasterItems, w * 0.5 + 0.015, totalH * 0.5 + 0.2, 0, 0.05, totalH - 0.08, d * 0.96, 0, 0, 0, empenaColor);
+      }
+    }
+    if (isBairro && hHash3 < 0.55) {
+      // Painted wainscoting / rodapé band along ground front & sides
+      pushPart(plasterItems, 0, 0.62, d * 0.5 + 0.018, w + 0.02, 0.84, 0.04, 0, 0, 0, natTrimColor);
+    }
+
+    // 2b. Exposed concrete corner columns on Favela houses & Casarão/Sobrado pilasters
+    if (isFavela || variant === 'casarao' || (isBairro && spec.stories >= 2 && hHash > 0.52)) {
       for (const cx of [-w * 0.5 + 0.06, w * 0.5 - 0.06]) {
         for (const cz of [-d * 0.5 + 0.06, d * 0.5 - 0.06]) {
           pushPart(concreteItems, cx, totalH * 0.5 + 0.2, cz, 0.22, totalH + 0.04, 0.22);
@@ -795,15 +853,16 @@ export function buildInstancedNeighborhoodHouses(
       }
     }
 
-    // 2c. Puxadinho side wing extension
+    // 2c. Puxadinho side wing extension (or Favela lean-to shed)
     if (variant === 'puxadinho') {
       const wingW = Math.min(2.6, w * 0.34);
       const wingD = d * 0.72;
       const wingH = Math.min(2.85, storyH * 0.88);
-      const wx = w * 0.5 + wingW * 0.48;
+      const wx = (hHash2 > 0.5 ? 1 : -1) * (w * 0.5 + wingW * 0.48);
+      const slopeTilt = wx > 0 ? -0.14 : 0.14;
       pushPart(concreteItems, wx, 0.0, -d * 0.08, wingW + 0.2, 0.85, wingD + 0.2);
       pushPart(wallTarget, wx, wingH * 0.5 + 0.2, -d * 0.08, wingW, wingH, wingD, 0, 0, 0, wallColor);
-      pushPart(brasilitItems, wx + 0.08, wingH + 0.32, -d * 0.08, wingW + 0.45, 0.09, wingD + 0.45, 0, 0, -0.14);
+      pushPart(brasilitItems, wx + (wx > 0 ? 0.08 : -0.08), wingH + 0.32, -d * 0.08, wingW + 0.45, 0.09, wingD + 0.45, 0, 0, slopeTilt, zincCol);
       pushPart(woodItems, wx, 1.25, -d * 0.08 + wingD * 0.5 + 0.04, 0.9, 2.0, 0.09);
     }
 
@@ -817,7 +876,7 @@ export function buildInstancedNeighborhoodHouses(
       }
     }
 
-    // 3. Multi-story Concrete Floor Bands (FIXED: only between s = 1 .. stories - 1!)
+    // 3. Multi-story Concrete Floor Bands (cintas de amarração)
     for (let s = 1; s < spec.stories; s++) {
       pushPart(concreteItems, 0, storyH * s + 0.2, 0, w + 0.16, 0.22, d + 0.16);
     }
@@ -829,6 +888,10 @@ export function buildInstancedNeighborhoodHouses(
     if (variant === 'comercio' || variant === 'bar' || variant === 'mercadinho') {
       const doorW = Math.min(w * 0.62, 3.6);
       pushPart(steelItems, -w * 0.12, 1.35, d / 2 + 0.06, doorW, 2.35, 0.14);
+      // Horizontal shutter ribs on roll-up steel doors (Photos 2 & 3)
+      for (const ribY of [0.68, 1.15, 1.62, 2.08]) {
+        pushPart(microConcreteItems, -w * 0.12, ribY, d / 2 + 0.14, doorW * 0.94, 0.04, 0.04);
+      }
       pushPart(accentItems, 0, storyH - 0.15, d / 2 + 0.14, w * 0.88, 0.58, 0.16, 0, 0, 0, natAccentColor);
       if (variant === 'mercadinho') {
         pushPart(concreteItems, 0, 0.1, d / 2 + 0.6, w + 0.3, 0.2, 1.15);
@@ -850,13 +913,19 @@ export function buildInstancedNeighborhoodHouses(
       pushPart(accentItems, -w * 0.22, gateH / 2 + 0.2, d / 2 + 0.09, gateW, gateH, 0.10, 0, 0, 0, natAccentColor);
     }
 
-    // 4b. Garage / Front Varanda / Sobrado Varanda Upper Loggia / Casarão Portico
-    if (spec.hasGarage && w >= 6.5) {
-      const garW = Math.min(2.7, w * 0.32);
-      pushPart(steelItems, w * 0.24, 1.28, d / 2 + 0.06, garW, 2.2, 0.12);
+    // 4b. Garage / Front Varanda / Sobrado Varanda Upper Loggia / Casarão Portico / Front Planters
+    if (spec.hasGarage && w >= 6.2) {
+      const garW = Math.min(2.85, w * 0.34);
+      const garX = w * 0.24;
+      pushPart(plasterItems, garX, 1.34, d / 2 + 0.04, garW + 0.24, 2.34, 0.14, 0, 0, 0, natTrimColor);
+      pushPart(steelItems, garX, 1.28, d / 2 + 0.09, garW, 2.2, 0.10);
+      // Slatted metal garage door horizontal ribs + small upper ventilation grille (Photo 4)
+      for (const ribY of [0.75, 1.25, 1.75]) {
+        pushPart(microConcreteItems, garX, ribY, d / 2 + 0.15, garW * 0.92, 0.04, 0.03);
+      }
     }
     if ((spec.hasVeranda || variant === 'sobrado_varanda') && !spec.isWalkableLaje) {
-      pushPart(clayRoofItems, 0, 2.92, d / 2 + 0.72, w * 0.9, 0.12, 1.5, 0.18, 0, 0);
+      pushPart(clayRoofItems, 0, 2.92, d / 2 + 0.72, w * 0.9, 0.12, 1.5, 0.18, 0, 0, clayCol);
       pushPart(concreteItems, -w * 0.38, 1.4, d / 2 + 1.28, 0.2, 2.75, 0.2);
       pushPart(concreteItems, w * 0.38, 1.4, d / 2 + 1.28, 0.2, 2.75, 0.2);
       if (variant === 'sobrado_varanda' && spec.stories >= 2) {
@@ -871,10 +940,21 @@ export function buildInstancedNeighborhoodHouses(
     if (variant === 'casarao') {
       pushPart(concreteItems, -w * 0.22, 1.5, d / 2 + 0.95, 0.22, 2.9, 0.22);
       pushPart(concreteItems, w * 0.05, 1.5, d / 2 + 0.95, 0.22, 2.9, 0.22);
-      pushPart(clayRoofItems, -w * 0.08, 3.05, d / 2 + 0.65, w * 0.42, 0.14, 1.3, 0.22, 0, 0);
+      pushPart(clayRoofItems, -w * 0.08, 3.05, d / 2 + 0.65, w * 0.42, 0.14, 1.3, 0.22, 0, 0, clayCol);
     }
 
-    // 5. Recessed Windows with Frames, Sills & Wood Shutters
+    // 4c. Small front masonry planter box & greenery (Bairro) or blue water drum / bombona (Favela alley edge)
+    if (isBairro && hHash > 0.56 && !spec.hasGarage && variant !== 'mercadinho') {
+      const pX = w * 0.26;
+      const folCol = foliagePalette[Math.floor(hHash2 * foliagePalette.length) % foliagePalette.length];
+      pushPart(microConcreteItems, pX, 0.36, d / 2 + 0.38, 1.35, 0.42, 0.55);
+      pushPart(foliageItems, pX, 0.72, d / 2 + 0.38, 1.18, 0.52, 0.46, 0, 0.15, 0, folCol);
+    } else if (isFavela && hHash > 0.72) {
+      // Blue plastic drum (bombona) tucked right against Favela wall (Photo 7 / favela1)
+      pushPart(tankItems, w * 0.34, 0.22, d / 2 + 0.38, 0.50, 0.74, 0.50);
+    }
+
+    // 5. Recessed Windows with Frames, Sills & Window Bars (grades)
     for (let s = 0; s < spec.stories; s++) {
       const wy = s * storyH + storyH * 0.56 + 0.2;
       const winXs =
@@ -888,7 +968,14 @@ export function buildInstancedNeighborhoodHouses(
       for (const wx of winXs) {
         pushPart(plasterItems, wx, wy, d / 2 + 0.03, 1.38, 1.08, 0.14, 0, 0, 0, natTrimColor);
         pushPart(concreteItems, wx, wy - 0.56, d / 2 + 0.09, 1.48, 0.1, 0.2);
+        pushPart(microConcreteItems, wx, wy + 0.56, d / 2 + 0.08, 1.50, 0.09, 0.18);
         pushPart(glassItems, wx, wy, d / 2 + 0.08, 1.16, 0.86, 0.10);
+        if (s === 0 && hHash2 > 0.45) {
+          // Ground-floor window security bars (grade metálica de janela)
+          pushPart(steelItems, wx - 0.32, wy, d / 2 + 0.14, 0.035, 0.84, 0.035);
+          pushPart(steelItems, wx, wy, d / 2 + 0.14, 0.035, 0.84, 0.035);
+          pushPart(steelItems, wx + 0.32, wy, d / 2 + 0.14, 0.035, 0.84, 0.035);
+        }
       }
       pushPart(glassItems, w / 2 + 0.03, wy, 0, 0.12, 0.9, 1.2);
       if (spec.stories >= 2 || variant === 'casarao') {
@@ -896,7 +983,7 @@ export function buildInstancedNeighborhoodHouses(
       }
     }
 
-    // 6. Roof Structure (Laje / Platibanda / Sealed Colonial + Gables / Elevated Brasilit)
+    // 6. Roof Structure (Laje / Platibanda / Sealed Colonial + Gables / Elevated Brasilit + Roofed Terrace)
     const roofY = totalH + 0.2;
     if (spec.roofStyle === 'laje' || spec.roofStyle === 'platibanda') {
       pushPart(concreteItems, 0, roofY + 0.11, 0, w + 0.36, 0.22, d + 0.36);
@@ -918,12 +1005,26 @@ export function buildInstancedNeighborhoodHouses(
       if (openSide !== 'right') {
         pushPart(pTarget, w / 2, py, 0, 0.18, pH, d, 0, 0, 0, pColor);
       }
+
+      // Open shaded 2nd/3rd-floor terrace shed (terraço coberto de brasilit - Photo 1 & 6!)
+      if (!spec.isWalkableLaje && hHash3 > 0.66) {
+        const shedW = w * 0.58;
+        const shedD = d * 0.55;
+        const shedX = -w * 0.16;
+        const shedZ = -d * 0.16;
+        const shedTopY = roofY + 2.25;
+        pushPart(concreteItems, shedX - shedW * 0.44, roofY + 1.18, shedZ + shedD * 0.44, 0.18, 2.0, 0.18);
+        pushPart(concreteItems, shedX + shedW * 0.44, roofY + 1.18, shedZ + shedD * 0.44, 0.18, 2.0, 0.18);
+        pushPart(concreteItems, shedX - shedW * 0.44, roofY + 1.18, shedZ - shedD * 0.44, 0.18, 2.0, 0.18);
+        pushPart(concreteItems, shedX + shedW * 0.44, roofY + 1.18, shedZ - shedD * 0.44, 0.18, 2.0, 0.18);
+        pushPart(brasilitItems, shedX, shedTopY, shedZ, shedW + 0.45, 0.09, shedD + 0.45, 0.1, 0, 0, zincCol);
+      }
     } else if (spec.roofStyle === 'colonial') {
       const slopeAngle = 0.34;
       const slopeHalfD = (d / 2 + 0.55) / Math.cos(slopeAngle);
       const roofPeak = Math.tan(slopeAngle) * (d / 2 + 0.28);
-      pushPart(clayRoofItems, 0, roofY + roofPeak * 0.5 + 0.04, d / 4 + 0.14, w + 0.72, 0.16, slopeHalfD, slopeAngle, 0, 0);
-      pushPart(clayRoofItems, 0, roofY + roofPeak * 0.5 + 0.04, -(d / 4 + 0.14), w + 0.72, 0.16, slopeHalfD, -slopeAngle, 0, 0);
+      pushPart(clayRoofItems, 0, roofY + roofPeak * 0.5 + 0.04, d / 4 + 0.14, w + 0.72, 0.16, slopeHalfD, slopeAngle, 0, 0, clayCol);
+      pushPart(clayRoofItems, 0, roofY + roofPeak * 0.5 + 0.04, -(d / 4 + 0.14), w + 0.72, 0.16, slopeHalfD, -slopeAngle, 0, 0, clayCol);
       pushPart(concreteItems, 0, roofY + roofPeak + 0.05, 0, w + 0.76, 0.2, 0.26);
       // Sealed triangular gables on left & right ends
       pushPart(gableTarget, -w / 2 + 0.09, roofY - 0.02, 0, 0.22, roofPeak, d, 0, 0, 0, wallColor);
@@ -932,10 +1033,20 @@ export function buildInstancedNeighborhoodHouses(
       pushPart(woodItems, 0, roofY - 0.08, d / 2 + 0.45, w + 0.72, 0.12, 0.08);
       pushPart(woodItems, 0, roofY - 0.08, -d / 2 - 0.45, w + 0.72, 0.12, 0.08);
     } else {
-      // Non-clipping tilted Brasilit fiber-cement roof
-      const liftY = roofY + Math.sin(0.12) * (d * 0.5 + 0.35) + 0.12;
-      pushPart(brasilitItems, 0, liftY, 0, w + 0.65, 0.12, d + 0.75, 0.12, 0, 0);
-      pushPart(wallTarget, 0, roofY + 0.16, -d * 0.45, w, Math.max(0.28, Math.sin(0.12) * d * 0.9), 0.28, 0, 0, 0, wallColor);
+      // Non-clipping tilted Brasilit/zinc fiber-cement roof (with double-gable zinc option in Bairro)
+      if (isBairro && hHash2 < 0.45) {
+        const slopeAngle = 0.22;
+        const slopeHalfD = (d / 2 + 0.48) / Math.cos(slopeAngle);
+        const roofPeak = Math.tan(slopeAngle) * (d / 2 + 0.24);
+        pushPart(brasilitItems, 0, roofY + roofPeak * 0.5 + 0.04, d / 4 + 0.12, w + 0.68, 0.11, slopeHalfD, slopeAngle, 0, 0, zincCol);
+        pushPart(brasilitItems, 0, roofY + roofPeak * 0.5 + 0.04, -(d / 4 + 0.12), w + 0.68, 0.11, slopeHalfD, -slopeAngle, 0, 0, zincCol);
+        pushPart(gableTarget, -w / 2 + 0.09, roofY - 0.01, 0, 0.22, roofPeak, d, 0, 0, 0, wallColor);
+        pushPart(gableTarget, w / 2 - 0.09, roofY - 0.01, 0, 0.22, roofPeak, d, 0, 0, 0, wallColor);
+      } else {
+        const liftY = roofY + Math.sin(0.12) * (d * 0.5 + 0.35) + 0.12;
+        pushPart(brasilitItems, 0, liftY, 0, w + 0.65, 0.12, d + 0.75, 0.12, 0, 0, zincCol);
+        pushPart(wallTarget, 0, roofY + 0.16, -d * 0.45, w, Math.max(0.28, Math.sin(0.12) * d * 0.9), 0.28, 0, 0, 0, wallColor);
+      }
     }
 
     // 7. Optional Balcony with Vertical Balusters
@@ -965,13 +1076,13 @@ export function buildInstancedNeighborhoodHouses(
       pushPart(tankItems, -w * 0.22, tankBaseY + 0.55, -d * 0.18, 1.18, 1.15, 1.18);
     }
 
-    // 10. Authentic Favela Rooftop Details (exposed rebar stubs, laundry varais, parabolic antennas)
+    // 10. Authentic Rooftop Details (exposed rebar stubs, laundry varais, parabolic antennas)
     const isFlatSlab = spec.roofStyle === 'laje' || spec.roofStyle === 'platibanda';
-    if (isFlatSlab && (spec.region === 'favela' || variant === 'favela_mista' || variant === 'favela_sobrado')) {
+    if (isFlatSlab && (isFavela || variant === 'favela_mista' || variant === 'favela_sobrado')) {
       const stubY = roofY + 0.46;
       for (const cx of [-w * 0.46, w * 0.46]) {
         for (const cz of [-d * 0.46, d * 0.46]) {
-          pushPart(steelItems, cx, stubY, cz, 0.055, 0.48, 0.055);
+          pushPart(steelItems, cx, stubY, cz, 0.055, 0.54, 0.055);
         }
       }
     }
@@ -1010,8 +1121,29 @@ export function buildInstancedNeighborhoodHouses(
   if (steelLayer) {
     steelLayer.userData.isHouseMicroDetail = true;
   }
+  const microConcreteLayer = createInstancedLayer(
+    res.unitBoxGeo,
+    res.concreteMat,
+    microConcreteItems,
+    false,
+    true,
+  );
+  if (microConcreteLayer) {
+    microConcreteLayer.userData.isHouseMicroDetail = true;
+  }
+  const foliageLayer = createInstancedLayer(
+    res.unitBoxGeo,
+    planterFoliageMat,
+    foliageItems,
+    false,
+    true,
+  );
+  if (foliageLayer) {
+    foliageLayer.userData.isHouseMicroDetail = true;
+  }
   const layers = [
     createInstancedLayer(res.unitBoxGeo, res.concreteMat, concreteItems, castShadows, true),
+    microConcreteLayer,
     createInstancedLayer(res.unitBoxGeo, res.brickWallMat, brickItems, castShadows, true),
     createInstancedLayer(res.unitBoxGeo, plasterMat, plasterItems, castShadows, true),
     createInstancedLayer(res.gableGeo, res.brickWallMat, brickGableItems, castShadows, true),
@@ -1022,6 +1154,7 @@ export function buildInstancedNeighborhoodHouses(
     createInstancedLayer(res.unitBoxGeo, res.woodBenchMat, woodItems, castShadows, true),
     createInstancedLayer(res.unitBoxGeo, res.glassWindowMat, glassItems, false, false),
     steelLayer,
+    foliageLayer,
     createInstancedLayer(res.tankBodyGeo, res.waterTankBlueMat, tankItems, castShadows, true),
   ];
 
@@ -1034,6 +1167,7 @@ export function buildInstancedNeighborhoodHouses(
     dispose: () => {
       plasterMat.dispose();
       accentInstMat.dispose();
+      planterFoliageMat.dispose();
       layers.forEach((l) => l?.dispose());
     },
   };
@@ -1865,23 +1999,41 @@ export function buildInstancedWalls(
     const endAY = terrainHeightAt(w.x - hw * cosW, w.z + hw * sinW);
     const endBY = terrainHeightAt(w.x + hw * cosW, w.z - hw * sinW);
     const minEndY = Math.min(baseY, endAY, endBY);
-    const skirtBot = Math.max(-2.4, Math.min(-0.22, minEndY - baseY - 0.32));
+    const skirtBot = Math.max(-3.0, Math.min(-0.22, minEndY - baseY - 0.34));
 
     const addWing = (cx: number, segLen: number) => {
       if (w.style === 'grade') {
         const lowH = Math.min(0.85, w.height * 0.45);
         const baseSpan = lowH - skirtBot;
         pushPart(plasterItems, cx, skirtBot + baseSpan * 0.5, 0, segLen, baseSpan, w.thickness, colHex);
+        pushPart(concreteItems, cx, lowH + 0.04, 0, segLen + 0.06, 0.08, w.thickness + 0.08);
         pushPart(steelItems, cx, w.height - 0.06, 0, segLen, 0.07, 0.07);
-        const postCount = Math.max(2, Math.floor(segLen / 1.4) + 1);
+        pushPart(steelItems, cx, lowH + (w.height - lowH) * 0.5, 0, segLen, 0.04, 0.04);
+        const postCount = Math.max(2, Math.floor(segLen / 0.85) + 1);
         for (let p = 0; p < postCount; p++) {
           const px = cx - segLen * 0.5 + (segLen * p) / Math.max(1, postCount - 1);
-          pushPart(steelItems, px, (w.height + lowH) * 0.5, 0, 0.07, w.height - lowH, 0.07);
+          pushPart(steelItems, px, (w.height + lowH) * 0.5, 0, 0.055, w.height - lowH, 0.055);
         }
       } else {
         const wallSpan = w.height - skirtBot;
         pushPart(target, cx, skirtBot + wallSpan * 0.5, 0, segLen, wallSpan, w.thickness, colHex);
         pushPart(concreteItems, cx, w.height + 0.05, 0, segLen + 0.08, 0.1, w.thickness + 0.1);
+        // Intermediate concrete pilaretes along long walls (Photos 4 & 6)
+        if (segLen >= 5.2) {
+          const midCount = Math.floor(segLen / 3.4);
+          for (let m = 1; m < midCount; m++) {
+            const mx = cx - segLen * 0.5 + (segLen * m) / midCount;
+            pushPart(
+              concreteItems,
+              mx,
+              skirtBot + (wallSpan + 0.12) * 0.5,
+              0,
+              w.thickness + 0.08,
+              wallSpan + 0.12,
+              w.thickness + 0.08,
+            );
+          }
+        }
       }
       // Corner/end columns extending cleanly down to foundation skirt
       const colSpan = w.height + 0.15 - skirtBot;
@@ -1911,8 +2063,10 @@ export function buildInstancedWalls(
       const shift = sideLen * 0.5 + gateGap * 0.5;
       addWing(-shift, sideLen);
       addWing(shift, sideLen);
-      // Gate overhead lintel/portal signifier + ajar metal gate leaf
+      // Gate overhead lintel/portal signifier + ajar metal slatted gate leaf
+      pushPart(concreteItems, 0, w.height + 0.14, 0, gateGap + 0.36, 0.16, w.thickness + 0.12);
       pushPart(steelItems, -gateGap * 0.5 + 0.04, w.height * 0.5, 0.65, 0.08, w.height * 0.9, 1.1);
+      pushPart(steelItems, -gateGap * 0.5 + 0.04, w.height * 0.72, 0.65, 0.1, 0.05, 1.12);
     } else {
       addWing(0, w.length);
     }
@@ -2167,45 +2321,54 @@ export function buildRoadSegmentsLayer(
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
 
-  const roadMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: res.textures.asphaltMap,
-    normalMap: res.textures.asphaltNormal,
-    normalScale: new THREE.Vector2(0.95, 0.95),
-    roughness: 0.96,
-    roughnessMap: res.textures.asphaltRoughness,
-    metalness: 0.02,
-    envMapIntensity: 0.28,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
-  const dirtMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: res.textures.dirtRoadMap,
-    normalMap: res.textures.dirtRoadNormal,
-    normalScale: new THREE.Vector2(1.05, 1.05),
-    roughness: 0.97,
-    roughnessMap: res.textures.dirtRoadRoughness,
-    metalness: 0.0,
-    envMapIntensity: 0.24,
-    polygonOffset: true,
-    polygonOffsetFactor: -3,
-    polygonOffsetUnits: -3,
-  });
-  const sidewalkMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: res.textures.sidewalkMap,
-    normalMap: res.textures.sidewalkNormal,
-    normalScale: new THREE.Vector2(0.88, 0.88),
-    roughness: 0.93,
-    roughnessMap: res.textures.sidewalkRoughness,
-    metalness: 0.01,
-    envMapIntensity: 0.32,
-    polygonOffset: true,
-    polygonOffsetFactor: -4,
-    polygonOffsetUnits: -4,
-  });
+  const roadMat = applySurfaceWorldWeatheringShader(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: res.textures.asphaltMap,
+      normalMap: res.textures.asphaltNormal,
+      normalScale: new THREE.Vector2(1.0, 1.0),
+      roughness: 0.96,
+      roughnessMap: res.textures.asphaltRoughness,
+      metalness: 0.02,
+      envMapIntensity: 0.28,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    }),
+    { cacheKey: 'road-asphalt-weather', patchContrast: 0.10, warmDustStrength: 0.07, roughnessJitter: 0.08 },
+  );
+  const dirtMat = applySurfaceWorldWeatheringShader(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: res.textures.dirtRoadMap,
+      normalMap: res.textures.dirtRoadNormal,
+      normalScale: new THREE.Vector2(1.12, 1.12),
+      roughness: 0.97,
+      roughnessMap: res.textures.dirtRoadRoughness,
+      metalness: 0.0,
+      envMapIntensity: 0.22,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    }),
+    { cacheKey: 'road-dirt-weather', patchContrast: 0.12, warmDustStrength: 0.09, roughnessJitter: 0.06 },
+  );
+  const sidewalkMat = applySurfaceWorldWeatheringShader(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: res.textures.sidewalkMap,
+      normalMap: res.textures.sidewalkNormal,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      roughness: 0.93,
+      roughnessMap: res.textures.sidewalkRoughness,
+      metalness: 0.01,
+      envMapIntensity: 0.30,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    }),
+    { cacheKey: 'sidewalk-weather', patchContrast: 0.08, warmDustStrength: 0.08, roughnessJitter: 0.07 },
+  );
   const dashMat = new THREE.MeshStandardMaterial({
     color: 0xd4b04c,
     roughness: 0.86,
@@ -2216,10 +2379,13 @@ export function buildRoadSegmentsLayer(
   });
   const dashGeo = new THREE.PlaneGeometry(2.2, 0.22);
   dashGeo.rotateX(-Math.PI / 2);
+  const grateGeo = new THREE.BoxGeometry(0.76, 0.04, 0.48);
 
-  disposables.push(roadMat, dirtMat, sidewalkMat, dashMat, dashGeo);
+  disposables.push(roadMat, dirtMat, sidewalkMat, dashMat, dashGeo, grateGeo);
 
   const dashMatrices: THREE.Matrix4[] = [];
+  const grateMatrices: THREE.Matrix4[] = [];
+  const lombadaMatrices: THREE.Matrix4[] = [];
   const dPos = new THREE.Vector3();
   const dQuat = new THREE.Quaternion();
   const dScale = new THREE.Vector3(1, 1, 1);
@@ -2240,6 +2406,7 @@ export function buildRoadSegmentsLayer(
     thickness: number,
     yLift: number,
   ) => {
+    const isSidewalkOrAlley = seg.kind === 'sidewalk' || seg.kind === 'alley';
     if (seg.followTerrain) {
       const segCount = Math.max(6, Math.min(128, Math.round(seg.length / 4)));
       const hw = seg.width * 0.5;
@@ -2252,7 +2419,8 @@ export function buildRoadSegmentsLayer(
       const verts: number[] = [];
       const uvs: number[] = [];
       const indices: number[] = [];
-      // 5 vertices per cross-section: [leftSkirtBottom, leftTop, centerTop, rightTop, rightSkirtBottom]
+      const tileU = isSidewalkOrAlley ? Math.max(1, seg.width / 3.8) : 1.0;
+      const vLenDiv = isSidewalkOrAlley ? 3.8 : 7.5;
       for (let i = 0; i <= segCount; i++) {
         const t = i / segCount;
         const lz = -hl + seg.length * t;
@@ -2267,7 +2435,7 @@ export function buildRoadSegmentsLayer(
         const yL = Math.max(yC - 0.14, terrainHeightAt(wxL, wzL) + lift);
         const yR = Math.max(yC - 0.14, terrainHeightAt(wxR, wzR) + lift);
         const yCMid = Math.max(yC, (yL + yR) * 0.5);
-        const vCoord = (t * seg.length) / 14;
+        const vCoord = (t * seg.length) / vLenDiv;
 
         verts.push(
           wxL, yL - skirtDrop, wzL,
@@ -2279,20 +2447,16 @@ export function buildRoadSegmentsLayer(
         uvs.push(
           0, vCoord,
           0, vCoord,
-          0.5, vCoord,
-          1, vCoord,
-          1, vCoord,
+          tileU * 0.5, vCoord,
+          tileU, vCoord,
+          tileU, vCoord,
         );
         if (i < segCount) {
           const r0 = i * 5;
           const r1 = (i + 1) * 5;
-          // Left skirt (outward -X normal): (r0+0, r0+1, r1+0), (r0+1, r1+1, r1+0)
           indices.push(r0, r1, r0 + 1, r0 + 1, r1, r1 + 1);
-          // Left half deck (+Y normal): (r0+1, r1+1, r0+2), (r0+2, r1+1, r1+2)
           indices.push(r0 + 1, r1 + 1, r0 + 2, r0 + 2, r1 + 1, r1 + 2);
-          // Right half deck (+Y normal): (r0+2, r1+2, r0+3), (r0+3, r1+2, r1+3)
           indices.push(r0 + 2, r1 + 2, r0 + 3, r0 + 3, r1 + 2, r1 + 3);
-          // Right skirt (outward +X normal): (r0+3, r1+3, r0+4), (r0+4, r1+3, r1+4)
           indices.push(r0 + 3, r1 + 3, r0 + 4, r0 + 4, r1 + 3, r1 + 4);
         }
       }
@@ -2307,6 +2471,23 @@ export function buildRoadSegmentsLayer(
 
     const baseY = seg.baseY ?? terrainHeightAt(seg.x, seg.z);
     const geo = new THREE.BoxGeometry(seg.width, thickness, seg.length);
+    // Scale UVs to true world meters so flat roads & plazas never stretch textures
+    const uvAttr = geo.attributes.uv as THREE.BufferAttribute;
+    const runsAlongX = !isSidewalkOrAlley && seg.width > seg.length * 1.4;
+    for (let k = 0; k < uvAttr.count; k++) {
+      const u = uvAttr.getX(k);
+      const v = uvAttr.getY(k);
+      if (isSidewalkOrAlley) {
+        uvAttr.setXY(k, u * Math.max(1, seg.width / 3.8), v * Math.max(1, seg.length / 3.8));
+      } else if (runsAlongX) {
+        // Flip cross-section/length orientation so wheel tracks & dust shoulders follow street X axis
+        uvAttr.setXY(k, v, u * Math.max(1, seg.width / 7.5));
+      } else {
+        uvAttr.setXY(k, u, v * Math.max(1, seg.length / 7.5));
+      }
+    }
+    uvAttr.needsUpdate = true;
+
     boxPos.set(seg.x, baseY + yLift - thickness * 0.5, seg.z);
     boxQuat.setFromAxisAngle(yAxis, seg.rotationY);
     boxMatrix.compose(boxPos, boxQuat, boxScale);
@@ -2329,6 +2510,27 @@ export function buildRoadSegmentsLayer(
           const dzz = dz * cos;
           dPos.set(r.x + dx, terrainHeightAt(r.x + dx, r.z + dzz) + 0.165, r.z + dzz);
           dashMatrices.push(new THREE.Matrix4().compose(dPos, dQuat, dScale));
+        }
+      }
+      // Subtle curbside storm drain grates (bueiros) on avenues
+      if (r.width >= 9.0 && r.length >= 16) {
+        const curbOff = r.width * 0.5 - 0.55;
+        const sideSign = Math.round(r.x + r.z) % 2 === 0 ? 1 : -1;
+        const gx = r.x + curbOff * cos * sideSign;
+        const gz = r.z - curbOff * sin * sideSign;
+        dPos.set(gx, terrainHeightAt(gx, gz) + 0.145, gz);
+        grateMatrices.push(new THREE.Matrix4().compose(dPos, dQuat, dScale));
+      }
+    } else if (r.id.startsWith('bairro-ew-') && r.length >= 80) {
+      // Yellow-striped painted Brazilian speed bumps (lombadas) on Bairro side streets (Photo 3)
+      dQuat.setFromAxisAngle(yAxis, r.rotationY + Math.PI * 0.5);
+      for (const lx of [-94, -32, 32, 96]) {
+        const ly = terrainHeightAt(lx, r.z) + 0.158;
+        for (const stripeOff of [-2.1, -0.7, 0.7, 2.1]) {
+          dPos.set(lx, ly, r.z + stripeOff);
+          lombadaMatrices.push(
+            new THREE.Matrix4().compose(dPos, dQuat, new THREE.Vector3(0.48, 1, 0.85)),
+          );
         }
       }
     } else if (r.length >= 40 && Math.abs(r.rotationY) < 0.01 && r.width > r.length) {
@@ -2390,6 +2592,28 @@ export function buildRoadSegmentsLayer(
     dashes.computeBoundingSphere();
     group.add(dashes);
     disposables.push(dashes);
+  }
+
+  if (lombadaMatrices.length > 0) {
+    const lombadas = new THREE.InstancedMesh(dashGeo, dashMat, lombadaMatrices.length);
+    lombadas.userData.isHouseMicroDetail = true;
+    for (let i = 0; i < lombadaMatrices.length; i++) {
+      lombadas.setMatrixAt(i, lombadaMatrices[i]);
+    }
+    lombadas.computeBoundingSphere();
+    group.add(lombadas);
+    disposables.push(lombadas);
+  }
+
+  if (grateMatrices.length > 0) {
+    const grates = new THREE.InstancedMesh(grateGeo, res.darkSteelMat, grateMatrices.length);
+    grates.userData.isHouseMicroDetail = true;
+    for (let i = 0; i < grateMatrices.length; i++) {
+      grates.setMatrixAt(i, grateMatrices[i]);
+    }
+    grates.computeBoundingSphere();
+    group.add(grates);
+    disposables.push(grates);
   }
 
   return {
