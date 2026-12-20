@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, MapPin } from 'lucide-react';
 import { MAP_DEFINITIONS, MAP_PREVIEW_IMAGES } from '../game/gameSettings';
 import type { PlayableMapId } from '../game/types';
@@ -21,6 +21,21 @@ export const MapSelectModal: React.FC<MapSelectModalProps> = ({
   onBack,
 }) => {
   const [selectedId, setSelectedId] = useState<PlayableMapId>(initialMapId);
+  const confirmLockRef = useRef(false);
+
+  useEffect(() => {
+    setSelectedId(initialMapId);
+    confirmLockRef.current = false;
+  }, [initialMapId]);
+
+  const handleConfirmSelection = useCallback(
+    (mapId: PlayableMapId) => {
+      if (confirmLockRef.current) return;
+      confirmLockRef.current = true;
+      onConfirm(mapId);
+    },
+    [onConfirm],
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -28,25 +43,35 @@ export const MapSelectModal: React.FC<MapSelectModalProps> = ({
         e.preventDefault();
         onBack();
       } else if (e.code === 'ArrowLeft') {
+        if (confirmLockRef.current) return;
         setSelectedId((prev) => {
           const idx = MAP_DEFINITIONS.findIndex((m) => m.id === prev);
           const nextIdx = (idx - 1 + MAP_DEFINITIONS.length) % MAP_DEFINITIONS.length;
-          return MAP_DEFINITIONS[nextIdx]?.id ?? 'bairro_livre';
+          return MAP_DEFINITIONS[nextIdx]?.id ?? prev;
         });
       } else if (e.code === 'ArrowRight') {
+        if (confirmLockRef.current) return;
         setSelectedId((prev) => {
           const idx = MAP_DEFINITIONS.findIndex((m) => m.id === prev);
           const nextIdx = (idx + 1) % MAP_DEFINITIONS.length;
-          return MAP_DEFINITIONS[nextIdx]?.id ?? 'bairro_livre';
+          return MAP_DEFINITIONS[nextIdx]?.id ?? prev;
         });
       } else if (e.code === 'Enter') {
+        const active = document.activeElement;
+        if (
+          active instanceof HTMLButtonElement &&
+          active.dataset.testid !== 'map-select-confirm-btn' &&
+          !active.dataset.testid?.startsWith('map-card-')
+        ) {
+          return;
+        }
         e.preventDefault();
-        onConfirm(selectedId);
+        handleConfirmSelection(selectedId);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onBack, onConfirm, selectedId]);
+  }, [handleConfirmSelection, onBack, selectedId]);
 
   return (
     <div
@@ -82,7 +107,10 @@ export const MapSelectModal: React.FC<MapSelectModalProps> = ({
                 type="button"
                 data-testid={`map-card-${map.id}`}
                 aria-pressed={isSelected}
-                onClick={() => setSelectedId(map.id)}
+                onClick={() => {
+                  if (confirmLockRef.current) return;
+                  setSelectedId(map.id);
+                }}
                 className={`group text-left rounded-xl overflow-hidden bg-[#0E1117] transition-all duration-150 cursor-pointer flex flex-col touch-manipulation ${
                   isSelected
                     ? 'ring-3 ring-[#FACC15] border border-[#FACC15] shadow-[0_10px_30px_rgba(250,204,21,0.22)]'
@@ -140,7 +168,7 @@ export const MapSelectModal: React.FC<MapSelectModalProps> = ({
           <button
             type="button"
             data-testid="map-select-confirm-btn"
-            onClick={() => onConfirm(selectedId)}
+            onClick={() => handleConfirmSelection(selectedId)}
             className="inline-flex items-center gap-2 px-5 sm:px-7 py-2 sm:py-2.5 rounded-lg bg-[#FACC15] hover:bg-[#FDE047] active:translate-y-0.5 text-[#0E1218] font-black text-sm sm:text-base tracking-wide border-2 border-[#0B0E14] shadow-[0_4px_0_#A16207] transition-all cursor-pointer touch-manipulation"
           >
             <Check className="w-4 h-4 sm:w-5 sm:h-5 stroke-[3]" />

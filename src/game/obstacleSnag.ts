@@ -142,6 +142,17 @@ export interface ObstacleSegmentHit {
   normal: Vec3Like;
 }
 
+export interface BotObstacleRiskResult {
+  hasRisk: boolean;
+  riskLevel: number;
+  kind: ObstacleSnagKind | null;
+  avoidX: number;
+  avoidY: number;
+  avoidZ: number;
+  linePathRisk: number;
+  nearestDist: number;
+}
+
 export interface ObstacleExtraBoxInput {
   id: string;
   kind?: ObstacleSnagKind;
@@ -4446,6 +4457,279 @@ export class WorldObstacleSnagIndex {
     }
 
     return null;
+  }
+
+  /**
+   * Fast lookahead obstacle risk query for autonomous bot flight (trees, wires, poles, buildings).
+   * Writes into `out` when provided to avoid per-frame allocations.
+   */
+  public queryBotFlightObstacleRisk(
+    handX: number,
+    handY: number,
+    handZ: number,
+    kiteX: number,
+    kiteY: number,
+    kiteZ: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    kiteScale = 2.2,
+    out?: BotObstacleRiskResult,
+  ): BotObstacleRiskResult {
+    const res: BotObstacleRiskResult = out ?? {
+      hasRisk: false,
+      riskLevel: 0,
+      kind: null,
+      avoidX: 0,
+      avoidY: 1,
+      avoidZ: 0,
+      linePathRisk: 0,
+      nearestDist: Infinity,
+    };
+    res.hasRisk = false;
+    res.riskLevel = 0;
+    res.kind = null;
+    res.avoidX = 0;
+    res.avoidY = 0;
+    res.avoidZ = 0;
+    res.linePathRisk = 0;
+    res.nearestDist = Infinity;
+
+    const kiteRadius = Math.max(1.2, kiteScale * 0.72);
+    const lookSec = 1.4;
+    const predDx = Math.max(-16, Math.min(16, vx * lookSec));
+    const predDy = Math.max(-10, Math.min(10, vy * lookSec));
+    const predDz = Math.max(-16, Math.min(16, vz * lookSec));
+    const endX = kiteX + predDx;
+    const endY = kiteY + predDy;
+    const endZ = kiteZ + predDz;
+
+    const safePad = kiteRadius + 6.5;
+    const minX = Math.min(kiteX, endX) - safePad;
+    const maxX = Math.max(kiteX, endX) + safePad;
+    const minZ = Math.min(kiteZ, endZ) - safePad;
+    const maxZ = Math.max(kiteZ, endZ) + safePad;
+
+    this.queryNearbyBucketUnion(
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+      this._qWires,
+      this._qCaps,
+      this._qSpheres,
+      this._qBoxes,
+      this._qHouses,
+    );
+
+    const consider = (
+      kind: ObstacleSnagKind,
+      dist: number,
+      warnDist: number,
+      nx: number,
+      ny: number,
+      nz: number,
+      isLinePath = false,
+    ) => {
+      if (dist >= warnDist) return;
+      const urgency = Math.max(0, Math.min(1, 1 - dist / Math.max(0.5, warnDist)));
+      if (isLinePath) {
+        if (urgency > res.linePathRisk) res.linePathRisk = urgency;
+        if (urgency * 0.85 > res.riskLevel) {
+          res.riskLevel = urgency * 0.85;
+          res.kind = kind;
+          res.hasRisk = true;
+          res.nearestDist = Math.min(res.nearestDist, dist);
+        }
+        res.avoidX += nx * urgency * 0.5;
+        res.avoidY += Math.max(0.35, ny) * urgency * 0.9;
+        res.avoidZ += nz * urgency * 0.5;
+        return;
+      }
+      if (urgency > res.riskLevel) {
+        res.riskLevel = urgency;
+        res.kind = kind;
+        res.hasRisk = true;
+      }
+      if (dist < res.nearestDist) {
+        res.nearestDist = dist;
+      }
+      const w = urgency * urgency + 0.15;
+      res.avoidX += nx * w;
+      res.avoidY += ny * w;
+      res.avoidZ += nz * w;
+    };
+
+    const warnWire = kiteRadius + 6.0;
+    const warnTree = kiteRadius + 5.8;
+    const warnPole = kiteRadius + 4.8;
+    const warnBuild = kiteRadius + 6.4;
+
+    // Sample current + two forward kite positions along velocity
+    const midX = kiteX + predDx * 0.5;
+    const midY = kiteY + predDy * 0.5;
+    const midZ = kiteZ + predDz * 0.5;
+    const pCount = Math.hypot(predDx, predDy, predDz) > 1.2 ? 3 : 1;
+
+    for (let s = 0; s < pCount; s++) {
+      const px = s === 0 ? kiteX : s === 1 ? midX : endX;
+      const py = s === 0 ? kiteY : s === 1 ? midY : endY;
+      const pz = s === 0 ? kiteZ : s === 1 ? midZ : endZ;
+      const lookWeight = s === 0 ? 1.0 : s === 1 ? 0.85 : 0.65;
+
+      for (let i = 0; i < this._qWires.length; i++) {
+        const w = this._qWires[i];
+        const cp = closestPointOnSegment(px, py, pz, w.ax, w.ay, w.az, w.bx, w.by, w.bz);
+        const d = Math.sqrt(cp.distSq);
+        if (d < warnWire) {
+          const inv = d > 1e-3 ? 1 / d : 1;
+          consider(
+            'power_wire',
+            d / lookWeight,
+            warnWire,
+            d > 1e-3 ? (px - cp.x) * inv : 0,
+            Math.max(0.45, d > 1e-3 ? (py - cp.y) * inv : 1),
+            d > 1e-3 ? (pz - cp.z) * inv : 0,
+          );
+        }
+      }
+
+      for (let i = 0; i < this._qSpheres.length; i++) {
+        const sp = this._qSpheres[i];
+        const dx = px - sp.x;
+        const dy = py - sp.y;
+        const dz = pz - sp.z;
+        const rawDist = Math.hypot(dx, dy, dz);
+        const surfDist = Math.max(0, rawDist - sp.radius);
+        if (surfDist < warnTree) {
+          const inv = rawDist > 1e-3 ? 1 / rawDist : 1;
+          consider(
+            sp.kind,
+            surfDist / lookWeight,
+            warnTree,
+            rawDist > 1e-3 ? dx * inv : 0,
+            Math.max(0.28, rawDist > 1e-3 ? dy * inv : 1),
+            rawDist > 1e-3 ? dz * inv : 0,
+          );
+        }
+      }
+
+      for (let i = 0; i < this._qCaps.length; i++) {
+        const c = this._qCaps[i];
+        const cp = closestPointOnSegment(px, py, pz, c.ax, c.ay, c.az, c.bx, c.by, c.bz);
+        const rawDist = Math.sqrt(cp.distSq);
+        const surfDist = Math.max(0, rawDist - c.radius);
+        const wDist = c.kind === 'pole' ? warnPole : warnTree;
+        if (surfDist < wDist) {
+          const inv = rawDist > 1e-3 ? 1 / rawDist : 1;
+          consider(
+            c.kind,
+            surfDist / lookWeight,
+            wDist,
+            rawDist > 1e-3 ? (px - cp.x) * inv : 0,
+            Math.max(0.22, rawDist > 1e-3 ? (py - cp.y) * inv : 0.7),
+            rawDist > 1e-3 ? (pz - cp.z) * inv : 0,
+          );
+        }
+      }
+
+      for (let i = 0; i < this._qBoxes.length; i++) {
+        const b = this._qBoxes[i];
+        if (!b.solid) continue;
+        const dx = px - b.cx;
+        const dy = py - b.cy;
+        const dz = pz - b.cz;
+        const rad = Math.hypot(b.halfW, b.halfH, b.halfD);
+        const rawDist = Math.hypot(dx, dy, dz);
+        if (rawDist > rad + warnBuild) continue;
+        const surfDist = Math.max(
+          Math.abs(dx) - b.halfW,
+          Math.abs(dy) - b.halfH,
+          Math.abs(dz) - b.halfD,
+        );
+        if (surfDist < warnBuild) {
+          const inv = rawDist > 1e-3 ? 1 / rawDist : 1;
+          consider(
+            b.kind,
+            Math.max(0, surfDist) / lookWeight,
+            warnBuild,
+            rawDist > 1e-3 ? dx * inv : 0,
+            Math.max(0.32, rawDist > 1e-3 ? dy * inv : 1),
+            rawDist > 1e-3 ? dz * inv : 0,
+          );
+        }
+      }
+
+      for (let i = 0; i < this._qHouses.length; i++) {
+        const h = this._qHouses[i];
+        const wx = px - h.spec.x;
+        const wz = pz - h.spec.z;
+        if (
+          Math.abs(wx) > h.maxHalfExtentXZ + warnBuild ||
+          Math.abs(wz) > h.maxHalfExtentXZ + warnBuild
+        ) {
+          continue;
+        }
+        const lx = wx * h.cosY - wz * h.sinY;
+        const lz = wx * h.sinY + wz * h.cosY;
+        const halfW = h.spec.width * 0.5;
+        const halfD = h.spec.depth * 0.5;
+        const topDist = py - h.maxTopY;
+        const sideDist = Math.max(Math.abs(lx) - halfW, Math.abs(lz) - halfD);
+        const baseY = h.spec.baseY ?? 0;
+        const surfDist = Math.max(sideDist, topDist, baseY - py);
+        if (surfDist < warnBuild) {
+          const inv = Math.hypot(wx, wz) || 1;
+          consider(
+            'roof',
+            Math.max(0, surfDist) / lookWeight,
+            warnBuild,
+            (wx / inv) * 0.65,
+            topDist > -1.5 ? 0.92 : 0.45,
+            (wz / inv) * 0.65,
+          );
+        }
+      }
+    }
+
+    // Also inspect 3 mid-to-upper line chord points so paying out won't drape the line onto wires/trees/roofs
+    const chordLen = Math.hypot(kiteX - handX, kiteY - handY, kiteZ - handZ);
+    if (chordLen > 12) {
+      const sampleTs = [0.5, 0.72, 0.88];
+      for (let k = 0; k < sampleTs.length; k++) {
+        const t = sampleTs[k];
+        const lx = handX + (kiteX - handX) * t;
+        const ly = handY + (kiteY - handY) * t;
+        const lz = handZ + (kiteZ - handZ) * t;
+        for (let i = 0; i < this._qWires.length; i++) {
+          const w = this._qWires[i];
+          const cp = closestPointOnSegment(lx, ly, lz, w.ax, w.ay, w.az, w.bx, w.by, w.bz);
+          const d = Math.sqrt(cp.distSq);
+          if (d < 4.5 && ly < cp.y + 3.0) {
+            consider('power_wire', d, 4.5, 0, 1, 0, true);
+          }
+        }
+        for (let i = 0; i < this._qSpheres.length; i++) {
+          const sp = this._qSpheres[i];
+          const d = Math.max(0, Math.hypot(lx - sp.x, ly - sp.y, lz - sp.z) - sp.radius);
+          if (d < 3.6 && ly < sp.y + sp.radius + 1.5) {
+            consider(sp.kind, d, 3.6, (lx - sp.x) * 0.2, 0.95, (lz - sp.z) * 0.2, true);
+          }
+        }
+      }
+    }
+
+    if (res.hasRisk) {
+      const alen = Math.hypot(res.avoidX, res.avoidY, res.avoidZ) || 1;
+      res.avoidX /= alen;
+      res.avoidY /= alen;
+      res.avoidZ /= alen;
+    } else {
+      res.avoidX = 0;
+      res.avoidY = 1;
+      res.avoidZ = 0;
+    }
+    return res;
   }
 }
 

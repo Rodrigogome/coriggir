@@ -132,7 +132,16 @@ import {
   type KiteActionsInterface,
   type KitePhysicsState,
 } from './kitePhysics';
-import { WorldObstacleSnagIndex } from './obstacleSnag';
+import {
+  createInitialBotCarretilhaState,
+  evaluateBotCarretilhaDecision,
+  type BotCarretilhaDecision,
+  type BotCarretilhaState,
+} from './botCarretilhaAI';
+import {
+  WorldObstacleSnagIndex,
+  type BotObstacleRiskResult,
+} from './obstacleSnag';
 import { CANAVIAL_BOUNDS } from './pipaoRabioludoLayout';
 import {
   DetachedRabiolaEntity,
@@ -325,6 +334,17 @@ const _stepSegPairScratch: ClosestSegmentPairOut = {
   c2z: 0,
 };
 
+const _stepObstacleRiskScratch: BotObstacleRiskResult = {
+  hasRisk: false,
+  riskLevel: 0,
+  kind: null,
+  avoidX: 0,
+  avoidY: 1,
+  avoidZ: 0,
+  linePathRisk: 0,
+  nearestDist: Infinity,
+};
+
 export interface BotAiEnvironment {
   opponents: readonly BotAiOpponentInfo[];
   cruzoOpponentIds?: ReadonlySet<string>;
@@ -333,6 +353,10 @@ export interface BotAiEnvironment {
   rabiolaSnagged?: boolean;
   lineObstacleContact?: LineObstacleContact | null;
   aparoTargets?: readonly BotAiAparoTarget[];
+  /** Live observer/local player position for continuous player-to-bot-kite distance awareness. */
+  playerPos?: Vec3;
+  /** Optional spatial obstacle index for predictive tree/wire/pole/building avoidance. */
+  obstacleIndex?: WorldObstacleSnagIndex | null;
 }
 
 export const UNIFIED_BOT_PERSONALITY: BotPersonality = 'agressivo';
@@ -528,6 +552,7 @@ export interface BotSimState {
   lataoCanavialTargetX?: number;
   lataoCanavialTargetZ?: number;
   pendingWireSnap?: boolean;
+  carretilhaAI?: BotCarretilhaState;
 }
 
 function makeBotCustomConfig(
@@ -1365,6 +1390,7 @@ export function createBotSimsFromPlacements(
             lataoCanavialTargetZ: lataoPlan.canavialTargetZ,
           }
         : {}),
+      carretilhaAI: createInitialBotCarretilhaState(desiredLineLength),
     };
   });
 }
@@ -1456,6 +1482,7 @@ export function createInitialBotSims(rng: () => number = Math.random): BotSimSta
         soltarLinhas: 0,
         directionChanges: 0,
       },
+      carretilhaAI: createInitialBotCarretilhaState(Math.min(maxLineLength, preset.targetLineLength)),
     };
 
     // Pre-step 60 ticks so bot kites start aloft naturally at varied heights & positions
@@ -1658,6 +1685,9 @@ interface PipaoLataoStepParams {
   chosenSinCross: number;
   isThreatened: boolean;
   env?: BotAiEnvironment;
+  carretilhaDecision: BotCarretilhaDecision;
+  obstacleRisk: BotObstacleRiskResult | null;
+  availableBotStock: number;
 }
 
 function stepPipaoLataoStrategy(p: PipaoLataoStepParams): BotCombatSubMode {
@@ -1685,6 +1715,9 @@ function stepPipaoLataoStrategy(p: PipaoLataoStepParams): BotCombatSubMode {
     chosenSegDist,
     isThreatened,
     env,
+    carretilhaDecision,
+    obstacleRisk,
+    availableBotStock,
   } = p;
 
   if (!sim.lataoPhase) {
@@ -1766,21 +1799,37 @@ function stepPipaoLataoStrategy(p: PipaoLataoStepParams): BotCombatSubMode {
     }
     const side: -1 | 1 = sim.lataoSide ?? 1;
 
-    // Gradual, non-instant line payout synchronized with actual downwind kite travel
+    // Gradual, non-instant line payout synchronized with actual downwind kite travel,
+    // wind conditions, tension, obstacle clearance, and strict spool stock.
+    const remainingSpoolP1 = Math.max(0, availableBotStock - sim.kite.lineLength);
     const slackLeadMargin = sim.kite.lineLength < 55 ? 24 : inCanavialZone ? 54 : 28;
+    const obsBlocksPayOutP1 = Boolean(
+      obstacleRisk && (obstacleRisk.linePathRisk > 0.35 || obstacleRisk.riskLevel > 0.55),
+    );
     const canPayOut =
+      remainingSpoolP1 > 0.8 &&
+      !obsBlocksPayOutP1 &&
       sim.kite.lineLength < plannedLen - 1.5 &&
       (sim.kite.lineLength < distToHand + slackLeadMargin || sim.kite.tension > 0.14);
 
     const longLineScale =
       sim.kite.lineLength > 380 ? 6.5 : sim.kite.lineLength > 140 ? 3.2 : sim.kite.lineLength > 45 ? 2.0 : 1.0;
-    const desiredMeterRate = inCanavialZone
-      ? sim.kite.lineLength < 65
-        ? 13.0
-        : 20.5 + (sim.aiSeed % 4) * 1.1
-      : effectiveIntensity === 'extremo'
-        ? 22.0
-        : 15.0;
+    const tensionPayFactor =
+      sim.kite.tension > 0.65 ? 1.18 : sim.kite.tension < 0.16 ? 0.55 : 1.0;
+    const windSpdP1 = Math.hypot(sim.kite.windX, sim.kite.windZ);
+    const windPayFactor = windSpdP1 > 9.0 ? 1.15 : windSpdP1 < 5.0 ? 0.72 : 1.0;
+    const spoolTaperP1 = remainingSpoolP1 < 22 ? Math.max(0.28, remainingSpoolP1 / 22) : 1.0;
+    const desiredMeterRate =
+      (inCanavialZone
+        ? sim.kite.lineLength < 65
+          ? 13.0
+          : 20.5 + (sim.aiSeed % 4) * 1.1
+        : effectiveIntensity === 'extremo'
+          ? 22.0
+          : 15.0) *
+      tensionPayFactor *
+      windPayFactor *
+      spoolTaperP1;
     const baseWheelStep = KITE_PHYSICS_CONSTANTS.reelStepMeters * longLineScale;
     const stepPerSec = desiredMeterRate / Math.max(1.5, baseWheelStep);
 
@@ -1792,6 +1841,7 @@ function stepPipaoLataoStrategy(p: PipaoLataoStepParams): BotCombatSubMode {
       : Math.max(20, Math.min(54, 18 + horizDistFromBot * 0.28));
     const minDescentElev = inCanavialZone ? (horizDistFromBot > 70 ? 11.5 : 16.0) : 19.5;
     const needLowerDescent =
+      !carretilhaDecision.suggestClimb &&
       horizDistFromBot > 18 &&
       clearanceAboveGround > targetAltAboveGround + 2.0 &&
       elevDeg > minDescentElev;
@@ -1808,7 +1858,15 @@ function stepPipaoLataoStrategy(p: PipaoLataoStepParams): BotCombatSubMode {
       clearanceAboveGround > 20.0;
 
     let subMode: BotCombatSubMode = 'soltar_linha';
-    if (wantPullBurst) {
+    if (obsBlocksPayOutP1 && sim.kite.lineLength > 28) {
+      // Anticipate trees/wires/poles/buildings ahead: climb & reel in gently instead of feeding line into hazard
+      sim.aiPhase = 'reeling';
+      actions.soltarTenteio();
+      const avoidSign = carretilhaDecision.activeMotionSide;
+      applyTilt(avoidSign * 0.62);
+      actions.recolherLinha(dt * Math.max(0.85, carretilhaDecision.stepMultiplier * 0.9));
+      subMode = 'recolher_ajuste';
+    } else if (wantPullBurst) {
       sim.aiPhase = 'puxao_sweep';
       actions.puxar();
       subMode = 'puxao_corte';
@@ -1818,9 +1876,12 @@ function stepPipaoLataoStrategy(p: PipaoLataoStepParams): BotCombatSubMode {
     } else {
       sim.aiPhase = 'desbique_calm';
       actions.soltarTenteio();
+      const obsNudge = carretilhaDecision.suggestTiltBias * 0.45;
       const targetTilt = needLowerDescent
         ? side * 1.98
-        : side * (0.78 + Math.sin(elapsedTime * 1.4 + sim.aiSeed) * 0.18);
+        : carretilhaDecision.suggestClimb
+          ? side * 0.56 + obsNudge
+          : side * (0.78 + Math.sin(elapsedTime * 1.4 + sim.aiSeed) * 0.18) + obsNudge;
       applyTilt(targetTilt);
       if (canPayOut) {
         actions.soltarLinha(dt * stepPerSec);
@@ -1830,7 +1891,10 @@ function stepPipaoLataoStrategy(p: PipaoLataoStepParams): BotCombatSubMode {
       }
     }
 
-    sim.desiredLineLength = Math.max(sim.desiredLineLength, Math.min(sim.maxLineLength, plannedLen));
+    sim.desiredLineLength = Math.max(
+      sim.desiredLineLength,
+      Math.min(availableBotStock, plannedLen),
+    );
 
     // Transition to Phase 2 (Relógio) once planned line is out in the Canavial airspace
     const phaseTime = sim.lataoPhaseTime ?? 0;
@@ -2334,18 +2398,37 @@ function stepPipaoLataoStrategy(p: PipaoLataoStepParams): BotCombatSubMode {
 
   let subMode: BotCombatSubMode;
   const lineStepBase = inCanavialZone ? 0.75 : 1.15;
-  const phase2MaxLen = inCanavialZone
-    ? Math.min(sim.maxLineLength - 6, plannedLen + 25)
-    : sim.maxLineLength - 4;
+  const phase2MaxLen = Math.min(
+    availableBotStock - 1.5,
+    inCanavialZone
+      ? Math.min(sim.maxLineLength - 6, plannedLen + 25)
+      : sim.maxLineLength - 4,
+  );
+  const obsHighRiskP2 = Boolean(
+    !inCruzoNow && obstacleRisk && (obstacleRisk.linePathRisk > 0.32 || obstacleRisk.riskLevel > 0.50),
+  );
+  const remainingSpoolP2 = Math.max(0, availableBotStock - sim.kite.lineLength);
+  const spoolScaleP2 = remainingSpoolP2 < 24 ? Math.max(0.3, remainingSpoolP2 / 24) : 1.0;
 
-  if (actionMode === 'relogio') {
+  if (obsHighRiskP2 && sim.kite.lineLength > 28) {
+    // Preventive obstacle avoidance in Phase 2/3/4: steer away & climb/reel gently off wires/trees/roofs
+    sim.aiPhase = 'reeling';
+    actions.soltarTenteio();
+    applyTilt(carretilhaDecision.activeMotionSide * 0.68 + carretilhaDecision.suggestTiltBias * 0.35);
+    actions.recolherLinha(dt * Math.max(0.95, carretilhaDecision.stepMultiplier));
+    subMode = 'recolher_ajuste';
+  } else if (actionMode === 'relogio') {
     sim.aiPhase = 'reeling';
     actions.soltarTenteio();
     applyTilt(targetTilt);
     const minSafeLen = inCanavialZone ? 465 : 34;
     if (sim.kite.lineLength > minSafeLen) {
+      // Ease off reel-in if tension already near max to avoid snapping/unnatural tension lock
+      const tensionEase = sim.kite.tension > 0.90 ? 0.35 : 1.0;
       const reelBoost = !inCanavialZone && depthDiff < -24 ? 2.4 : 1.45;
-      actions.recolherLinha(dt * lineStepBase * reelBoost * intensityProfile.lineRateMult);
+      actions.recolherLinha(
+        dt * lineStepBase * reelBoost * intensityProfile.lineRateMult * tensionEase,
+      );
     }
     subMode = 'recolher_ajuste';
   } else if (actionMode === 'puxao_forte') {
@@ -2366,24 +2449,40 @@ function stepPipaoLataoStrategy(p: PipaoLataoStepParams): BotCombatSubMode {
     sim.aiPhase = 'desbique_calm';
     actions.soltarTenteio();
     applyTilt(targetTilt);
-    if (sim.kite.lineLength < phase2MaxLen) {
+    if (sim.kite.lineLength < phase2MaxLen && remainingSpoolP2 > 0.8 && !obsHighRiskP2) {
       const catchupBoost = !inCanavialZone && depthDiff > 16 ? 2.6 : 1.25;
-      actions.soltarLinha(dt * lineStepBase * catchupBoost * intensityProfile.lineRateMult);
+      const tensionFactor = sim.kite.tension < 0.12 ? 0.55 : sim.kite.tension > 0.72 ? 1.22 : 1.0;
+      actions.soltarLinha(
+        dt * lineStepBase * catchupBoost * intensityProfile.lineRateMult * tensionFactor * spoolScaleP2,
+      );
+    } else if (
+      !inCruzoNow &&
+      carretilhaDecision.mode === 'recolher' &&
+      sim.kite.lineLength > (inCanavialZone ? 465 : 34)
+    ) {
+      // Smoothly reverse to reeling if the kite went too far out or lost wind tension
+      actions.recolherLinha(dt * lineStepBase * 0.9 * intensityProfile.lineRateMult);
     }
     subMode = 'soltar_linha';
   } else {
     sim.aiPhase = 'desbique_aim';
     actions.soltarTenteio();
     applyTilt(targetTilt);
-    if (depthDiff < -16 && !inCruzoNow && sim.kite.lineLength > (inCanavialZone ? 465 : 34)) {
+    if (
+      (depthDiff < -16 || (!activeTarget && carretilhaDecision.mode === 'recolher')) &&
+      !inCruzoNow &&
+      sim.kite.lineLength > (inCanavialZone ? 465 : 34)
+    ) {
       actions.recolherLinha(dt * lineStepBase * 0.85 * intensityProfile.lineRateMult);
     } else if (
-      (depthDiff > 16 || needPushBackIntoCanavial) &&
+      (depthDiff > 16 || needPushBackIntoCanavial || (!activeTarget && carretilhaDecision.mode === 'soltar')) &&
       !tooHighInCanavial &&
       elevDeg < 45 &&
+      !obsHighRiskP2 &&
+      remainingSpoolP2 > 0.8 &&
       sim.kite.lineLength < phase2MaxLen
     ) {
-      actions.soltarLinha(dt * lineStepBase * 0.8 * intensityProfile.lineRateMult);
+      actions.soltarLinha(dt * lineStepBase * 0.8 * intensityProfile.lineRateMult * spoolScaleP2);
     }
     subMode = 'tenteio_lateral';
   }
@@ -3024,6 +3123,87 @@ export function stepBotSim(
     Math.max(Math.min(45, availableBotStock), sim.desiredLineLength),
   );
 
+  // Continuous flight intelligence: obstacle lookahead (trees, wires, poles, buildings),
+  // player-to-bot-kite distance, wind direction/strength, tension, speed, and spool stock.
+  if (!sim.carretilhaAI) {
+    sim.carretilhaAI = createInitialBotCarretilhaState(sim.desiredLineLength);
+  }
+  const obstacleRisk: BotObstacleRiskResult | null = env?.obstacleIndex
+    ? env.obstacleIndex.queryBotFlightObstacleRisk(
+        myHand.x,
+        myHand.y,
+        myHand.z,
+        sim.kite.x,
+        sim.kite.y,
+        sim.kite.z,
+        sim.kite.vx,
+        sim.kite.vy,
+        sim.kite.vz,
+        sim.kiteScale,
+        _stepObstacleRiskScratch,
+      )
+    : null;
+  const playerPosForAwareness = env?.playerPos ?? null;
+  const playerDistToKite = playerPosForAwareness
+    ? Math.hypot(
+        sim.kite.x - playerPosForAwareness.x,
+        sim.kite.y - playerPosForAwareness.y,
+        sim.kite.z - playerPosForAwareness.z,
+      )
+    : null;
+  const playerAltDelta = playerPosForAwareness
+    ? sim.kite.y - playerPosForAwareness.y
+    : null;
+  const isPipaoKite = sim.modelId === 'tradicional' && sim.kiteScale >= 1.8;
+  const elevDegNow = (Math.atan2(altAboveBot, Math.max(1, horizDistFromBot)) * 180) / Math.PI;
+  const horizDirInv = 1 / Math.max(0.5, Math.hypot(myLineVx, myLineVz));
+  const carretilhaDecision = evaluateBotCarretilhaDecision(sim.carretilhaAI, {
+    aiSeed: sim.aiSeed,
+    elapsedTime,
+    dt,
+    isPipao: isPipaoKite,
+    isLatão: pipaoLatao,
+    inCanavialZone: lataoCanavialFlight,
+    inCruzo: Boolean(cruzoOpponent || inCruzo),
+    inActiveDuel: Boolean(activeTarget && (chosenSegDist < 14 || chosenDist < 20)),
+    lineLength: sim.kite.lineLength,
+    availableStockMeters: availableBotStock,
+    distToHand: myLineVecLen,
+    horizDistFromBot,
+    altAboveBot,
+    clearanceAboveGround,
+    elevDeg: elevDegNow,
+    tension: sim.kite.tension,
+    isPulling: sim.kite.isPulling,
+    bicoAngle: sim.kite.bicoAngle,
+    kiteVx: sim.kite.vx,
+    kiteVy: sim.kite.vy,
+    kiteVz: sim.kite.vz,
+    windSpeed: windSpd,
+    windDirX,
+    windDirZ,
+    kiteDirFromHandX: myLineVx * horizDirInv,
+    kiteDirFromHandZ: myLineVz * horizDirInv,
+    myRightX,
+    myRightZ,
+    playerDistToKite,
+    playerAltDelta,
+    obstacleRisk,
+    lineSnagged: lineBranchSnagged || Boolean(sim.kite.obstacleSnagged),
+    plannedLineLength: pipaoLatao
+      ? (sim.lataoPlannedLineLength ?? sim.desiredLineLength)
+      : sim.placementSpec?.targetLineLength,
+    tacticalTargetLength: null,
+    intensityRateMult: intensityProfile.lineRateMult,
+  });
+  const preventiveObstacleAlert = Boolean(
+    !cruzoOpponent &&
+      !shouldPursueAparo &&
+      obstacleRisk &&
+      obstacleRisk.hasRisk &&
+      (obstacleRisk.riskLevel > 0.44 || obstacleRisk.linePathRisk > 0.36),
+  );
+
   if (lowSafety || isInvertedOrDiving || isStalling || lineBranchSnagged) {
     // 1. True physics recovery via unified actions interface
     sim.aiMode = 'reeling_recover';
@@ -3157,6 +3337,9 @@ export function stepBotSim(
       chosenSinCross,
       isThreatened,
       env,
+      carretilhaDecision,
+      obstacleRisk,
+      availableBotStock,
     });
   } else if (isThreatened && threatTarget) {
     // 3. Multi-vector tactical defense & evasion:
@@ -3640,67 +3823,87 @@ export function stepBotSim(
 
     nextCombatSubMode = subMode;
   } else {
-    // 5. Active Pipeiro Patrol (when no opponents or aparo targets exist): dynamic tenteios, soltar linha & puxões
+    // 5. Intelligent Pipeiro Patrol (when no opponents or aparo targets exist):
+    //    Continuously balances carretilha release/reel-in against distance, height,
+    //    player-to-kite proximity, wind speed/direction, tension, kite velocity, and obstacles
+    //    while keeping the pipão smoothly gliding & carving (never frozen).
     sim.aiMode = 'patrol';
     sim.aiTargetId = null;
+
+    sim.desiredLineLength = Math.min(availableBotStock, carretilhaDecision.desiredLineLength);
 
     const maneuver = sim.aiManeuver ?? 'descarregar';
     const manT = sim.aiManeuverTimer ?? 0;
     const manDur = Math.max(0.4, sim.aiManeuverDuration ?? 1.8);
     const frac = Math.min(1, manT / manDur);
-    const dirSign: -1 | 1 = sim.tenteioDir ?? 1;
+    const baseDirSign: -1 | 1 = sim.tenteioDir ?? 1;
+    const dirSign: -1 | 1 =
+      preventiveObstacleAlert && Math.abs(carretilhaDecision.suggestTiltBias) > 0.15
+        ? (carretilhaDecision.suggestTiltBias >= 0 ? 1 : -1)
+        : baseDirSign;
+    const obsBiasTilt = carretilhaDecision.suggestTiltBias * 0.42;
 
-    if (tooOverhead) {
+    // Step 5a: Steering & dynamic motion so the kite stays alive while carretilha works
+    if (preventiveObstacleAlert) {
+      sim.aiPhase = 'desbique_aim';
+      actions.soltarTenteio();
+      const climbAngle = dirSign * 0.56 + obsBiasTilt;
+      const err = wrapBicoErr(climbAngle);
+      if (Math.abs(err) > 0.12 && absBicoAngle < 1.15) {
+        actions.girarBico(err >= 0 ? 1 : -1);
+      } else if (absBicoAngle < 0.58 && sim.kite.tension < 0.65 && !tooOverhead) {
+        actions.puxar();
+      }
+    } else if (tooOverhead) {
       sim.aiPhase = 'desbique_aim';
       actions.soltarTenteio();
       const err = wrapBicoErr(dirSign * 0.78);
       if (Math.abs(err) > 0.14 && absBicoAngle < 1.05) {
         actions.girarBico(err >= 0 ? 1 : -1);
       }
-      if (sim.kite.lineLength < sim.maxLineLength - 2) {
-        actions.soltarLinha(dt * 3.8);
-      }
     } else if (maneuver === 'descarregar') {
-      sim.aiPhase = 'desbique_calm';
+      sim.aiPhase = carretilhaDecision.mode === 'recolher' ? 'reeling' : 'desbique_calm';
       actions.soltarTenteio();
-      const targetAngle = dirSign * (0.42 + 0.18 * Math.sin(frac * Math.PI * 2));
+      const mag = carretilhaDecision.suggestClimb ? 0.36 : 0.44;
+      const targetAngle = dirSign * (mag + 0.18 * Math.sin(frac * Math.PI * 2)) + obsBiasTilt;
       const err = wrapBicoErr(targetAngle);
-      if (Math.abs(err) > 0.16 && absBicoAngle < 0.86) {
+      if (Math.abs(err) > 0.14 && absBicoAngle < 0.88) {
         actions.girarBico(err >= 0 ? 1 : -1);
       }
-
-      const targetDescarrega = Math.min(
-        sim.maxLineLength,
-        Math.max(sim.desiredLineLength, sim.kite.lineLength + 14),
-      );
-      if (sim.kite.lineLength < targetDescarrega - 1) {
-        actions.soltarLinha(dt * (strongGust ? 3.9 : 3.0));
-      }
     } else if (maneuver === 'tenteio_carve') {
-      const targetTilt = sim.aiTargetBicoAngle ?? dirSign * 0.72;
+      const targetTilt = (sim.aiTargetBicoAngle ?? dirSign * 0.72) + obsBiasTilt;
       const err = wrapBicoErr(targetTilt);
       const subPhase = (manT * 1.45) % 1;
-      if (subPhase >= 0.44 && subPhase <= 0.78 && absBicoAngle >= 0.38 && absBicoAngle <= 1.18) {
+      if (
+        subPhase >= 0.44 &&
+        subPhase <= 0.78 &&
+        absBicoAngle >= 0.38 &&
+        absBicoAngle <= 1.18 &&
+        sim.kite.tension < 0.82 &&
+        carretilhaDecision.mode !== 'soltar'
+      ) {
         sim.aiPhase = 'puxao_sweep';
         actions.puxar();
       } else {
-        sim.aiPhase = 'desbique_aim';
+        sim.aiPhase = carretilhaDecision.mode === 'recolher' ? 'reeling' : 'desbique_aim';
         actions.soltarTenteio();
         if (Math.abs(err) > 0.14 && absBicoAngle < 1.08) {
           actions.girarBico(err >= 0 ? 1 : -1);
         }
-        if (sim.kite.lineLength < sim.desiredLineLength - 2) {
-          actions.soltarLinha(dt * 2.2);
-        }
       }
     } else if (maneuver === 'puxao_diagonal') {
-      const targetTilt = sim.aiTargetBicoAngle ?? dirSign * 0.68;
+      const targetTilt = (sim.aiTargetBicoAngle ?? dirSign * 0.68) + obsBiasTilt;
       const err = wrapBicoErr(targetTilt);
       if (absBicoAngle < 0.42) {
         sim.aiPhase = 'desbique_aim';
         actions.soltarTenteio();
         actions.girarBico(err >= 0 ? 1 : -1);
-      } else if (frac < 0.76 && absBicoAngle < 1.18) {
+      } else if (
+        frac < 0.76 &&
+        absBicoAngle < 1.18 &&
+        sim.kite.tension < 0.82 &&
+        carretilhaDecision.mode !== 'soltar'
+      ) {
         sim.aiPhase = 'puxao_sweep';
         actions.puxar();
       } else {
@@ -3708,45 +3911,50 @@ export function stepBotSim(
         actions.soltarTenteio();
         actions.pararGiro();
       }
-      if (sim.kite.lineLength > sim.desiredLineLength + 12) {
-        actions.recolherLinha(dt * 1.5);
-      } else if (sim.kite.lineLength < sim.desiredLineLength - 6 && !actions.getControlInput().isPulling) {
-        actions.soltarLinha(dt * 2.1);
-      }
     } else {
-      sim.aiPhase = sim.kite.lineLength > sim.desiredLineLength + 8 ? 'reeling' : 'desbique_calm';
+      sim.aiPhase = carretilhaDecision.mode === 'recolher' ? 'reeling' : 'desbique_calm';
       actions.soltarTenteio();
-      const err = wrapBicoErr(dirSign * 0.46);
-      if (Math.abs(err) > 0.18 && absBicoAngle < 0.82) {
+      const err = wrapBicoErr(dirSign * 0.48 + obsBiasTilt);
+      if (Math.abs(err) > 0.16 && absBicoAngle < 0.84) {
         actions.girarBico(err >= 0 ? 1 : -1);
       }
+    }
 
-      if (sim.kite.lineLength > sim.desiredLineLength + 10) {
-        actions.recolherLinha(dt * 1.85);
-      } else if (sim.kite.lineLength < Math.min(sim.maxLineLength, sim.desiredLineLength + 18)) {
-        actions.soltarLinha(dt * (strongGust ? 3.8 : 2.9));
-      }
+    // Step 5b: Coherent progressive carretilha action driven by flight intelligence
+    if (carretilhaDecision.mode === 'soltar' && sim.kite.lineLength < availableBotStock - 0.5) {
+      const releaseRate = Math.max(1.15, carretilhaDecision.stepMultiplier * (isPipaoKite ? 1.85 : 1.55));
+      actions.soltarLinha(dt * releaseRate);
+    } else if (carretilhaDecision.mode === 'recolher' && sim.kite.lineLength > 20) {
+      const reelRate = Math.max(0.95, carretilhaDecision.stepMultiplier * (isPipaoKite ? 1.45 : 1.25));
+      actions.recolherLinha(dt * reelRate);
     }
   }
 
   const preInput = actions.getControlInput();
-  // Wind-gust line relief: if kite pulls near maximum tension under gusty wind while not dueling, feed brief slack
+  // Coherent tension/wind/stock safety refinement during non-combat flight
   if (
-    strongGust &&
     sim.aiMode === 'patrol' &&
+    !preventiveObstacleAlert &&
+    strongGust &&
     sim.kite.tension > 0.84 &&
-    sim.kite.lineLength < sim.maxLineLength - 2
+    sim.kite.lineLength < availableBotStock - 2
   ) {
     actions.soltarLinha(dt * 2.1);
   }
-  if (weakWind && sim.kite.tension < 0.08 && !preInput.isPulling && sim.kite.lineLength > 26 && sim.aiMode === 'patrol') {
-    actions.recolherLinha(dt * 0.8);
+  if (
+    sim.aiMode === 'patrol' &&
+    weakWind &&
+    sim.kite.tension < 0.09 &&
+    !preInput.isPulling &&
+    sim.kite.lineLength > 26
+  ) {
+    actions.recolherLinha(dt * 0.95);
   }
 
   if (sim.kite.obstacleSnagged) {
     actions.soltarTenteio();
     if (sim.kite.snagKind === 'power_wire') {
-      if (sim.kite.lineLength < sim.maxLineLength - 2) {
+      if (sim.kite.lineLength < availableBotStock - 2) {
         actions.soltarLinha(dt * 1.35);
       }
     } else {
@@ -3756,6 +3964,12 @@ export function stepBotSim(
         actions.recolherLinha(dt * 0.85);
       }
     }
+  }
+
+  // Final hard stock invariant: bots may never request paying out beyond available spool stock
+  const finalCtrlCheck = actions.getControlInput();
+  if (finalCtrlCheck.letOutSteps > 0 && sim.kite.lineLength >= availableBotStock - 0.15) {
+    finalCtrlCheck.letOutSteps = 0;
   }
 
   const ctrl = actions.getControlInput();
@@ -4858,6 +5072,8 @@ export class KiteBotWorldManager {
     rabiolaSnagged: false,
     lineObstacleContact: null,
     aparoTargets: undefined,
+    playerPos: undefined,
+    obstacleIndex: null,
   };
   private readonly _snagDetectScratch: {
     x: number;
@@ -5660,6 +5876,8 @@ export class KiteBotWorldManager {
       stepEnv.rabiolaSnagged = rabiolaSnagged;
       stepEnv.lineObstacleContact = b.line.sim.obstacleContact;
       stepEnv.aparoTargets = aparoTargets;
+      stepEnv.playerPos = playerPos;
+      stepEnv.obstacleIndex = this.getEffectiveObstacleIndex();
       stepBotSim(b.sim, elapsedTime, dt, inCruzo, surfaceHeightAt, otherModels, Math.random, stepEnv);
       const isFlyingNow = b.sim.kite.mode === 'flying';
       if (!wasFlying && isFlyingNow) {

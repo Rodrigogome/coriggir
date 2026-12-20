@@ -1335,42 +1335,74 @@ export default function App() {
   ]);
 
   const handleConfirmMap = useCallback(async (mapId: PlayableMapId) => {
+    if (mapId !== 'bairro_livre' && mapId !== 'pipao_rabioludo' && mapId !== 'festival') {
+      return;
+    }
     const reqId = ++mapLoadRequestSeqRef.current;
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-    // Begin lobby music fade-out immediately upon entering a map
-    lobbyMusic.sync('map_loading', settingsRef.current);
-    // Preserve offline single-player isolation
-    if (multiplayerClient.getState().currentRoom) {
-      await multiplayerClient.leaveRoom();
-    }
-    if (mapLoadRequestSeqRef.current !== reqId) return;
-    multiplayerClient.setInGameOnline(false);
-    engineRef.current?.setMultiplayerMode(false, null);
-
-    engineRef.current?.unlockAudio();
+    // Synchronously lock selected map & phase before any async work
     setSelectedMapId(mapId);
     setLobbyModal('none');
     setMapLoadProgress({ pct: 6, detail: 'Preparando entrada no mapa...' });
+    phaseRef.current = 'map_loading';
     document.body.dataset.state = 'map_loading';
     setPhase('map_loading');
+    // Begin lobby music fade-out immediately upon entering a map
+    lobbyMusic.sync('map_loading', settingsRef.current);
 
-    if (engineRef.current) {
-      await engineRef.current.prepareMapLoad(mapId, (pct, detail) => {
-        if (mapLoadRequestSeqRef.current !== reqId) return;
-        setMapLoadProgress({ pct, detail });
-      });
-    } else {
-      setMapLoadProgress({ pct: 100, detail: 'Tudo pronto!' });
+    try {
+      // Preserve offline single-player isolation
+      if (multiplayerClient.getState().currentRoom) {
+        await multiplayerClient.leaveRoom();
+      }
+      if (mapLoadRequestSeqRef.current !== reqId || phaseRef.current !== 'map_loading') return;
+      multiplayerClient.setInGameOnline(false);
+      engineRef.current?.setMultiplayerMode(false, null);
+
+      engineRef.current?.unlockAudio();
+      let loaded = true;
+      if (engineRef.current) {
+        loaded = await engineRef.current.prepareMapLoad(mapId, (pct, detail) => {
+          if (mapLoadRequestSeqRef.current !== reqId) return;
+          setMapLoadProgress({ pct, detail });
+        });
+        if (loaded && engineRef.current.getActiveMapId() !== mapId) {
+          loaded = false;
+        }
+      } else {
+        setMapLoadProgress({ pct: 100, detail: 'Tudo pronto!' });
+      }
+
+      if (mapLoadRequestSeqRef.current !== reqId || phaseRef.current !== 'map_loading') return;
+      if (!loaded) {
+        phaseRef.current = 'lobby';
+        document.body.dataset.state = 'lobby';
+        setLobbyModal('map_select');
+        lobbyMusic.sync('lobby', settingsRef.current);
+        setPhase('lobby');
+        return;
+      }
+      phaseRef.current = 'playing';
+      document.body.dataset.state = 'playing';
+      setPhase('playing');
+    } catch (err) {
+      console.error('[MapLoad] Falha ao carregar mapa selecionado:', mapId, err);
+      if (mapLoadRequestSeqRef.current !== reqId) return;
+      engineRef.current?.unloadActiveMap();
+      phaseRef.current = 'lobby';
+      document.body.dataset.state = 'lobby';
+      setLobbyModal('map_select');
+      lobbyMusic.sync('lobby', settingsRef.current);
+      setPhase('lobby');
     }
-
-    if (mapLoadRequestSeqRef.current !== reqId || phaseRef.current !== 'map_loading') return;
-    document.body.dataset.state = 'playing';
-    setPhase('playing');
   }, []);
 
   const handleEnterOnlineMap = useCallback(async (mapId: PlayableMapId) => {
+    if (mapId !== 'bairro_livre' && mapId !== 'pipao_rabioludo' && mapId !== 'festival') {
+      return;
+    }
     const reqId = ++mapLoadRequestSeqRef.current;
     const curMp = multiplayerClient.getState();
     if (!curMp.account || !curMp.currentRoom) return;
@@ -1384,28 +1416,53 @@ export default function App() {
     setSelectedMapId(mapId);
     setLobbyModal('none');
     setMapLoadProgress({ pct: 6, detail: 'Conectando à sala online...' });
+    phaseRef.current = 'map_loading';
     document.body.dataset.state = 'map_loading';
     setPhase('map_loading');
 
-    if (engineRef.current) {
-      await engineRef.current.prepareMapLoad(mapId, (pct, detail) => {
-        if (mapLoadRequestSeqRef.current !== reqId) return;
-        setMapLoadProgress({ pct, detail });
-      });
-      if (mapLoadRequestSeqRef.current !== reqId) return;
-      const latestMp = multiplayerClient.getState();
-      engineRef.current.setMultiplayerMode(
-        true,
-        latestMp.account?.id ?? curMp.account.id,
-        latestMp.inventory ?? curMp.inventory,
-      );
-    } else {
-      setMapLoadProgress({ pct: 100, detail: 'Tudo pronto!' });
-    }
+    try {
+      let loaded = true;
+      if (engineRef.current) {
+        loaded = await engineRef.current.prepareMapLoad(mapId, (pct, detail) => {
+          if (mapLoadRequestSeqRef.current !== reqId) return;
+          setMapLoadProgress({ pct, detail });
+        });
+        if (mapLoadRequestSeqRef.current !== reqId || phaseRef.current !== 'map_loading') return;
+        if (!loaded || engineRef.current.getActiveMapId() !== mapId) {
+          multiplayerClient.setInGameOnline(false);
+          phaseRef.current = 'lobby';
+          document.body.dataset.state = 'lobby';
+          setLobbyModal('multiplayer');
+          lobbyMusic.sync('lobby', settingsRef.current);
+          setPhase('lobby');
+          return;
+        }
+        const latestMp = multiplayerClient.getState();
+        engineRef.current.setMultiplayerMode(
+          true,
+          latestMp.account?.id ?? curMp.account.id,
+          latestMp.inventory ?? curMp.inventory,
+        );
+      } else {
+        setMapLoadProgress({ pct: 100, detail: 'Tudo pronto!' });
+      }
 
-    if (mapLoadRequestSeqRef.current !== reqId || phaseRef.current !== 'map_loading') return;
-    document.body.dataset.state = 'playing';
-    setPhase('playing');
+      if (mapLoadRequestSeqRef.current !== reqId || phaseRef.current !== 'map_loading') return;
+      phaseRef.current = 'playing';
+      document.body.dataset.state = 'playing';
+      setPhase('playing');
+    } catch (err) {
+      console.error('[MapLoad] Falha ao carregar mapa online:', mapId, err);
+      if (mapLoadRequestSeqRef.current !== reqId) return;
+      multiplayerClient.setInGameOnline(false);
+      engineRef.current?.setMultiplayerMode(false, null);
+      engineRef.current?.unloadActiveMap();
+      phaseRef.current = 'lobby';
+      document.body.dataset.state = 'lobby';
+      setLobbyModal('multiplayer');
+      lobbyMusic.sync('lobby', settingsRef.current);
+      setPhase('lobby');
+    }
   }, []);
 
   const handleResume = useCallback(() => {
@@ -1413,6 +1470,7 @@ export default function App() {
       document.activeElement.blur();
     }
     setPauseSettingsOpen(false);
+    phaseRef.current = 'playing';
     document.body.dataset.state = 'playing';
     setPhase('playing');
   }, []);
@@ -1421,12 +1479,14 @@ export default function App() {
     const activeMap = engineRef.current?.getActiveMapId() ?? selectedMapId;
     engineRef.current?.resetPlayerPosition(activeMap);
     setPauseSettingsOpen(false);
+    phaseRef.current = 'playing';
     document.body.dataset.state = 'playing';
     setPhase('playing');
   }, [selectedMapId]);
 
   const handleReturnLobby = useCallback(() => {
     mapLoadRequestSeqRef.current += 1;
+    phaseRef.current = 'lobby';
     if (multiplayerClient.isOnlineSessionActive() || multiplayerClient.getState().currentRoom) {
       multiplayerClient.setInGameOnline(false);
       engineRef.current?.setMultiplayerMode(false, null);

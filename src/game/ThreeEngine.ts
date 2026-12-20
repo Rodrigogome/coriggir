@@ -1671,6 +1671,10 @@ export class ThreeEngine {
       this.playerCarVisual.group.visible = false;
     }
     this.activeMapLoaded = null;
+    this.hasExplicitUrlPose = false;
+    this.lastShadowFocusX = NaN;
+    this.lastShadowFocusY = NaN;
+    this.lastShadowFocusZ = NaN;
     this.renderer.renderLists.dispose();
   }
 
@@ -5268,7 +5272,7 @@ export class ThreeEngine {
   public async prepareMapLoad(
     mapId: PlayableMapId,
     onProgress: (pct: number, detail: string) => void,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const mySeq = ++this.mapLoadSeq;
     const def = getMapDefinition(mapId);
     const waitYield = (ms = 55) =>
@@ -5276,7 +5280,7 @@ export class ThreeEngine {
         window.setTimeout(resolve, ms);
       });
 
-    if (this.disposed) return;
+    if (this.disposed) return false;
     this.mapLoadInProgress = true;
     try {
       // 1-2. Register selected mapId and ensure initial server map sync finished before filtering
@@ -5285,7 +5289,7 @@ export class ThreeEngine {
       if (this.initialServerMapPromise) {
         await this.initialServerMapPromise;
       }
-      if (this.disposed || this.mapLoadSeq !== mySeq) return;
+      if (this.disposed || this.mapLoadSeq !== mySeq) return false;
 
       // 3. Unload previous map completely before loading the selected map
       onProgress(10, `Liberando mapa anterior e preparando ${def.name}...`);
@@ -5296,14 +5300,14 @@ export class ThreeEngine {
         this.unequipCurrentKite();
       }
       await waitYield(45);
-      if (this.disposed || this.mapLoadSeq !== mySeq) return;
+      if (this.disposed || this.mapLoadSeq !== mySeq) return false;
 
       // 4-5. Load selected map data, terrain, landmarks, and editable world layers
       onProgress(32, `Gerando terreno e relevo exclusivo de ${def.name}...`);
       this.applyScopedMapToWorldData(mapId);
       this.buildTerrainChunksForMap(mapId);
       await waitYield(50);
-      if (this.disposed || this.mapLoadSeq !== mySeq) return;
+      if (this.disposed || this.mapLoadSeq !== mySeq) return false;
 
       onProgress(
         62,
@@ -5315,14 +5319,17 @@ export class ThreeEngine {
       );
       this.buildMapExclusiveLandmarksAndManagers(mapId);
       this.rebuildEditableWorldLayers(true);
+      this.activeMapId = mapId;
       this.activeMapLoaded = mapId;
       await waitYield(50);
-      if (this.disposed || this.mapLoadSeq !== mySeq) return;
+      if (this.disposed || this.mapLoadSeq !== mySeq) return false;
 
       // 6-7. Locate map's own SpawnPoint AFTER full map load and position player there
       this.resetPlayerPosition(mapId);
 
-      // 8. Initialize remaining map systems, culling, NPCs, and first rendered frame
+      // 8. Initialize remaining map systems, sync new map camera & frustum BEFORE proximity culling, NPCs, and first rendered frame
+      this.syncCameraForPhase();
+      this.updateCameraFrustum();
       this.updateWorldZoneProximityVisibility(this.player.x, this.player.z);
       for (const chunk of this.terrainChunks) {
         chunk.mesh.visible =
@@ -5335,14 +5342,20 @@ export class ThreeEngine {
       onProgress(86, 'Sincronizando pipeiros, vento e shaders...');
       this.syncLiveNpcManagers(true);
       this.syncCameraForPhase();
+      this.updateCameraFrustum();
       if (!this.isSoftwareGl) {
-        this.renderer.compile(this.scene, this.camera);
+        try {
+          this.renderer.compile(this.scene, this.camera);
+        } catch (compileErr) {
+          console.warn('[MapLoad] Shader precompile warning:', compileErr);
+        }
       }
       this.renderFrame();
       await waitYield(50);
-      if (this.disposed || this.mapLoadSeq !== mySeq) return;
+      if (this.disposed || this.mapLoadSeq !== mySeq) return false;
 
       onProgress(100, 'Tudo pronto!');
+      return this.activeMapId === mapId && this.activeMapLoaded === mapId;
     } finally {
       if (this.mapLoadSeq === mySeq) {
         this.mapLoadInProgress = false;
@@ -10338,6 +10351,10 @@ export class ThreeEngine {
       this.syncShadowFocus(this.editorCam.x, Math.max(0, this.editorCam.y - 18), this.editorCam.z - 16);
     } else if (this.isLobbyShowcasePhase(this.phase)) {
       this.syncShadowFocus(LOBBY_SHOWCASE_ORIGIN.x, 3, LOBBY_SHOWCASE_ORIGIN.z - 8);
+    } else if (this.phase === 'map_loading' && this.activeMapId === 'pipao_rabioludo') {
+      this.syncShadowFocus(ARENA_PIPAO_BOUNDS.centerX, 18, ARENA_PIPAO_BOUNDS.centerZ);
+    } else if (this.phase === 'map_loading' && this.activeMapId === 'festival') {
+      this.syncShadowFocus(0, 12, 2860);
     } else {
       this.syncShadowFocus(0, 18, -32);
     }

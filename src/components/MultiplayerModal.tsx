@@ -161,6 +161,7 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
 
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busyAction) return;
     setRoomError(null);
     setBusyAction(true);
     try {
@@ -543,8 +544,12 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
                 <button
                   type="button"
                   data-testid="mp-enter-map-btn"
-                  onClick={() => onEnterOnlineMap(activeRoom.mapId)}
-                  className="inline-flex items-center gap-2 px-6 py-3 rounded-lg bg-[#FACC15] hover:bg-[#FDE047] text-[#0B0E14] font-black text-sm sm:text-base border-2 border-[#0B0E14] shadow-[0_4px_0_#A16207] cursor-pointer"
+                  disabled={busyAction}
+                  onClick={() => {
+                    if (busyAction) return;
+                    onEnterOnlineMap(activeRoom.mapId);
+                  }}
+                  className="inline-flex items-center gap-2 px-6 py-3 rounded-lg bg-[#FACC15] hover:bg-[#FDE047] disabled:opacity-50 text-[#0B0E14] font-black text-sm sm:text-base border-2 border-[#0B0E14] shadow-[0_4px_0_#A16207] cursor-pointer"
                 >
                   <Play className="w-4 h-4 fill-[#0B0E14]" />
                   <span>ENTRAR NO MAPA ONLINE ({getMultiplayerMapName(activeRoom.mapId)})</span>
@@ -884,6 +889,7 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
                             key={m.id}
                             type="button"
                             data-testid={`mp-create-map-${m.id}`}
+                            aria-pressed={selected}
                             onClick={() => setCreateMapId(m.id)}
                             className={`text-left rounded-lg overflow-hidden border transition-all cursor-pointer ${
                               selected
