@@ -3973,6 +3973,7 @@ export function stepBotSim(
   }
 
   const ctrl = actions.getControlInput();
+  ctrl.lineCrossed = Boolean(inCruzo || env?.rabiolaSnagged);
   const wasPulling = sim.kite.isPulling;
   const wasReleasing = sim.kite.reelVelocity < -0.35;
   const stepRes = stepKitePhysics(sim.kite, sim.player, ctrl, elapsedTime, dt, groundHeightFn);
@@ -6268,6 +6269,7 @@ export class KiteBotWorldManager {
       }
 
       const refWind = this.bots[0]?.sim.kite ?? playerKite;
+      const hasPlayerRab = Boolean(playerRabiola && playerRabiola.isInitialized());
       const multiSnagRes = stepMultiRabiolaSnagSystem(
         this.multiRabiolaSnag,
         playerKite,
@@ -6283,8 +6285,12 @@ export class KiteBotWorldManager {
           wind: { x: refWind.windX, y: refWind.windY, z: refWind.windZ },
           cruzoExclusions: this._cruzoExclusionsScratch,
           playerPrevPositions: playerLine.sim.preStepPositions,
+          ownerRabiolaPositions: hasPlayerRab ? playerRabiola!.getSpinePositions() : undefined,
+          ownerPrevRabiolaPositions: hasPlayerRab ? playerRabiola!.getSpinePreStepPositions() : undefined,
+          ownerRabiolaCount: hasPlayerRab ? playerRabiola!.getSpineCount() : 0,
         },
       );
+      playerKite.extraHangingWeight = multiSnagRes.extraHangingWeight;
       rabiolaSnagResult = multiSnagRes.primary;
       snagSlotByCutId = multiSnagRes.slotAttachByCutId;
       rabPinByTargetId = multiSnagRes.rabiolaPinsByTargetId;
@@ -7266,6 +7272,7 @@ export class KiteBotWorldManager {
       c.kite.group.rotation.order = 'YXZ';
       c.kite.group.rotation.set(c.state.pitch, c.state.yaw, c.state.roll, 'YXZ');
       c.kite.setWingFlex(0);
+      c.kite.setEmboladaVisual?.(c.state.voadaEmboloIntensity ?? 0, elapsedTime, 0);
       c.kite.group.updateMatrix();
       c.kite.group.matrixWorld.copy(c.kite.group.matrix);
 
@@ -8828,6 +8835,11 @@ export class KiteBotWorldManager {
       kite.setWingFlex(kp.wingFlex);
       entry.lastAppliedWingFlex = kp.wingFlex;
     }
+    kite.setEmboladaVisual?.(
+      kp.emboladaAmount ?? 0,
+      elapsedTime,
+      Math.min(1, Math.abs(kp.rabiolaWrapTurns ?? 0) / 6.0),
+    );
     kite.group.updateMatrix();
     kite.group.matrixWorld.copy(kite.group.matrix);
 
@@ -8851,6 +8863,12 @@ export class KiteBotWorldManager {
         rw.desbiqueActive = kp.desbiqueActive;
         rw.kiteBicoAngVel = kp.bicoAngVel;
         rw.tension = kp.tension;
+        const botWrapNorm = Math.min(1, Math.abs(kp.rabiolaWrapTurns ?? 0) / 6.0);
+        rw.voadaEmboloIntensity = Math.max(kp.emboladaAmount ?? 0, botWrapNorm * 0.72);
+        rw.voadaSpinDir =
+          Math.abs(kp.rabiolaWrapTurns ?? 0) > 0.1
+            ? Math.sign(kp.rabiolaWrapTurns!)
+            : kp.emboladaSpinDir ?? 1;
         this._rabCenterScratch.x = kp.x;
         this._rabCenterScratch.y = kp.y;
         this._rabCenterScratch.z = kp.z;

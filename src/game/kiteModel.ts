@@ -1007,9 +1007,144 @@ export interface BrazilianKiteInstance {
   stickMeshes: THREE.Mesh[];
   silkMesh: THREE.Mesh;
   setWingFlex: (flexAmount: number) => void;
+  setEmboladaVisual?: (amount: number, elapsedTime: number, wrapNorm?: number) => void;
   updateFlightVisuals?: (params: KiteFlightVisualParams) => void;
   updateIdle: (elapsedTime: number, basePos: THREE.Vector3, baseRotY: number) => void;
   dispose: () => void;
+}
+
+let sharedEmboladaRibbonMat: THREE.LineBasicMaterial | null = null;
+let sharedEmboladaLineMat: THREE.LineBasicMaterial | null = null;
+
+function buildEmboladaTangleOverlay(
+  group: THREE.Group,
+  scale: number,
+  disposables: Array<{ dispose: () => void }>,
+): (amount: number, elapsedTime: number, wrapNorm?: number) => void {
+  const tangleGroup = new THREE.Group();
+  tangleGroup.name = 'EmboladaTangleOverlay';
+  tangleGroup.visible = false;
+
+  if (!sharedEmboladaRibbonMat) {
+    sharedEmboladaRibbonMat = new THREE.LineBasicMaterial({
+      color: 0x161618,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+  }
+  if (!sharedEmboladaLineMat) {
+    sharedEmboladaLineMat = new THREE.LineBasicMaterial({
+      color: 0xf1f5f9,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+  }
+
+  // Dark tangled plastic rabiola strands across sail + dense knot cluster ("bolo de fios") at bottom/tail edge
+  const ribVerts: number[] = [];
+  const pushSeg = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => {
+    ribVerts.push(x0 * scale, y0 * scale, z0 * scale, x1 * scale, y1 * scale, z1 * scale);
+  };
+  let seed = 1337;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+  // 1) Long chaotic dark strands sweeping across the sail face (like reference photo)
+  for (let i = 0; i < 22; i++) {
+    const yStart = -0.34 + rand() * 0.52;
+    const xStart = (rand() - 0.5) * 0.56;
+    const zSide = rand() < 0.75 ? 0.024 + rand() * 0.032 : -(0.024 + rand() * 0.026);
+    let px = xStart;
+    let py = yStart;
+    let pz = zSide;
+    const segs = 3;
+    for (let s = 0; s < segs; s++) {
+      const nx = Math.max(-0.46, Math.min(0.46, px + (0.12 + rand() * 0.2) * (i % 2 === 0 ? 1 : -1)));
+      const ny = Math.max(-0.56, Math.min(0.32, py + (rand() - 0.56) * 0.24));
+      const nz = pz + (rand() - 0.5) * 0.028;
+      pushSeg(px, py, pz, nx, ny, nz);
+      px = nx;
+      py = ny;
+      pz = nz;
+    }
+  }
+  // 2) Dense dark tangled cluster ("bolo de fios") on bottom & lower-right tail edge
+  for (let i = 0; i < 28; i++) {
+    const a0 = rand() * Math.PI * 2;
+    const r0 = 0.04 + rand() * 0.16;
+    const cx = i < 16 ? 0.16 : -0.02;
+    const cy = i < 16 ? -0.32 : -0.44;
+    const x0 = cx + Math.cos(a0) * r0;
+    const y0 = cy + Math.sin(a0) * r0 * 0.85;
+    const z0 = (rand() - 0.35) * 0.09;
+    const a1 = a0 + 0.9 + rand() * 1.9;
+    const r1 = 0.05 + rand() * 0.17;
+    const x1 = cx + Math.cos(a1) * r1;
+    const y1 = cy + Math.sin(a1) * r1 * 0.85;
+    const z1 = (rand() - 0.35) * 0.09;
+    pushSeg(x0, y0, z0, x1, y1, z1);
+  }
+  const ribGeo = new THREE.BufferGeometry();
+  ribGeo.setAttribute('position', new THREE.Float32BufferAttribute(ribVerts, 3));
+  disposables.push(ribGeo);
+  const ribLines = new THREE.LineSegments(ribGeo, sharedEmboladaRibbonMat);
+  ribLines.frustumCulled = false;
+  tangleGroup.add(ribLines);
+
+  // 3) White/light main-line loops wrapped diagonally across the kite body & bridle
+  const lineVerts: number[] = [];
+  const pushLine = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => {
+    lineVerts.push(x0 * scale, y0 * scale, z0 * scale, x1 * scale, y1 * scale, z1 * scale);
+  };
+  for (let loop = 0; loop < 5; loop++) {
+    const tilt = -0.35 + loop * 0.28;
+    const ox = (loop - 2) * 0.04;
+    const oy = -0.18 + loop * 0.09;
+    const steps = 6;
+    for (let s = 0; s < steps; s++) {
+      const t0 = (s / steps) * Math.PI * 2;
+      const t1 = ((s + 1) / steps) * Math.PI * 2;
+      const x0 = ox + Math.cos(t0) * 0.36;
+      const y0 = oy + Math.sin(t0) * (0.14 + Math.abs(tilt) * 0.18);
+      const z0 = Math.sin(t0) * 0.065 + 0.015;
+      const x1 = ox + Math.cos(t1) * 0.36;
+      const y1 = oy + Math.sin(t1) * (0.14 + Math.abs(tilt) * 0.18);
+      const z1 = Math.sin(t1) * 0.065 + 0.015;
+      pushLine(x0, y0, z0, x1, y1, z1);
+    }
+  }
+  const lineGeo = new THREE.BufferGeometry();
+  lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(lineVerts, 3));
+  disposables.push(lineGeo);
+  const loopLines = new THREE.LineSegments(lineGeo, sharedEmboladaLineMat);
+  loopLines.frustumCulled = false;
+  tangleGroup.add(loopLines);
+
+  group.add(tangleGroup);
+
+  return (amount: number, elapsedTime: number, wrapNorm = 0) => {
+    const visAmount = Math.max(amount, wrapNorm * 0.85);
+    if (visAmount <= 0.025) {
+      if (tangleGroup.visible) tangleGroup.visible = false;
+      return;
+    }
+    tangleGroup.visible = true;
+    const s = 0.72 + Math.min(1, visAmount) * 0.36;
+    tangleGroup.scale.set(
+      s,
+      s * (0.94 + Math.sin(elapsedTime * 5.4) * 0.04 * visAmount),
+      s,
+    );
+    tangleGroup.rotation.z =
+      Math.sin(elapsedTime * 3.9) * 0.08 * visAmount +
+      (wrapNorm > 0.1 ? Math.sin(elapsedTime * 2.2) * 0.12 * wrapNorm : 0);
+    // Keep pure rabiola-on-line wrap focused more toward tail cluster
+    ribLines.visible = true;
+    loopLines.visible = visAmount > 0.22;
+  };
 }
 
 export interface BuildKiteOptions {
@@ -1959,6 +2094,8 @@ function buildVariantKite(
     });
   };
 
+  const setEmboladaVisual = buildEmboladaTangleOverlay(group, scale, disposables);
+
   return {
     group,
     scale,
@@ -1966,6 +2103,7 @@ function buildVariantKite(
     stickMeshes,
     silkMesh,
     setWingFlex,
+    setEmboladaVisual,
     updateFlightVisuals,
     updateIdle,
     dispose: () => {
@@ -2269,6 +2407,8 @@ export function buildBrazilianKite(options: BuildKiteOptions = {}): BrazilianKit
     });
   };
 
+  const setEmboladaVisual = buildEmboladaTangleOverlay(group, scale, disposables);
+
   return {
     group,
     scale,
@@ -2276,6 +2416,7 @@ export function buildBrazilianKite(options: BuildKiteOptions = {}): BrazilianKit
     stickMeshes,
     silkMesh,
     setWingFlex,
+    setEmboladaVisual,
     updateFlightVisuals,
     updateIdle,
     dispose: () => {

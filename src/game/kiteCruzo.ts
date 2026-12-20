@@ -37,6 +37,16 @@ export const CRUZO_CONSTANTS = {
   pickupRadiusVert: 3.0,
 };
 
+// =============================================================================
+// VARIÁVEIS CONFIGURÁVEIS — RESISTÊNCIA DA LINHA E APARO PELO CABRESTO
+// =============================================================================
+/** Multiplicador global de resistência das linhas no cruzo (1.0 = padrão; >1 = demora mais para cortar). */
+export const LINE_RESISTANCE_MULTIPLIER = 1.0;
+/** Distância máxima (m) para a linha cruzar e aparar pelo cabresto da pipa. */
+export const CABRESTO_APARO_DISTANCE_M = 1.08;
+/** Peso extra aplicado na pipa do jogador/bot quando uma pipa aparada pendura na rabiola. */
+export const HANGING_RABIOLA_WEIGHT = 0.42;
+
 export interface ClosestLineMatch {
   dist: number;
   paramA: number;
@@ -133,7 +143,7 @@ export interface LineContactExclusion {
   sLine: number;
   contactPoint: Vec3;
   dist: number;
-  attachMode?: 'rabiola' | 'kite_body' | 'trailing_line';
+  attachMode?: 'rabiola' | 'kite_body' | 'cabresto' | 'trailing_line';
 }
 
 export function isSameLineContact(
@@ -1504,7 +1514,8 @@ export function stepCruzoSystem(
     const playerKnotWearScale = 1 / playerKnotDurabilityMult;
 
     const lockWearMult =
-      cruzo.contactPhase === 'locked_two' ? 1.16 : cruzo.contactPhase === 'sliding' ? 0.88 : 1.02;
+      (cruzo.contactPhase === 'locked_two' ? 1.16 : cruzo.contactPhase === 'sliding' ? 0.88 : 1.02) /
+      Math.max(0.25, LINE_RESISTANCE_MULTIPLIER);
     const maxBotPt = strongPullPlayer ? 1.0 : passiveWearCap;
     const maxPlayerPt = strongPullBot ? 1.0 : passiveWearCap;
 
@@ -1636,7 +1647,8 @@ export interface CutKiteEntityState {
   trailingLineMeters?: number;
   hookedToPlayer?: boolean;
   hookedToBotId?: string | null;
-  attachMode?: 'rabiola' | 'kite_body' | 'trailing_line';
+  attachMode?: 'rabiola' | 'kite_body' | 'cabresto' | 'trailing_line';
+  ownerAttachPoint?: 'line' | 'rabiola';
   localAttachOffset?: Vec3;
   // Real momentum ("embalo") captured at the exact cut instant
   cutInitSpeed?: number;
@@ -1995,15 +2007,17 @@ export function getHookedKiteAttachWorld(
   yaw: number,
   pitch: number,
   roll: number,
-  attachMode: 'rabiola' | 'kite_body' | 'trailing_line' = 'rabiola',
+  attachMode: 'rabiola' | 'kite_body' | 'cabresto' | 'trailing_line' = 'rabiola',
   localAttachOffset?: Vec3,
 ): Vec3 {
   const local =
-    (attachMode === 'kite_body' || attachMode === 'trailing_line') && localAttachOffset
+    (attachMode === 'kite_body' || attachMode === 'cabresto' || attachMode === 'trailing_line') && localAttachOffset
       ? localAttachOffset
-      : attachMode === 'trailing_line'
-        ? { x: 0, y: 0.06, z: 0.06 }
-        : KITE_TAIL_LOCAL_OFFSET;
+      : attachMode === 'cabresto'
+        ? KITE_CABRESTO_KNOT_LOCAL
+        : attachMode === 'trailing_line'
+          ? { x: 0, y: 0.06, z: 0.06 }
+          : KITE_TAIL_LOCAL_OFFSET;
   const rot = rotateLocalToWorld(local, yaw, pitch, roll);
   return {
     x: kitePos.x + rot.x,
@@ -2011,6 +2025,23 @@ export function getHookedKiteAttachWorld(
     z: kitePos.z + rot.z,
   };
 }
+
+/** Local position of the front bridle knot ("nó do cabresto") in kite space. */
+export const KITE_CABRESTO_KNOT_LOCAL: Vec3 = { x: 0, y: 0.08, z: 0.28 };
+
+/** 2-leg bridle triangle ("cabresto") segments for exact 3-point aparo (rabiola / linha / cabresto). */
+export const KITE_CABRESTO_LOCAL_SEGMENTS: ReadonlyArray<[Vec3, Vec3]> = [
+  // Upper bridle leg (top spine anchor -> front bridle knot)
+  [
+    { x: 0, y: 0.42, z: 0.02 },
+    KITE_CABRESTO_KNOT_LOCAL,
+  ],
+  // Lower bridle leg (bottom spine anchor -> front bridle knot)
+  [
+    { x: 0, y: -0.32, z: 0.02 },
+    KITE_CABRESTO_KNOT_LOCAL,
+  ],
+];
 
 const KITE_BODY_LOCAL_SEGMENTS: ReadonlyArray<[Vec3, Vec3]> = [
   // Spine (bottom tip -> top bico)
@@ -2041,6 +2072,110 @@ const KITE_BODY_LOCAL_SEGMENTS: ReadonlyArray<[Vec3, Vec3]> = [
 
 export interface KiteBodyCrossingMatch extends ClosestLineMatch {
   localAttachOffset: Vec3;
+}
+
+/**
+ * Finds the exact closest point where an opposing line crosses a kite's 2-leg front cabresto (bridle).
+ * Shared by both player and bot aparo checks.
+ */
+export function findLineToCabrestoCrossing(
+  linePos: Float32Array,
+  startNode: number,
+  nodeCount: number,
+  kitePos: Vec3,
+  yaw: number,
+  pitch: number,
+  roll: number,
+  maxDistThreshold?: number,
+): KiteBodyCrossingMatch | null {
+  const spanA = nodeCount - 1 - startNode;
+  if (spanA < 2) return null;
+
+  const hasMax =
+    maxDistThreshold !== undefined && Number.isFinite(maxDistThreshold) && maxDistThreshold >= 0;
+  let bestDistSq = hasMax ? maxDistThreshold! * maxDistThreshold! + 1e-6 : Infinity;
+  let bestParamA = 0.5;
+  let bestPtA: Vec3 = { x: 0, y: 0, z: 0 };
+  let bestPtB: Vec3 = { x: 0, y: 0, z: 0 };
+  let bestDirA: Vec3 = { x: 0, y: 1, z: 0 };
+  let bestDirB: Vec3 = { x: 0, y: 1, z: 0 };
+  let bestLocalB: Vec3 = { ...KITE_CABRESTO_KNOT_LOCAL };
+  let found = false;
+
+  for (let s = 0; s < KITE_CABRESTO_LOCAL_SEGMENTS.length; s++) {
+    const [la, lb] = KITE_CABRESTO_LOCAL_SEGMENTS[s];
+    const waRot = rotateLocalToWorld(la, yaw, pitch, roll);
+    const wbRot = rotateLocalToWorld(lb, yaw, pitch, roll);
+    const p2x = kitePos.x + waRot.x;
+    const p2y = kitePos.y + waRot.y;
+    const p2z = kitePos.z + waRot.z;
+    const q2x = kitePos.x + wbRot.x;
+    const q2y = kitePos.y + wbRot.y;
+    const q2z = kitePos.z + wbRot.z;
+
+    const lenB = Math.hypot(q2x - p2x, q2y - p2y, q2z - p2z) || 1;
+    const dirB: Vec3 = {
+      x: (q2x - p2x) / lenB,
+      y: (q2y - p2y) / lenB,
+      z: (q2z - p2z) / lenB,
+    };
+
+    for (let i = startNode; i < nodeCount - 1; i++) {
+      const i0 = i * 3;
+      const i1 = (i + 1) * 3;
+      const p1x = linePos[i0];
+      const p1y = linePos[i0 + 1];
+      const p1z = linePos[i0 + 2];
+      const q1x = linePos[i1];
+      const q1y = linePos[i1 + 1];
+      const q1z = linePos[i1 + 2];
+
+      const res = closestSegmentPair3D(
+        p1x, p1y, p1z,
+        q1x, q1y, q1z,
+        p2x, p2y, p2z,
+        q2x, q2y, q2z,
+      );
+      if (res.distSq < bestDistSq) {
+        const uA = (i - startNode + res.t1) / spanA;
+        if (
+          uA < RABIOLA_SNAG_CONSTANTS.minLineParamU ||
+          uA > RABIOLA_SNAG_CONSTANTS.maxLineParamU
+        ) {
+          continue;
+        }
+        bestDistSq = res.distSq;
+        bestParamA = uA;
+        bestPtA = res.c1;
+        bestPtB = res.c2;
+        const lenA = Math.hypot(q1x - p1x, q1y - p1y, q1z - p1z) || 1;
+        bestDirA = {
+          x: (q1x - p1x) / lenA,
+          y: (q1y - p1y) / lenA,
+          z: (q1z - p1z) / lenA,
+        };
+        bestDirB = dirB;
+        bestLocalB = {
+          x: la.x + (lb.x - la.x) * res.t2,
+          y: la.y + (lb.y - la.y) * res.t2,
+          z: la.z + (lb.z - la.z) * res.t2,
+        };
+        found = true;
+      }
+    }
+  }
+
+  if (!found || !Number.isFinite(bestDistSq)) return null;
+  return {
+    dist: Math.sqrt(bestDistSq),
+    paramA: bestParamA,
+    paramB: 0,
+    ptA: bestPtA,
+    ptB: bestPtB,
+    dirA: bestDirA,
+    dirB: bestDirB,
+    localAttachOffset: bestLocalB,
+  };
 }
 
 /**
@@ -3573,7 +3708,8 @@ export interface RabiolaSnagState {
   targetId: string | null; // botId for 'bot_flying', cutId for 'cut_voada'
   targetName: string | null;
   targetLineId?: string;
-  attachMode: 'rabiola' | 'kite_body' | 'trailing_line';
+  attachMode: 'rabiola' | 'kite_body' | 'cabresto' | 'trailing_line';
+  ownerAttachPoint?: 'line' | 'rabiola';
   localAttachOffset: Vec3;
   sLine: number;
   sRabiola: number;
@@ -3616,6 +3752,7 @@ export function createInitialRabiolaSnagState(): RabiolaSnagState {
     targetName: null,
     targetLineId: 'linha-comum',
     attachMode: 'rabiola',
+    ownerAttachPoint: 'line',
     localAttachOffset: { ...KITE_TAIL_LOCAL_OFFSET },
     sLine: 0.5,
     sRabiola: 0.5,
@@ -3657,6 +3794,7 @@ export function resetRabiolaSnagState(state: RabiolaSnagState): void {
   state.targetName = null;
   state.targetLineId = 'linha-comum';
   state.attachMode = 'rabiola';
+  state.ownerAttachPoint = 'line';
   state.localAttachOffset = { ...KITE_TAIL_LOCAL_OFFSET };
   state.elapsedSec = 0;
   state.idleSlackSec = 0;
@@ -3706,7 +3844,7 @@ export type RabiolaSnagCandidate =
 
 export interface CutVoadaSliceEvent {
   cutId: string;
-  attachMode: 'rabiola' | 'trailing_line' | 'kite_body';
+  attachMode: 'rabiola' | 'trailing_line' | 'kite_body' | 'cabresto';
   cutParamU: number;
   shearDir: Vec3;
   contactPoint: Vec3;
@@ -3812,7 +3950,7 @@ export function transferSnagToCutKite(
   snag: RabiolaSnagState,
   cut: CutKiteEntityState,
   playerPos?: Vec3,
-  attachModeOverride?: 'rabiola' | 'kite_body' | 'trailing_line',
+  attachModeOverride?: 'rabiola' | 'kite_body' | 'cabresto' | 'trailing_line',
   sLineOverride?: number,
   sRabiolaOverride?: number,
 ): void {
@@ -3825,6 +3963,8 @@ export function transferSnagToCutKite(
     snag.attachMode = attachModeOverride;
     if (attachModeOverride === 'trailing_line') {
       snag.localAttachOffset = { x: 0, y: 0.06, z: 0.06 };
+    } else if (attachModeOverride === 'cabresto') {
+      snag.localAttachOffset = { ...KITE_CABRESTO_KNOT_LOCAL };
     }
   }
   if (sLineOverride !== undefined) snag.sLine = clamp(sLineOverride, 0.04, 0.96);
@@ -3855,6 +3995,10 @@ export interface StepRabiolaSnagOptions {
   wind?: Vec3;
   cruzoExclusions?: ReadonlyMap<string, LineContactExclusion>;
   playerPrevPositions?: Float32Array;
+  /** Optional owner's rabiola spine so falling bot kites can also catch & hang from YOUR rabiola. */
+  ownerRabiolaPositions?: Float32Array;
+  ownerPrevRabiolaPositions?: Float32Array;
+  ownerRabiolaCount?: number;
 }
 
 function findNearestFitinhaAnchorU(
@@ -3941,8 +4085,12 @@ export function stepRabiolaSnagSystem(
 
   let matched: RabiolaSnagCandidate | null = null;
   let matchInfo: ClosestLineMatch | null = null;
-  let matchedAttachMode: 'rabiola' | 'kite_body' | 'trailing_line' = snag.attachMode;
+  let matchedAttachMode: 'rabiola' | 'kite_body' | 'cabresto' | 'trailing_line' = snag.attachMode;
+  let matchedOwnerAttachPoint: 'line' | 'rabiola' = snag.ownerAttachPoint ?? 'line';
   let matchedLocalOffset: Vec3 = { ...snag.localAttachOffset };
+  const ownerRabCount = options?.ownerRabiolaCount ?? 0;
+  const ownerRabPos = options?.ownerRabiolaPositions;
+  const hasOwnerRab = Boolean(ownerRabPos && ownerRabCount >= 4);
 
   if (snag.active && snag.targetId) {
     const current = candidates.find(
@@ -3958,12 +4106,15 @@ export function stepRabiolaSnagSystem(
         matched = current;
         matchedAttachMode = snag.attachMode;
         matchedLocalOffset = { ...snag.localAttachOffset };
-        const lineSample = samplePolylineAtParam(
-          playerLinePos,
-          playerStartNode,
-          playerNodeCount,
-          snag.sLine,
-        );
+        const lineSample =
+          snag.ownerAttachPoint === 'rabiola' && hasOwnerRab
+            ? samplePolylineAtParam(ownerRabPos!, 0, ownerRabCount, snag.sLine)
+            : samplePolylineAtParam(
+                playerLinePos,
+                playerStartNode,
+                playerNodeCount,
+                snag.sLine,
+              );
         const attachPt = getHookedKiteAttachWorld(
           current.cutKite,
           current.cutKite.yaw,
@@ -4046,6 +4197,22 @@ export function stepRabiolaSnagSystem(
           matched = current;
           matchInfo = m;
         }
+      } else if (snag.attachMode === 'cabresto') {
+        const kState = current.botKite;
+        const mCab = findLineToCabrestoCrossing(
+          playerLinePos,
+          playerStartNode,
+          playerNodeCount,
+          kState,
+          kState.yaw,
+          kState.pitch,
+          kState.roll,
+          RABIOLA_SNAG_CONSTANTS.breakDistanceM,
+        );
+        if (mCab && mCab.dist <= RABIOLA_SNAG_CONSTANTS.breakDistanceM) {
+          matched = current;
+          matchInfo = mCab;
+        }
       } else if (snag.attachMode === 'kite_body') {
         const kState = current.botKite;
         const mBody = findLineToKiteBodyCrossing(
@@ -4104,6 +4271,20 @@ export function stepRabiolaSnagSystem(
       const kObj = cand.mode === 'cut_voada' ? cand.cutKite : cand.botKite;
       const bodyMaxDist =
         cand.mode === 'cut_voada' ? RABIOLA_SNAG_CONSTANTS.engageDistanceM : 0.95;
+      const cabMaxDist =
+        cand.mode === 'cut_voada'
+          ? RABIOLA_SNAG_CONSTANTS.engageDistanceM
+          : CABRESTO_APARO_DISTANCE_M;
+      const mCab = findLineToCabrestoCrossing(
+        playerLinePos,
+        playerStartNode,
+        playerNodeCount,
+        kObj,
+        kObj.yaw,
+        kObj.pitch,
+        kObj.roll,
+        cabMaxDist,
+      );
       const mBody = findLineToKiteBodyCrossing(
         playerLinePos,
         playerStartNode,
@@ -4114,6 +4295,36 @@ export function stepRabiolaSnagSystem(
         kObj.roll,
         bodyMaxDist,
       );
+
+      // Pipa do bot caindo diretamente na MINHA rabiola (ou na rabiola do bot)
+      const mOwnerRab =
+        cand.mode === 'cut_voada' && hasOwnerRab
+          ? findLineToKiteBodyCrossing(
+              ownerRabPos!,
+              0,
+              ownerRabCount,
+              kObj,
+              kObj.yaw,
+              kObj.pitch,
+              kObj.roll,
+              RABIOLA_SNAG_CONSTANTS.engageDistanceM,
+            ) ??
+            (cand.rabiolaCount >= 4
+              ? (() => {
+                  const cr = findLineToRabiolaCrossing(
+                    ownerRabPos!,
+                    0,
+                    ownerRabCount,
+                    cand.rabiolaPositions,
+                    cand.rabiolaCount,
+                    RABIOLA_SNAG_CONSTANTS.engageDistanceM,
+                    options?.ownerPrevRabiolaPositions,
+                    cand.prevRabiolaPositions,
+                  );
+                  return cr ? { ...cr, localAttachOffset: { ...KITE_TAIL_LOCAL_OFFSET } } : null;
+                })()
+              : null)
+          : null;
 
       const mTrail =
         cand.mode === 'cut_voada' &&
@@ -4138,11 +4349,14 @@ export function stepRabiolaSnagSystem(
           : null;
 
       const rabHit = mRab && mRab.dist <= RABIOLA_SNAG_CONSTANTS.engageDistanceM;
+      const cabHit = mCab && mCab.dist <= cabMaxDist;
       const bodyHit = mBody && mBody.dist <= bodyMaxDist;
       const trailHit = mTrail && mTrail.dist <= RABIOLA_SNAG_CONSTANTS.engageDistanceM;
+      const ownerRabHit = mOwnerRab && mOwnerRab.dist <= RABIOLA_SNAG_CONSTANTS.engageDistanceM;
 
       let chosenMatch: ClosestLineMatch | null = null;
-      let chosenMode: 'rabiola' | 'kite_body' | 'trailing_line' = 'rabiola';
+      let chosenMode: 'rabiola' | 'kite_body' | 'cabresto' | 'trailing_line' = 'rabiola';
+      let chosenOwnerPt: 'line' | 'rabiola' = 'line';
       let chosenOffset: Vec3 = { ...KITE_TAIL_LOCAL_OFFSET };
 
       if (trailHit && (!rabHit || mTrail!.dist + 0.12 < mRab!.dist) && (!bodyHit || mTrail!.dist <= mBody!.dist + 0.25)) {
@@ -4153,6 +4367,20 @@ export function stepRabiolaSnagSystem(
         chosenMatch = mRab;
         chosenMode = 'rabiola';
         chosenOffset = { ...KITE_TAIL_LOCAL_OFFSET };
+      } else if (
+        cabHit &&
+        (cand.mode === 'bot_flying'
+          ? !bodyHit || mCab!.dist <= mBody!.dist + 0.25
+          : !bodyHit)
+      ) {
+        chosenMatch = mCab;
+        chosenMode = 'cabresto';
+        chosenOffset = { ...mCab!.localAttachOffset };
+      } else if (ownerRabHit) {
+        chosenMatch = mOwnerRab;
+        chosenMode = 'rabiola';
+        chosenOwnerPt = 'rabiola';
+        chosenOffset = { ...mOwnerRab!.localAttachOffset };
       } else if (trailHit && (!bodyHit || mTrail!.dist <= mBody!.dist + 0.25)) {
         chosenMatch = mTrail;
         chosenMode = 'trailing_line';
@@ -4186,6 +4414,7 @@ export function stepRabiolaSnagSystem(
           matched = cand;
           matchInfo = chosenMatch;
           matchedAttachMode = chosenMode;
+          matchedOwnerAttachPoint = chosenOwnerPt;
           matchedLocalOffset = chosenOffset;
         }
       }
@@ -4201,7 +4430,11 @@ export function stepRabiolaSnagSystem(
           ? matched.botLineId
           : matched.cutKite.lineId ?? 'linha-comum';
       snag.attachMode = matchedAttachMode;
+      snag.ownerAttachPoint = matchedOwnerAttachPoint;
       snag.localAttachOffset = { ...matchedLocalOffset };
+      if (matched.mode === 'cut_voada') {
+        matched.cutKite.ownerAttachPoint = matchedOwnerAttachPoint;
+      }
       snag.sLine = matchInfo.paramA;
       snag.sRabiola =
         matchedAttachMode === 'rabiola' || matchedAttachMode === 'trailing_line'
@@ -4553,7 +4786,7 @@ export function stepRabiolaSnagSystem(
     bot.roll += clamp((playerKite.vx - bot.vx) * 0.04, -0.35, 0.35) * dt * 3.0;
     bot.tension = clamp(Math.max(bot.tension, 0.48 * snagFactor), 0.05, 1.0);
 
-    if (snag.attachMode === 'kite_body') {
+    if (snag.attachMode === 'kite_body' || snag.attachMode === 'cabresto') {
       snag.picotadaFriction = 0;
       const pullingContest =
         playerKite.isPulling ||
@@ -4568,9 +4801,13 @@ export function stepRabiolaSnagSystem(
           playerPulling: playerKite.isPulling || playerReelingIn,
           botPulling: bot.isPulling,
           relativeSlideSpeed: Math.max(1.2, snag.relativeSlideSpeed),
-          botDurabilityMult: 0.65,
+          botDurabilityMult: snag.attachMode === 'cabresto' ? 0.58 : 0.65,
         });
-        snag.botCutDamage = Math.min(1.0, snag.botCutDamage + rates.botDamagePerSec * 1.45 * dt);
+        const resScale = 1 / Math.max(0.25, LINE_RESISTANCE_MULTIPLIER);
+        snag.botCutDamage = Math.min(
+          1.0,
+          snag.botCutDamage + rates.botDamagePerSec * (snag.attachMode === 'cabresto' ? 1.55 : 1.45) * resScale * dt,
+        );
       } else {
         snag.botCutDamage = Math.max(0, snag.botCutDamage - 0.2 * dt);
       }
@@ -5976,6 +6213,8 @@ export interface MultiRabiolaSnagResult {
   rabiolaPicotadaEvents: Array<{ targetId: string; paramU: number; point: Vec3 | null; shearDir?: Vec3 | null }>;
   durabilityOverrideByBotId: Record<string, number>;
   maxSliceProgress: number;
+  /** Peso extra somado de pipas aparadas penduradas na rabiola do jogador/bot. */
+  extraHangingWeight: number;
 }
 
 export function createInitialMultiRabiolaSnagState(): MultiRabiolaSnagState {
@@ -6003,7 +6242,7 @@ export function transferMultiSnagToCutKite(
   playerPos?: Vec3,
   options?: {
     sourceBotId?: string | null;
-    attachModeOverride?: 'rabiola' | 'kite_body' | 'trailing_line';
+    attachModeOverride?: 'rabiola' | 'kite_body' | 'cabresto' | 'trailing_line';
     sLineOverride?: number;
     sRabiolaOverride?: number;
     contactPoint?: Vec3;
@@ -6118,6 +6357,7 @@ export function stepMultiRabiolaSnagSystem(
       rabiolaPicotadaEvents,
       durabilityOverrideByBotId,
       maxSliceProgress: 0,
+      extraHangingWeight: 0,
     };
   }
 
@@ -6283,6 +6523,15 @@ export function stepMultiRabiolaSnagSystem(
     }
   }
 
+  let extraHangingWeight = 0;
+  for (const [, slot] of slotAttachByCutId) {
+    if (slot.ownerAttachPoint === 'rabiola') {
+      extraHangingWeight += HANGING_RABIOLA_WEIGHT;
+    } else if (slot.attachMode === 'rabiola' || slot.attachMode === 'cabresto') {
+      extraHangingWeight += HANGING_RABIOLA_WEIGHT * 0.45;
+    }
+  }
+
   return {
     primary: {
       ...primary,
@@ -6305,6 +6554,7 @@ export function stepMultiRabiolaSnagSystem(
     rabiolaPicotadaEvents,
     durabilityOverrideByBotId,
     maxSliceProgress,
+    extraHangingWeight: Math.min(1.5, extraHangingWeight),
   };
 }
 
