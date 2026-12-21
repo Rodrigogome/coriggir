@@ -709,8 +709,8 @@ export function computeKiteSpatialVoiceParams(
   );
 
   const distNorm = Math.max(0, Math.min(1, input.distanceM / Math.max(1, maxDistM)));
-  const baseLevel = 0.40;
-  const gain = Math.min(0.46, distGain * (0.14 + activity * baseLevel));
+  const baseLevel = 0.28;
+  const gain = Math.min(0.32, distGain * (0.10 + activity * baseLevel));
   const filterFreqHz = (1850 + activity * 2650) * (1 - distNorm * 0.54);
   const playbackRate = Math.max(
     0.9,
@@ -753,7 +753,7 @@ export function selectAudibleKiteAudioVoices(
   if (picked.length > 1) {
     let sum = 0;
     for (let i = 0; i < picked.length; i++) sum += picked[i].gain;
-    const headroom = sum > 0.58 ? 0.58 / sum : 1.0;
+    const headroom = sum > 0.42 ? 0.42 / sum : 1.0;
     if (headroom < 1.0) {
       for (let i = 0; i < picked.length; i++) {
         picked[i] = { ...picked[i], gain: picked[i].gain * headroom };
@@ -1757,8 +1757,8 @@ export class ProceduralAudio {
     panner.pan.setValueAtTime(Math.max(-0.85, Math.min(0.85, Number.isFinite(pan) ? pan : 0)), now);
 
     const gain = this.ctx.createGain();
-    const baseGain = 0.56;
-    const targetGain = Math.min(0.62, distGain * baseGain);
+    const baseGain = 0.40;
+    const targetGain = Math.min(0.44, distGain * baseGain);
     const playDur = buf.duration;
 
     gain.gain.setValueAtTime(0.0001, now);
@@ -1905,7 +1905,7 @@ export class ProceduralAudio {
       if (s) {
         const dg = computeKiteAudioDistanceGain(s.distanceM, this.kiteAttenuationConfig);
         const distNorm = Math.max(0, Math.min(1, s.distanceM / maxDistM));
-        const activeTarget = Math.min(0.62, dg * dv.baseGain);
+        const activeTarget = Math.min(0.44, dg * dv.baseGain);
         if (now < dv.endTimeSec - 0.095) {
           dv.gain.gain.setTargetAtTime(activeTarget, now, 0.035);
         }

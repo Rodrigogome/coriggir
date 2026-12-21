@@ -72,7 +72,7 @@ test('Stage 1 - Single cut kite: long trailing line glides gently with up/down h
   let maxAbsRoll = 0;
 
   for (let i = 0; i < 240; i++) {
-    stepCutKiteGlideFall(longLineKite, wind, 0.04, flatGround);
+    stepCutKiteGlideFall(longLineKite, wind, 0.04, flatGround, undefined, { emboladaRng: () => 0.99 });
     const crossVel = longLineKite.vx * perpX + longLineKite.vz * perpZ;
     if (longLineKite.cutElapsed > 0.8) {
       minCrossVel = Math.min(minCrossVel, crossVel);
@@ -159,7 +159,7 @@ test('Stage 1 - Single cut kite: destabilized cut loses stability, spins slowly 
 
   for (let i = 0; i < 280 && !unstableKite.hasLanded; i++) {
     const dt = 0.04;
-    stepCutKiteGlideFall(unstableKite, wind, dt, flatGround);
+    stepCutKiteGlideFall(unstableKite, wind, dt, flatGround, undefined, { emboladaRng: () => 0.05 });
     yawTravel += Math.abs(Math.atan2(Math.sin(unstableKite.yaw - prevYaw), Math.cos(unstableKite.yaw - prevYaw)));
     prevYaw = unstableKite.yaw;
     maxEmbolo = Math.max(maxEmbolo, unstableKite.voadaEmboloIntensity ?? 0);
@@ -248,8 +248,8 @@ test('Stage 2 - All 5 kite models (tradicional, pipão/latão, raia, peixinho, f
     let maxRoll = 0;
     let yawTravel = 0;
     let prevYaw = m.cut.yaw;
-    for (let i = 0; i < 160 && !m.cut.hasLanded; i++) {
-      stepCutKiteGlideFall(m.cut, wind, 0.04, flatGround);
+    for (let i = 0; i < 195 && !m.cut.hasLanded; i++) {
+      stepCutKiteGlideFall(m.cut, wind, 0.033, flatGround, undefined, { emboladaRng: () => 0.99 });
       maxRoll = Math.max(maxRoll, Math.abs(m.cut.roll));
       yawTravel += Math.abs(Math.atan2(Math.sin(m.cut.yaw - prevYaw), Math.cos(m.cut.yaw - prevYaw)));
       prevYaw = m.cut.yaw;
@@ -313,9 +313,9 @@ test('Natural physical variation: wind, cut speed, trailing line, tilt, and rabi
   const mildWind = { x: 2.0, y: 0.05, z: -1.8 };
   const strongWind = { x: 5.2, y: -0.05, z: 3.1 };
 
-  for (let i = 0; i < 200; i++) {
-    stepCutKiteGlideFall(calmWellTrimmed, mildWind, 0.04, flatGround);
-    stepCutKiteGlideFall(gustyTiltedShort, strongWind, 0.04, flatGround);
+  for (let i = 0; i < 245; i++) {
+    stepCutKiteGlideFall(calmWellTrimmed, mildWind, 0.033, flatGround, undefined, { emboladaRng: () => 0.99 });
+    stepCutKiteGlideFall(gustyTiltedShort, strongWind, 0.033, flatGround, undefined, { emboladaRng: () => 0.05 });
   }
 
   // Calm well-trimmed kite stays higher longer and drifts in mildWind (-Z)

@@ -1,4 +1,5 @@
 import { cloneCustomization, type KiteCustomizationConfig, type KiteModelId } from './kiteCustomization';
+import { kiteHasRabiola } from './kiteInventory';
 import type { LineCruzoPin } from './kiteLine';
 import { computeLineDuelRates, getLineTypeSpec } from './kiteLineTypes';
 import { computeRabiolaLossProfile, type KitePhysicsState } from './kitePhysics';
@@ -38,14 +39,68 @@ export const CRUZO_CONSTANTS = {
 };
 
 // =============================================================================
-// VARIÁVEIS CONFIGURÁVEIS — RESISTÊNCIA DA LINHA E APARO PELO CABRESTO
+// VARIÁVEIS CONFIGURÁVEIS — RESISTÊNCIA DA LINHA E REGRAS DE APARO
 // =============================================================================
 /** Multiplicador global de resistência das linhas no cruzo (1.0 = padrão; >1 = demora mais para cortar). */
 export const LINE_RESISTANCE_MULTIPLIER = 1.0;
-/** Distância máxima (m) para a linha cruzar e aparar pelo cabresto da pipa. */
-export const CABRESTO_APARO_DISTANCE_M = 1.08;
-/** Peso extra aplicado na pipa do jogador/bot quando uma pipa aparada pendura na rabiola. */
-export const HANGING_RABIOLA_WEIGHT = 0.42;
+/** Distância máxima real (m) mantida para referência geométrica do cabresto (APARO DESATIVADO). */
+export const CABRESTO_APARO_DISTANCE_M = 0.62;
+/** Distância máxima de contato físico real (m) entre linhas principais para permitir atrito/corte no cruzo. */
+export const REAL_CRUZO_CONTACT_DISTANCE_M = 0.65;
+/** Peso base extra aplicado na linha do jogador/bot quando uma pipa aparada pendura na rabiola (mais leve e natural). */
+export const HANGING_RABIOLA_WEIGHT = 0.24;
+/** Chance independente (0..1) de cada pipa voada (com rabiola) embolar durante a queda (~30%, faixa 25%-35%). */
+export const VOADA_EMBOLADA_CHANCE = 0.30;
+/** Chance adicional (0..1) de embolar ao sofrer giro brusco em queda livre. */
+export const VOADA_EMBOLADA_SHARP_SPIN_CHANCE = 0.18;
+/** Tempo mínimo (s) após o corte antes de uma pipa voada começar a embolar. */
+export const VOADA_EMBOLADA_MIN_DELAY_SEC = 1.4;
+/** Tempo máximo (s) após o corte para iniciar a embolada. */
+export const VOADA_EMBOLADA_MAX_DELAY_SEC = 4.6;
+/** Âncoras locais reais do cabresto (triângulo de amarração da pipa). */
+export interface CabrestoGeometry {
+  top: Vec3;
+  bottom: Vec3;
+  knot: Vec3;
+}
+export interface ModelAparoRules {
+  line: boolean;
+  rabiola: boolean;
+  cabresto: boolean;
+}
+/**
+ * Regras obrigatórias de aparo por modelo (iguais para jogador e bots):
+ * - Nenhuma pipa pode ser aparada pelo cabresto.
+ * - Raia e Veloster NÃO possuem rabiola: aparo exclusivamente pela linha.
+ * - Pipa comum (tradicional), Flexinha (flechinha) e Peixinho: linha e rabiola.
+ */
+export function getAparoRulesForModel(modelId?: KiteModelId | null): ModelAparoRules {
+  const hasRab = modelId ? kiteHasRabiola(modelId) : true;
+  return {
+    line: true,
+    rabiola: hasRab,
+    cabresto: false,
+  };
+}
+/** Verifica se uma parte específica pode ser usada para aparar o modelo informado. */
+export function canAparoHitPartForModel(
+  modelId: KiteModelId | null | undefined,
+  hitPart: string | null | undefined,
+): boolean {
+  if (!hitPart) return false;
+  const p = hitPart.toLowerCase();
+  if (p.includes('cabresto') || p.includes('bridle')) return false;
+  if (p.includes('rabiola') || p.includes('tail')) {
+    return modelId ? kiteHasRabiola(modelId) : true;
+  }
+  return p === 'line' || p === 'trailing_line' || p === 'kite_body';
+}
+/** Nenhuma pipa (incluindo Raia e Veloster) pode ser aparada pelo cabresto. */
+export function isIgnoredAparoHitPart(hitPart: string | null | undefined): boolean {
+  if (!hitPart) return false;
+  const p = hitPart.toLowerCase();
+  return p.includes('cabresto') || p.includes('bridle');
+}
 
 export interface ClosestLineMatch {
   dist: number;
@@ -1436,18 +1491,25 @@ export function stepCruzoSystem(
   matched.botKite.vz += (bToCZ / bToCLen) * tP * 1.45 * twoPtDragMult * dt;
 
   // Compute cutting duel wear ONLY while main lines remain in valid physical contact.
-  // Gradual wear accumulates at contact points 1 & 2, NEVER rupturing on light initial contact;
-  // rupture requires established contact (>= 0.14s) + active strong pull at the worn point!
-  const hasValidContact = matchInfo.dist <= CRUZO_CONSTANTS.contactDistanceM;
-  const hasValidContest =
+  // Gradual wear accumulates at contact points 1 & 2, NEVER rupturing on light initial contact or mere visual proximity;
+  // rupture requires real contact (<= REAL_CRUZO_CONTACT_DISTANCE_M), established hold (>= 0.14s), friction & active strong pull!
+  const realContactLimit = Math.min(CRUZO_CONSTANTS.contactDistanceM, REAL_CRUZO_CONTACT_DISTANCE_M);
+  const hasValidContact = matchInfo.dist <= realContactLimit;
+  const hasValidFriction =
+    cruzo.relativeSlideSpeed >= 0.45 ||
+    (cruzo.lockGrip ?? 0) >= 0.18 ||
     playerKite.isPulling ||
-    matched.botKite.isPulling ||
-    (cruzo.relativeSlideSpeed >= 0.45 &&
-      playerKite.tension >= 0.22 &&
-      matched.botKite.tension >= 0.22) ||
-    (cruzo.contactPhase !== 'sliding' &&
-      playerKite.tension >= 0.22 &&
-      matched.botKite.tension >= 0.22);
+    matched.botKite.isPulling;
+  const hasValidContest =
+    hasValidFriction &&
+    (playerKite.isPulling ||
+      matched.botKite.isPulling ||
+      (cruzo.relativeSlideSpeed >= 0.45 &&
+        playerKite.tension >= 0.22 &&
+        matched.botKite.tension >= 0.22) ||
+      (cruzo.contactPhase !== 'sliding' &&
+        playerKite.tension >= 0.22 &&
+        matched.botKite.tension >= 0.22));
   const strongPullPlayer =
     (playerKite.isPulling && playerKite.letOutSlack <= 0.22 && playerKite.tension >= 0.30) ||
     (cruzo.relativeSlideSpeed >= 2.2 && playerKite.letOutSlack <= 0.08 && playerKite.tension >= 0.54);
@@ -1699,6 +1761,33 @@ export interface CutKiteEntityState {
   voadaSpinOmegaRoll?: number;
   voadaEmboloIntensity?: number;
   voadaBicoAngVel?: number;
+  // Explicit separated flight states (avoada / embolada / aparada)
+  isAvoada?: boolean;
+  isEmbolada?: boolean;
+  isAparada?: boolean;
+  parentAnchor?: {
+    ownerAttachPoint: 'line' | 'rabiola';
+    paramU: number;
+    worldPoint: Vec3;
+  } | null;
+  emboloteiraTurns?: number;
+  emboloteiraFactor?: number;
+  emboloteiraAnchorWorld?: Vec3 | null;
+  // Shared hooked-on-line pivot spin physics state (player & bots)
+  tangleFactor?: number; // 0..1 normalized rabiola wrapping around the line (always 0 for Raia/Veloster)
+  hookOrbitAngle?: number; // rad around the exact line segment axis
+  hookSpinOmega?: number; // rad/s angular velocity around the line axis
+  hookImpactSpeed?: number; // preserved speed at moment of initial hook
+  hookLineTangent?: Vec3 | null; // unit axis of the line segment at anchorPoint
+  hookPivotPoint?: Vec3 | null; // exact anchorPoint on the line segment
+  hookSlideSpeed?: number; // current sliding speed along sLine
+  // Independent per-kite embolada roll (only evaluated after kite is cut / voada)
+  voadaEmboladaRolled?: boolean;
+  voadaSpinEmboladaChecked?: boolean;
+  voadaWillEmbolar?: boolean;
+  voadaEmboladaTriggerSec?: number;
+  voadaEmboladaStrength?: number;
+  voadaEmboladaPhase?: number;
 }
 
 export function createCutKiteFromPlayerState(params: {
@@ -1772,6 +1861,13 @@ export function createCutKiteFromPlayerState(params: {
     cutParamU: normalizedCutParam,
     trailingLineMeters: trailingKiteMeters,
     hookedToPlayer: false,
+    isAvoada: true,
+    isEmbolada: false,
+    isAparada: false,
+    parentAnchor: null,
+    emboloteiraTurns: 0,
+    emboloteiraFactor: 0,
+    emboloteiraAnchorWorld: null,
     cutInitSpeed: initSpeed,
     cutInitDirX: initSpeed > 0.5 ? playerKite.vx * invSpd : 0,
     cutInitDirY: initSpeed > 0.5 ? playerKite.vy * invSpd : 0,
@@ -2087,6 +2183,8 @@ export function findLineToCabrestoCrossing(
   pitch: number,
   roll: number,
   maxDistThreshold?: number,
+  kiteScale = 1,
+  cabrestoAnchors?: CabrestoGeometry | null,
 ): KiteBodyCrossingMatch | null {
   const spanA = nodeCount - 1 - startNode;
   if (spanA < 2) return null;
@@ -2099,11 +2197,27 @@ export function findLineToCabrestoCrossing(
   let bestPtB: Vec3 = { x: 0, y: 0, z: 0 };
   let bestDirA: Vec3 = { x: 0, y: 1, z: 0 };
   let bestDirB: Vec3 = { x: 0, y: 1, z: 0 };
-  let bestLocalB: Vec3 = { ...KITE_CABRESTO_KNOT_LOCAL };
+  const sScale = (Number.isFinite(kiteScale) && kiteScale > 0.25 ? kiteScale : 2.2) / 2.2;
+  const localSegments: ReadonlyArray<[Vec3, Vec3]> = cabrestoAnchors
+    ? [
+        [cabrestoAnchors.top, cabrestoAnchors.knot],
+        [cabrestoAnchors.bottom, cabrestoAnchors.knot],
+      ]
+    : KITE_CABRESTO_LOCAL_SEGMENTS.map(([a, b]) => [
+        { x: a.x * sScale, y: a.y * sScale, z: a.z * sScale },
+        { x: b.x * sScale, y: b.y * sScale, z: b.z * sScale },
+      ]);
+  let bestLocalB: Vec3 = cabrestoAnchors
+    ? { ...cabrestoAnchors.knot }
+    : {
+        x: KITE_CABRESTO_KNOT_LOCAL.x * sScale,
+        y: KITE_CABRESTO_KNOT_LOCAL.y * sScale,
+        z: KITE_CABRESTO_KNOT_LOCAL.z * sScale,
+      };
   let found = false;
 
-  for (let s = 0; s < KITE_CABRESTO_LOCAL_SEGMENTS.length; s++) {
-    const [la, lb] = KITE_CABRESTO_LOCAL_SEGMENTS[s];
+  for (let s = 0; s < localSegments.length; s++) {
+    const [la, lb] = localSegments[s];
     const waRot = rotateLocalToWorld(la, yaw, pitch, roll);
     const wbRot = rotateLocalToWorld(lb, yaw, pitch, roll);
     const p2x = kitePos.x + waRot.x;
@@ -2191,13 +2305,15 @@ export function findLineToKiteBodyCrossing(
   pitch: number,
   roll: number,
   maxDistThreshold?: number,
+  minParamA = RABIOLA_SNAG_CONSTANTS.minLineParamU,
+  maxParamA = RABIOLA_SNAG_CONSTANTS.maxLineParamU,
 ): KiteBodyCrossingMatch | null {
   const spanA = playerNodeCount - 1 - playerStartNode;
   if (spanA < 2) return null;
 
   const hasMax = maxDistThreshold !== undefined && Number.isFinite(maxDistThreshold) && maxDistThreshold >= 0;
   if (hasMax) {
-    const bodyPad = 0.8 + maxDistThreshold!;
+    const bodyPad = 0.72 + maxDistThreshold!;
     const minKx = kitePos.x - bodyPad;
     const maxKx = kitePos.x + bodyPad;
     const minKy = kitePos.y - bodyPad;
@@ -2289,10 +2405,7 @@ export function findLineToKiteBodyCrossing(
       );
       if (res.distSq < bestDistSq) {
         const uA = (i - playerStartNode + res.t1) / spanA;
-        if (
-          uA < RABIOLA_SNAG_CONSTANTS.minLineParamU ||
-          uA > RABIOLA_SNAG_CONSTANTS.maxLineParamU
-        ) {
+        if (uA < minParamA || uA > maxParamA) {
           continue;
         }
         bestDistSq = res.distSq;
@@ -2623,14 +2736,571 @@ export function getVoadaModelPhysicsProfile(
   return VOADA_PROFILES[archetype];
 }
 
+// =============================================================================
+// CONFIGURAÇÕES FÍSICAS POR MODELO — PIPAS ENGATADAS NA LINHA (GIRO 3D, PESO, ATRITO)
+// =============================================================================
+export interface HookedKiteModelPhysics {
+  /** Massa relativa da pipa (influencia inércia, peso e barriga na linha). */
+  mass: number;
+  /** Resistência aerodinâmica do ar durante o giro e o deslizamento. */
+  drag: number;
+  /** Intensidade do giro ao redor do eixo da linha. */
+  spinFactor: number;
+  /** Amortecimento angular para evitar giros infinitos ou tremores. */
+  angularDamping: number;
+  /** Sensibilidade ao torque gerado pela direção/velocidade do vento. */
+  windSensitivity: number;
+  /** Atrito de deslizamento ao longo da linha no ponto de contato. */
+  lineFriction: number;
+  /** Taxa/fator base de enrolamento da rabiola (0 obrigatório para Raia e Veloster). */
+  tangleFactor: number;
+  /** Limite máximo de velocidade angular (rad/s). */
+  maxOmega: number;
+  /** Raio base de órbita ao redor do eixo da linha (m). */
+  orbitRadiusBase: number;
+  /** Inclinação lateral característica em giro / efeito hélice (rad). */
+  propellerTilt: number;
+}
+
+export const HOOKED_KITE_MODEL_PHYSICS: Record<VoadaArchetypeId, HookedKiteModelPhysics> = {
+  // Pipa comum (tradicional): giro mais pesado e aberto, maior arrasto
+  tradicional: {
+    mass: 1.0,
+    drag: 1.18,
+    spinFactor: 0.90,
+    angularDamping: 2.35,
+    windSensitivity: 0.95,
+    lineFriction: 0.42,
+    tangleFactor: 0.85,
+    maxOmega: 4.2,
+    orbitRadiusBase: 0.62,
+    propellerTilt: 0.36,
+  },
+  // Pipão / Latão: ainda mais pesado, arco longo e lento
+  pipao_latao: {
+    mass: 1.48,
+    drag: 1.42,
+    spinFactor: 0.66,
+    angularDamping: 2.75,
+    windSensitivity: 0.82,
+    lineFriction: 0.50,
+    tangleFactor: 0.92,
+    maxOmega: 3.1,
+    orbitRadiusBase: 0.86,
+    propellerTilt: 0.28,
+  },
+  // Flexinha: giro leve e rápido com pequenas desbicadas e resposta ágil
+  flechinha: {
+    mass: 0.72,
+    drag: 0.82,
+    spinFactor: 1.38,
+    angularDamping: 1.65,
+    windSensitivity: 1.18,
+    lineFriction: 0.30,
+    tangleFactor: 0.78,
+    maxOmega: 6.2,
+    orbitRadiusBase: 0.46,
+    propellerTilt: 0.48,
+  },
+  // Peixinho: giro rápido estilo hélice em vento lateral, círculos mais fechados
+  peixinho: {
+    mass: 0.66,
+    drag: 0.76,
+    spinFactor: 1.56,
+    angularDamping: 1.55,
+    windSensitivity: 1.28,
+    lineFriction: 0.26,
+    tangleFactor: 0.74,
+    maxOmega: 7.4,
+    orbitRadiusBase: 0.34,
+    propellerTilt: 0.64,
+  },
+  // Raia: sem rabiola (tangleFactor = 0), giro governado pela área da seda e linha
+  raia: {
+    mass: 0.86,
+    drag: 0.98,
+    spinFactor: 1.18,
+    angularDamping: 1.95,
+    windSensitivity: 1.12,
+    lineFriction: 0.34,
+    tangleFactor: 0,
+    maxOmega: 5.4,
+    orbitRadiusBase: 0.52,
+    propellerTilt: 0.44,
+  },
+  // Veloster: sem rabiola (tangleFactor = 0), aerodinâmica ágil e resposta rápida
+  raia_veloster: {
+    mass: 0.80,
+    drag: 0.92,
+    spinFactor: 1.32,
+    angularDamping: 1.82,
+    windSensitivity: 1.22,
+    lineFriction: 0.31,
+    tangleFactor: 0,
+    maxOmega: 6.0,
+    orbitRadiusBase: 0.48,
+    propellerTilt: 0.50,
+  },
+};
+
+export function getHookedKiteModelPhysics(
+  modelId: KiteModelId,
+  customization?: KiteCustomizationConfig | null,
+  kiteScale?: number,
+): HookedKiteModelPhysics {
+  const archetype = resolveVoadaArchetype(modelId, customization, kiteScale);
+  return HOOKED_KITE_MODEL_PHYSICS[archetype];
+}
+
+const _hookWrapSignMap = new WeakMap<CutKiteEntityState, number>();
+
+export interface HookedKitePivotParams {
+  cut: CutKiteEntityState;
+  linePositions: Float32Array;
+  startNode: number;
+  nodeCount: number;
+  sLine: number;
+  sRabiola: number;
+  attachMode: 'rabiola' | 'kite_body' | 'trailing_line';
+  wind: Vec3;
+  knotVel: Vec3;
+  ownerPulling: boolean;
+  ownerReelingIn: boolean;
+  ownerLettingOut: boolean;
+  ownerTension: number;
+  ownerReelVelocity: number;
+  ownerSpinning: boolean;
+  ownerAngDelta: number;
+  elapsedSec: number;
+  dt: number;
+  groundHeightFn: (x: number, z: number) => number;
+  ownerAttachPoint?: 'line' | 'rabiola';
+}
+
+export interface HookedKitePivotResult {
+  sLine: number;
+  sRabiola: number;
+  anchorPoint: Vec3;
+  lineTangent: Vec3;
+  hookTension: number;
+  weightLoad: number;
+  tangleFactor: number;
+  tangleTurns: number;
+  dirToKnot: Vec3;
+  sagMagnitude: number;
+  hookNormal: Vec3;
+}
+
+/**
+ * Física compartilhada (jogador e bots) para uma pipa engatada na linha:
+ * - Pivô real no ponto exato do segmento (`anchorPoint`) sem teleporte.
+ * - Preservação de inércia no engate com desaceleração progressiva.
+ * - Giro 3D contínuo ao redor do eixo da linha gerado por torque do vento e puxões.
+ * - Deslizamento com atrito conforme inclinação, peso, vento e enrolamento.
+ * - `tangleFactor` / emboloteira apenas para modelos com rabiola (nunca Raia/Veloster).
+ * - Transferência real de peso e curvatura (barriga) para a linha.
+ */
+export function stepHookedKiteAroundLinePivot(
+  params: HookedKitePivotParams,
+): HookedKitePivotResult {
+  const {
+    cut,
+    linePositions,
+    startNode,
+    nodeCount,
+    attachMode,
+    wind,
+    knotVel,
+    ownerPulling,
+    ownerReelingIn,
+    ownerLettingOut,
+    ownerTension,
+    ownerReelVelocity,
+    ownerSpinning,
+    ownerAngDelta,
+    elapsedSec,
+    groundHeightFn,
+    ownerAttachPoint = 'line',
+  } = params;
+
+  const dt = Math.min(Math.max(params.dt, 0), 0.033);
+  const phys = getHookedKiteModelPhysics(cut.modelId, cut.customization, cut.kiteScale);
+  const scaleFactor = clamp((cut.kiteScale ?? 2.2) / 2.2, 0.7, 1.8);
+  const supportsRabiola = kiteHasRabiola(cut.modelId) && cut.rabiolaMeters > 0.45;
+  const effectiveMass = phys.mass * (0.85 + 0.15 * scaleFactor);
+  const safeMode: 'rabiola' | 'kite_body' | 'trailing_line' =
+    attachMode === 'rabiola' && !supportsRabiola ? 'kite_body' : attachMode;
+
+  let sLine = clamp(params.sLine, ownerAttachPoint === 'rabiola' ? 0.14 : 0.06, ownerAttachPoint === 'rabiola' ? 0.96 : 0.91);
+  let sRabiola = params.sRabiola;
+
+  // Amostra inicial do eixo da linha no ponto de pivô
+  const initialSample = samplePolylineAtParam(linePositions, startNode, nodeCount, sLine);
+  let ax = initialSample.tangent.x;
+  let ay = initialSample.tangent.y;
+  let az = initialSample.tangent.z;
+  const aLen = Math.hypot(ax, ay, az) || 1;
+  ax /= aLen;
+  ay /= aLen;
+  az /= aLen;
+
+  // Emboloteira / tangleFactor SOMENTE para modelos que realmente têm rabiola
+  let prevTurns = supportsRabiola ? (cut.emboloteiraTurns ?? 0) : 0;
+  let tangleFactor = supportsRabiola ? clamp(cut.tangleFactor ?? cut.emboloteiraFactor ?? 0, 0, 1) : 0;
+
+  // 1) Deslizamento vs travamento por enrolamento ("Manda Busca"):
+  //    Sem girar a pipa dona (wrapCount baixo), a rabiola escorrega lisa pela linha;
+  //    girar a pipa aumenta wrapCount/lockRatio e trava a pipa exatamente no ponto de contato.
+  const lockRatio = supportsRabiola ? clamp(prevTurns / 1.15, 0, 1) : 0;
+  if (dt > 0) {
+    const isSlack = ownerLettingOut || (!ownerPulling && !ownerReelingIn && ownerTension < 0.28);
+    if (ownerReelingIn) {
+      const reelSlide = clamp(0.11 + Math.max(0, ownerReelVelocity) * 0.025, 0.10, 0.24);
+      sLine = Math.max(0.06, sLine - reelSlide * dt);
+      if (safeMode === 'rabiola') {
+        sRabiola = Math.max(0.06, sRabiola - dt * 0.14);
+      } else if (safeMode === 'trailing_line') {
+        const totalTrail = Math.max(3.5, cut.trailingLineMeters ?? 8);
+        const reelMps = Math.max(4.6, Math.max(0, ownerReelVelocity) * 1.45);
+        sRabiola = Math.max(0.03, sRabiola - (reelMps / totalTrail) * dt);
+      }
+    } else if (ownerAttachPoint !== 'rabiola') {
+      const unlockedSlip = 1 + (1 - lockRatio) * 1.45;
+      // Inclinação para baixo ao longo da linha (-ay = desce em direção à mão se positivo)
+      const gravitySlopeForce = -ay * effectiveMass * (isSlack ? 0.34 : 0.20) * unlockedSlip;
+      const windAlongLine = (wind.x * ax + wind.y * ay + wind.z * az) * phys.windSensitivity * 0.016 * unlockedSlip;
+      const pullBias = ownerPulling ? -0.075 * (0.5 + ownerTension * 0.5) * (1 - lockRatio * 0.55) : 0;
+      const drive = gravitySlopeForce + windAlongLine + pullBias;
+      // Baixo atrito quando sem voltas (escorrega lisa); alto atrito quando enrolada (trava no ponto t)
+      const frictionResist = phys.lineFriction * (0.34 + lockRatio * 1.25 + tangleFactor * 1.75) * (isSlack ? 0.26 : 0.72);
+      const staticThresh = frictionResist * 0.055;
+      const slideAccel = (drive - Math.sign(drive) * Math.min(Math.abs(drive), staticThresh)) / Math.max(0.5, effectiveMass);
+      const prevSlide = cut.hookSlideSpeed ?? 0;
+      const nextSlide = clamp((prevSlide + slideAccel * dt) * Math.exp(-(1.35 + frictionResist * 3.4) * dt), -0.55, 0.55);
+      cut.hookSlideSpeed = Math.abs(nextSlide) < 0.002 ? 0 : nextSlide;
+      sLine = clamp(sLine + cut.hookSlideSpeed * dt, 0.06, 0.91);
+    }
+  }
+
+  // Reamostra o ponto exato de pivô (anchorPoint) após deslizamento
+  const lineSample = samplePolylineAtParam(linePositions, startNode, nodeCount, sLine);
+  const anchorX = lineSample.point.x;
+  const anchorY = lineSample.point.y;
+  const anchorZ = lineSample.point.z;
+  ax = lineSample.tangent.x;
+  ay = lineSample.tangent.y;
+  az = lineSample.tangent.z;
+  const tLen = Math.hypot(ax, ay, az) || 1;
+  ax /= tLen;
+  ay /= tLen;
+  az /= tLen;
+
+  // Base ortonormal (uAxis, vAxis) perpendicular ao eixo da linha (sem alocações heap)
+  const refX = Math.abs(ay) < 0.9 ? 0 : 1;
+  const refY = Math.abs(ay) < 0.9 ? 1 : 0;
+  const refZ = 0;
+  let ux = ay * refZ - az * refY;
+  let uy = az * refX - ax * refZ;
+  let uz = ax * refY - ay * refX;
+  const uLen = Math.hypot(ux, uy, uz) || 1;
+  ux /= uLen;
+  uy /= uLen;
+  uz /= uLen;
+  const vx = ay * uz - az * uy;
+  const vy = az * ux - ax * uz;
+  const vz = ax * uy - ay * ux;
+
+  // Estado inicial preservado no momento do engate (sem teleporte!)
+  if (elapsedSec <= 0.05 && cut.hookImpactSpeed === undefined) {
+    cut.hookImpactSpeed = Math.hypot(cut.vx, cut.vy, cut.vz);
+  }
+  const spinDir = Math.floor(Math.abs(cut.swayPhase) * 10) % 2 === 0 ? 1 : -1;
+  const windSpeed = Math.hypot(wind.x, wind.z);
+  const windNorm = clamp(windSpeed / 7.5, 0.08, 1.85);
+  const windU = wind.x * ux + wind.y * uy + wind.z * uz;
+  const windV = wind.x * vx + wind.y * vy + wind.z * vz;
+  const crossWindMag = Math.hypot(windU, windV);
+  const crossWindNorm = clamp(crossWindMag / 6.5, 0.0, 2.0);
+  const oscPhase = cut.cutElapsed * (1.45 + windNorm * 1.15) + cut.swayPhase;
+  const isSlack = ownerLettingOut || (!ownerPulling && !ownerReelingIn && ownerTension < 0.25);
+
+  const isPeixinho = cut.modelId === 'peixinho';
+  const isFlechinha = cut.modelId === 'flechinha';
+  const isRaiaOrVeloster = cut.modelId === 'raia' || cut.modelId === 'raia_veloster';
+
+  // 2) Aparada Rodando (pêndulo cônico controlado pela tensão da linha + vento):
+  //    - Linha frouxa / dando linha: para de rodar e cai pendurada pela gravidade.
+  //    - Linha esticada (parado): roda suavemente conforme o vento.
+  //    - Puxando a linha: acelera significativamente o giro ao redor do ponto preso.
+  const knotSpeed = Math.hypot(knotVel.x, knotVel.y, knotVel.z);
+  const tensionStateMult = isSlack
+    ? 0.0
+    : ownerPulling || ownerReelingIn
+      ? 1.75
+      : 0.72;
+  const pullBoost =
+    (ownerPulling ? 0.95 + ownerTension * 1.35 : 0) +
+    (ownerReelingIn ? 0.72 + clamp(Math.max(0, ownerReelVelocity) / 4.5, 0, 1.35) : 0) +
+    clamp(knotSpeed * 0.09, 0, 0.65);
+
+  // Rampa suave no engate: primeiro absorve inércia, depois acelera o giro ao redor da linha
+  const engageRamp = clamp((elapsedSec - 0.06) / 0.55, 0.12, 1.0);
+  const windTorqueSign = Math.abs(windU) > 0.25 ? Math.sign(windU) : spinDir;
+  const wobbleTorque = Math.sin(oscPhase * (isFlechinha ? 1.85 : 1.1)) * (isFlechinha ? 0.85 : 0.36) * phys.windSensitivity * (isSlack ? 0.12 : 1.0);
+  const propellerBonus = isPeixinho ? 1.0 + crossWindNorm * 0.62 : 1.0;
+  const baseSpinTorque =
+    (windTorqueSign * (0.48 + crossWindNorm * 2.05 * phys.windSensitivity + pullBoost * 1.25) * propellerBonus * tensionStateMult +
+      wobbleTorque) *
+    phys.spinFactor *
+    engageRamp;
+
+  // Amortecimento alto quando frouxa (para de rodar rápido e pendura sob a gravidade)
+  const effectiveDamping = phys.angularDamping * (1 + tangleFactor * 0.68) * (isSlack ? 2.65 : 1.0);
+  const prevOmega = cut.hookSpinOmega ?? 0;
+  let nextOmega = prevOmega;
+  if (dt > 0) {
+    const accelAng = (baseSpinTorque - prevOmega * effectiveDamping) / Math.max(0.45, effectiveMass);
+    nextOmega = clamp(prevOmega + accelAng * dt, -phys.maxOmega, phys.maxOmega);
+    if (isSlack && Math.abs(nextOmega) < 0.06) {
+      nextOmega = 0;
+    }
+  }
+  cut.hookSpinOmega = nextOmega;
+
+  const prevOrbit = cut.hookOrbitAngle ?? Math.atan2(
+    (cut.x - anchorX) * vx + (cut.y - anchorY) * vy + (cut.z - anchorZ) * vz,
+    (cut.x - anchorX) * ux + (cut.y - anchorY) * uy + (cut.z - anchorZ) * uz,
+  );
+  const orbitAngle = prevOrbit + nextOmega * dt;
+  cut.hookOrbitAngle = orbitAngle;
+
+  // 3) Evolução do enrolamento (wrapCount / emboloteira) — girar a pipa dona trava no ponto t!
+  //    (NUNCA aplicado para Raia/Veloster)
+  if (supportsRabiola && dt > 0) {
+    const spinAccum = Math.abs(nextOmega) * dt * 0.28 * phys.tangleFactor;
+    // Girar a pipa dona ("dar rodadinha") aumenta rapidamente o wrapCount e prende a rabiola ali
+    const ownerAccum = (ownerSpinning ? 2.15 * dt : ownerAngDelta * 0.92) * Math.max(0.55, phys.tangleFactor);
+    const omegaSign = Math.abs(nextOmega) > 0.12 ? Math.sign(nextOmega) : 0;
+    let wrapSign = _hookWrapSignMap.get(cut) ?? 0;
+    if (prevTurns <= 0.02 && omegaSign !== 0) {
+      wrapSign = omegaSign;
+      _hookWrapSignMap.set(cut, wrapSign);
+    }
+    if (isSlack || ownerLettingOut) {
+      // Aliviar tensão desenrola suavemente parte da emboloteira
+      prevTurns = Math.max(0, prevTurns - dt * 0.36);
+      if (prevTurns <= 0.01) _hookWrapSignMap.delete(cut);
+    } else if (!ownerSpinning && wrapSign !== 0 && omegaSign !== 0 && omegaSign !== wrapSign) {
+      // Girar no sentido contrário ao enrolamento atual reduz a emboloteira
+      prevTurns = Math.max(0, prevTurns - Math.abs(nextOmega) * dt * 0.42);
+      if (prevTurns <= 0.01) _hookWrapSignMap.set(cut, omegaSign);
+    } else {
+      prevTurns = clamp(prevTurns + (spinAccum + ownerAccum) / (Math.PI * 0.55), 0, 6.0);
+    }
+    tangleFactor = clamp(prevTurns / 3.8, 0, 1);
+    cut.emboloteiraTurns = prevTurns;
+    cut.emboloteiraFactor = tangleFactor;
+    cut.tangleFactor = tangleFactor;
+    cut.emboloteiraAnchorWorld = { x: anchorX, y: anchorY, z: anchorZ };
+  } else {
+    _hookWrapSignMap.delete(cut);
+    cut.emboloteiraTurns = 0;
+    cut.emboloteiraFactor = 0;
+    cut.tangleFactor = 0;
+    cut.emboloteiraAnchorWorld = null;
+  }
+
+  // 4) Raio real de órbita ao redor da linha (peixinho = círculos menores; rabiola encolhe com tangleFactor)
+  const spinNorm = clamp(Math.abs(nextOmega) / Math.max(1, phys.maxOmega), 0, 1);
+  let targetRadius = phys.orbitRadiusBase * scaleFactor * (0.78 + spinNorm * 0.32);
+  let hangDrop = 0;
+
+  if (safeMode === 'rabiola') {
+    const rawTether = clamp(
+      Math.max(0.85, cut.rabiolaMeters * Math.max(0.14, sRabiola) * (ownerReelingIn ? 0.42 : 0.62)),
+      0.8,
+      3.1,
+    );
+    const tightenedTether = Math.max(0.42, rawTether * (1 - tangleFactor * 0.58));
+    targetRadius = clamp(
+      Math.max(phys.orbitRadiusBase * 0.72, tightenedTether * (0.20 + spinNorm * 0.32)),
+      0.34,
+      Math.max(0.75, tightenedTether * 0.85),
+    );
+    hangDrop = clamp(
+      Math.sqrt(Math.max(0.20, tightenedTether * tightenedTether - targetRadius * targetRadius * 0.35)),
+      0.42,
+      tightenedTether,
+    );
+  } else if (safeMode === 'trailing_line') {
+    const trailLen = clamp((cut.trailingLineMeters ?? 4.5) * clamp(sRabiola, 0.06, 0.95), 0.42, 2.4);
+    targetRadius = clamp(Math.max(phys.orbitRadiusBase * 0.8, trailLen * (0.36 + spinNorm * 0.28)), 0.36, trailLen);
+    hangDrop = clamp(trailLen * 0.45 * (1 - spinNorm * 0.32), 0.14, 1.4);
+  } else {
+    // kite_body: pendura e gira ao redor do ponto exato de contato na linha (sem soldar/grudar na seda da pipa dona)
+    const minClearance = Math.max(0.36, phys.orbitRadiusBase * 0.66);
+    targetRadius = clamp(
+      minClearance + (isPeixinho ? 0.07 : isRaiaOrVeloster ? 0.16 : 0.20) * (1 - spinNorm * 0.17),
+      minClearance,
+      1.18 * scaleFactor,
+    );
+    const liftLossDrop = Math.min(1.0, elapsedSec * 0.54) * (isSlack ? 1.25 : 0.56);
+    hangDrop = clamp((0.30 * effectiveMass + liftLossDrop) * (1 - spinNorm * 0.28), 0.16, 1.42);
+  }
+
+  const cosA = Math.cos(orbitAngle);
+  const sinA = Math.sin(orbitAngle);
+  const radX = ux * cosA + vx * sinA;
+  const radY = uy * cosA + vy * sinA;
+  const radZ = uz * cosA + vz * sinA;
+
+  const targetX = anchorX + radX * targetRadius;
+  // SEMPRE abaixo do ponto preso na linha (pêndulo cônico real — nunca sobe acima da linha nem bate nela)
+  const minBelowAnchor = safeMode === 'rabiola' ? 0.42 : 0.24;
+  const targetY = Math.min(anchorY - minBelowAnchor, anchorY + radY * targetRadius - hangDrop);
+  const targetZ = anchorZ + radZ * targetRadius;
+
+  // 5) Transição física com preservação de inércia (NUNCA teleporta para o anchorPoint)
+  const errX = targetX - cut.x;
+  const errY = targetY - cut.y;
+  const errZ = targetZ - cut.z;
+  const errDist = Math.hypot(errX, errY, errZ);
+  const springGain = (ownerReelingIn ? 6.2 : ownerPulling ? 5.2 : 3.8) * (0.45 + 0.55 * engageRamp);
+  const tangSpeed = nextOmega * targetRadius;
+  const tangX = (-ux * sinA + vx * cosA) * tangSpeed;
+  const tangY = (-uy * sinA + vy * cosA) * tangSpeed;
+  const tangZ = (-uz * sinA + vz * cosA) * tangSpeed;
+
+  const desiredVx = knotVel.x + tangX + errX * springGain;
+  const desiredVy = knotVel.y + tangY + errY * (springGain + 1.2);
+  const desiredVz = knotVel.z + tangZ + errZ * springGain;
+  const velBlend = dt > 0 ? 1 - Math.exp(-(3.4 + 4.4 * engageRamp) * dt / Math.max(0.7, Math.sqrt(effectiveMass))) : 0;
+  cut.vx += (desiredVx - cut.vx) * velBlend;
+  cut.vy += (desiredVy - cut.vy) * velBlend;
+  cut.vz += (desiredVz - cut.vz) * velBlend;
+
+  // Impede que a pipa aparada suba acima do ponto preso na linha
+  const maxHangY = anchorY - minBelowAnchor;
+  if (cut.y + cut.vy * dt > maxHangY && cut.vy > 0) {
+    cut.vy = Math.min(0, (maxHangY - cut.y) * 5.0);
+  }
+
+  // Impede que a pipa atravesse o chão
+  const minFloorY = groundHeightFn(cut.x, cut.z) + 0.45;
+  if (cut.y + cut.vy * dt < minFloorY && cut.vy < 0) {
+    cut.vy = Math.max(0, (minFloorY - cut.y) * 4.0);
+  }
+
+  // 6) Orientação 3D natural acompanhando a órbita ao redor do eixo da linha
+  const targetYaw = Math.atan2(radX, radZ);
+  const yawDiff = Math.atan2(Math.sin(targetYaw - cut.yaw), Math.cos(targetYaw - cut.yaw));
+  const orientBlend = dt > 0 ? 1 - Math.exp(-(4.2 + spinNorm * 3.0) * dt) : 0;
+  cut.yaw = Math.atan2(Math.sin(cut.yaw + yawDiff * orientBlend), Math.cos(cut.yaw + yawDiff * orientBlend));
+
+  const flechinhaJitter = isFlechinha ? Math.sin(oscPhase * 2.7) * 0.14 * (0.4 + windNorm * 0.6) : 0;
+  const basePitch = safeMode === 'rabiola'
+    ? (isSlack ? 1.88 : 1.62 - spinNorm * 0.24)
+    : isPeixinho
+      ? 1.18 - crossWindNorm * 0.28
+      : 0.92 - spinNorm * 0.22;
+  const targetPitch = clamp(basePitch + Math.cos(oscPhase) * 0.10 + flechinhaJitter, -0.85, 2.25);
+  cut.pitch += (targetPitch - cut.pitch) * orientBlend;
+
+  // Inclinação lateral + rotação contínua ao redor do eixo (sem travar em ângulo fixo)
+  const rollBank = phys.propellerTilt * spinNorm * Math.sign(nextOmega || spinDir);
+  if (isSlack && Math.abs(nextOmega) < 0.08) {
+    const swayTarget = Math.sin(oscPhase * 0.9) * 0.20;
+    const rollDiff = Math.atan2(Math.sin(swayTarget - cut.roll), Math.cos(swayTarget - cut.roll));
+    cut.roll = Math.atan2(Math.sin(cut.roll + rollDiff * orientBlend), Math.cos(cut.roll + rollDiff * orientBlend));
+  } else {
+    const spinStep = nextOmega * (isPeixinho ? 0.92 : isRaiaOrVeloster ? 0.78 : 0.62) * dt;
+    const nextRoll = cut.roll + spinStep + (isPeixinho ? 0 : rollBank * 0.08 * dt);
+    cut.roll = Math.atan2(Math.sin(nextRoll), Math.cos(nextRoll));
+  }
+
+  // Atualiza campos de leitura/diagnóstico na própria entidade (sem alocações extras desnecessárias)
+  cut.hookPivotPoint = { x: anchorX, y: anchorY, z: anchorZ };
+  cut.hookLineTangent = { x: ax, y: ay, z: az };
+  cut.aparoOrbitAngle = orbitAngle;
+  cut.aparoSpinOmega = nextOmega;
+  cut.aparoAnchorY = anchorY;
+  cut.aparoHangDrop = hangDrop;
+  cut.aparoHangRadius = targetRadius;
+  cut.voadaSpinOmegaRoll = nextOmega;
+  cut.voadaBicoAngVel = nextOmega * 0.75;
+
+  // 7) Tensão e peso real transferidos para a linha (e barriga/sag próximo ao anchorPoint)
+  const toKnotX = anchorX - cut.x;
+  const toKnotY = anchorY - cut.y;
+  const toKnotZ = anchorZ - cut.z;
+  const distToKnot = Math.hypot(toKnotX, toKnotY, toKnotZ) || 0.001;
+  const dirToKnot = { x: toKnotX / distToKnot, y: toKnotY / distToKnot, z: toKnotZ / distToKnot };
+
+  const modeWeightMult = safeMode === 'rabiola' ? 1.0 : safeMode === 'trailing_line' ? 0.78 : 0.88;
+  const weightLoad = clamp(
+    effectiveMass * HANGING_RABIOLA_WEIGHT * modeWeightMult +
+      tangleFactor * 0.32 +
+      crossWindNorm * phys.drag * 0.14,
+    0.12,
+    1.25,
+  );
+  const hookTension = clamp(
+    (isSlack ? 0.16 : 0.30) +
+      weightLoad * 0.36 +
+      Math.min(0.32, errDist * 0.22) +
+      (ownerPulling ? 0.22 + ownerTension * 0.22 : 0) +
+      (ownerReelingIn ? 0.18 : 0) +
+      Math.min(0.16, knotSpeed * 0.03),
+    0.12,
+    1.0,
+  );
+  // Pequena barriga (sag) puxando a linha para baixo e levemente na direção da pipa
+  const hx = -dirToKnot.x * 0.45;
+  const hy = -Math.max(0.55, dirToKnot.y * 0.55 + 0.55);
+  const hz = -dirToKnot.z * 0.45;
+  const hLen = Math.hypot(hx, hy, hz) || 1;
+  const sagMagnitude = clamp(0.035 + weightLoad * 0.16 + hookTension * 0.06, 0.035, 0.28);
+
+  return {
+    sLine,
+    sRabiola,
+    anchorPoint: { x: anchorX, y: anchorY, z: anchorZ },
+    lineTangent: { x: ax, y: ay, z: az },
+    hookTension,
+    weightLoad,
+    tangleFactor,
+    tangleTurns: prevTurns,
+    dirToKnot,
+    sagMagnitude,
+    hookNormal: { x: hx / hLen, y: hy / hLen, z: hz / hLen },
+  };
+}
+
 export function getCutKiteFaceNormal(yaw: number, pitch: number, roll: number): Vec3 {
   return rotateLocalToWorld({ x: 0, y: 0, z: 1 }, yaw, pitch, roll);
+}
+
+function rollCutKiteEmbolada(
+  cut: CutKiteEntityState,
+  rng: () => number = Math.random,
+): void {
+  const hasTail = cut.rabiolaMeters > 0.45;
+  const delaySpan = Math.max(0.1, VOADA_EMBOLADA_MAX_DELAY_SEC - VOADA_EMBOLADA_MIN_DELAY_SEC);
+  cut.voadaEmboladaRolled = true;
+  cut.voadaSpinEmboladaChecked = false;
+  cut.voadaWillEmbolar = hasTail && rng() < VOADA_EMBOLADA_CHANCE;
+  cut.voadaEmboladaTriggerSec = VOADA_EMBOLADA_MIN_DELAY_SEC + rng() * delaySpan;
+  cut.voadaEmboladaStrength = 0.62 + rng() * 0.38;
+  cut.voadaEmboladaPhase = rng() * Math.PI * 2;
+  cut.voadaEmboloIntensity = 0;
+  cut.isEmbolada = false;
 }
 
 function initializeCutKiteVoadaState(
   cut: CutKiteEntityState,
   wind: Vec3,
   profile: VoadaModelProfile,
+  emboladaRng?: () => number,
 ): void {
   const lineLen = cut.trailingLineMeters ?? 8.0;
   const lineRatio = clamp((lineLen - 1.5) / 26.5, 0, 1);
@@ -2684,6 +3354,7 @@ function initializeCutKiteVoadaState(
   cut.voadaSpinOmegaRoll = 0;
   cut.voadaEmboloIntensity = 0;
   cut.voadaBicoAngVel = 0;
+  rollCutKiteEmbolada(cut, emboladaRng);
 }
 
 export interface CutKiteGlideStepExtra {
@@ -2692,6 +3363,8 @@ export interface CutKiteGlideStepExtra {
   rabiolaNodeCount?: number;
   trailingPositions?: Float32Array | null;
   trailingNodeCount?: number;
+  /** Optional deterministic RNG for independent per-kite voada embolada rolls. */
+  emboladaRng?: () => number;
 }
 
 /**
@@ -2701,21 +3374,25 @@ export interface CutKiteGlideStepExtra {
 export function stepCutKiteGlideFall(
   cut: CutKiteEntityState,
   wind: { x: number; y: number; z: number },
-  dt: number,
+  rawDt: number,
   groundHeightFn: (x: number, z: number) => number,
   trees?: readonly TreeSpec[],
   extra?: CutKiteGlideStepExtra,
 ): void {
   if (cut.collected) return;
+  const dt = Math.min(Math.max(rawDt, 0), 0.033);
+  if (dt <= 0) return;
 
   if (cut.treeReleaseImmunitySec && cut.treeReleaseImmunitySec > 0) {
     cut.treeReleaseImmunitySec = Math.max(0, cut.treeReleaseImmunitySec - dt);
   }
 
-  if (cut.hookedToPlayer) {
+  if (cut.hookedToPlayer || cut.hookedToBotId) {
     clearCutKiteObstacleSnagFields(cut);
     cut.cutElapsed += dt;
     cut.hasLanded = false;
+    cut.isAparada = true;
+    cut.isAvoada = false;
     cut.voadaEmboloIntensity = 0;
     cut.voadaBicoAngVel = 0;
 
@@ -2798,6 +3475,9 @@ export function stepCutKiteGlideFall(
   if (isCutKiteSnagged(cut)) {
     cut.cutElapsed += dt;
     cut.hasLanded = false;
+    cut.isAvoada = false;
+    cut.isAparada = false;
+    cut.parentAnchor = null;
     cut.vx = 0;
     cut.vy = 0;
     cut.vz = 0;
@@ -2900,10 +3580,66 @@ export function stepCutKiteGlideFall(
 
   const profile = getVoadaModelPhysicsProfile(cut.modelId, cut.customization, cut.kiteScale);
   if (!cut.voadaInitialized) {
-    initializeCutKiteVoadaState(cut, wind, profile);
+    initializeCutKiteVoadaState(cut, wind, profile, extra?.emboladaRng);
+  } else if (!cut.voadaEmboladaRolled) {
+    rollCutKiteEmbolada(cut, extra?.emboladaRng);
   }
 
   cut.cutElapsed += dt;
+
+  // Delayed, independent per-kite embolada progression (only on voada kites with original rabiola)
+  cut.isAvoada = true;
+  cut.isAparada = false;
+  cut.parentAnchor = null;
+  cut.emboloteiraAnchorWorld = null;
+  cut.hookPivotPoint = null;
+  cut.hookLineTangent = null;
+  cut.hookSlideSpeed = 0;
+  if ((cut.hookSpinOmega ?? 0) !== 0) {
+    cut.hookSpinOmega = (cut.hookSpinOmega ?? 0) * Math.exp(-3.2 * dt);
+    if (Math.abs(cut.hookSpinOmega) < 0.02) cut.hookSpinOmega = 0;
+  }
+  const hasOriginalTail = kiteHasRabiola(cut.modelId) && cut.rabiolaMeters > 0.45;
+  if (!hasOriginalTail) {
+    cut.emboloteiraFactor = 0;
+    cut.emboloteiraTurns = 0;
+    cut.tangleFactor = 0;
+  } else if ((cut.emboloteiraFactor ?? 0) > 0) {
+    cut.emboloteiraFactor = Math.max(0, (cut.emboloteiraFactor ?? 0) - dt * 0.45);
+    cut.tangleFactor = cut.emboloteiraFactor;
+  }
+  // Extra small chance when a non-embolada avoada kite hits a sharp spin during free fall
+  if (
+    hasOriginalTail &&
+    !cut.voadaWillEmbolar &&
+    !cut.voadaSpinEmboladaChecked &&
+    cut.cutElapsed > 0.8 &&
+    Math.abs(cut.voadaSpinOmegaYaw ?? 0) > 2.4
+  ) {
+    cut.voadaSpinEmboladaChecked = true;
+    const spinRng = extra?.emboladaRng ?? Math.random;
+    if (spinRng() < VOADA_EMBOLADA_SHARP_SPIN_CHANCE) {
+      cut.voadaWillEmbolar = true;
+      cut.voadaEmboladaTriggerSec = cut.cutElapsed;
+      cut.voadaEmboladaStrength = 0.65 + spinRng() * 0.35;
+    }
+  }
+  let emboloNow = cut.voadaEmboloIntensity ?? 0;
+  if (
+    hasOriginalTail &&
+    cut.voadaWillEmbolar &&
+    cut.cutElapsed >= (cut.voadaEmboladaTriggerSec ?? VOADA_EMBOLADA_MIN_DELAY_SEC)
+  ) {
+    const targetEmbolo = clamp(cut.voadaEmboladaStrength ?? 0.8, 0.4, 1.0);
+    emboloNow += (targetEmbolo - emboloNow) * (1 - Math.exp(-0.95 * dt));
+    cut.voadaEmboloIntensity = clamp(emboloNow, 0, 1);
+    cut.isEmbolada = emboloNow > 0.08;
+  } else if (!hasOriginalTail || !cut.voadaWillEmbolar) {
+    emboloNow = 0;
+    cut.voadaEmboloIntensity = 0;
+    cut.isEmbolada = false;
+  }
+  const emboloPhase = cut.voadaEmboladaPhase ?? cut.swayPhase;
 
   const lineLen = cut.trailingLineMeters ?? 0;
   const lineRatio = clamp((lineLen - 1.2) / 26.8, 0, 1);
@@ -2957,6 +3693,10 @@ export function stepCutKiteGlideFall(
         : Math.max(0, liveExcess + 0.10) * 0.14;
     const effectiveRate = Math.max(baseInstabRate * 0.45, liveRate) + Math.max(0, windHoriz - 4.4) * 0.014 * (1 - lineRatio * 0.65);
     stability = clamp(stability - (effectiveRate / Math.sqrt(profile.massInertia)) * dt, 0.04, 1.0);
+  }
+  if (emboloNow > 0.05) {
+    // Embolada gradually reduces stability during the fall without snapping instantly
+    stability = clamp(stability - emboloNow * 0.16 * dt, 0.12, 1.0);
   }
   cut.voadaStability = stability;
   const unstableFactor = clamp(1 - stability, 0, 1);
@@ -3035,7 +3775,7 @@ export function stepCutKiteGlideFall(
     (profile.baseLift / sizeWeightFactor) *
     (0.98 - liftDecayT * 0.28 - lateGlideFade * 0.28 + 0.05 * lineRatio) *
     airspeedLiftScale;
-  const effectiveLift = clamp(stableLift * aoaLiftMod - unstableFactor * 0.22, 0.18, 0.86);
+  const effectiveLift = clamp(stableLift * aoaLiftMod - unstableFactor * 0.22 - emboloNow * 0.24, 0.18, 0.86);
   const residualLiftRatio = justKnockedFree
     ? 0.20
     : effectiveLift * (1 - forwardNoseControl * 0.08) + forwardNoseControl * 0.08;
@@ -3067,8 +3807,12 @@ export function stepCutKiteGlideFall(
   const spiralX = Math.sin(spiralAngle) * spiralStrength;
   const spiralZ = Math.cos(spiralAngle) * spiralStrength;
 
-  const swayForceX = perpX * (lateralWave * lateralMag) + wDirX * alongGustWave + spiralX;
-  const swayForceZ = perpZ * (lateralWave * lateralMag) + wDirZ * alongGustWave + spiralZ;
+  const emboloSwayX =
+    emboloNow > 0.02
+      ? Math.sin(oscPhase * 1.12 + emboloPhase) * emboloNow * 1.35 * windDriveScale
+      : 0;
+  const swayForceX = perpX * (lateralWave * lateralMag + emboloSwayX) + wDirX * alongGustWave + spiralX;
+  const swayForceZ = perpZ * (lateralWave * lateralMag + emboloSwayX) + wDirZ * alongGustWave + spiralZ;
 
   // Pre-cut embalo momentum & post-embalo forward aerodynamic darts ("alguns disparos")
   const curSpeed = Math.hypot(cut.vx, cut.vy, cut.vz);
@@ -3133,6 +3877,11 @@ export function stepCutKiteGlideFall(
   cut.vy += ay * dt;
   cut.vz += az * dt;
 
+  // Safeguard: unhooked cut kite never stalls frozen in midair after glide momentum fades
+  if (cut.cutElapsed > 1.2 && !cut.hookedToPlayer && !cut.hookedToBotId && cut.vy > -0.35 && Math.abs(wind.y) < 0.8) {
+    cut.vy = Math.min(cut.vy, cut.vy - 1.25 * dt);
+  }
+
   const maxHorizSpeed =
     (5.6 + 1.4 * shortLineFactor + Math.min(1.8, windHoriz * 0.28)) * (1 - lateGlideFade * 0.24) +
     Math.max(embaloWeight, dartEnvelope * 0.75) * Math.max(0, initSpd - 5.6);
@@ -3143,7 +3892,11 @@ export function stepCutKiteGlideFall(
     cut.vz *= s;
   }
 
-  const maxModelSink = Math.max(-2.25, -profile.stallSinkRate - unstableFactor * 0.12 - lateGlideFade * 0.42);
+  const emboloBuoyancyCap = emboloNow > 0.05 ? Math.max(-1.65, -2.1 + emboloNow * 0.45) : -2.25;
+  const maxModelSink = Math.max(
+    emboloBuoyancyCap,
+    -profile.stallSinkRate - unstableFactor * 0.12 - lateGlideFade * 0.42,
+  );
   const minVy = (justKnockedFree ? -3.8 : maxModelSink) - Math.max(embaloWeight, dartEnvelope * 0.55) * 8.0;
   const maxVy = 3.0 + Math.max(embaloWeight, dartEnvelope * 0.55) * 7.0;
   if (cut.vy < minVy) {
@@ -3226,13 +3979,18 @@ export function stepCutKiteGlideFall(
             : 0) +
           Math.sin(oscPhase * 1.45 + cut.yaw * 0.7) * (0.95 + 1.15 * unstableFactor)
         : 0;
-    const rollRestore = -Math.sin(cut.roll) * (2.6 + 2.2 * lineRatio + 1.1 * rabRatio);
+    const emboloTiltExcite =
+      emboloNow > 0.02
+        ? (spinDir * 0.85 + Math.sin(oscPhase * 1.15 + emboloPhase) * 1.25) * emboloNow
+        : 0;
+    const rollRestore = -Math.sin(cut.roll) * (2.6 + 2.2 * lineRatio + 1.1 * rabRatio) * (1 - emboloNow * 0.48);
     const rollDamp = (2.4 + 1.4 * rabRatio + 0.9 * lineRatio) * invInertia;
-    const torqueRoll = (bankExcite + unstableRollExcite + rollRestore) * invInertia - omegaRoll * rollDamp;
+    const torqueRoll = (bankExcite + unstableRollExcite + emboloTiltExcite + rollRestore) * invInertia - omegaRoll * rollDamp;
 
-    omegaRoll = clamp(omegaRoll + torqueRoll * dt, -4.8, 4.8);
+    const maxRollOmega = emboloNow > 0.05 ? 3.2 : 4.8;
+    omegaRoll = clamp(omegaRoll + torqueRoll * dt, -maxRollOmega, maxRollOmega);
     cut.roll += omegaRoll * dt;
-    if (!allowSpiral || unstableFactor < 0.46) {
+    if ((!allowSpiral || unstableFactor < 0.46) && emboloNow < 0.25) {
       cut.roll = clamp(cut.roll, -1.12, 1.12);
     }
 
@@ -3240,14 +3998,16 @@ export function stepCutKiteGlideFall(
     const targetTrimPitch =
       0.56 +
       liftDecayT * 0.36 +
-      unstableFactor * 0.42 -
+      unstableFactor * 0.42 +
+      emboloNow * 0.38 -
       clamp(cut.vy * 0.14, -0.22, 0.22) +
       Math.cos(oscPhase * 1.15) * (0.12 + 0.08 * lineRatio) +
-      Math.sin(oscPhase * 1.18 + cut.yaw * 0.5) * unstableFactor * 0.22;
+      Math.sin(oscPhase * 1.18 + cut.yaw * 0.5) * unstableFactor * 0.22 +
+      Math.sin(oscPhase * 0.92 + emboloPhase) * emboloNow * 0.28;
     const pitchDiff = targetTrimPitch - cut.pitch;
     const pitchDamp = (2.8 + 1.1 * rabRatio) * invInertia;
     const torquePitch = pitchDiff * (5.2 * invInertia) - omegaPitch * pitchDamp;
-    omegaPitch = clamp(omegaPitch + torquePitch * dt, -3.8, 3.8);
+    omegaPitch = clamp(omegaPitch + torquePitch * dt, -3.2, 3.2);
     cut.pitch = clamp(cut.pitch + omegaPitch * dt, -0.95, 2.35);
 
     // Yaw torque: coupled banking turn + wind-vortex spin torque vs rabiola weathercock drag
@@ -3289,29 +4049,25 @@ export function stepCutKiteGlideFall(
           (1.18 - Math.min(0.42, rabRatio * 0.36))
         : 0;
 
+    const emboloYawWobble =
+      emboloNow > 0.02
+        ? spinDir * emboloNow * (1.15 + Math.sin(oscPhase * 0.85 + emboloPhase) * 0.72) * windPressure
+        : 0;
     const yawDamp =
-      (1.18 + rabRatio * 1.48 + lineRatio * 0.72 + (1 - spinDrive) * 1.15) * invInertia;
+      (1.18 + rabRatio * 1.48 + lineRatio * 0.72 + (1 - spinDrive) * 1.15 + emboloNow * 0.65) * invInertia;
     const torqueYaw =
       (bankTurnMoment +
-        velWeathercockTorque * (1 - spinDrive * 0.82) +
-        tailAlignmentTorque * (1 - spinDrive * 0.75) +
-        windSpinTorque) *
+        velWeathercockTorque * (1 - spinDrive * 0.82 - emboloNow * 0.5) +
+        tailAlignmentTorque * (1 - spinDrive * 0.75 - emboloNow * 0.45) +
+        windSpinTorque +
+        emboloYawWobble) *
         invInertia -
       omegaYaw * yawDamp;
 
-    omegaYaw = clamp(omegaYaw + torqueYaw * dt, -5.2, 5.2);
+    // Keep embolada rotation irregular and controlled (no exaggerated spinning or jitter)
+    const maxYawOmega = emboloNow > 0.05 ? 3.1 : 5.2;
+    omegaYaw = clamp(omegaYaw + torqueYaw * dt, -maxYawOmega, maxYawOmega);
     cut.yaw = Math.atan2(Math.sin(cut.yaw + omegaYaw * dt), Math.cos(cut.yaw + omegaYaw * dt));
-
-    const hasTail = cut.rabiolaMeters > 0.45;
-    cut.voadaEmboloIntensity =
-      hasTail && spinDrive > 0.14
-        ? clamp(
-            ((spinDrive - 0.14) / 0.86) *
-              (0.44 + 0.44 * shortLineFactor + Math.min(0.24, Math.abs(omegaYaw) * 0.12)),
-            0,
-            1,
-          )
-        : 0;
   }
 
   cut.voadaSpinOmegaYaw = omegaYaw;
@@ -3487,6 +4243,12 @@ export function stepCutKiteGlideFall(
     cut.pitch = 1.28;
     cut.roll = Math.sin(cut.swayPhase) * 0.25;
     cut.hasLanded = true;
+    cut.isAvoada = false;
+    cut.isAparada = false;
+    cut.hookedToPlayer = false;
+    cut.hookedToBotId = null;
+    cut.parentAnchor = null;
+    cut.emboloteiraAnchorWorld = null;
   }
 }
 
@@ -3682,15 +4444,16 @@ export function stepCutKiteLineDrag(
 // === RABIOLA SNAG, DRAG & APARO PHYSICS ===
 
 export const RABIOLA_SNAG_CONSTANTS = {
-  engageDistanceM: 1.25, // Closest 3D polyline distance between player line and rabiola spine
-  breakDistanceM: 3.35, // Distance beyond which unhooked/live bot rabiola slips off
+  engageDistanceM: 0.72, // Real 3D segment crossing distance (rejects >=0.9m near-misses & eliminates giant halos)
+  breakDistanceM: 2.15, // Distance beyond which unhooked/live bot rabiola slips off
   minSnagBeforeCutSec: 0.85, // Physical tangle/wrap must stabilize before cutting can complete
   autoReleaseSec: 4.8, // Auto-release timeout for live bot rabiola drag
   voadaAparoReleaseSec: 6.5, // Idle slack timeout for cut kite hooked to line (never releases while reeling)
   rabiolaBotDurabilityMult: 0.42, // Easier bot line cut while bot's rabiola is snagged
   reSnagCooldownSec: 1.4, // Prevents instant re-hook immediately after auto-release
   minLineParamU: 0.06,
-  maxLineParamU: 0.96,
+  maxLineParamU: 0.91,
+  minOwnerRabParamU: 0.14, // Skip root of owner's rabiola tucked behind owner's own kite frame
   minRabiolaParamU: 0.008,
   maxRabiolaParamU: 0.99,
 };
@@ -3742,6 +4505,12 @@ export interface RabiolaSnagState {
   contactPoint2?: Vec3;
   hookNormalLine2?: Vec3;
   hookNormalRabiola2?: Vec3;
+  // Emboloteira accumulated when player spins/pulls an aparada kite
+  emboloteiraTurns?: number;
+  emboloteiraFactor?: number;
+  hasPrevPlayerAngles?: boolean;
+  prevPlayerBicoAngle?: number;
+  prevPlayerYaw?: number;
 }
 
 export function createInitialRabiolaSnagState(): RabiolaSnagState {
@@ -3814,6 +4583,11 @@ export function resetRabiolaSnagState(state: RabiolaSnagState): void {
   state.hasSecondaryPin = false;
   state.sLine2 = 0.5;
   state.sRabiola2 = 0.5;
+  state.emboloteiraTurns = 0;
+  state.emboloteiraFactor = 0;
+  state.hasPrevPlayerAngles = false;
+  state.prevPlayerBicoAngle = 0;
+  state.prevPlayerYaw = 0;
 }
 
 export type RabiolaSnagCandidate =
@@ -3827,6 +4601,9 @@ export type RabiolaSnagCandidate =
       prevRabiolaPositions?: Float32Array;
       rabiolaAnchorUs?: number[];
       rabiolaCount: number;
+      modelId?: KiteModelId;
+      kiteScale?: number;
+      cabrestoAnchors?: CabrestoGeometry | null;
     }
   | {
       mode: 'cut_voada';
@@ -3840,6 +4617,7 @@ export type RabiolaSnagCandidate =
       trailingLinePositions?: Float32Array;
       prevTrailingLinePositions?: Float32Array;
       trailingLineCount?: number;
+      cabrestoAnchors?: CabrestoGeometry | null;
     };
 
 export interface CutVoadaSliceEvent {
@@ -3960,14 +4738,22 @@ export function transferSnagToCutKite(
   snag.targetName = cut.kiteName;
   snag.targetLineId = cut.lineId ?? 'linha-comum';
   if (attachModeOverride) {
-    snag.attachMode = attachModeOverride;
-    if (attachModeOverride === 'trailing_line') {
-      snag.localAttachOffset = { x: 0, y: 0.06, z: 0.06 };
-    } else if (attachModeOverride === 'cabresto') {
-      snag.localAttachOffset = { ...KITE_CABRESTO_KNOT_LOCAL };
+    const modelSupportsRab = kiteHasRabiola(cut.modelId) && cut.rabiolaMeters > 0.45;
+    if (attachModeOverride === 'cabresto') {
+      // Cabresto é proibido para aparo em todas as pipas
+      snag.attachMode = 'kite_body';
+      snag.localAttachOffset = { x: 0, y: 0.08, z: 0 };
+    } else if (attachModeOverride === 'rabiola' && !modelSupportsRab) {
+      snag.attachMode = 'kite_body';
+      snag.localAttachOffset = { x: 0, y: 0.08, z: 0 };
+    } else {
+      snag.attachMode = attachModeOverride;
+      if (attachModeOverride === 'trailing_line') {
+        snag.localAttachOffset = { x: 0, y: 0.06, z: 0.06 };
+      }
     }
   }
-  if (sLineOverride !== undefined) snag.sLine = clamp(sLineOverride, 0.04, 0.96);
+  if (sLineOverride !== undefined) snag.sLine = clamp(sLineOverride, 0.06, 0.91);
   if (sRabiolaOverride !== undefined) snag.sRabiola = clamp(sRabiolaOverride, 0.04, 0.98);
   snag.elapsedSec = 0;
   snag.idleSlackSec = 0;
@@ -3984,6 +4770,9 @@ export function transferSnagToCutKite(
     Math.hypot(cut.x - refX, cut.y - refY, cut.z - refZ),
   );
   cut.hookedToPlayer = true;
+  cut.hookedToBotId = null;
+  cut.isAparada = true;
+  cut.isAvoada = false;
   cut.hasLanded = false;
   cut.attachMode = snag.attachMode;
   cut.localAttachOffset = { ...snag.localAttachOffset };
@@ -3999,6 +4788,8 @@ export interface StepRabiolaSnagOptions {
   ownerRabiolaPositions?: Float32Array;
   ownerPrevRabiolaPositions?: Float32Array;
   ownerRabiolaCount?: number;
+  /** Optional terrain height callback so hooked kites never clip below ground. */
+  groundHeightFn?: (x: number, z: number) => number;
 }
 
 function findNearestFitinhaAnchorU(
@@ -4037,9 +4828,10 @@ export function stepRabiolaSnagSystem(
   playerNodeCount: number,
   _playerLineId: string,
   candidates: readonly RabiolaSnagCandidate[],
-  dt: number,
+  rawDt: number,
   options?: StepRabiolaSnagOptions,
 ): RabiolaSnagResult {
+  const dt = Math.min(Math.max(rawDt, 0), 0.033);
   if (snag.cooldownTimer > 0) {
     snag.cooldownTimer = Math.max(0, snag.cooldownTimer - dt);
     if (snag.cooldownTimer === 0) {
@@ -4103,6 +4895,19 @@ export function stepRabiolaSnagSystem(
     );
     if (current) {
       if (current.mode === 'cut_voada') {
+        const cutValidForMode =
+          snag.attachMode !== 'cabresto' &&
+          (snag.attachMode !== 'rabiola' || kiteHasRabiola(current.cutKite.modelId));
+        if (!cutValidForMode) {
+          current.cutKite.hookedToPlayer = false;
+          current.cutKite.isAparada = false;
+          current.cutKite.isAvoada = !current.cutKite.hasLanded;
+          current.cutKite.hookPivotPoint = null;
+          current.cutKite.hookLineTangent = null;
+          current.cutKite.hookSlideSpeed = 0;
+          current.cutKite.parentAnchor = null;
+          matched = null;
+        } else {
         matched = current;
         matchedAttachMode = snag.attachMode;
         matchedLocalOffset = { ...snag.localAttachOffset };
@@ -4182,7 +4987,8 @@ export function stepRabiolaSnagSystem(
             dirB: { x: 0, y: 1, z: 0 },
           };
         }
-      } else if (snag.attachMode === 'rabiola' && current.rabiolaCount >= 4) {
+        }
+      } else if (snag.attachMode === 'rabiola' && current.rabiolaCount >= 4 && (!current.modelId || kiteHasRabiola(current.modelId))) {
         const m = findLineToRabiolaCrossing(
           playerLinePos,
           playerStartNode,
@@ -4198,21 +5004,8 @@ export function stepRabiolaSnagSystem(
           matchInfo = m;
         }
       } else if (snag.attachMode === 'cabresto') {
-        const kState = current.botKite;
-        const mCab = findLineToCabrestoCrossing(
-          playerLinePos,
-          playerStartNode,
-          playerNodeCount,
-          kState,
-          kState.yaw,
-          kState.pitch,
-          kState.roll,
-          RABIOLA_SNAG_CONSTANTS.breakDistanceM,
-        );
-        if (mCab && mCab.dist <= RABIOLA_SNAG_CONSTANTS.breakDistanceM) {
-          matched = current;
-          matchInfo = mCab;
-        }
+        // Aparo pelo cabresto é proibido para todas as pipas
+        matched = null;
       } else if (snag.attachMode === 'kite_body') {
         const kState = current.botKite;
         const mBody = findLineToKiteBodyCrossing(
@@ -4232,6 +5025,15 @@ export function stepRabiolaSnagSystem(
       }
     }
     if (!matched) {
+      if (snag.mode === 'cut_voada' && current && current.mode === 'cut_voada') {
+        current.cutKite.hookedToPlayer = false;
+        current.cutKite.isAparada = false;
+        current.cutKite.isAvoada = !current.cutKite.hasLanded;
+        current.cutKite.hookPivotPoint = null;
+        current.cutKite.hookLineTangent = null;
+        current.cutKite.hookSlideSpeed = 0;
+        current.cutKite.parentAnchor = null;
+      }
       snag.lastReleasedTargetId = snag.targetId;
       snag.cooldownTimer = RABIOLA_SNAG_CONSTANTS.reSnagCooldownSec;
       resetRabiolaSnagState(snag);
@@ -4254,8 +5056,12 @@ export function stepRabiolaSnagSystem(
         continue;
       }
 
+      const candModelId: KiteModelId | undefined =
+        cand.mode === 'cut_voada' ? cand.cutKite.modelId : cand.modelId;
+      const candSupportsRabiola = candModelId ? kiteHasRabiola(candModelId) : true;
+
       const mRab =
-        cand.rabiolaCount >= 4
+        candSupportsRabiola && cand.rabiolaCount >= 4
           ? findLineToRabiolaCrossing(
               playerLinePos,
               playerStartNode,
@@ -4269,22 +5075,10 @@ export function stepRabiolaSnagSystem(
           : null;
 
       const kObj = cand.mode === 'cut_voada' ? cand.cutKite : cand.botKite;
-      const bodyMaxDist =
-        cand.mode === 'cut_voada' ? RABIOLA_SNAG_CONSTANTS.engageDistanceM : 0.95;
-      const cabMaxDist =
-        cand.mode === 'cut_voada'
-          ? RABIOLA_SNAG_CONSTANTS.engageDistanceM
-          : CABRESTO_APARO_DISTANCE_M;
-      const mCab = findLineToCabrestoCrossing(
-        playerLinePos,
-        playerStartNode,
-        playerNodeCount,
-        kObj,
-        kObj.yaw,
-        kObj.pitch,
-        kObj.roll,
-        cabMaxDist,
-      );
+      const bodyMaxDist = 0.64;
+      // NENHUMA pipa pode ser aparada pelo cabresto.
+      // Raia e Veloster são aparados EXCLUSIVAMENTE pela linha (trailing_line ou contato físico real no corpo/vareta).
+      // Exclui os últimos 9% próximos à armação do dono (maxLineParamU = 0.91) para nunca grudar na pipa do jogador.
       const mBody = findLineToKiteBodyCrossing(
         playerLinePos,
         playerStartNode,
@@ -4294,36 +5088,77 @@ export function stepRabiolaSnagSystem(
         kObj.pitch,
         kObj.roll,
         bodyMaxDist,
+        RABIOLA_SNAG_CONSTANTS.minLineParamU,
+        RABIOLA_SNAG_CONSTANTS.maxLineParamU,
       );
 
-      // Pipa do bot caindo diretamente na MINHA rabiola (ou na rabiola do bot)
+      // Aparo mútuo pela rabiola do dono:
+      // SOMENTE permitido para modelos que realmente possuem rabiola (nunca Raia / Veloster, nunca cabresto).
+      // Ignora os primeiros 14% da rabiola colados atrás da pipa dona (evita soldar na lateral/armação da pipa).
+      const ownerRabMinU = RABIOLA_SNAG_CONSTANTS.minOwnerRabParamU;
       const mOwnerRab =
-        cand.mode === 'cut_voada' && hasOwnerRab
-          ? findLineToKiteBodyCrossing(
-              ownerRabPos!,
-              0,
-              ownerRabCount,
-              kObj,
-              kObj.yaw,
-              kObj.pitch,
-              kObj.roll,
-              RABIOLA_SNAG_CONSTANTS.engageDistanceM,
-            ) ??
-            (cand.rabiolaCount >= 4
+        cand.mode === 'cut_voada' && hasOwnerRab && candSupportsRabiola
+          ? (cand.rabiolaCount >= 4
               ? (() => {
-                  const cr = findLineToRabiolaCrossing(
+                  const cr = findSweptPolylineCrossing(
                     ownerRabPos!,
+                    options?.ownerPrevRabiolaPositions,
                     0,
                     ownerRabCount,
                     cand.rabiolaPositions,
-                    cand.rabiolaCount,
-                    RABIOLA_SNAG_CONSTANTS.engageDistanceM,
-                    options?.ownerPrevRabiolaPositions,
                     cand.prevRabiolaPositions,
+                    0,
+                    cand.rabiolaCount,
+                    ownerRabMinU,
+                    0.98,
+                    RABIOLA_SNAG_CONSTANTS.minRabiolaParamU,
+                    RABIOLA_SNAG_CONSTANTS.maxRabiolaParamU,
+                    RABIOLA_SNAG_CONSTANTS.engageDistanceM,
                   );
-                  return cr ? { ...cr, localAttachOffset: { ...KITE_TAIL_LOCAL_OFFSET } } : null;
+                  return cr
+                    ? { ...cr, localAttachOffset: { ...KITE_TAIL_LOCAL_OFFSET }, mode: 'rabiola' as const }
+                    : null;
                 })()
-              : null)
+              : null) ??
+            (cand.trailingLinePositions &&
+            (cand.trailingLineCount ?? 0) >= 2 &&
+            (cand.cutKite.trailingLineMeters ?? 0) >= 0.45
+              ? (() => {
+                  const tr = findSweptPolylineCrossing(
+                    ownerRabPos!,
+                    options?.ownerPrevRabiolaPositions,
+                    0,
+                    ownerRabCount,
+                    cand.trailingLinePositions!,
+                    cand.prevTrailingLinePositions,
+                    0,
+                    cand.trailingLineCount!,
+                    ownerRabMinU,
+                    0.98,
+                    0.03,
+                    0.985,
+                    RABIOLA_SNAG_CONSTANTS.engageDistanceM,
+                  );
+                  return tr
+                    ? { ...tr, localAttachOffset: { x: 0, y: 0.06, z: 0.06 }, mode: 'trailing_line' as const }
+                    : null;
+                })()
+              : null) ??
+            (() => {
+              const kb = findLineToKiteBodyCrossing(
+                ownerRabPos!,
+                0,
+                ownerRabCount,
+                kObj,
+                kObj.yaw,
+                kObj.pitch,
+                kObj.roll,
+                0.48,
+                ownerRabMinU,
+                0.98,
+              );
+              return kb ? { ...kb, mode: 'kite_body' as const } : null;
+            })()
           : null;
 
       const mTrail =
@@ -4349,7 +5184,6 @@ export function stepRabiolaSnagSystem(
           : null;
 
       const rabHit = mRab && mRab.dist <= RABIOLA_SNAG_CONSTANTS.engageDistanceM;
-      const cabHit = mCab && mCab.dist <= cabMaxDist;
       const bodyHit = mBody && mBody.dist <= bodyMaxDist;
       const trailHit = mTrail && mTrail.dist <= RABIOLA_SNAG_CONSTANTS.engageDistanceM;
       const ownerRabHit = mOwnerRab && mOwnerRab.dist <= RABIOLA_SNAG_CONSTANTS.engageDistanceM;
@@ -4359,29 +5193,20 @@ export function stepRabiolaSnagSystem(
       let chosenOwnerPt: 'line' | 'rabiola' = 'line';
       let chosenOffset: Vec3 = { ...KITE_TAIL_LOCAL_OFFSET };
 
-      if (trailHit && (!rabHit || mTrail!.dist + 0.12 < mRab!.dist) && (!bodyHit || mTrail!.dist <= mBody!.dist + 0.25)) {
+      if (trailHit && (!rabHit || mTrail!.dist + 0.12 < mRab!.dist) && (!bodyHit || mTrail!.dist <= mBody!.dist + 0.18)) {
         chosenMatch = mTrail;
         chosenMode = 'trailing_line';
         chosenOffset = { x: 0, y: 0.06, z: 0.06 };
-      } else if (rabHit && (!bodyHit || mRab!.dist <= mBody!.dist + 0.45)) {
+      } else if (rabHit && (!bodyHit || mRab!.dist <= mBody!.dist + 0.32)) {
         chosenMatch = mRab;
         chosenMode = 'rabiola';
         chosenOffset = { ...KITE_TAIL_LOCAL_OFFSET };
-      } else if (
-        cabHit &&
-        (cand.mode === 'bot_flying'
-          ? !bodyHit || mCab!.dist <= mBody!.dist + 0.25
-          : !bodyHit)
-      ) {
-        chosenMatch = mCab;
-        chosenMode = 'cabresto';
-        chosenOffset = { ...mCab!.localAttachOffset };
       } else if (ownerRabHit) {
         chosenMatch = mOwnerRab;
-        chosenMode = 'rabiola';
+        chosenMode = mOwnerRab!.mode;
         chosenOwnerPt = 'rabiola';
         chosenOffset = { ...mOwnerRab!.localAttachOffset };
-      } else if (trailHit && (!bodyHit || mTrail!.dist <= mBody!.dist + 0.25)) {
+      } else if (trailHit && (!bodyHit || mTrail!.dist <= mBody!.dist + 0.18)) {
         chosenMatch = mTrail;
         chosenMode = 'trailing_line';
         chosenOffset = { x: 0, y: 0.06, z: 0.06 };
@@ -4510,16 +5335,7 @@ export function stepRabiolaSnagSystem(
 
   // Update contact parameters along line & rabiola/trailing_line
   if (matched.mode === 'cut_voada') {
-    if (playerReelingIn) {
-      snag.sLine = Math.max(0.06, snag.sLine - dt * 0.14);
-      if (snag.attachMode === 'rabiola') {
-        snag.sRabiola = Math.max(0.06, snag.sRabiola - dt * 0.14);
-      } else if (snag.attachMode === 'trailing_line') {
-        const totalTrail = Math.max(3.5, matched.cutKite.trailingLineMeters ?? 8);
-        const reelMps = Math.max(4.8, Math.max(0, playerKite.reelVelocity) * 1.45);
-        snag.sRabiola = Math.max(0.03, snag.sRabiola - (reelMps / totalTrail) * dt);
-      }
-    }
+    // Sliding along sLine/sRabiola is handled by the shared stepHookedKiteAroundLinePivot solver below.
   } else {
     const paramBlend = 1 - Math.exp(-13 * dt);
     snag.sLine += (matchInfo.paramA - snag.sLine) * paramBlend;
@@ -4568,12 +5384,15 @@ export function stepRabiolaSnagSystem(
     }
   }
 
-  const lineSample = samplePolylineAtParam(
-    playerLinePos,
-    playerStartNode,
-    playerNodeCount,
-    snag.sLine,
-  );
+  const lineSample =
+    matched.mode === 'cut_voada' && snag.ownerAttachPoint === 'rabiola' && hasOwnerRab
+      ? samplePolylineAtParam(ownerRabPos!, 0, ownerRabCount, snag.sLine)
+      : samplePolylineAtParam(
+          playerLinePos,
+          playerStartNode,
+          playerNodeCount,
+          snag.sLine,
+        );
   const knotPos = lineSample.point;
 
   if (snag.hasPrevLineKnot) {
@@ -4789,10 +5608,12 @@ export function stepRabiolaSnagSystem(
     if (snag.attachMode === 'kite_body' || snag.attachMode === 'cabresto') {
       snag.picotadaFriction = 0;
       const pullingContest =
-        playerKite.isPulling ||
-        playerReelingIn ||
-        (snag.relativeSlideSpeed >= 0.85 && playerKite.tension >= 0.35);
-      if (snag.elapsedSec >= 0.25 && pullingContest && matchInfo.dist <= 1.25) {
+        (playerKite.isPulling ||
+          playerReelingIn ||
+          (snag.relativeSlideSpeed >= 0.85 && playerKite.tension >= 0.35)) &&
+        playerKite.tension >= 0.28;
+      const realCutDist = snag.attachMode === 'cabresto' ? 0.68 : 0.72;
+      if (snag.elapsedSec >= 0.25 && pullingContest && matchInfo.dist <= realCutDist) {
         const rates = computeLineDuelRates({
           playerLineId: _playerLineId,
           botLineId: matched.botLineId,
@@ -4809,7 +5630,7 @@ export function stepRabiolaSnagSystem(
           snag.botCutDamage + rates.botDamagePerSec * (snag.attachMode === 'cabresto' ? 1.55 : 1.45) * resScale * dt,
         );
       } else {
-        snag.botCutDamage = Math.max(0, snag.botCutDamage - 0.2 * dt);
+        snag.botCutDamage = Math.max(0, snag.botCutDamage - 0.24 * dt);
       }
 
       if (snag.botCutDamage >= 1.0) {
@@ -4868,7 +5689,7 @@ export function stepRabiolaSnagSystem(
       (playerReelingIn && playerKite.tension >= 0.58) ||
       (snag.relativeSlideSpeed >= 1.35 && playerKite.tension >= 0.35);
 
-    if (snag.elapsedSec >= 0.20 && activeAbrasion && matchInfo.dist <= 1.85) {
+    if (snag.elapsedSec >= 0.20 && activeAbrasion && matchInfo.dist <= 0.95) {
       const slideFactor = clamp(0.45 + snag.relativeSlideSpeed * 0.32, 0.45, 2.2);
       const pullMult = strongPull ? 1.55 : playerReelingIn ? 1.05 : 0.5;
       const catchBoost =
@@ -4951,274 +5772,93 @@ export function stepRabiolaSnagSystem(
     };
   }
 
-  // === 'cut_voada': Physically connected at exact contact point; rabiola-hooked kites hang below knot & orbit cleanly ===
+  // === 'cut_voada': Physically connected at exact contact point; shared 3D pivot spin physics ===
   const cut = matched.cutKite;
   cut.hookedToPlayer = true;
+  cut.isAparada = true;
+  cut.isAvoada = false;
   cut.hasLanded = false;
+  if (snag.attachMode === 'cabresto' || (snag.attachMode === 'rabiola' && (!kiteHasRabiola(cut.modelId) || cut.rabiolaMeters <= 0.45))) {
+    snag.attachMode = 'kite_body';
+  }
   cut.attachMode = snag.attachMode;
   cut.localAttachOffset = { ...snag.localAttachOffset };
 
-  const windSpeed = Math.hypot(effectiveWind.x, effectiveWind.z);
-  const windNorm = clamp(windSpeed / 8.0, 0.15, 1.6);
-  const spinDir = Math.floor(cut.swayPhase * 10) % 2 === 0 ? 1 : -1;
-  const oscPhase = cut.cutElapsed * (1.35 + windNorm * 0.95) + cut.swayPhase;
-  const knotSpeed = Math.hypot(
-    snag.lineKnotVel.x,
-    snag.lineKnotVel.y,
-    snag.lineKnotVel.z,
-  );
+  // Variação angular do jogador em relação à pipa (usada para emboloteira SOMENTE se o modelo tiver rabiola)
+  const pBico = playerKite.bicoAngle ?? 0;
+  const pYaw = playerKite.yaw ?? 0;
+  let relAngDelta = Math.abs(playerKite.bicoAngVel ?? 0) * dt * 0.45;
+  if (snag.hasPrevPlayerAngles) {
+    const dBico = Math.abs(Math.atan2(Math.sin(pBico - (snag.prevPlayerBicoAngle ?? pBico)), Math.cos(pBico - (snag.prevPlayerBicoAngle ?? pBico))));
+    const dYaw = Math.abs(Math.atan2(Math.sin(pYaw - (snag.prevPlayerYaw ?? pYaw)), Math.cos(pYaw - (snag.prevPlayerYaw ?? pYaw))));
+    relAngDelta += (dBico * 0.55 + dYaw * 0.35);
+  }
+  if (playerKite.isPulling && playerReelingIn) {
+    relAngDelta += 0.38 * dt;
+  }
+  snag.prevPlayerBicoAngle = pBico;
+  snag.prevPlayerYaw = pYaw;
+  snag.hasPrevPlayerAngles = true;
 
   const isActivelyPulling =
     playerKite.isPulling || playerReelingIn || playerKite.reelVelocity > 0.08;
   const isActivelyLettingOut =
     playerKite.letOutSlack > 0.05 || playerKite.reelVelocity < -0.05;
-  const isSlack =
-    isActivelyLettingOut || (!isActivelyPulling && playerKite.desbiqueActive);
+  const ownerRabActive = snag.ownerAttachPoint === 'rabiola' && hasOwnerRab;
+  const pivotRes = stepHookedKiteAroundLinePivot({
+    cut,
+    linePositions: ownerRabActive ? ownerRabPos! : playerLinePos,
+    startNode: ownerRabActive ? 0 : playerStartNode,
+    nodeCount: ownerRabActive ? ownerRabCount : playerNodeCount,
+    sLine: snag.sLine,
+    sRabiola: snag.sRabiola,
+    attachMode: snag.attachMode as 'rabiola' | 'kite_body' | 'trailing_line',
+    wind: effectiveWind,
+    knotVel: snag.lineKnotVel,
+    ownerPulling: isActivelyPulling,
+    ownerReelingIn: Boolean(playerReelingIn),
+    ownerLettingOut: isActivelyLettingOut,
+    ownerTension: playerKite.tension,
+    ownerReelVelocity: playerKite.reelVelocity,
+    ownerSpinning: Boolean(playerKite.isSpinning),
+    ownerAngDelta: relAngDelta,
+    elapsedSec: snag.elapsedSec,
+    dt,
+    groundHeightFn: options?.groundHeightFn ?? (() => -1e6),
+    ownerAttachPoint: snag.ownerAttachPoint ?? 'line',
+  });
 
-  let dirX = 0;
-  let dirY = 1;
-  let dirZ = 0;
+  snag.sLine = pivotRes.sLine;
+  snag.sRabiola = pivotRes.sRabiola;
+  snag.contactPoint = { ...pivotRes.anchorPoint };
+  snag.hookTension = pivotRes.hookTension;
+  snag.emboloteiraTurns = pivotRes.tangleTurns;
+  snag.emboloteiraFactor = pivotRes.tangleFactor;
+  cut.parentAnchor = {
+    ownerAttachPoint: snag.ownerAttachPoint ?? 'line',
+    paramU: snag.sLine,
+    worldPoint: { ...pivotRes.anchorPoint },
+  };
+  const emboloteiraTie = pivotRes.tangleFactor;
+  const knotSpeed = Math.hypot(
+    snag.lineKnotVel.x,
+    snag.lineKnotVel.y,
+    snag.lineKnotVel.z,
+  );
+  const dirX = pivotRes.dirToKnot.x;
+  const dirY = pivotRes.dirToKnot.y;
+  const dirZ = pivotRes.dirToKnot.z;
 
   if (snag.attachMode === 'rabiola') {
-    // Hanging tether length from knotPos on player's line down to the kite
-    const rabiolaTether = clamp(
-      Math.max(
-        0.95,
-        cut.rabiolaMeters *
-          Math.max(0.14, snag.sRabiola) *
-          (playerReelingIn ? 0.42 : 0.62),
-      ),
-      0.85,
-      3.2,
-    );
-
-    const pullForce =
-      (playerKite.isPulling ? 0.8 + playerKite.tension * 0.7 : 0) +
-      (playerReelingIn
-        ? 0.7 + clamp(Math.max(0, playerKite.reelVelocity) / 5.5, 0, 1.1)
-        : 0);
-
-    // Pull/reeling speeds up orbital rotation around the rabiola axis; letting out / slack stops rotation to gentle sway
-    const targetOmega = isSlack
-      ? 0
-      : isActivelyPulling
-      ? spinDir * clamp(1.25 + pullForce * 1.45 + windNorm * 0.45, 1.1, 3.6)
-      : spinDir * (0.48 + windNorm * 0.65);
-
-    const prevOmega = cut.aparoSpinOmega ?? 0;
-    const omegaBlend = 1 - Math.exp(-(isSlack ? 5.2 : 4.2) * dt);
-    cut.aparoSpinOmega = prevOmega + (targetOmega - prevOmega) * omegaBlend;
-    cut.aparoOrbitAngle =
-      (cut.aparoOrbitAngle ?? cut.swayPhase) + cut.aparoSpinOmega * dt;
-
-    const spinNorm = clamp(Math.abs(cut.aparoSpinOmega) / 3.2, 0, 1);
-    const orbitR = clamp(
-      0.68 + rabiolaTether * (0.14 + spinNorm * 0.34),
-      0.68,
-      Math.max(0.88, rabiolaTether * 0.85),
-    );
-    const hangDrop = clamp(
-      Math.sqrt(Math.max(0.28, rabiolaTether * rabiolaTether - orbitR * orbitR * 0.35)),
-      0.58,
-      rabiolaTether,
-    );
-    cut.aparoAnchorY = sharedY;
-    cut.aparoHangDrop = hangDrop;
-    cut.aparoHangRadius = orbitR;
-
-    const ang = cut.aparoOrbitAngle;
-    const outX = Math.cos(ang);
-    const outZ = Math.sin(ang);
-    const swayAmt = isSlack ? 0.14 : 0.05;
-    const targetX =
-      sharedX + outX * orbitR + Math.sin(oscPhase * 0.9) * swayAmt;
-    const targetY = sharedY - hangDrop;
-    const targetZ =
-      sharedZ + outZ * orbitR + Math.cos(oscPhase * 0.8) * swayAmt;
-
-    const toTargetX = targetX - cut.x;
-    const toTargetY = targetY - cut.y;
-    const toTargetZ = targetZ - cut.z;
-    const distToTarget = Math.hypot(toTargetX, toTargetY, toTargetZ) || 0.001;
-
-    const toKnotX = sharedX - cut.x;
-    const toKnotY = sharedY - cut.y;
-    const toKnotZ = sharedZ - cut.z;
-    const distToKnot = Math.hypot(toKnotX, toKnotY, toKnotZ) || 0.001;
-    dirX = toKnotX / distToKnot;
-    dirY = toKnotY / distToKnot;
-    dirZ = toKnotZ / distToKnot;
-
-    snag.hookTension = clamp(
-      (isSlack ? 0.12 : 0.28) +
-        Math.min(0.38, distToTarget * 0.35) +
-        (isActivelyPulling ? 0.28 + playerKite.tension * 0.25 : 0) +
-        Math.min(0.18, knotSpeed * 0.04),
-      0.1,
-      1.0,
-    );
-
-    const springGain = isActivelyPulling ? 5.6 : isSlack ? 3.2 : 4.2;
-    const desiredVx = snag.lineKnotVel.x + toTargetX * springGain;
-    const desiredVy = snag.lineKnotVel.y + toTargetY * (springGain + 1.2);
-    const desiredVz = snag.lineKnotVel.z + toTargetZ * springGain;
-    const velBlend = 1 - Math.exp(-(isActivelyPulling ? 6.5 : 4.5) * dt);
-    cut.vx += (desiredVx - cut.vx) * velBlend;
-    cut.vy += (desiredVy - cut.vy) * velBlend;
-    cut.vz += (desiredVz - cut.vz) * velBlend;
-
-    // Gentle outward-tilted dangling pose (tail/rabiola up toward knotPos, bico hanging outward/downward)
-    const outYaw = Math.atan2(outX, outZ);
-    const yawDiff = Math.atan2(
-      Math.sin(outYaw - cut.yaw),
-      Math.cos(outYaw - cut.yaw),
-    );
-    cut.yaw += yawDiff * (1 - Math.exp(-5.0 * dt));
-
-    const targetPitch = isSlack
-      ? 1.92 + Math.sin(oscPhase) * 0.1
-      : 1.72 - spinNorm * 0.26 + Math.cos(oscPhase) * 0.08;
-    cut.pitch += (targetPitch - cut.pitch) * (1 - Math.exp(-4.5 * dt));
-
-    if (isSlack) {
-      const swayRoll = Math.sin(oscPhase * 0.85) * 0.24;
-      cut.roll += (swayRoll - cut.roll) * (1 - Math.exp(-3.5 * dt));
-    } else {
-      cut.roll += cut.aparoSpinOmega * 0.65 * dt;
-    }
-
-    // Strictly enforce ceiling below rabiola attachment and non-clipping clearance from player line
     enforceHookedRabiolaConstraints(
       cut,
-      { x: sharedX, y: sharedY, z: sharedZ },
+      pivotRes.anchorPoint,
       playerLinePos,
       playerStartNode,
       playerNodeCount,
-      () => -1e6,
+      options?.groundHeightFn ?? (() => -1e6),
       dt,
     );
-  } else {
-    // Off-center 'kite_body' OR severed 'trailing_line' snag
-    const attachWorld = getHookedKiteAttachWorld(
-      cut,
-      cut.yaw,
-      cut.pitch,
-      cut.roll,
-      snag.attachMode,
-      snag.localAttachOffset,
-    );
-
-    const toKnotX = sharedX - attachWorld.x;
-    const toKnotY = sharedY - attachWorld.y;
-    const toKnotZ = sharedZ - attachWorld.z;
-    const distToKnot = Math.hypot(toKnotX, toKnotY, toKnotZ) || 0.001;
-    dirX = toKnotX / distToKnot;
-    dirY = toKnotY / distToKnot;
-    dirZ = toKnotZ / distToKnot;
-
-    const maxTether =
-      snag.attachMode === 'trailing_line'
-        ? Math.max(0.45, (cut.trailingLineMeters ?? 6.0) * clamp(snag.sRabiola, 0.03, 1.0))
-        : isActivelyPulling
-          ? 0.38
-          : isSlack
-            ? 1.55
-            : 0.95;
-    const stretch = Math.max(0, distToKnot - maxTether);
-
-    snag.hookTension = clamp(
-      0.16 +
-        Math.min(0.45, stretch * 0.42) +
-        playerKite.tension * 0.32 +
-        (playerKite.isPulling ? 0.22 : 0) +
-        (playerReelingIn ? 0.22 : 0) +
-        Math.min(0.18, knotSpeed * 0.04),
-      0.12,
-      1.0,
-    );
-
-    const motionCoupling =
-      (snag.attachMode === 'kite_body' && !isActivelyPulling
-        ? 1.15
-        : playerReelingIn || playerKite.isPulling
-          ? 4.0
-          : 2.4) *
-      (0.45 + playerKite.tension * 0.55);
-    cut.vx += (snag.lineKnotVel.x - cut.vx) * Math.min(0.65, motionCoupling * dt * 0.45);
-    cut.vy += (snag.lineKnotVel.y - cut.vy) * Math.min(0.65, motionCoupling * dt * 0.45);
-    cut.vz += (snag.lineKnotVel.z - cut.vz) * Math.min(0.65, motionCoupling * dt * 0.45);
-
-    const pullGain =
-      snag.attachMode === 'trailing_line'
-        ? clamp(
-            stretch * 6.5 + (playerReelingIn ? 7.2 : 0.9) + (playerKite.isPulling ? 2.4 : 0),
-            0.8,
-            15.0,
-          )
-        : clamp(
-            stretch * 7.5 + (playerReelingIn ? 4.5 : 1.1) + (playerKite.isPulling ? 2.5 : 0),
-            1.1,
-            13.5,
-          );
-    if (stretch > 0.04 || playerReelingIn || playerKite.isPulling) {
-      cut.vx += (dirX * pullGain - cut.vx) * Math.min(1, 3.2 * dt);
-      cut.vy += (dirY * pullGain - cut.vy) * Math.min(1, 3.2 * dt);
-      cut.vz += (dirZ * pullGain - cut.vz) * Math.min(1, 3.2 * dt);
-    }
-
-    const rx = attachWorld.x - cut.x;
-    const ry = attachWorld.y - cut.y;
-    const rz = attachWorld.z - cut.z;
-    const torquePitch = ry * dirZ - rz * dirY;
-    const torqueYaw = rz * dirX - rx * dirZ;
-    const torqueRoll = -(rx * dirY - ry * dirX);
-
-    const rabDampFactor = 1.0 + clamp(cut.rabiolaMeters / 12, 0, 1.4);
-    const pullMult = isActivelyLettingOut ? 0.18 : isActivelyPulling ? 1.35 : 0.95;
-    const spinRamp =
-      snag.attachMode === 'kite_body'
-        ? clamp((snag.elapsedSec - 0.10) / 0.55, 0.14, 1.0)
-        : 1.0;
-    const gustSpinTorque =
-      (spinDir * (0.65 + windNorm * 1.45 + snag.hookTension * 0.55) * pullMult +
-        torqueRoll * 3.8 * snag.hookTension) *
-      spinRamp;
-    const rollOmega = clamp(
-      ((cut.voadaSpinOmegaRoll ?? 0) + (gustSpinTorque - (cut.voadaSpinOmegaRoll ?? 0) * 1.65 * rabDampFactor) * dt),
-      -4.6,
-      4.6,
-    );
-    cut.voadaSpinOmegaRoll = rollOmega;
-    cut.roll += rollOmega * dt;
-
-    const windYaw = Math.atan2(-effectiveWind.x, -effectiveWind.z);
-    const targetYaw = windYaw + Math.sin(oscPhase * 0.75) * (0.24 + windNorm * 0.22);
-    const yawDiff = Math.atan2(
-      Math.sin(targetYaw - cut.yaw),
-      Math.cos(targetYaw - cut.yaw),
-    );
-    const yawTorque = yawDiff * 3.2 + torqueYaw * 4.2 * snag.hookTension * spinRamp;
-    const yawOmega = clamp(
-      (cut.voadaSpinOmegaYaw ?? 0) + (yawTorque - (cut.voadaSpinOmegaYaw ?? 0) * 2.2 * rabDampFactor) * dt,
-      -4.2,
-      4.2,
-    );
-    cut.voadaSpinOmegaYaw = yawOmega;
-    cut.yaw = Math.atan2(Math.sin(cut.yaw + yawOmega * dt), Math.cos(cut.yaw + yawOmega * dt));
-
-    const targetPitch =
-      0.52 +
-      Math.cos(oscPhase) * (0.14 + windNorm * 0.12) +
-      clamp(-dirY * 0.35, -0.45, 0.45);
-    const pitchTorque = (targetPitch - cut.pitch) * 4.8 + torquePitch * 2.8 * snag.hookTension;
-    const pitchOmega = clamp(
-      (cut.voadaSpinOmegaPitch ?? 0) + (pitchTorque - (cut.voadaSpinOmegaPitch ?? 0) * 2.6) * dt,
-      -3.6,
-      3.6,
-    );
-    cut.voadaSpinOmegaPitch = pitchOmega;
-    cut.pitch = clamp(cut.pitch + pitchOmega * dt, -0.95, 2.35);
-    cut.voadaBicoAngVel = yawOmega * 0.85 + rollOmega * 0.55;
   }
 
   // Real very strong pull ("puxão muito forte") to slice free an aparada kite or xepar rabiola
@@ -5243,9 +5883,11 @@ export function stepRabiolaSnagSystem(
     const speedFactor =
       0.75 +
       Math.min(0.85, knotSpeed * 0.12 + Math.max(0, playerKite.reelVelocity) * 0.08);
+    // Quanto mais embolada na linha, mais firme ela fica presa (menor chance de escapar ao dar tenteio)
+    const holdFactor = 1 - emboloteiraTie * 0.65;
     snag.slicePullStress = Math.min(
       1.0,
-      snag.slicePullStress + 0.88 * duelRatio * tensionFactor * speedFactor * dt,
+      snag.slicePullStress + 0.88 * duelRatio * tensionFactor * speedFactor * holdFactor * dt,
     );
   } else {
     snag.slicePullStress = Math.max(0, snag.slicePullStress - 0.9 * dt);
@@ -5268,6 +5910,13 @@ export function stepRabiolaSnagSystem(
     const contactPt = { ...snag.contactPoint };
 
     cut.hookedToPlayer = false;
+    cut.isAparada = false;
+    cut.isAvoada = true;
+    cut.parentAnchor = null;
+    cut.emboloteiraAnchorWorld = null;
+    cut.hookPivotPoint = null;
+    cut.hookLineTangent = null;
+    cut.hookSlideSpeed = 0;
     if (sliceMode === 'trailing_line' && cut.trailingLineMeters !== undefined) {
       const fullDetach = cut.trailingLineMeters * cutParamU < 0.35 || cutParamU <= 0.08;
       cut.trailingLineMeters = fullDetach ? 0 : Math.max(0.35, cut.trailingLineMeters * cutParamU);
@@ -5309,21 +5958,18 @@ export function stepRabiolaSnagSystem(
     };
   }
 
-  // Gentle organic sag/pull on player line toward the hooked kite (zero sharp artificial V!)
-  const hookDirX = -dirX;
-  const hookDirY = -dirY;
-  const hookDirZ = -dirZ;
-  const sagMag = clamp(0.02 + snag.hookTension * 0.06, 0.02, 0.09);
+  // Barriga (sag) proporcional ao peso real da pipa engatada próximo ao anchorPoint
+  const sagMag = pivotRes.sagMagnitude;
   playerPin = {
     paramU: snag.sLine,
     contactPoint: {
-      x: knotPos.x + hookDirX * sagMag,
-      y: knotPos.y + hookDirY * sagMag,
-      z: knotPos.z + hookDirZ * sagMag,
+      x: pivotRes.anchorPoint.x + pivotRes.hookNormal.x * sagMag * 0.45,
+      y: pivotRes.anchorPoint.y + pivotRes.hookNormal.y * sagMag * 0.45,
+      z: pivotRes.anchorPoint.z + pivotRes.hookNormal.z * sagMag * 0.45,
     },
-    hookNormal: { x: hookDirX, y: hookDirY, z: hookDirZ },
-    hookOffset: sagMag * 0.6,
-    strength: clamp(0.24 + snag.hookTension * 0.14, 0.22, 0.42),
+    hookNormal: { ...pivotRes.hookNormal },
+    hookOffset: clamp(sagMag * 0.9, 0.03, 0.24),
+    strength: clamp(0.28 + pivotRes.weightLoad * 0.24 + snag.hookTension * 0.14, 0.24, 0.62),
     softBend: true,
   };
 
@@ -5344,6 +5990,14 @@ export function stepRabiolaSnagSystem(
     const capturedId = matched.targetId;
     const capturedName = matched.targetName;
     cut.hookedToPlayer = false;
+    cut.isAparada = false;
+    cut.isAvoada = false;
+    cut.parentAnchor = null;
+    cut.emboloteiraAnchorWorld = null;
+    cut.hookPivotPoint = null;
+    cut.hookLineTangent = null;
+    cut.hookSlideSpeed = 0;
+    cut.hookSpinOmega = 0;
     resetRabiolaSnagState(snag);
     return {
       active: false,
@@ -5635,7 +6289,7 @@ export function stepRabiolaPicotadaPair(
     0,
     targetRabCount,
     0.08,
-    0.96,
+    0.995,
     0.1,
     0.94,
     maxDist,
@@ -6524,11 +7178,23 @@ export function stepMultiRabiolaSnagSystem(
   }
 
   let extraHangingWeight = 0;
-  for (const [, slot] of slotAttachByCutId) {
+  for (const [cutId, slot] of slotAttachByCutId) {
+    let modelMass = 1.0;
+    for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
+      const c = candidates[cIdx];
+      if (c.mode === 'cut_voada' && c.targetId === cutId) {
+        const phys = getHookedKiteModelPhysics(c.cutKite.modelId, c.cutKite.customization, c.cutKite.kiteScale);
+        modelMass = phys.mass * (0.85 + 0.15 * clamp((c.cutKite.kiteScale ?? 2.2) / 2.2, 0.7, 1.8));
+        break;
+      }
+    }
+    const embDrag = (slot.emboloteiraFactor ?? 0) * 0.35;
     if (slot.ownerAttachPoint === 'rabiola') {
-      extraHangingWeight += HANGING_RABIOLA_WEIGHT;
-    } else if (slot.attachMode === 'rabiola' || slot.attachMode === 'cabresto') {
-      extraHangingWeight += HANGING_RABIOLA_WEIGHT * 0.45;
+      extraHangingWeight += HANGING_RABIOLA_WEIGHT * modelMass + embDrag;
+    } else if (slot.attachMode === 'rabiola' || slot.attachMode === 'trailing_line') {
+      extraHangingWeight += HANGING_RABIOLA_WEIGHT * 0.58 * modelMass + embDrag;
+    } else {
+      extraHangingWeight += HANGING_RABIOLA_WEIGHT * 0.42 * modelMass + embDrag;
     }
   }
 

@@ -38,6 +38,7 @@ import {
   findClosestPolylineCrossing,
   findLineToKiteBodyCrossing,
   findLineToRabiolaCrossing,
+  type CabrestoGeometry,
   findNearestGrabbableTrailingLine,
   findSecondaryPolylineCrossing,
   findSweptPolylineCrossing,
@@ -56,6 +57,7 @@ import {
   stepCruzoSystem,
   stepCutKiteGlideFall,
   stepCutKiteLineDrag,
+  stepHookedKiteAroundLinePivot,
   stepDetachedPiecesCollisionAndAparo,
   stepMultiCruzoSystem,
   stepMultiRabiolaSnagSystem,
@@ -4260,7 +4262,7 @@ export function stepBotVsBotCruzoPair(
         sampleA.point.y - sampleB.point.y,
         sampleA.point.z - sampleB.point.z,
       );
-      if (bridgeDist <= CRUZO_CONSTANTS.breakDistanceM * 1.45) {
+      if (bridgeDist <= CRUZO_CONSTANTS.breakDistanceM * 1.04) {
         m = {
           dist: Math.min(bridgeDist, CRUZO_CONSTANTS.breakDistanceM * 0.96),
           paramA: pair.sA,
@@ -4617,10 +4619,12 @@ export interface BotCutAparoLinkState {
   cutId: string;
   sLine: number;
   sRabiola: number;
-  attachMode: 'rabiola' | 'kite_body' | 'trailing_line';
+  attachMode: 'rabiola' | 'kite_body' | 'cabresto' | 'trailing_line';
   localAttachOffset: Vec3;
   contactPoint: Vec3;
   elapsedSec: number;
+  prevKnotPos?: Vec3;
+  hasPrevKnot?: boolean;
 }
 
 export interface BotCutAparoCandidate {
@@ -4637,12 +4641,15 @@ export interface BotCutAparoStepResult {
   capturedByBotId: string | null;
   botPin: LineCruzoPin | null;
   rabiolaPin: RabiolaSnagPin | null;
+  weightLoad?: number;
 }
 
 /**
  * Steps Bot Aparo against an uncollected airborne CutKiteEntityState:
- * When a flying bot's line intercepts the voada kite's rabiola, trailing line, or frame,
- * the bot hooks and slowly reels/tows the cut kite in until capturing it.
+ * Uses the EXACT same rules and shared 3D pivot spin physics as the player:
+ * - Cabresto aparo is forbidden for ALL kites.
+ * - Raia & Veloster have no rabiola and are hooked exclusively by line (trailing_line / kite_body).
+ * - Hooked kites spin in 3D around the exact anchorPoint on the bot's line and transfer weight back to the bot.
  */
 export function stepBotVsCutKiteAparo(
   link: BotCutAparoLinkState | null,
@@ -4654,15 +4661,26 @@ export function stepBotVsCutKiteAparo(
   groundHeightFn: (x: number, z: number) => number,
   cutTrailingPositions?: Float32Array,
   cutTrailingCount = 0,
+  _cutCabrestoAnchors?: CabrestoGeometry | null,
+  wind?: Vec3,
 ): { link: BotCutAparoLinkState | null; result: BotCutAparoStepResult } {
   const empty: BotCutAparoStepResult = {
     hooked: false,
     capturedByBotId: null,
     botPin: null,
     rabiolaPin: null,
+    weightLoad: 0,
   };
-  if (cut.collected || cut.hasLanded || cut.hookedToPlayer || dt <= 0) {
+  const safeDt = Math.min(Math.max(dt, 0), 0.033);
+  if (cut.collected || cut.hasLanded || cut.hookedToPlayer || safeDt <= 0) {
     cut.hookedToBotId = null;
+    if (!cut.hookedToPlayer && cut.isAparada) {
+      cut.isAparada = false;
+      cut.isAvoada = !cut.hasLanded && !cut.collected;
+      cut.hookPivotPoint = null;
+      cut.hookLineTangent = null;
+      cut.hookSlideSpeed = 0;
+    }
     return { link: null, result: empty };
   }
 
@@ -4670,19 +4688,33 @@ export function stepBotVsCutKiteAparo(
   let holder: BotCutAparoCandidate | undefined;
 
   if (activeLink && activeLink.cutId === cut.cutId) {
-    holder = bots.find((b) => b.botId === activeLink!.botId && b.botKite.mode === 'flying');
-    if (!holder) {
-      cut.hookedToBotId = null;
+    // Reject forbidden attach modes on stale links
+    if (
+      activeLink.attachMode === 'cabresto' ||
+      (activeLink.attachMode === 'rabiola' && (!kiteHasRabiola(cut.modelId) || cut.rabiolaMeters <= 0.45))
+    ) {
       activeLink = null;
+    } else {
+      holder = bots.find((b) => b.botId === activeLink!.botId && b.botKite.mode === 'flying');
+      if (!holder) {
+        cut.hookedToBotId = null;
+        cut.isAparada = false;
+        cut.isAvoada = true;
+        cut.hookPivotPoint = null;
+        cut.hookLineTangent = null;
+        cut.hookSlideSpeed = 0;
+        activeLink = null;
+      }
     }
   } else {
     activeLink = null;
   }
 
   if (!activeLink) {
+    const modelSupportsRab = kiteHasRabiola(cut.modelId) && cut.rabiolaMeters > 0.45;
     let bestMatch: ClosestLineMatch | null = null;
     let bestHolder: BotCutAparoCandidate | null = null;
-    let bestAttachMode: 'rabiola' | 'kite_body' | 'trailing_line' = 'rabiola';
+    let bestAttachMode: 'rabiola' | 'kite_body' | 'trailing_line' = 'kite_body';
     let bestLocalOffset: Vec3 = { x: 0, y: -0.66, z: 0 };
 
     for (let i = 0; i < bots.length; i++) {
@@ -4703,7 +4735,7 @@ export function stepBotVsCutKiteAparo(
       const nearZ = az + segDz * segT;
       if (Math.hypot(cut.x - nearX, cut.z - nearZ) > 36) continue;
 
-      if (cutRabiolaCount >= 4) {
+      if (modelSupportsRab && cutRabiolaCount >= 4) {
         const rabM = findLineToRabiolaCrossing(
           b.linePositions,
           b.startNode,
@@ -4742,6 +4774,8 @@ export function stepBotVsCutKiteAparo(
         }
       }
 
+      // Cabresto aparo is forbidden for ALL kites.
+      // Raia & Veloster (and any kite) can be hooked directly by line onto frame/sail (kite_body).
       const bodyM = findLineToKiteBodyCrossing(
         b.linePositions,
         b.startNode,
@@ -4750,9 +4784,11 @@ export function stepBotVsCutKiteAparo(
         cut.yaw,
         cut.pitch,
         cut.roll,
-        1.05,
+        0.64,
+        RABIOLA_SNAG_CONSTANTS.minLineParamU,
+        RABIOLA_SNAG_CONSTANTS.maxLineParamU,
       );
-      if (bodyM && bodyM.dist <= 1.05 && (!bestMatch || bodyM.dist < bestMatch.dist)) {
+      if (bodyM && bodyM.dist <= 0.64 && (!bestMatch || bodyM.dist < bestMatch.dist)) {
         bestMatch = bodyM;
         bestHolder = b;
         bestAttachMode = 'kite_body';
@@ -4774,56 +4810,86 @@ export function stepBotVsCutKiteAparo(
       localAttachOffset: bestLocalOffset,
       contactPoint: { ...bestMatch.ptA },
       elapsedSec: 0,
+      prevKnotPos: { ...bestMatch.ptA },
+      hasPrevKnot: true,
     };
     holder = bestHolder;
   }
 
   if (!holder || !activeLink) {
     cut.hookedToBotId = null;
+    cut.isAparada = false;
+    cut.isAvoada = true;
     return { link: null, result: empty };
   }
 
   cut.hookedToBotId = holder.botId;
-  activeLink.elapsedSec += dt;
+  cut.isAparada = true;
+  cut.isAvoada = false;
+  cut.hasLanded = false;
+  cut.attachMode = activeLink.attachMode;
+  cut.localAttachOffset = { ...activeLink.localAttachOffset };
+  activeLink.elapsedSec += safeDt;
 
-  // Move contact knot smoothly along bot's line as the bot reels in the hooked kite
-  const reelRate = Math.max(0.14, 4.5 / Math.max(12, holder.botKite.lineLength));
-  activeLink.sLine = Math.max(0.08, activeLink.sLine - dt * reelRate);
-  const sample = samplePolylineAtParam(
+  const sampleBefore = samplePolylineAtParam(
     holder.linePositions,
     holder.startNode,
     holder.nodeCount,
     activeLink.sLine,
   );
-  activeLink.contactPoint = sample.point;
+  const invDt = 1 / Math.max(0.004, safeDt);
+  const knotVel: Vec3 =
+    activeLink.hasPrevKnot && activeLink.prevKnotPos
+      ? {
+          x: Math.max(-22, Math.min(22, (sampleBefore.point.x - activeLink.prevKnotPos.x) * invDt)),
+          y: Math.max(-22, Math.min(22, (sampleBefore.point.y - activeLink.prevKnotPos.y) * invDt)),
+          z: Math.max(-22, Math.min(22, (sampleBefore.point.z - activeLink.prevKnotPos.z) * invDt)),
+        }
+      : { x: 0, y: 0, z: 0 };
 
-  // Gently tow the cut kite toward the moving knot on the bot's line
-  const attachWorld = getHookedKiteAttachWorld(
+  const botWind: Vec3 = wind ?? { x: 2.2, y: 0.1, z: 1.6 };
+  const safeMode = (activeLink.attachMode === 'cabresto' ? 'kite_body' : activeLink.attachMode) as
+    | 'rabiola'
+    | 'kite_body'
+    | 'trailing_line';
+  const pivotRes = stepHookedKiteAroundLinePivot({
     cut,
-    cut.yaw,
-    cut.pitch,
-    cut.roll,
-    activeLink.attachMode,
-    activeLink.localAttachOffset,
-  );
-  const dx = sample.point.x - attachWorld.x;
-  const dy = sample.point.y - attachWorld.y;
-  const dz = sample.point.z - attachWorld.z;
-  const dist = Math.hypot(dx, dy, dz);
-  const maxTether =
-    activeLink.attachMode === 'trailing_line'
-      ? Math.max(0.45, (cut.trailingLineMeters ?? 6.0) * Math.max(0.03, activeLink.sRabiola))
-      : 0.25;
-  if (dist > maxTether) {
-    const excessRatio = (dist - maxTether) / Math.max(1e-4, dist);
-    const pullFactor = Math.min(1, dt * 4.5) * excessRatio;
-    cut.x += dx * pullFactor;
-    cut.y = Math.max(groundHeightFn(cut.x, cut.z) + 0.5, cut.y + dy * pullFactor);
-    cut.z += dz * pullFactor;
-  }
-  cut.vx *= Math.exp(-3.2 * dt);
-  cut.vz *= Math.exp(-3.2 * dt);
-  cut.roll += dt * 1.4;
+    linePositions: holder.linePositions,
+    startNode: holder.startNode,
+    nodeCount: holder.nodeCount,
+    sLine: activeLink.sLine,
+    sRabiola: activeLink.sRabiola,
+    attachMode: safeMode,
+    wind: botWind,
+    knotVel,
+    ownerPulling: Boolean(holder.botKite.isPulling),
+    ownerReelingIn: true,
+    ownerLettingOut: false,
+    ownerTension: holder.botKite.tension ?? 0.55,
+    ownerReelVelocity: Math.max(1.8, holder.botKite.reelVelocity ?? 1.8),
+    ownerSpinning: Boolean(holder.botKite.isSpinning),
+    ownerAngDelta: Math.abs(holder.botKite.bicoAngVel ?? 0) * safeDt * 0.45,
+    elapsedSec: activeLink.elapsedSec,
+    dt: safeDt,
+    groundHeightFn,
+    ownerAttachPoint: 'line',
+  });
+
+  activeLink.sLine = pivotRes.sLine;
+  activeLink.sRabiola = pivotRes.sRabiola;
+  activeLink.contactPoint = { ...pivotRes.anchorPoint };
+  activeLink.prevKnotPos = { ...pivotRes.anchorPoint };
+  activeLink.hasPrevKnot = true;
+  cut.parentAnchor = {
+    ownerAttachPoint: 'line',
+    paramU: activeLink.sLine,
+    worldPoint: { ...pivotRes.anchorPoint },
+  };
+
+  // Integrate position cleanly from pivot velocity (matches player cut_voada step)
+  cut.x += cut.vx * safeDt;
+  cut.y = Math.max(groundHeightFn(cut.x, cut.z) + 0.45, cut.y + cut.vy * safeDt);
+  cut.z += cut.vz * safeDt;
 
   const botDist = Math.hypot(cut.x - holder.botPos.x, cut.z - holder.botPos.z);
   const heightDiff = Math.abs(cut.y - (holder.botPos.y + 1.5));
@@ -4833,6 +4899,12 @@ export function stepBotVsCutKiteAparo(
   ) {
     cut.collected = true;
     cut.hookedToBotId = null;
+    cut.isAparada = false;
+    cut.isAvoada = false;
+    cut.hookPivotPoint = null;
+    cut.hookLineTangent = null;
+    cut.hookSlideSpeed = 0;
+    cut.hookSpinOmega = 0;
     return {
       link: null,
       result: {
@@ -4840,28 +4912,33 @@ export function stepBotVsCutKiteAparo(
         capturedByBotId: holder.botId,
         botPin: null,
         rabiolaPin: null,
+        weightLoad: 0,
       },
     };
   }
 
   const botPin: LineCruzoPin = {
     paramU: activeLink.sLine,
-    contactPoint: { ...activeLink.contactPoint },
-    hookNormal: { x: 0, y: -1, z: 0 },
-    hookOffset: 0.08,
-    strength: 0.68,
+    contactPoint: {
+      x: pivotRes.anchorPoint.x + pivotRes.hookNormal.x * pivotRes.sagMagnitude * 0.45,
+      y: pivotRes.anchorPoint.y + pivotRes.hookNormal.y * pivotRes.sagMagnitude * 0.45,
+      z: pivotRes.anchorPoint.z + pivotRes.hookNormal.z * pivotRes.sagMagnitude * 0.45,
+    },
+    hookNormal: { ...pivotRes.hookNormal },
+    hookOffset: Math.min(0.24, Math.max(0.03, pivotRes.sagMagnitude * 0.9)),
+    strength: Math.min(0.62, Math.max(0.28, 0.28 + pivotRes.weightLoad * 0.24 + pivotRes.hookTension * 0.14)),
     softBend: true,
   };
   const rabiolaPin: RabiolaSnagPin | null =
-    activeLink.attachMode === 'rabiola'
+    safeMode === 'rabiola'
       ? {
           paramU: activeLink.sRabiola,
           contactPoint: { ...activeLink.contactPoint },
           hookNormal: { x: 0, y: 1, z: 0 },
           hookOffset: 0.1,
           strength: 0.92,
-          lineTangent: sample.tangent,
-          tangleTightness: 0.65,
+          lineTangent: pivotRes.lineTangent,
+          tangleTightness: Math.max(0.45, Math.min(1.0, 0.48 + pivotRes.tangleFactor * 0.5)),
         }
       : null;
 
@@ -4872,6 +4949,7 @@ export function stepBotVsCutKiteAparo(
       capturedByBotId: null,
       botPin,
       rabiolaPin,
+      weightLoad: pivotRes.weightLoad,
     },
   };
 }
@@ -6157,6 +6235,14 @@ export class KiteBotWorldManager {
             c.trailingLine.lineMesh.visible &&
             trailMeters >= 0.35,
           );
+          const kTop = c.kite.anchors.bridleTop;
+          const kBot = c.kite.anchors.bridleBottom;
+          const kKnot = computeLocalBridleKnot(kTop, kBot, c.kite.scale, _tmpV3);
+          const cabGeom: CabrestoGeometry = {
+            top: { x: kTop.x, y: kTop.y, z: kTop.z },
+            bottom: { x: kBot.x, y: kBot.y, z: kBot.z },
+            knot: { x: kKnot.x, y: kKnot.y, z: kKnot.z },
+          };
           let slot = this._rabiolaCutCandidatesPool[cutPoolIdx];
           if (!slot) {
             slot = {
@@ -6170,6 +6256,7 @@ export class KiteBotWorldManager {
               rabiolaCount: hasRab ? c.rabiola!.getSpineCount() : 0,
               trailingLinePositions: hasTrail ? c.trailingLine.sim.positions : EMPTY_FLOAT32,
               trailingLineCount: hasTrail ? c.trailingLine.sim.nodeCount : 0,
+              cabrestoAnchors: cabGeom,
             };
             this._rabiolaCutCandidatesPool[cutPoolIdx] = slot;
           } else {
@@ -6182,6 +6269,7 @@ export class KiteBotWorldManager {
             slot.rabiolaCount = hasRab ? c.rabiola!.getSpineCount() : 0;
             slot.trailingLinePositions = hasTrail ? c.trailingLine.sim.positions : EMPTY_FLOAT32;
             slot.trailingLineCount = hasTrail ? c.trailingLine.sim.nodeCount : 0;
+            slot.cabrestoAnchors = cabGeom;
           }
           cutPoolIdx += 1;
           rabiolaCandidates.push(slot);
@@ -6196,6 +6284,8 @@ export class KiteBotWorldManager {
         rabiola: KiteRabiola | null,
         rabiolaMeters: number,
         modelId: KiteModelId,
+        kiteVisual?: { anchors: { bridleTop: THREE.Vector3; bridleBottom: THREE.Vector3 }; scale: number } | null,
+        kiteScale = 1,
       ) => {
         if (kite.mode !== 'flying') return;
         const hasRab = Boolean(
@@ -6204,6 +6294,17 @@ export class KiteBotWorldManager {
           rabiolaMeters >= 0.45 &&
           kiteHasRabiola(modelId),
         );
+        let cabGeom: CabrestoGeometry | null = null;
+        if (kiteVisual) {
+          const bTop = kiteVisual.anchors.bridleTop;
+          const bBot = kiteVisual.anchors.bridleBottom;
+          const bKnot = computeLocalBridleKnot(bTop, bBot, kiteVisual.scale, _tmpV3);
+          cabGeom = {
+            top: { x: bTop.x, y: bTop.y, z: bTop.z },
+            bottom: { x: bBot.x, y: bBot.y, z: bBot.z },
+            knot: { x: bKnot.x, y: bKnot.y, z: bKnot.z },
+          };
+        }
         let slot = this._rabiolaBotCandidatesPool[botPoolIdx];
         if (!slot) {
           slot = {
@@ -6216,6 +6317,9 @@ export class KiteBotWorldManager {
             prevRabiolaPositions: hasRab ? rabiola!.getSpinePreStepPositions() : EMPTY_FLOAT32,
             rabiolaAnchorUs: hasRab ? rabiola!.getRibbonAnchorUs() : undefined,
             rabiolaCount: hasRab ? rabiola!.getSpineCount() : 0,
+            modelId,
+            kiteScale: kiteVisual?.scale ?? kiteScale,
+            cabrestoAnchors: cabGeom,
           };
           this._rabiolaBotCandidatesPool[botPoolIdx] = slot;
         } else {
@@ -6227,6 +6331,9 @@ export class KiteBotWorldManager {
           slot.prevRabiolaPositions = hasRab ? rabiola!.getSpinePreStepPositions() : EMPTY_FLOAT32;
           slot.rabiolaAnchorUs = hasRab ? rabiola!.getRibbonAnchorUs() : undefined;
           slot.rabiolaCount = hasRab ? rabiola!.getSpineCount() : 0;
+          slot.modelId = modelId;
+          slot.kiteScale = kiteVisual?.scale ?? kiteScale;
+          slot.cabrestoAnchors = cabGeom;
         }
         botPoolIdx += 1;
         rabiolaCandidates.push(slot);
@@ -6241,6 +6348,8 @@ export class KiteBotWorldManager {
           b.rabiola,
           b.sim.rabiolaMeters,
           b.sim.modelId,
+          b.kite,
+          b.sim.kiteScale,
         );
       }
       for (let i = 0; i < extList.length; i++) {
@@ -6253,6 +6362,8 @@ export class KiteBotWorldManager {
           ef.rabiola,
           ef.sim.rabiolaMeters,
           ef.sim.modelId,
+          null,
+          ef.sim.kiteScale,
         );
       }
 
@@ -6288,6 +6399,7 @@ export class KiteBotWorldManager {
           ownerRabiolaPositions: hasPlayerRab ? playerRabiola!.getSpinePositions() : undefined,
           ownerPrevRabiolaPositions: hasPlayerRab ? playerRabiola!.getSpinePreStepPositions() : undefined,
           ownerRabiolaCount: hasPlayerRab ? playerRabiola!.getSpineCount() : 0,
+          groundHeightFn: surfaceHeightAt,
         },
       );
       playerKite.extraHangingWeight = multiSnagRes.extraHangingWeight;
@@ -7113,10 +7225,13 @@ export class KiteBotWorldManager {
 
     const botRabiolaAparoPins = this._botRabiolaAparoPinsScratch;
     botRabiolaAparoPins.clear();
+    for (let bi = 0; bi < this.bots.length; bi++) {
+      this.bots[bi].sim.kite.extraHangingWeight = 0;
+    }
 
     for (let i = this.cutKites.length - 1; i >= 0; i--) {
       const c = this.cutKites[i];
-      if (c.state.collected || (!c.state.fromPlayer && c.state.ageAfterLanding > 65)) {
+      if (c.state.collected) {
         this.botAparoLinks.delete(c.state.cutId);
         this.removeCutKiteVisual(i);
         continue;
@@ -7163,16 +7278,32 @@ export class KiteBotWorldManager {
         this.botAparoLinks.delete(c.state.cutId);
         c.state.hasLanded = false;
         const minAirY = surfaceHeightAt(c.state.x, c.state.z) + 0.55;
-        const knot = hookedSlot.contactPoint;
+        const useOwnerRab =
+          hookedSlot.ownerAttachPoint === 'rabiola' &&
+          Boolean(playerRabiola && playerRabiola.isInitialized() && playerRabiola.getSpineCount() >= 4);
+        const ownerPosArr = useOwnerRab
+          ? playerRabiola!.getSpinePositions()
+          : playerLine
+            ? playerLine.sim.positions
+            : null;
+        const ownerStart = useOwnerRab ? 0 : playerLine ? Math.min(2, playerLine.sim.nodeCount - 4) : 0;
+        const ownerCount = useOwnerRab
+          ? playerRabiola!.getSpineCount()
+          : playerLine
+            ? playerLine.sim.nodeCount
+            : 0;
+        const knot =
+          ownerPosArr && ownerCount >= 2
+            ? samplePolylineAtParam(ownerPosArr, ownerStart, ownerCount, hookedSlot.sLine).point
+            : hookedSlot.contactPoint;
 
-        if (hookedSlot.attachMode === 'rabiola' && playerLine) {
-          const pStart = Math.min(2, playerLine.sim.nodeCount - 4);
+        if (hookedSlot.attachMode === 'rabiola' && ownerPosArr && ownerCount >= 2) {
           enforceHookedRabiolaConstraints(
             c.state,
             knot,
-            playerLine.sim.positions,
-            pStart,
-            playerLine.sim.nodeCount,
+            ownerPosArr,
+            ownerStart,
+            ownerCount,
             surfaceHeightAt,
             dt,
           );
@@ -7193,8 +7324,10 @@ export class KiteBotWorldManager {
             hookedSlot.attachMode === 'trailing_line'
               ? Math.max(0.45, (c.state.trailingLineMeters ?? 6.0) * Math.max(0.03, hookedSlot.sRabiola))
               : playerReelingIn || playerKite.isPulling
-                ? 0.45
+                ? 0.58
                 : 1.05;
+          const minBelowAnchor = hookedSlot.attachMode === 'rabiola' ? 0.42 : 0.24;
+          const maxHookedY = Math.max(minAirY, knot.y - minBelowAnchor);
           if (dist > maxTether && dist > 1e-4) {
             const targetDist = dist + (maxTether - dist) * (1 - Math.exp(-6.2 * dt));
             const ratio = targetDist / dist;
@@ -7202,7 +7335,7 @@ export class KiteBotWorldManager {
             const desiredAttachY = knot.y + dy * ratio;
             const desiredAttachZ = knot.z + dz * ratio;
             c.state.x += desiredAttachX - attachWorld.x;
-            c.state.y = Math.max(minAirY, c.state.y + (desiredAttachY - attachWorld.y));
+            c.state.y = Math.max(minAirY, Math.min(maxHookedY, c.state.y + (desiredAttachY - attachWorld.y)));
             c.state.z += desiredAttachZ - attachWorld.z;
             const radialVel = (c.state.vx * dx + c.state.vy * dy + c.state.vz * dz) / dist;
             if (radialVel > 0) {
@@ -7210,6 +7343,9 @@ export class KiteBotWorldManager {
               c.state.vy -= (dy / dist) * radialVel * 0.72;
               c.state.vz -= (dz / dist) * radialVel * 0.72;
             }
+          } else if (c.state.y > maxHookedY) {
+            c.state.y = maxHookedY;
+            if (c.state.vy > 0) c.state.vy = 0;
           }
         }
       } else if (
@@ -7238,6 +7374,14 @@ export class KiteBotWorldManager {
         const trailPos = hasTrail ? c.trailingLine.sim.positions : EMPTY_FLOAT32;
         const trailCount = hasTrail ? c.trailingLine.sim.nodeCount : 0;
         const prevLink = this.botAparoLinks.get(c.state.cutId) ?? null;
+        const cTop = c.kite.anchors.bridleTop;
+        const cBot = c.kite.anchors.bridleBottom;
+        const cKnot = computeLocalBridleKnot(cTop, cBot, c.kite.scale, _tmpV3);
+        const cutCabAnchors: CabrestoGeometry = {
+          top: { x: cTop.x, y: cTop.y, z: cTop.z },
+          bottom: { x: cBot.x, y: cBot.y, z: cBot.z },
+          knot: { x: cKnot.x, y: cKnot.y, z: cKnot.z },
+        };
         const aparoStep = stepBotVsCutKiteAparo(
           prevLink,
           c.state,
@@ -7248,11 +7392,27 @@ export class KiteBotWorldManager {
           surfaceHeightAt,
           trailPos,
           trailCount,
+          cutCabAnchors,
+          { x: cutWind.windX, y: cutWind.windY, z: cutWind.windZ },
         );
         if (aparoStep.link) {
           this.botAparoLinks.set(c.state.cutId, aparoStep.link);
+          const holderBot = this.bots.find((b) => b.sim.id === aparoStep.link!.botId);
+          if (holderBot) {
+            holderBot.sim.kite.extraHangingWeight = Math.min(
+              1.5,
+              (holderBot.sim.kite.extraHangingWeight ?? 0) + (aparoStep.result.weightLoad ?? 0),
+            );
+          }
           if (aparoStep.result.botPin && !botPinsById.has(aparoStep.link.botId)) {
-            botRabiolaAparoPins.set(aparoStep.link.botId, aparoStep.result.botPin);
+            const existingPin = botRabiolaAparoPins.get(aparoStep.link.botId);
+            if (!existingPin) {
+              botRabiolaAparoPins.set(aparoStep.link.botId, aparoStep.result.botPin);
+            } else if (Array.isArray(existingPin)) {
+              existingPin.push(aparoStep.result.botPin);
+            } else {
+              botRabiolaAparoPins.set(aparoStep.link.botId, [existingPin, aparoStep.result.botPin]);
+            }
           }
           botAparoRabPin = aparoStep.result.rabiolaPin;
         } else {
@@ -7272,7 +7432,6 @@ export class KiteBotWorldManager {
       c.kite.group.rotation.order = 'YXZ';
       c.kite.group.rotation.set(c.state.pitch, c.state.yaw, c.state.roll, 'YXZ');
       c.kite.setWingFlex(0);
-      c.kite.setEmboladaVisual?.(c.state.voadaEmboloIntensity ?? 0, elapsedTime, 0);
       c.kite.group.updateMatrix();
       c.kite.group.matrixWorld.copy(c.kite.group.matrix);
 
@@ -7346,6 +7505,8 @@ export class KiteBotWorldManager {
         hookedLinePin,
         obsPos ?? null,
         cutObsIndex,
+        c.state.voadaEmboloIntensity ?? 0,
+        c.state.voadaSpinDir ?? 1,
       );
 
       if (c.rabiola) {
@@ -7422,6 +7583,8 @@ export class KiteBotWorldManager {
         crw.kiteClearanceRadius = cutProfile.baseClearanceRadius * scaleRatio;
         crw.voadaEmboloIntensity = embolo;
         crw.voadaSpinDir = c.state.voadaSpinDir ?? 1;
+        crw.emboloteiraAnchorWorld = c.state.isAparada ? (c.state.emboloteiraAnchorWorld ?? null) : null;
+        crw.emboloteiraFactor = c.state.isAparada ? (c.state.emboloteiraFactor ?? 0) : 0;
         if (playerPos) {
           this._cutRabCameraScratch.x = playerPos.x;
           this._cutRabCameraScratch.y = playerPos.y + 1.6;
@@ -8835,11 +8998,6 @@ export class KiteBotWorldManager {
       kite.setWingFlex(kp.wingFlex);
       entry.lastAppliedWingFlex = kp.wingFlex;
     }
-    kite.setEmboladaVisual?.(
-      kp.emboladaAmount ?? 0,
-      elapsedTime,
-      Math.min(1, Math.abs(kp.rabiolaWrapTurns ?? 0) / 6.0),
-    );
     kite.group.updateMatrix();
     kite.group.matrixWorld.copy(kite.group.matrix);
 
@@ -8863,12 +9021,9 @@ export class KiteBotWorldManager {
         rw.desbiqueActive = kp.desbiqueActive;
         rw.kiteBicoAngVel = kp.bicoAngVel;
         rw.tension = kp.tension;
-        const botWrapNorm = Math.min(1, Math.abs(kp.rabiolaWrapTurns ?? 0) / 6.0);
-        rw.voadaEmboloIntensity = Math.max(kp.emboladaAmount ?? 0, botWrapNorm * 0.72);
-        rw.voadaSpinDir =
-          Math.abs(kp.rabiolaWrapTurns ?? 0) > 0.1
-            ? Math.sign(kp.rabiolaWrapTurns!)
-            : kp.emboladaSpinDir ?? 1;
+        // Embolada só ocorre em pipas voadas (cortadas), nunca enquanto o bot empina.
+        rw.voadaEmboloIntensity = 0;
+        rw.voadaSpinDir = 1;
         this._rabCenterScratch.x = kp.x;
         this._rabCenterScratch.y = kp.y;
         this._rabCenterScratch.z = kp.z;

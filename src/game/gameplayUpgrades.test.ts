@@ -372,7 +372,7 @@ test('Direct kite_body aparo contact on a flying bot severs bot kite cleanly wit
   pk.mode = 'flying';
   pk.isPulling = true;
   pk.tension = 0.9;
-  const pLine = makeLineSegmentArray(0, 1.35, 22, 0, 18, 4, 24);
+  const pLine = makeLineSegmentArray(0, 1.35, 22, 0, 20.3, 4, 24);
 
   const cruzo = createInitialCruzoState();
   const snag = createInitialRabiolaSnagState();

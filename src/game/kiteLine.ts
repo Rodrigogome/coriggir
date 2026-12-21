@@ -1019,12 +1019,12 @@ export class KiteLineSimulation {
       this.windingDirection = params.reelVelocity > 0 ? 1 : -1;
       const radPerMeter =
         params.isManivelaEquipped && params.isPulling && params.reelVelocity > 0
-          ? 1.35
+          ? 1.05
           : params.isCarretilhaEquipped && params.isPulling && params.reelVelocity > 0
-            ? 1.18
-            : 0.92;
+            ? 0.95
+            : 0.78;
       this.windingSpeed =
-        this.windingDirection * Math.min(22.0, Math.abs(params.reelVelocity) * radPerMeter);
+        this.windingDirection * Math.min(17.0, Math.abs(params.reelVelocity) * radPerMeter);
       this.windingPhase += this.windingSpeed * dt;
     } else {
       this.windingDirection = 0;
@@ -1386,8 +1386,8 @@ export class KiteLineSimulation {
 
     this.windingDirection = 1;
     this.windingSpeed = params.slowRetract
-      ? Math.min(4.8, Math.max(2.2, retractSpeed * 1.05))
-      : Math.min(13.5, Math.max(10.4, retractSpeed * 0.88));
+      ? Math.min(4.2, Math.max(2.0, retractSpeed * 0.88))
+      : Math.min(12.2, Math.max(10.1, retractSpeed * 0.78));
     this.windingPhase += this.windingSpeed * dt;
 
     // Keep line clearly visible on ground until the final ~1.2m / last 8%
@@ -2516,10 +2516,10 @@ export function createDelicateThreadMaterial(
         float activeFiber = ${enableSegs ? 'mix(uBaseFiberScale, vSegFiberScale, uUseSegments)' : 'uBaseFiberScale'};
 
         float distFactor = 1.0 / (1.0 + vViewDist * uAttenRate);
-        float thickAlphaBoost = clamp(0.88 + (activeThick - 1.0) * 0.18, 0.80, 1.14);
+        float thickAlphaBoost = clamp(0.76 + (activeThick - 1.0) * 0.14, 0.68, 0.98);
         float baseAlpha = mix(uFarAlpha, uNearAlpha * thickAlphaBoost, distFactor);
         float farLod = smoothstep(70.0, 260.0, vViewDist);
-        baseAlpha = mix(baseAlpha, uFarAlpha, farLod * 0.48);
+        baseAlpha = mix(baseAlpha, uFarAlpha, farLod * 0.52);
 
         // Close-range twisted cotton/nylon/cerol thread micro-sheen preserving true segment hue
         float closeMask = smoothstep(14.0, 1.2, vViewDist);
@@ -2587,7 +2587,7 @@ export class KitePhysicalLine {
   private readonly renderSegThick: Float32Array;
   private readonly renderSegFiber: Float32Array;
 
-  private readonly nearRibbonMaxSegs = 44;
+  private readonly nearRibbonMaxSegs = 112;
   private readonly nearRibbonPositions: Float32Array;
   private readonly nearRibbonColors: Float32Array;
   private readonly nearRibbonFiber: Float32Array;
@@ -2621,7 +2621,7 @@ export class KitePhysicalLine {
 
   constructor(nodeCount = 29, visualOpts: KiteThreadVisualOptions = {}) {
     this.sim = new KiteLineSimulation(nodeCount);
-    this.maxRenderSegs = Math.max(12, nodeCount - 1 + 8);
+    this.maxRenderSegs = Math.max(32, (nodeCount - 1) * 2 + 24);
     const maxVerts = this.maxRenderSegs * 2;
     this.renderPositions = new Float32Array(maxVerts * 3);
     this.renderLineU = new Float32Array(maxVerts);
@@ -2636,13 +2636,13 @@ export class KitePhysicalLine {
     this.geometry.setAttribute('aSegThickness', new THREE.BufferAttribute(this.renderSegThick, 1));
     this.geometry.setAttribute('aSegFiberScale', new THREE.BufferAttribute(this.renderSegFiber, 1));
 
-    // Fine cotton/cerol hairline thread that stays crisp near and clearly readable at distance
+    // Fine cotton/cerol hairline thread that stays crisp near and delicate at distance
     this.material = createDelicateThreadMaterial({
       color: visualOpts.color ?? 0xffffff,
       opacity: visualOpts.opacity ?? 1.0,
-      nearAlpha: visualOpts.nearAlpha ?? 0.50,
-      farAlpha: visualOpts.farAlpha ?? 0.32,
-      attenRate: visualOpts.attenRate ?? 0.036,
+      nearAlpha: visualOpts.nearAlpha ?? 0.42,
+      farAlpha: visualOpts.farAlpha ?? 0.25,
+      attenRate: visualOpts.attenRate ?? 0.042,
       enableVibration: true,
       enableSegments: true,
       thickness: visualOpts.thickness ?? 1.0,
@@ -2721,14 +2721,14 @@ export class KitePhysicalLine {
         varying float vDist;
         varying vec3 vWorldPos;
         void main() {
-          float centerMask = 1.0 - smoothstep(0.14, 0.92, abs(vUv.x * 2.0 - 1.0));
+          float centerMask = 1.0 - smoothstep(0.10, 0.88, abs(vUv.x * 2.0 - 1.0));
           float closeMask = smoothstep(14.0, 0.9, vDist);
           float twistWave = sin((vWorldPos.x * 210.0 + vWorldPos.y * 260.0 + vWorldPos.z * 210.0) * vFiber + vUv.x * 3.14159);
-          float twist = 0.90 + 0.10 * closeMask * twistWave;
-          float glint = pow(max(0.0, twistWave), 4.0) * closeMask * (0.12 + clamp(uTension, 0.0, 1.0) * 0.10);
-          float nearToMidAlpha = mix(0.38, 0.14, smoothstep(2.0, 95.0, vDist));
+          float twist = 0.92 + 0.08 * closeMask * twistWave;
+          float glint = pow(max(0.0, twistWave), 4.0) * closeMask * (0.10 + clamp(uTension, 0.0, 1.0) * 0.08);
+          float nearToMidAlpha = mix(0.28, 0.10, smoothstep(2.0, 95.0, vDist));
           float farFade = 1.0 - smoothstep(140.0, 390.0, vDist);
-          float alpha = centerMask * nearToMidAlpha * farFade * (0.92 + clamp(uTension, 0.0, 1.0) * 0.06) * uOpacity;
+          float alpha = centerMask * nearToMidAlpha * farFade * (0.90 + clamp(uTension, 0.0, 1.0) * 0.06) * uOpacity;
           if (alpha < 0.015) discard;
           gl_FragColor = vec4(vColor * twist + vec3(0.18, 0.17, 0.15) * glint, alpha);
         }
@@ -3125,7 +3125,7 @@ export class KitePhysicalLine {
       } else {
         _tmpPos.normalize();
       }
-      const halfW = Math.max(0.0012, Math.min(0.016, 0.00058 * distCam + 0.0008)) * (0.70 + 0.30 * segThick);
+      const halfW = Math.max(0.00062, Math.min(0.0068, 0.00026 * distCam + 0.00038)) * (0.60 + 0.24 * segThick);
       const ox = _tmpPos.x * halfW;
       const oy = _tmpPos.y * halfW;
       const oz = _tmpPos.z * halfW;
@@ -3179,137 +3179,140 @@ export class KitePhysicalLine {
         this.lastSolidB = b;
       }
       if (staticDirty) {
-        for (let i = 0; i < N - 1 && segCount < this.maxRenderSegs; i++) {
+        for (let i = 0; i < N - 1 && segCount + 1 < this.maxRenderSegs; i++) {
+          const im = Math.max(0, i - 1) * 3;
           const i0 = i * 3;
           const i1 = (i + 1) * 3;
-          this.pushRenderSegment(
-            segCount++,
-            pos[i0],
-            pos[i0 + 1],
-            pos[i0 + 2],
-            pos[i1],
-            pos[i1 + 1],
-            pos[i1 + 2],
-            i * invSpanCount,
-            (i + 1) * invSpanCount,
-            r,
-            g,
-            b,
-            baseThick,
-            baseFiber,
-          );
+          const i2 = Math.min(N - 1, i + 2) * 3;
+          const mx = (-pos[im] + 9 * pos[i0] + 9 * pos[i1] - pos[i2]) * 0.0625;
+          const my = (-pos[im + 1] + 9 * pos[i0 + 1] + 9 * pos[i1 + 1] - pos[i2 + 1]) * 0.0625;
+          const mz = (-pos[im + 2] + 9 * pos[i0 + 2] + 9 * pos[i1 + 2] - pos[i2 + 2]) * 0.0625;
+          const u0 = i * invSpanCount;
+          const u1 = (i + 1) * invSpanCount;
+          const um = (u0 + u1) * 0.5;
+          this.pushRenderSegment(segCount++, pos[i0], pos[i0 + 1], pos[i0 + 2], mx, my, mz, u0, um, r, g, b, baseThick, baseFiber);
+          this.pushRenderSegment(segCount++, mx, my, mz, pos[i1], pos[i1 + 1], pos[i1 + 2], um, u1, r, g, b, baseThick, baseFiber);
           if (this.hasCameraPos) {
-            pushRibbonSegment(
-              pos[i0],
-              pos[i0 + 1],
-              pos[i0 + 2],
-              pos[i1],
-              pos[i1 + 1],
-              pos[i1 + 2],
-              r,
-              g,
-              b,
-              baseThick,
-              baseFiber,
-            );
+            pushRibbonSegment(pos[i0], pos[i0 + 1], pos[i0 + 2], mx, my, mz, r, g, b, baseThick, baseFiber);
+            pushRibbonSegment(mx, my, mz, pos[i1], pos[i1 + 1], pos[i1 + 2], r, g, b, baseThick, baseFiber);
           }
         }
       } else {
-        // Hot path for single-color lines (all bots): update position buffer & fine ribbon
+        // Hot path for single-color lines (all bots): Catmull-Rom midpoint subdivision removes zig-zag corners
         const rp = this.renderPositions;
-        for (let i = 0; i < N - 1 && segCount < this.maxRenderSegs; i++) {
+        for (let i = 0; i < N - 1 && segCount + 1 < this.maxRenderSegs; i++) {
+          const im = Math.max(0, i - 1) * 3;
           const i0 = i * 3;
           const i1 = (i + 1) * 3;
-          const p0 = segCount * 6;
+          const i2 = Math.min(N - 1, i + 2) * 3;
+          const mx = (-pos[im] + 9 * pos[i0] + 9 * pos[i1] - pos[i2]) * 0.0625;
+          const my = (-pos[im + 1] + 9 * pos[i0 + 1] + 9 * pos[i1 + 1] - pos[i2 + 1]) * 0.0625;
+          const mz = (-pos[im + 2] + 9 * pos[i0 + 2] + 9 * pos[i1 + 2] - pos[i2 + 2]) * 0.0625;
+          let p0 = segCount * 6;
           rp[p0] = pos[i0];
           rp[p0 + 1] = pos[i0 + 1];
           rp[p0 + 2] = pos[i0 + 2];
+          rp[p0 + 3] = mx;
+          rp[p0 + 4] = my;
+          rp[p0 + 5] = mz;
+          segCount++;
+          p0 = segCount * 6;
+          rp[p0] = mx;
+          rp[p0 + 1] = my;
+          rp[p0 + 2] = mz;
           rp[p0 + 3] = pos[i1];
           rp[p0 + 4] = pos[i1 + 1];
           rp[p0 + 5] = pos[i1 + 2];
           segCount++;
           if (this.hasCameraPos) {
-            pushRibbonSegment(
-              pos[i0],
-              pos[i0 + 1],
-              pos[i0 + 2],
-              pos[i1],
-              pos[i1 + 1],
-              pos[i1 + 2],
-              r,
-              g,
-              b,
-              baseThick,
-              baseFiber,
-            );
+            pushRibbonSegment(pos[i0], pos[i0 + 1], pos[i0 + 2], mx, my, mz, r, g, b, baseThick, baseFiber);
+            pushRibbonSegment(mx, my, mz, pos[i1], pos[i1 + 1], pos[i1 + 2], r, g, b, baseThick, baseFiber);
           }
         }
       }
     } else {
       staticDirty = true;
-      for (let i = 0; i < N - 1 && segCount < this.maxRenderSegs; i++) {
+      for (let i = 0; i < N - 1 && segCount + 1 < this.maxRenderSegs; i++) {
         const u0 = i * invSpanCount;
         const u1 = (i + 1) * invSpanCount;
+        const um = (u0 + u1) * 0.5;
+        const im = Math.max(0, i - 1) * 3;
         const i0 = i * 3;
         const i1 = (i + 1) * 3;
+        const i2 = Math.min(N - 1, i + 2) * 3;
         const x0 = pos[i0];
         const y0 = pos[i0 + 1];
         const z0 = pos[i0 + 2];
         const x1 = pos[i1];
         const y1 = pos[i1 + 1];
         const z1 = pos[i1 + 2];
+        const mx = (-pos[im] + 9 * x0 + 9 * x1 - pos[i2]) * 0.0625;
+        const my = (-pos[im + 1] + 9 * y0 + 9 * y1 - pos[i2 + 1]) * 0.0625;
+        const mz = (-pos[im + 2] + 9 * z0 + 9 * z1 - pos[i2 + 2]) * 0.0625;
 
-        for (let s = 0; s < spans.length && segCount < this.maxRenderSegs; s++) {
-          const sp = spans[s];
-          const ov0 = Math.max(u0, sp.uStart);
-          const ov1 = Math.min(u1, sp.uEnd);
-          if (ov1 - ov0 <= 1e-5) continue;
+        for (let half = 0; half < 2; half++) {
+          const hu0 = half === 0 ? u0 : um;
+          const hu1 = half === 0 ? um : u1;
+          const hx0 = half === 0 ? x0 : mx;
+          const hy0 = half === 0 ? y0 : my;
+          const hz0 = half === 0 ? z0 : mz;
+          const hx1 = half === 0 ? mx : x1;
+          const hy1 = half === 0 ? my : y1;
+          const hz1 = half === 0 ? mz : z1;
+          const hSpan = Math.max(1e-6, hu1 - hu0);
 
-          const f0 = (ov0 - u0) / Math.max(1e-6, u1 - u0);
-          const f1 = (ov1 - u0) / Math.max(1e-6, u1 - u0);
-          const ax = x0 + (x1 - x0) * f0;
-          const ay = y0 + (y1 - y0) * f0;
-          const az = z0 + (z1 - z0) * f0;
-          const bx = x0 + (x1 - x0) * f1;
-          const by = y0 + (y1 - y0) * f1;
-          const bz = z0 + (z1 - z0) * f1;
+          for (let s = 0; s < spans.length && segCount < this.maxRenderSegs; s++) {
+            const sp = spans[s];
+            const ov0 = Math.max(hu0, sp.uStart);
+            const ov1 = Math.min(hu1, sp.uEnd);
+            if (ov1 - ov0 <= 1e-5) continue;
 
-          _tmpSegColor.setHex(sp.segment.colorHex);
-          const r = _tmpSegColor.r;
-          const g = _tmpSegColor.g;
-          const b = _tmpSegColor.b;
+            const f0 = (ov0 - hu0) / hSpan;
+            const f1 = (ov1 - hu0) / hSpan;
+            const ax = hx0 + (hx1 - hx0) * f0;
+            const ay = hy0 + (hy1 - hy0) * f0;
+            const az = hz0 + (hz1 - hz0) * f0;
+            const bx = hx0 + (hx1 - hx0) * f1;
+            const by = hy0 + (hy1 - hy0) * f1;
+            const bz = hz0 + (hz1 - hz0) * f1;
 
-          this.pushRenderSegment(
-            segCount++,
-            ax,
-            ay,
-            az,
-            bx,
-            by,
-            bz,
-            ov0,
-            ov1,
-            r,
-            g,
-            b,
-            sp.segment.thickness,
-            sp.segment.fiberScale,
-          );
+            _tmpSegColor.setHex(sp.segment.colorHex);
+            const r = _tmpSegColor.r;
+            const g = _tmpSegColor.g;
+            const b = _tmpSegColor.b;
 
-          if (this.hasCameraPos && ov0 > 0.002) {
-            pushRibbonSegment(
+            this.pushRenderSegment(
+              segCount++,
               ax,
               ay,
               az,
               bx,
               by,
               bz,
+              ov0,
+              ov1,
               r,
               g,
               b,
               sp.segment.thickness,
               sp.segment.fiberScale,
             );
+
+            if (this.hasCameraPos && ov0 > 0.002) {
+              pushRibbonSegment(
+                ax,
+                ay,
+                az,
+                bx,
+                by,
+                bz,
+                r,
+                g,
+                b,
+                sp.segment.thickness,
+                sp.segment.fiberScale,
+              );
+            }
           }
         }
       }
@@ -3701,6 +3704,8 @@ export class CutTrailingLineSim {
     branchPin: { x: number; y: number; z: number } | null = null,
     marimbaHookPin: MarimbaTrailingLinePin | null = null,
     obstacleIndex: WorldObstacleSnagIndex | null = null,
+    emboloIntensity = 0,
+    emboloSpinDir = 1,
   ): void {
     const dt = Math.min(Math.max(rawDt, 0), 0.05);
     if (dt <= 0) return;
@@ -3806,9 +3811,20 @@ export class CutTrailingLineSim {
         Math.cos(elapsedTime * (waveFreq * 0.76) - u * 3.1 + this.phaseOffset * 0.7) * 0.28 * u * nodeFlutter * lenScale;
 
       const windDrag = (0.34 + 0.14 * Math.min(1, this.totalLengthMeters / 22)) * nodeFlutter;
-      const ax = wind.x * windDrag + wave;
+      let emboloAx = 0;
+      let emboloAz = 0;
+      if (!kiteLanded && !onGround && emboloIntensity > 0.02 && i <= 7) {
+        const rx = x - bridleKnot.x;
+        const rz = z - bridleKnot.z;
+        const rLen = Math.hypot(rx, rz) || 1;
+        const falloff = 1 - (i - 1) / 7;
+        const swirl = 2.1 * emboloIntensity * falloff;
+        emboloAx = (-rz / rLen) * swirl * emboloSpinDir - (rx / rLen) * 0.45 * emboloIntensity * falloff;
+        emboloAz = (rx / rLen) * swirl * emboloSpinDir - (rz / rLen) * 0.45 * emboloIntensity * falloff;
+      }
+      const ax = wind.x * windDrag + wave + emboloAx;
       const ay = -11.2 + wind.y * 0.18 * nodeFlutter;
-      const az = wind.z * windDrag + crossWave;
+      const az = wind.z * windDrag + crossWave + emboloAz;
 
       this.positions[idx] = x + vx + ax * dt * dt;
       this.positions[idx + 1] = y + vy + ay * dt * dt;
@@ -4046,7 +4062,7 @@ function updateFineThreadRibbonFromPolyline(
     } else {
       _tmpPos.normalize();
     }
-    const halfW = Math.max(0.0012, Math.min(0.016, 0.00058 * distCam + 0.0008)) * (0.70 + 0.30 * ribbon.thickness);
+    const halfW = Math.max(0.00062, Math.min(0.0068, 0.00026 * distCam + 0.00038)) * (0.60 + 0.24 * ribbon.thickness);
     const ox = _tmpPos.x * halfW;
     const oy = _tmpPos.y * halfW;
     const oz = _tmpPos.z * halfW;
@@ -4201,6 +4217,8 @@ export class KiteTrailingLine {
     marimbaHookPin: MarimbaTrailingLinePin | null = null,
     cameraPos: { x: number; y: number; z: number } | null = null,
     obstacleIndex: WorldObstacleSnagIndex | null = null,
+    emboloIntensity = 0,
+    emboloSpinDir = 1,
   ): void {
     if (!this.sim.initialized && this.sim.totalLengthMeters <= 0.05) {
       this.lineMesh.visible = false;
@@ -4217,6 +4235,8 @@ export class KiteTrailingLine {
       branchPin,
       marimbaHookPin,
       obstacleIndex,
+      emboloIntensity,
+      emboloSpinDir,
     );
     if (!skipVisualUpload && this.lineMesh.visible) {
       (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;

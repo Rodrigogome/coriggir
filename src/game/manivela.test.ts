@@ -378,7 +378,10 @@ test('7. Holding LMB with Manivela cranks finger on wheel, genuinely reels line 
     `Holding LMB with Manivela must genuinely reel line in rapidly (${startLineLen} -> ${kiteM.lineLength.toFixed(2)})`,
   );
   assert.equal(kiteBase.lineLength, startLineLen, 'Baseline LMB hold without Manivela does not auto-reel line');
-  assert.ok(kiteM.reelVelocity > 6.5, `Expected fast real reelVelocity, got ${kiteM.reelVelocity.toFixed(2)}`);
+  assert.ok(
+    kiteM.reelVelocity > 5.5 && kiteM.reelVelocity < 7.2,
+    `Expected slightly-slower calibrated reelVelocity, got ${kiteM.reelVelocity.toFixed(2)}`,
+  );
   assert.ok(kiteM.tension > 0.85, `Expected high line tension during crank puxão, got ${kiteM.tension.toFixed(2)}`);
 
   assert.ok(

@@ -467,16 +467,17 @@ test('silk shader flight visuals update safely on all kite models and rabiola ri
 
   const line = new KitePhysicalLine();
   assert.ok(
-    line.material.uniforms.uNearAlpha.value >= 0.48 && line.material.uniforms.uNearAlpha.value <= 0.75,
-    `Expected fine readable near alpha 0.48..0.75, got ${line.material.uniforms.uNearAlpha.value}`,
+    line.material.uniforms.uNearAlpha.value >= 0.36 && line.material.uniforms.uNearAlpha.value <= 0.60,
+    `Expected fine subtle near alpha 0.36..0.60, got ${line.material.uniforms.uNearAlpha.value}`,
   );
-  assert.ok(line.material.uniforms.uFarAlpha.value >= 0.30, `Expected distance LOD far alpha >= 0.30, got ${line.material.uniforms.uFarAlpha.value}`);
+  assert.ok(line.material.uniforms.uFarAlpha.value >= 0.20, `Expected distance LOD far alpha >= 0.20, got ${line.material.uniforms.uFarAlpha.value}`);
   line.dispose();
 });
 
 test('faster reel rate reels in quickly yet smoothly, and catraca reel audio clicks cleanly with zero continuous motor noise', () => {
-  assert.ok(KITE_PHYSICS_CONSTANTS.reelRateMetersPerSec >= 15.0);
-  assert.ok(KITE_PHYSICS_CONSTANTS.reelStepMeters >= 1.7);
+  assert.ok(KITE_PHYSICS_CONSTANTS.reelRateMetersPerSec >= 12.0 && KITE_PHYSICS_CONSTANTS.reelRateMetersPerSec < 15.6);
+  assert.ok(KITE_PHYSICS_CONSTANTS.reelStepMeters >= 1.4 && KITE_PHYSICS_CONSTANTS.reelStepMeters < 1.78);
+  assert.equal(KITE_PHYSICS_CONSTANTS.letOutRateMetersPerSec, 15.0);
 
   const idle = computeReelAudioParams(0, false);
   assert.equal(idle.active, false);
@@ -500,3 +501,174 @@ test('faster reel rate reels in quickly yet smoothly, and catraca reel audio cli
   assert.equal(retract.noiseGain, 0);
   assert.ok(retract.clickRateHz >= 18.0);
 });
+
+test('flying kite keeps front/belly facing tension point (no sideways twist) and bico tracks pull/tenteio for player & bots', () => {
+  const cases: Array<{
+    name: string;
+    bicoAngle: number;
+    isPulling: boolean;
+    playerAeroRealism: boolean;
+    maxFaceAngleDeg: number;
+    expectUpright?: boolean;
+  }> = [
+    { name: 'player_pull_up', bicoAngle: 0, isPulling: true, playerAeroRealism: true, maxFaceAngleDeg: 30 },
+    { name: 'player_pull_right', bicoAngle: 0.85, isPulling: true, playerAeroRealism: true, maxFaceAngleDeg: 30 },
+    { name: 'player_pull_left', bicoAngle: -0.85, isPulling: true, playerAeroRealism: true, maxFaceAngleDeg: 30 },
+    { name: 'player_pull_diag_down', bicoAngle: 2.2, isPulling: true, playerAeroRealism: true, maxFaceAngleDeg: 32 },
+    { name: 'player_tenteio_idle', bicoAngle: 0, isPulling: false, playerAeroRealism: true, maxFaceAngleDeg: 25, expectUpright: true },
+    { name: 'bot_pull_right', bicoAngle: 0.85, isPulling: true, playerAeroRealism: false, maxFaceAngleDeg: 30 },
+    { name: 'bot_pull_left', bicoAngle: -0.85, isPulling: true, playerAeroRealism: false, maxFaceAngleDeg: 30 },
+    { name: 'bot_idle', bicoAngle: 0, isPulling: false, playerAeroRealism: false, maxFaceAngleDeg: 25, expectUpright: true },
+  ];
+
+  for (const c of cases) {
+    const player = createInitialPlayerState();
+    const kite = createInitialKiteState(player);
+    kite.bicoAngle = c.bicoAngle;
+    kite.lockedBicoAngle = c.bicoAngle;
+    kite.roll = -c.bicoAngle;
+    for (let i = 0; i < 45; i++) {
+      stepKitePhysics(
+        kite,
+        player,
+        {
+          isPulling: c.isPulling,
+          isSpinning: false,
+          reelInSteps: 0,
+          letOutSteps: 0,
+          playerAeroRealism: c.playerAeroRealism,
+          windOverride: { windX: 1.5, windY: 0.2, windZ: -5.5 },
+        },
+        i * 0.03,
+        0.03,
+        () => 0,
+      );
+    }
+    const hand = getPlayerHandPosition(player);
+    const dx = hand.x - kite.x;
+    const dy = hand.y - kite.y;
+    const dz = hand.z - kite.z;
+    const len = Math.hypot(dx, dy, dz) || 1;
+    const fx = Math.sin(kite.yaw) * Math.cos(kite.pitch);
+    const fy = -Math.sin(kite.pitch);
+    const fz = Math.cos(kite.yaw) * Math.cos(kite.pitch);
+    const dot = Math.max(-1, Math.min(1, (fx * dx + fy * dy + fz * dz) / len));
+    const faceAngleDeg = (Math.acos(dot) * 180) / Math.PI;
+    assert.ok(
+      faceAngleDeg <= c.maxFaceAngleDeg,
+      `${c.name}: kite belly turned too far away from line (${faceAngleDeg.toFixed(1)}° > ${c.maxFaceAngleDeg}°)`,
+    );
+    if (c.expectUpright) {
+      assert.ok(kite.bicoDirY > 0.85, `${c.name}: idle/tenteio bico must stabilize upright (bicoDirY=${kite.bicoDirY.toFixed(2)})`);
+    }
+    if (c.isPulling && c.bicoAngle > 0.5) {
+      assert.ok(kite.roll < -0.5, `${c.name}: pulling right must tilt bico right (roll=${kite.roll.toFixed(2)})`);
+    }
+    if (c.isPulling && c.bicoAngle < -0.5) {
+      assert.ok(kite.roll > 0.5, `${c.name}: pulling left must tilt bico left (roll=${kite.roll.toFixed(2)})`);
+    }
+  }
+
+  // Releasing pull from a sideways angle stabilizes smoothly back upright facing the line
+  const player = createInitialPlayerState();
+  const kite = createInitialKiteState(player);
+  kite.bicoAngle = 1.25;
+  kite.lockedBicoAngle = 1.25;
+  kite.roll = -1.25;
+  for (let i = 0; i < 12; i++) {
+    stepKitePhysics(kite, player, { ...releasedInput(), isPulling: true }, i * 0.03, 0.03, () => 0);
+  }
+  for (let i = 12; i < 90; i++) {
+    stepKitePhysics(kite, player, { ...releasedInput(), isPulling: false }, i * 0.03, 0.03, () => 0);
+  }
+  assert.ok(kite.bicoDirY > 0.85, `Expected smooth upright recovery after releasing pull (bicoDirY=${kite.bicoDirY.toFixed(2)})`);
+});
+
+test('sliced/missing rabiola produces smooth wind-coupled circular instability for player & bots even while pulling, without wild self-axis spin', () => {
+  const simulate = (opts: {
+    remainingMeters: number;
+    isPulling: boolean;
+    playerAeroRealism: boolean;
+    windMult?: number;
+  }) => {
+    const player = createInitialPlayerState();
+    const kite = createInitialKiteState(player);
+    launchKite(kite, player, 80);
+    kite.lineLength = 42;
+    kite.targetLineLength = 42;
+    kite.initialRabiolaMeters = 16;
+    kite.rabiolaMeters = opts.remainingMeters;
+    const baseWindX = kite.windX * (opts.windMult ?? 1);
+    const baseWindZ = kite.windZ * (opts.windMult ?? 1);
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let maxAngVel = 0;
+
+    const dt = 0.03;
+    for (let i = 0; i < 220; i++) {
+      kite.windX = baseWindX;
+      kite.windZ = baseWindZ;
+      stepKitePhysics(
+        kite,
+        player,
+        {
+          isPulling: opts.isPulling,
+          isSpinning: false,
+          reelInSteps: 0,
+          letOutSteps: 0,
+          modelId: 'tradicional',
+          playerAeroRealism: opts.playerAeroRealism,
+        },
+        i * dt,
+        dt,
+        () => 0,
+      );
+      if (i >= 40) {
+        minX = Math.min(minX, kite.x);
+        maxX = Math.max(maxX, kite.x);
+        minY = Math.min(minY, kite.y);
+        maxY = Math.max(maxY, kite.y);
+        maxAngVel = Math.max(maxAngVel, Math.abs(kite.bicoAngVel));
+      }
+    }
+    return {
+      spanX: maxX - minX,
+      spanY: maxY - minY,
+      maxAngVel,
+    };
+  };
+
+  for (const isPlayer of [true, false]) {
+    const intactPull = simulate({ remainingMeters: 16, isPulling: true, playerAeroRealism: isPlayer });
+    const cut70Pull = simulate({ remainingMeters: 4.8, isPulling: true, playerAeroRealism: isPlayer });
+    const cut100Pull = simulate({ remainingMeters: 0, isPulling: true, playerAeroRealism: isPlayer });
+    const cut100Idle = simulate({ remainingMeters: 0, isPulling: false, playerAeroRealism: isPlayer });
+    const cut100WeakWind = simulate({
+      remainingMeters: 0,
+      isPulling: false,
+      playerAeroRealism: isPlayer,
+      windMult: 0.45,
+    });
+
+    assert.ok(
+      cut70Pull.spanX > intactPull.spanX + 0.25 || cut70Pull.spanY > intactPull.spanY + 0.25,
+      `[${isPlayer ? 'player' : 'bot'}] 70% cut must stay noticeably unstable while pulling (cut70=${cut70Pull.spanX.toFixed(2)}x${cut70Pull.spanY.toFixed(2)}, intact=${intactPull.spanX.toFixed(2)}x${intactPull.spanY.toFixed(2)})`,
+    );
+    assert.ok(
+      cut100Pull.maxAngVel > cut70Pull.maxAngVel,
+      `[${isPlayer ? 'player' : 'bot'}] 100% cut must lose more balance than 70% cut`,
+    );
+    assert.ok(
+      cut100Idle.maxAngVel <= 3.15,
+      `[${isPlayer ? 'player' : 'bot'}] self-axis angular velocity must stay bounded (got ${cut100Idle.maxAngVel.toFixed(2)})`,
+    );
+    assert.ok(
+      cut100Idle.spanX > cut100WeakWind.spanX * 0.9 || cut100Idle.spanY > cut100WeakWind.spanY * 0.9,
+      `[${isPlayer ? 'player' : 'bot'}] wind must drive circular instability`,
+    );
+  }
+});
+

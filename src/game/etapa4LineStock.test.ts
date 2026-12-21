@@ -251,9 +251,10 @@ test('Etapa 4.5-4.6: Cut by bot deducts exact trailing meters (100m, 80m, 150m),
 });
 
 test('Etapa 4.7: Carretilha and Manivela reel-in speeds are slightly slower while preserving crank animation and puxão tension', () => {
-  // Constants sit in the calibrated slightly-slower band
-  assert.ok(KITE_PHYSICS_CONSTANTS.reelStepMeters < 2.0 && KITE_PHYSICS_CONSTANTS.reelStepMeters >= 1.7);
-  assert.ok(KITE_PHYSICS_CONSTANTS.reelRateMetersPerSec < 18.0 && KITE_PHYSICS_CONSTANTS.reelRateMetersPerSec >= 15.0);
+  // Constants sit in the calibrated slightly-slower band (letOutRateMetersPerSec untouched)
+  assert.ok(KITE_PHYSICS_CONSTANTS.reelStepMeters < 1.78 && KITE_PHYSICS_CONSTANTS.reelStepMeters >= 1.4);
+  assert.ok(KITE_PHYSICS_CONSTANTS.reelRateMetersPerSec < 15.6 && KITE_PHYSICS_CONSTANTS.reelRateMetersPerSec >= 12.0);
+  assert.equal(KITE_PHYSICS_CONSTANTS.letOutRateMetersPerSec, 15.0);
 
   const player = createInitialPlayerState();
   const kCar = createInitialKiteState(player);

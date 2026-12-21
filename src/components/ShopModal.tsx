@@ -904,6 +904,30 @@ export const ShopModal: React.FC<ShopModalProps> = ({
     return base;
   }, [config, previewSubject, activeTab, sedaPreviewShape]);
 
+  const makeWhiteInventoryKiteConfig = (
+    cfg: KiteCustomizationConfig,
+  ): KiteCustomizationConfig => ({
+    ...cfg,
+    useClassicSilk: false,
+    silkPatternId: null,
+    silkBaseColor: '#f8fafc',
+    shapes: [],
+  });
+  const isInventoryKiteWhitePreview =
+    activeTab === 'inventario' && previewSubject.mode === 'kite';
+  const effectivePreviewKiteConfig = useMemo(
+    () =>
+      isInventoryKiteWhitePreview
+        ? {
+            ...previewKiteConfig,
+            useClassicSilk: false,
+            silkPatternId: null,
+            silkBaseColor: '#f8fafc',
+            shapes: [],
+          }
+        : previewKiteConfig,
+    [isInventoryKiteWhitePreview, previewKiteConfig],
+  );
   const previewFrameOnly =
     activeTab === 'varetas' &&
     previewSubject.mode === 'kite' &&
@@ -912,12 +936,13 @@ export const ShopModal: React.FC<ShopModalProps> = ({
     canEditRods &&
     !showWhiteSilkInModify;
   const previewWhiteSilk =
-    activeTab === 'varetas' &&
-    previewSubject.mode === 'kite' &&
-    !previewSubject.sedaId &&
-    !previewSubject.modelId &&
-    canEditRods &&
-    showWhiteSilkInModify;
+    isInventoryKiteWhitePreview ||
+    (activeTab === 'varetas' &&
+      previewSubject.mode === 'kite' &&
+      !previewSubject.sedaId &&
+      !previewSubject.modelId &&
+      canEditRods &&
+      showWhiteSilkInModify);
 
   const ownedSedasList = useMemo(
     () =>
@@ -1093,7 +1118,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
           <div className="min-[540px]:col-span-5 h-[180px] min-[540px]:h-full min-h-0 flex flex-col shrink-0 gap-1.5 sm:gap-2 overflow-hidden touch-none">
             <div className="flex-1 min-h-0 rounded-xl border border-[#38BDF8]/50 shadow-[0_0_20px_rgba(56,189,248,0.12)] overflow-hidden bg-[#0A111B] touch-none">
               <KitePreview3D
-                config={previewKiteConfig}
+                config={effectivePreviewKiteConfig}
                 frameOnly={previewFrameOnly}
                 whiteSilkPreview={previewWhiteSilk}
                 highlightStick={
@@ -3743,7 +3768,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                     <div className="flex items-center gap-3 min-w-0">
                       <KiteThumbnail
                         modelId={sellConfirmTarget.modelId}
-                        customization={sellConfirmTarget.customization}
+                        customization={makeWhiteInventoryKiteConfig(sellConfirmTarget.customization)}
                         alt={sellConfirmTarget.name}
                         className="w-14 h-14 rounded-lg bg-[#0B131E] p-1 object-contain border border-[#475569] shrink-0"
                       />
@@ -3819,7 +3844,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                           <div className="flex items-start gap-2.5">
                             <KiteThumbnail
                               modelId={kite.modelId}
-                              customization={kite.customization}
+                              customization={makeWhiteInventoryKiteConfig(kite.customization)}
                               alt={kite.name}
                               className="w-16 h-16 rounded-lg bg-[#08101A] p-1 object-contain border border-[#334155] shrink-0"
                             />
@@ -3941,7 +3966,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                           <div className="flex items-center gap-2.5 min-w-0">
                             <KiteThumbnail
                               modelId={modelId}
-                              customization={createDefaultCustomizationForModel(modelId)}
+                              customization={makeWhiteInventoryKiteConfig(createDefaultCustomizationForModel(modelId))}
                               alt={spec.name}
                               className="w-12 h-12 rounded-lg bg-[#08101A] p-1 object-contain border border-[#334155] shrink-0"
                             />

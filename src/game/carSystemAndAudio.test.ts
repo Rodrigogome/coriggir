@@ -900,6 +900,14 @@ test('6. Spatial distance volume attenuates gradually near->mid->far->inaudible,
     action: 'puxao',
   });
   assert.ok(farVoice.gain > 0 && nearVoice.gain > midVoice.gain && midVoice.gain > farVoice.gain);
+  assert.ok(nearVoice.gain <= 0.32 + 1e-6, `Expected slightly reduced kite pull gain <= 0.32, got ${nearVoice.gain.toFixed(3)}`);
+  const multiVoices = selectAudibleKiteAudioVoices([
+    { id: 'v1', modelId: 'raia_veloster', distanceM: 5, pan: -0.3, speedMps: 14, windSpeedMps: 10, tension: 0.9, isPulling: true, action: 'puxao' },
+    { id: 'v2', modelId: 'tradicional', distanceM: 6, pan: 0.3, speedMps: 14, windSpeedMps: 10, tension: 0.9, isPulling: true, action: 'puxao' },
+    { id: 'v3', modelId: 'peixinho', distanceM: 7, pan: 0.0, speedMps: 14, windSpeedMps: 10, tension: 0.9, isPulling: true, action: 'puxao' },
+  ]);
+  const multiSum = multiVoices.reduce((acc, v) => acc + v.gain, 0);
+  assert.ok(multiSum <= 0.42 + 1e-6, `Expected multi-voice headroom <= 0.42, got ${multiSum.toFixed(3)}`);
 
   const voices = selectAudibleKiteAudioVoices([
     {

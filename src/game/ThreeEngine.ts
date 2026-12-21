@@ -8382,11 +8382,6 @@ export class ThreeEngine {
       this.kite.group.rotation.order = 'YXZ';
       this.kite.group.rotation.set(kp.pitch, kp.yaw, kp.roll, 'YXZ');
       this.kite.setWingFlex(kp.wingFlex);
-      this.kite.setEmboladaVisual?.(
-        kp.emboladaAmount ?? 0,
-        this.tourTime,
-        Math.min(1, Math.abs(kp.rabiolaWrapTurns ?? 0) / 6.0),
-      );
       this.kite.updateFlightVisuals?.({
         elapsedTime: this.tourTime,
         windSpeed: Math.hypot(kp.windX, kp.windY, kp.windZ),
@@ -8467,12 +8462,9 @@ export class ThreeEngine {
           rw.desbiqueActive = kp.desbiqueActive;
           rw.kiteBicoAngVel = kp.bicoAngVel;
           rw.tension = kp.tension;
-          const playerWrapNorm = Math.min(1, Math.abs(kp.rabiolaWrapTurns ?? 0) / 6.0);
-          rw.voadaEmboloIntensity = Math.max(kp.emboladaAmount ?? 0, playerWrapNorm * 0.72);
-          rw.voadaSpinDir =
-            Math.abs(kp.rabiolaWrapTurns ?? 0) > 0.1
-              ? Math.sign(kp.rabiolaWrapTurns!)
-              : kp.emboladaSpinDir ?? 1;
+          // Embolada só ocorre em pipas voadas (cortadas), nunca enquanto o jogador empina.
+          rw.voadaEmboloIntensity = 0;
+          rw.voadaSpinDir = 1;
           rw.kiteCenterWorld = this._playerRabCenterScratch;
           rw.kiteTopWorld = this._playerRabTopScratch;
           rw.kiteFaceNormal = this._playerRabFaceScratch;

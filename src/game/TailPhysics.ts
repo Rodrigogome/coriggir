@@ -50,6 +50,10 @@ export interface TailKiteState {
   voadaEmboloIntensity?: number;
   /** Direção do giro da pipa voada (-1 ou +1). */
   voadaSpinDir?: number;
+  /** Ponto em mundo onde a rabiola da pipa aparada está enrolando na linha do dono (emboloteira). */
+  emboloteiraAnchorWorld?: Vec3Like | null;
+  /** Intensidade de enrolamento da emboloteira (0..1) acumulada pelo giro da pipa do dono. */
+  emboloteiraFactor?: number;
   /** Tempo acumulado de simulação da cena em segundos. */
   elapsedTime: number;
   /** Resolvedor opcional de colisão contra estruturas sólidas (telhados, postes, muros, troncos). */
@@ -1624,44 +1628,105 @@ export class TailPhysics {
       vz += relZ * dragFactor;
 
       const emboloAmt = !this.freeFallMode && !onGround ? Math.max(0, Math.min(1, kiteState.voadaEmboloIntensity ?? 0)) : 0;
-      if (emboloAmt > 0.02 && kiteState.kiteCenterWorld && i >= 2 && i <= 16) {
-        const cx = kiteState.kiteCenterWorld.x;
-        const cy = kiteState.kiteCenterWorld.y;
-        const cz = kiteState.kiteCenterWorld.z;
-        const top = kiteState.kiteTopWorld;
-        let axX = 0;
-        let axY = 1;
-        let axZ = 0;
-        if (top) {
-          axX = top.x - cx;
-          axY = top.y - cy;
-          axZ = top.z - cz;
-          const axLen = Math.sqrt(axX * axX + axY * axY + axZ * axZ) || 1;
-          axX /= axLen;
-          axY /= axLen;
-          axZ /= axLen;
-        }
-        const rx = x - cx;
-        const ry = y - cy;
-        const rz = z - cz;
-        const proj = rx * axX + ry * axY + rz * axZ;
-        const px = rx - axX * proj;
-        const py = ry - axY * proj;
-        const pz = rz - axZ * proj;
-        const pLen = Math.sqrt(px * px + py * py + pz * pz) || 1e-4;
+      const embTie = !this.freeFallMode && !onGround ? Math.max(0, Math.min(1, kiteState.emboloteiraFactor ?? 0)) : 0;
+      const embAnchor = kiteState.emboloteiraAnchorWorld;
+
+      if (embTie > 0.02 && embAnchor && i >= 1 && i <= Math.min(this.spineNodeCount - 2, Math.round(10 + embTie * 18))) {
+        // Efeito "Emboloteira": ao girar a pipa com uma pipa aparada na linha,
+        // os segmentos da rabiola original se enrolam e compactam em volta do ponto de ancoragem.
+        const wrapLimit = Math.min(this.spineNodeCount - 2, Math.round(10 + embTie * 18));
+        const normWrap = (i - 1) / Math.max(1, wrapLimit - 1);
+        const knotWeight = embTie * (1 - normWrap * normWrap * 0.72);
         const sDir = kiteState.voadaSpinDir ?? 1;
-        // Tangential vortex swirl (ax × radial) + gentle draw toward safe orbit outside kite body
-        const txSwirl = (axY * pz - axZ * py) / pLen * sDir;
-        const tySwirl = (axZ * px - axX * pz) / pLen * sDir;
-        const tzSwirl = (axX * py - axY * px) / pLen * sDir;
-        const proxFalloff = 1 - (i - 2) / 15;
-        const orbitR = (kiteState.kiteClearanceRadius ?? cfg.kiteBodyClearanceRadius) * (1.35 + (i - 2) * 0.08);
-        const radialError = pLen - orbitR;
-        const drawMag = Math.max(-2.6, Math.min(2.6, radialError * 1.45)) * emboloAmt * proxFalloff * dt * 2.2;
-        const swirlMag = 3.2 * emboloAmt * proxFalloff * dt;
-        vx += txSwirl * swirlMag - (px / pLen) * drawMag;
-        vy += tySwirl * swirlMag - (py / pLen) * drawMag - axY * proj * 0.45 * emboloAmt * proxFalloff * dt;
-        vz += tzSwirl * swirlMag - (pz / pLen) * drawMag;
+        // Raio livre diminui conforme emboloteiraFactor cresce (nó compacto na linha)
+        const coilR = (0.52 - embTie * 0.34) * (0.72 + normWrap * 0.58) + 0.08;
+        const theta = (i - 1) * 1.18 * sDir + kiteState.elapsedTime * 0.55 * sDir;
+        const axialSpread = Math.sin(theta * 0.65 + i * 0.9) * (0.28 - embTie * 0.14);
+        const tx = embAnchor.x + Math.cos(theta) * coilR;
+        const ty = embAnchor.y + axialSpread;
+        const tz = embAnchor.z + Math.sin(theta) * coilR;
+        const pullGain = (4.8 + embTie * 7.2) * knotWeight * dt;
+        const maxPull = 3.8 * knotWeight * dt;
+        vx += Math.max(-maxPull, Math.min(maxPull, (tx - x) * pullGain));
+        vy += Math.max(-maxPull, Math.min(maxPull, (ty - y) * pullGain));
+        vz += Math.max(-maxPull, Math.min(maxPull, (tz - z) * pullGain));
+        const dmp = Math.exp(-3.2 * knotWeight * dt);
+        vx *= dmp;
+        vy *= dmp;
+        vz *= dmp;
+      } else if (emboloAmt > 0.02 && kiteState.kiteCenterWorld) {
+        const wrapNodeMax = Math.min(this.spineNodeCount - 2, Math.max(14, Math.round(16 + emboloAmt * 14)));
+        if (i >= 2 && i <= wrapNodeMax) {
+          const cx = kiteState.kiteCenterWorld.x;
+          const cy = kiteState.kiteCenterWorld.y;
+          const cz = kiteState.kiteCenterWorld.z;
+          const top = kiteState.kiteTopWorld;
+          let axX = 0;
+          let axY = 1;
+          let axZ = 0;
+          if (top) {
+            axX = top.x - cx;
+            axY = top.y - cy;
+            axZ = top.z - cz;
+            const axLen = Math.sqrt(axX * axX + axY * axY + axZ * axZ) || 1;
+            axX /= axLen;
+            axY /= axLen;
+            axZ /= axLen;
+          }
+          // Right & face orthonormal frame so the rabiola nest hugs the lower-right side & sail surface (like reference photo)
+          const fn = kiteState.kiteFaceNormal;
+          let fX = fn ? fn.x : 0;
+          let fY = fn ? fn.y : 0;
+          let fZ = fn ? fn.z : 1;
+          const fDotA = fX * axX + fY * axY + fZ * axZ;
+          fX -= axX * fDotA;
+          fY -= axY * fDotA;
+          fZ -= axZ * fDotA;
+          const fLen = Math.sqrt(fX * fX + fY * fY + fZ * fZ) || 1;
+          fX /= fLen;
+          fY /= fLen;
+          fZ /= fLen;
+          // Right = top x face (pointing toward lateral edge)
+          const rX = axY * fZ - axZ * fY;
+          const rY = axZ * fX - axX * fZ;
+          const rZ = axX * fY - axY * fX;
+
+          const baseClear = Math.max(0.32, kiteState.kiteClearanceRadius ?? cfg.kiteBodyClearanceRadius);
+          const sDir = kiteState.voadaSpinDir ?? 1;
+          const normIdx = (i - 2) / Math.max(1, wrapNodeMax - 2);
+          const wrapWeight = emboloAmt * (1 - normIdx * normIdx * 0.78);
+
+          // Asymmetric folded nest ("ninho de rabiola") biased to lower-right side & across silk face
+          const nestCenterR = baseClear * 0.92 * sDir;
+          const nestCenterA = -0.34 * baseClear;
+          const theta =
+            (i - 2) * 0.95 * sDir +
+            kiteState.elapsedTime * 0.42 * sDir +
+            Math.sin(i * 1.47 + kiteState.elapsedTime * 0.8) * 0.48;
+          const isSailSweep = i % 3 === 0;
+          const lateralOff = isSailSweep
+            ? nestCenterR * (0.25 + 0.65 * Math.cos(theta))
+            : nestCenterR + Math.cos(theta) * baseClear * (0.42 + normIdx * 0.34);
+          const axialOff = isSailSweep
+            ? (Math.sin(theta * 0.9) * 0.56 + 0.08) * baseClear
+            : nestCenterA + Math.sin(theta * 1.15) * baseClear * (0.46 + normIdx * 0.36);
+          const depthSide = isSailSweep ? 0.42 * baseClear : Math.sin(theta) * baseClear * 0.55;
+
+          const targetX = cx + axX * axialOff + rX * lateralOff + fX * depthSide;
+          const targetY = cy + axY * axialOff + rY * lateralOff + fY * depthSide;
+          const targetZ = cz + axZ * axialOff + rZ * lateralOff + fZ * depthSide;
+
+          const pullGain = 7.2 * wrapWeight * dt;
+          const maxPull = 3.5 * wrapWeight * dt;
+          vx += Math.max(-maxPull, Math.min(maxPull, (targetX - x) * pullGain));
+          vy += Math.max(-maxPull, Math.min(maxPull, (targetY - y) * pullGain));
+          vz += Math.max(-maxPull, Math.min(maxPull, (targetZ - z) * pullGain));
+
+          const coilDamp = Math.exp(-2.6 * wrapWeight * dt);
+          vx *= coilDamp;
+          vy *= coilDamp;
+          vz *= coilDamp;
+        }
       }
 
       // Limita velocidade máxima para estabilidade numérica em puxões fortes
@@ -2063,7 +2128,7 @@ export class TailPhysics {
         // Colisão suave com cápsula/plano da pipa nos primeiros nós para evitar atravessar a seda
         const emboloClearAmt = Math.max(0, Math.min(1, kiteState.voadaEmboloIntensity ?? 0));
         if (hasKiteClearance && iter >= cordIters - 2) {
-          const checkLimit = Math.min(this.spineNodeCount, emboloClearAmt > 0.05 ? 18 : 12);
+          const checkLimit = Math.min(this.spineNodeCount, emboloClearAmt > 0.05 ? 28 : 12);
           for (let i = 2; i < checkLimit; i++) {
             const idx = i * 3;
             this.pushPointOutOfKiteCapsule(

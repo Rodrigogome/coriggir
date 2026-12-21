@@ -385,7 +385,7 @@ export function stepFirstPersonRigState(
       state.spoolAngle += input.windingSpeed * dt;
     } else if (isReelingIn) {
       const sign = input.reelVelocity < -0.05 ? -1 : 1;
-      const proportionalSpeed = clamp(Math.abs(input.reelVelocity) * 0.95, 4.5, 11.5);
+      const proportionalSpeed = clamp(Math.abs(input.reelVelocity) * 0.78, 2.4, 8.6);
       state.spoolAngle += sign * proportionalSpeed * dt;
     }
   }

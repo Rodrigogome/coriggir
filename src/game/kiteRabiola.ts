@@ -142,6 +142,8 @@ export interface RabiolaWindState {
   kiteClearanceRadius?: number;
   voadaEmboloIntensity?: number;
   voadaSpinDir?: number;
+  emboloteiraAnchorWorld?: { x: number; y: number; z: number } | null;
+  emboloteiraFactor?: number;
   cameraPos?: { x: number; y: number; z: number };
   frustum?: THREE.Frustum | null;
   solidObstacleResolver?: ((x: number, y: number, z: number) => Vec3Like | null) | null;
@@ -397,6 +399,8 @@ export class KiteRabiola {
     ks.desbiquePulse = wind.desbiquePulse;
     ks.voadaEmboloIntensity = wind.voadaEmboloIntensity;
     ks.voadaSpinDir = wind.voadaSpinDir;
+    ks.emboloteiraAnchorWorld = wind.emboloteiraAnchorWorld ?? null;
+    ks.emboloteiraFactor = wind.emboloteiraFactor ?? 0;
     ks.solidObstacleResolver = wind.solidObstacleResolver ?? null;
     ks.obstacleResolver = wind.obstacleResolver ?? null;
     ks.elapsedTime = elapsedTime;
