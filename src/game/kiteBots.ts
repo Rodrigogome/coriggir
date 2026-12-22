@@ -555,6 +555,9 @@ export interface BotSimState {
   lataoCanavialTargetZ?: number;
   pendingWireSnap?: boolean;
   carretilhaAI?: BotCarretilhaState;
+  combatStallTimer?: number;
+  combatBestSegDist?: number;
+  combatStrategyMode?: 'attack' | 'reposition' | 'defend';
 }
 
 function makeBotCustomConfig(
@@ -2963,6 +2966,21 @@ export function stepBotSim(
       const lineCrossBonus = Math.max(0, 52 - segDist * 1.5);
       const cruzoPriority = isCruzoOpp ? 185 : 0;
       const styleHunterBonus = combatStyle === 'agressivo_cacador' && isOppVulnerable ? 14 : 0;
+      // Wind-corridor & multi-bot formation awareness:
+      // Prefer opponents reachable downwind/crosswind with favorable height/line stock instead of blindly pulling against strong wind.
+      const toOppX = opp.kiteX - sim.kite.x;
+      const toOppZ = opp.kiteZ - sim.kite.z;
+      const toOppHoriz = Math.hypot(toOppX, toOppZ) || 1;
+      const windChaseDot = (toOppX * windDirX + toOppZ * windDirZ) / toOppHoriz;
+      const upwindPenalty = windSpd > 6.5 && windChaseDot < -0.55 && segDist > 16 ? 18 : 0;
+      const stockRatio = sim.maxLineLength > 1 ? sim.kite.lineLength / sim.maxLineLength : 1;
+      const lowStockPenalty = opp.lineLength > sim.maxLineLength + 10 ? 22 : stockRatio > 0.92 && opp.lineLength > sim.kite.lineLength + 8 ? 12 : 0;
+      const myHeightAdv = sim.kite.y - opp.kiteY;
+      const altControlBonus = Math.abs(myHeightAdv) < 12 ? 8 : myHeightAdv > 4 && myHeightAdv < 26 ? 5 : 0;
+      const crossReadyBonus = sinCross > 0.45 && segDist < 22 ? 12 : 0;
+      // Front-bot awareness: if 2+ opponents are behind/upwind along the wind corridor, favor the closest reachable line to cut cleanly
+      const oppIsBehindInWind = windChaseDot < -0.18;
+      const frontCutBonus = oppIsBehindInWind && segDist < 28 && opp.tension >= 0.35 ? 10 : 0;
       const score =
         cruzoPriority +
         lineCrossBonus +
@@ -2970,7 +2988,12 @@ export function stepBotSim(
         powerAdvantage +
         slackBonus +
         styleHunterBonus +
-        crossAngleBonus -
+        crossAngleBonus +
+        altControlBonus +
+        crossReadyBonus +
+        frontCutBonus -
+        upwindPenalty -
+        lowStockPenalty -
         depthDelta * 0.12;
 
       if (score > chosenScore) {
@@ -3250,20 +3273,23 @@ export function stepBotSim(
     sim.aiTargetId = chosenAparo.cutId;
 
     if (chosenAparo.hookedToBotId === sim.id) {
+      // Calm, gradual post-aparo recovery: keep kite stable and reel slowly according to real line tension
       const err = wrapBicoErr(0);
-      if (absBicoAngle > 0.52) {
+      if (absBicoAngle > 0.46) {
         actions.soltarTenteio();
         actions.girarBico(err >= 0 ? 1 : -1);
       } else {
         actions.pararGiro();
-        if (!tooOverhead && sim.kite.tension < 0.42 && Math.sin(elapsedTime * 2.6 + sim.aiSeed) > 0.2) {
-          actions.puxar();
-        } else {
-          actions.soltarTenteio();
-        }
+        actions.soltarTenteio();
       }
       if (sim.kite.lineLength > 16) {
-        actions.recolherLinha(dt * 2.9);
+        const calmReelRate =
+          sim.kite.tension > 0.72
+            ? 0.58
+            : sim.kite.tension > 0.48
+              ? 0.92
+              : 1.24;
+        actions.recolherLinha(dt * calmReelRate);
       }
     } else {
       const leadSec = 0.48;
@@ -3623,6 +3649,29 @@ export function stepBotSim(
       sim.combatTargetTilt ?? targetSide * computeSliceTiltMag(sim.combatCycleCount ?? 0);
     const bicoErr = wrapBicoErr(targetTilt);
 
+    // Anti-stall & multi-opponent strategy tracking:
+    // If an approach stalls without closing crossing distance, switch strategy (give line / reel in / lateral tenteio)
+    const prevBestSeg = sim.combatBestSegDist ?? chosenSegDist;
+    if (inCruzoNow || chosenSegDist < prevBestSeg - 0.9) {
+      sim.combatBestSegDist = chosenSegDist;
+      sim.combatStallTimer = 0;
+    } else {
+      sim.combatStallTimer = (sim.combatStallTimer ?? 0) + dt;
+    }
+    const stalledApproach = !inCruzoNow && (sim.combatStallTimer ?? 0) > 2.4;
+    const myPosToTargetX = activeTarget.kiteX - sim.kite.x;
+    const myPosToTargetZ = activeTarget.kiteZ - sim.kite.z;
+    const myToTargetLen = Math.hypot(myPosToTargetX, myPosToTargetZ) || 1;
+    const chasingHardUpwind =
+      !inCruzoNow &&
+      windSpd > 6.5 &&
+      (myPosToTargetX * windDirX + myPosToTargetZ * windDirZ) / myToTargetLen < -0.58;
+    sim.combatStrategyMode = isThreatened
+      ? 'defend'
+      : stalledApproach || chosenSinCross < 0.28 || chasingHardUpwind
+        ? 'reposition'
+        : 'attack';
+
     const switchCombatSubMode = (
       nextMode: BotCombatSubMode,
       nextSide: -1 | 1,
@@ -3689,6 +3738,18 @@ export function stepBotSim(
         } else if (needDescendToCross && cycle % 3 !== 0) {
           // Glide laterally downward toward the opponent's altitude instead of pulling upward
           switchCombatSubMode('tenteio_lateral', sideToOpp, 0.28 + rand01(0.5) * 0.16);
+        } else if (stalledApproach && sim.kite.lineLength < combatLineCap - 3.0) {
+          // Approach stalled: reset the angle by releasing or reeling line instead of repeating useless pulls
+          sim.combatStallTimer = 0;
+          sim.combatBestSegDist = chosenSegDist + 2.0;
+          if (sim.kite.lineLength > 48 && (cycle % 2 === 0 || chasingHardUpwind)) {
+            switchCombatSubMode('recolher_ajuste', (targetSide * -1) as -1 | 1, 0.45 + rand01(0.9) * 0.3);
+          } else {
+            switchCombatSubMode('soltar_linha', (targetSide * -1) as -1 | 1, 0.38 + rand01(0.6) * 0.25);
+          }
+        } else if (chasingHardUpwind && sim.kite.tension > 0.78 && !oppVulnerable && sim.kite.lineLength < combatLineCap - 2.0) {
+          // Avoid pulling endlessly against strong wind without a crossing angle
+          switchCombatSubMode('soltar_linha', sideToOpp, 0.26 + rand01(0.5) * 0.16);
         } else {
           // Vary pull intensity/duration: longer bursts inside active cruzo so strongPullBot finishes the cut
           const patternScale = attackPattern === 0 ? 0.78 : attackPattern === 1 ? 1.24 : 1.04;
@@ -4852,6 +4913,10 @@ export function stepBotVsCutKiteAparo(
     | 'rabiola'
     | 'kite_body'
     | 'trailing_line';
+  const actualBotReelVel = holder.botKite.reelVelocity ?? 0;
+  const botReelingNow = actualBotReelVel > 0.08;
+  const botLettingOutNow =
+    actualBotReelVel < -0.05 || (holder.botKite.letOutSlack ?? 0) > 0.05;
   const pivotRes = stepHookedKiteAroundLinePivot({
     cut,
     linePositions: holder.linePositions,
@@ -4863,10 +4928,10 @@ export function stepBotVsCutKiteAparo(
     wind: botWind,
     knotVel,
     ownerPulling: Boolean(holder.botKite.isPulling),
-    ownerReelingIn: true,
-    ownerLettingOut: false,
-    ownerTension: holder.botKite.tension ?? 0.55,
-    ownerReelVelocity: Math.max(1.8, holder.botKite.reelVelocity ?? 1.8),
+    ownerReelingIn: botReelingNow,
+    ownerLettingOut: botLettingOutNow,
+    ownerTension: holder.botKite.tension ?? 0.38,
+    ownerReelVelocity: Math.max(0, actualBotReelVel),
     ownerSpinning: Boolean(holder.botKite.isSpinning),
     ownerAngDelta: Math.abs(holder.botKite.bicoAngVel ?? 0) * safeDt * 0.45,
     elapsedSec: activeLink.elapsedSec,
@@ -6938,9 +7003,7 @@ export class KiteBotWorldManager {
       resetMultiCruzoState(this.multiCruzo);
       resetMultiRabiolaSnagState(this.multiRabiolaSnag);
       this.playerRabiolaPairs.clear();
-      for (let i = 0; i < this.cutKites.length; i++) {
-        this.cutKites[i].state.hookedToPlayer = false;
-      }
+      this.releaseAllPlayerHookedCutKites();
     }
 
     // 2c. Bot-vs-Bot Real Line Cruzo & Rabiola Picotada across Bairro & Favela
@@ -7239,7 +7302,19 @@ export class KiteBotWorldManager {
 
       const hookedSlot = snagSlotByCutId.get(c.state.cutId) ?? null;
       const isHookedCutKite = Boolean(hookedSlot);
+      const wasHookedToPlayer = Boolean(c.state.hookedToPlayer);
       c.state.hookedToPlayer = isHookedCutKite;
+      if (!isHookedCutKite && wasHookedToPlayer && !c.state.hookedToBotId) {
+        c.state.isAparada = false;
+        c.state.isAvoada = !c.state.hasLanded && !c.state.collected;
+        c.state.hookPivotPoint = null;
+        c.state.hookLineTangent = null;
+        c.state.hookSlideSpeed = 0;
+        c.state.hookSpinOmega = 0;
+        c.state.parentAnchor = null;
+        c.state.emboloteiraFactor = 0;
+        c.state.emboloteiraAnchorWorld = null;
+      }
 
       const cutObsIndex = this.getEffectiveObstacleIndex();
       const hasRabForSnag = Boolean(
@@ -8232,6 +8307,27 @@ export class KiteBotWorldManager {
       trailingLine,
     });
     return cutState;
+  }
+
+  public releaseAllPlayerHookedCutKites(): void {
+    resetMultiRabiolaSnagState(this.multiRabiolaSnag);
+    for (let i = 0; i < this.cutKites.length; i++) {
+      const st = this.cutKites[i].state;
+      if (st.hookedToPlayer) {
+        st.hookedToPlayer = false;
+        if (!st.hookedToBotId) {
+          st.isAparada = false;
+          st.isAvoada = !st.hasLanded && !st.collected;
+          st.hookPivotPoint = null;
+          st.hookLineTangent = null;
+          st.hookSlideSpeed = 0;
+          st.hookSpinOmega = 0;
+          st.parentAnchor = null;
+          st.emboloteiraFactor = 0;
+          st.emboloteiraAnchorWorld = null;
+        }
+      }
+    }
   }
 
   public spawnCutKiteFromPlayer(params: {

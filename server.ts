@@ -400,7 +400,16 @@ async function startServer(): Promise<void> {
       res.status(206);
       res.setHeader('Content-Range', `bytes ${start}-${boundedEnd}/${totalSize}`);
       res.setHeader('Content-Length', String(chunkSize));
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
       const stream = fs.createReadStream(audioPath, { start, end: boundedEnd });
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          stream.destroy();
+        }
+      });
       stream.on('error', () => {
         if (!res.headersSent) res.status(500);
         res.end();
@@ -417,6 +426,11 @@ async function startServer(): Promise<void> {
       return;
     }
     const stream = fs.createReadStream(audioPath);
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        stream.destroy();
+      }
+    });
     stream.on('error', () => {
       if (!res.headersSent) res.status(500);
       res.end();

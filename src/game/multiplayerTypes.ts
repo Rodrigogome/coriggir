@@ -34,6 +34,12 @@ export const MULTIPLAYER_MAPS: MultiplayerMapOption[] = [
     subtitle: 'Campo de festival com céu aberto para grandes disputas',
     kiteRuleNote: 'Todas as pipas liberadas',
   },
+  {
+    id: 'morros_estrada',
+    name: 'Morros',
+    subtitle: 'Morros rurais, estrada de terra e pipas presas nos fios e árvores',
+    kiteRuleNote: 'Todas as pipas liberadas',
+  },
 ];
 
 export function getMultiplayerMapName(mapId: PlayableMapId): string {

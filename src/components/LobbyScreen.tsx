@@ -57,14 +57,15 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
       onTouchEnd={onUserGesture}
       className="fixed inset-0 z-20 flex flex-col justify-between p-4 sm:p-10 [@media(max-height:500px)]:p-3 bg-[#0F1E33] overflow-hidden safe-area-pad"
     >
-      {/* Exact User-Provided Lobby Background Image (undistorted cover framing across resolutions) */}
+      {/* Official Lobby Background Image (undistorted full-bleed cover across PC and mobile) */}
       <img
         src={LOBBY_BACKGROUND_IMAGE}
         alt=""
         aria-hidden="true"
         data-testid="lobby-background-image"
+        loading="eager"
         decoding="async"
-        className="absolute inset-0 w-full h-full object-cover object-[76%_50%] sm:object-[66%_50%] lg:object-center select-none pointer-events-none"
+        className="absolute inset-0 w-full h-full object-cover object-center select-none pointer-events-none"
       />
 
       {/* Targeted left-side & footer contrast scrims (keeps character, kite, spool & wall bright) */}

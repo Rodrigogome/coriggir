@@ -1179,4 +1179,128 @@ test('8. Lobby music handles Bairro + Favela, Canavial de Pipão, and Festival r
   }
 });
 
+test('9. Lobby music supports Morros round-trip, stays independent from SFX, and guards paused-after-play edge cases', async () => {
+  const { computeEffectiveAudioGains } = await import('./gameSettings.ts');
+  const defaults = createDefaultGameSettings();
+
+  // Independent volume control between lobby music and game SFX
+  const onlyMusic = { ...defaults, musicEnabled: true, musicVolume: 60, sfxVolume: 0 };
+  assert.ok(computeLobbyMusicVolume(onlyMusic) > 0.55);
+  assert.equal(computeEffectiveAudioGains(onlyMusic).sfx, 0);
+
+  const onlySfx = { ...defaults, musicEnabled: false, musicVolume: 60, sfxVolume: 85 };
+  assert.equal(computeLobbyMusicVolume(onlySfx), 0);
+  assert.ok(computeEffectiveAudioGains(onlySfx).sfx > 0.8);
+
+  const g = globalThis as unknown as Record<string, unknown>;
+  const prevWindow = g.window;
+  const prevAudio = g.Audio;
+  let rafIdCounter = 0;
+  const rafQueue = new Map<number, (now: number) => void>();
+  let resolvePlay: (() => void) | null = null;
+  let playCalls = 0;
+  let pauseOnResolve = true;
+  const created: MockAudio[] = [];
+
+  class MockAudio {
+    public src: string;
+    public loop = false;
+    public preload = 'auto';
+    public volume = 0;
+    public muted = false;
+    public paused = true;
+    public currentTime = 0;
+    public error: null = null;
+    constructor(src: string) {
+      this.src = src;
+      created.push(this);
+    }
+    addEventListener() {}
+    removeAttribute() {}
+    load() {}
+    play() {
+      playCalls += 1;
+      if (pauseOnResolve) {
+        return new Promise<void>((res) => {
+          resolvePlay = () => {
+            this.paused = true;
+            res();
+          };
+        });
+      }
+      this.paused = false;
+      return Promise.resolve();
+    }
+    pause() {
+      this.paused = true;
+    }
+  }
+
+  g.window = {
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    requestAnimationFrame: (cb: (now: number) => void) => {
+      const id = ++rafIdCounter;
+      rafQueue.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id: number) => {
+      rafQueue.delete(id);
+    },
+  };
+  g.Audio = MockAudio;
+
+  const flushRaf = () => {
+    const callbacks = Array.from(rafQueue.entries());
+    rafQueue.clear();
+    const farFutureMs = performance.now() + 2500;
+    for (const [, cb] of callbacks) cb(farFutureMs);
+  };
+
+  const ctrl = new LobbyMusicController();
+  try {
+    // Edge case 1: play() resolves while element remains paused -> no infinite recursion
+    ctrl.sync('lobby', defaults);
+    const finishPausedPlay = resolvePlay as (() => void) | null;
+    assert.ok(finishPausedPlay);
+    finishPausedPlay();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(playCalls, 1, 'Must not recurse infinitely if play() resolves while paused');
+    assert.equal(ctrl.isAwaitingGesture(), true);
+
+    // Recovery on gesture -> plays normally and survives Morros transition
+    pauseOnResolve = false;
+    ctrl.unlockFromGesture();
+    await Promise.resolve();
+    await Promise.resolve();
+    flushRaf();
+    assert.equal(ctrl.isPlaying(), true);
+    assert.equal(created.length, 1);
+
+    // Enter Morros map -> fades out to 0, pauses, resets to 0
+    created[0].currentTime = 33;
+    ctrl.sync('map_loading', defaults);
+    ctrl.sync('playing', defaults);
+    flushRaf();
+    assert.equal(created[0].volume, 0);
+    assert.equal(created[0].paused, true);
+    assert.equal(created[0].currentTime, 0);
+
+    // Return to lobby -> resumes from 0 without duplicating Audio element
+    ctrl.sync('lobby', defaults);
+    await Promise.resolve();
+    await Promise.resolve();
+    flushRaf();
+    assert.equal(ctrl.isPlaying(), true);
+    assert.equal(created[0].loop, true);
+    assert.equal(created.length, 1);
+  } finally {
+    ctrl.dispose();
+    rafQueue.clear();
+    g.window = prevWindow;
+    g.Audio = prevAudio;
+  }
+});
+
 

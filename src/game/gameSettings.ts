@@ -866,7 +866,7 @@ export const MAP_DEFINITIONS: readonly PlayableMapDefinition[] = [
   },
   {
     id: 'pipao_rabioludo',
-    name: 'Canavial de Pipão',
+    name: 'Canavial de Canas',
     subtitle: 'Entre no canavial e encontre os pipões perdidos!',
     regionLabel: 'Área Aberta · Estradas de Terra · Canavial Gigante',
     description:
@@ -894,6 +894,21 @@ export const MAP_DEFINITIONS: readonly PlayableMapDefinition[] = [
       'Dica: Segure o botão esquerdo do mouse para dar puxão e use o direito para girar no desbique!',
     ],
   },
+  {
+    id: 'morros_estrada',
+    name: 'Morros',
+    subtitle: 'Voe pelos morros rurais e explore a estrada de chão cheia de pipas presas!',
+    regionLabel: 'Morros · Estrada de Terra · Vale Rural',
+    description:
+      'Ambiente rural brasileiro com morros variados, vale aberto para empinar, estrada de terra batida pintada no relevo, postes, árvores e pipas decorativas presas ao vento.',
+    tips: [
+      'Dica: Suba nas encostas dos morros para enxergar o vale e pegar ventos mais altos!',
+      'Dica: Repare nas pipas presas nos fios e árvores — cada uma tem rabiola e movimento de vento reais!',
+      'Dica: O Vale dos Ventos entre os morros é amplo e livre de fios para empinar com segurança!',
+      'Dica: Use o Editor F10 para adicionar casas, árvores, postes ou bots no cenário rural!',
+      'Dica: Explore a estrada de terra e a bifurcação sul entre as propriedades rurais!',
+    ],
+  },
 ];
 
 export const INITIAL_LOADING_TIPS: readonly string[] = [
@@ -905,13 +920,14 @@ export const INITIAL_LOADING_TIPS: readonly string[] = [
 ];
 
 export const MAP_PREVIEW_IMAGES: Record<PlayableMapId, string> = {
-  bairro_livre: '/assets/aistudio/Captura_de_tela_2026-12-07_180206_cb794eb5.png',
-  pipao_rabioludo: '/assets/aistudio/Captura_de_tela_2026-12-07_180249_b66de914.png',
-  festival: '/assets/aistudio/Captura_de_tela_2026-12-13_094823_348a59ff.png',
+  bairro_livre: '/assets/maps/mapa-bairro-favela.jpg',
+  pipao_rabioludo: '/assets/maps/mapa-canavial.jpg',
+  festival: '/assets/maps/mapa-festival.jpg',
+  morros_estrada: '/assets/maps/mapa-morros.jpg',
 };
 
 export const LOBBY_BACKGROUND_IMAGE =
-  '/assets/aistudio/Remover_menus_e_nomes_da_2e55555d_2K_bb59329a.jpg';
+  '/assets/aistudio/image_d7c2b767_d1cb8f2a.jpg';
 
 export const LOBBY_MUSIC_URL = '/assets/aistudio/Rei_da_Pipa_3D_8acbd7b8.wav';
 
@@ -936,6 +952,14 @@ export function getMapSpawnPoint(mapId: PlayableMapId): MapSpawnPoint {
       x: 0,
       z: 2718,
       yaw: Math.PI,
+      pitch: 0.08,
+    };
+  }
+  if (mapId === 'morros_estrada') {
+    return {
+      x: 1760,
+      z: 118,
+      yaw: 0.24,
       pitch: 0.08,
     };
   }

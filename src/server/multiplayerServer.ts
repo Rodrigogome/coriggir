@@ -207,7 +207,12 @@ export interface MultiplayerController {
 }
 
 function isPlayableMapId(v: unknown): v is PlayableMapId {
-  return v === 'bairro_livre' || v === 'pipao_rabioludo' || v === 'festival';
+  return (
+    v === 'bairro_livre' ||
+    v === 'pipao_rabioludo' ||
+    v === 'festival' ||
+    v === 'morros_estrada'
+  );
 }
 
 function sanitizeUsername(raw: unknown): string {

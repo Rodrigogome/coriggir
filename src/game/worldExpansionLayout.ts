@@ -11,6 +11,10 @@ import {
   isPipaoRabioludoDomain,
   pipaoRabioludoTerrainHeightAt,
 } from './pipaoRabioludoLayout';
+import {
+  isMorrosEstradaDomain,
+  morrosEstradaHeightAt,
+} from './morrosEstradaLayout';
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -320,6 +324,9 @@ export function expandedBaseTerrainHeightAt(
   z: number,
   morroTerrainFn: (px: number, pz: number) => number,
 ): number {
+  if (isMorrosEstradaDomain(x, z)) {
+    return morrosEstradaHeightAt(x, z);
+  }
   if (z <= 96) {
     return morroTerrainFn(x, z);
   }

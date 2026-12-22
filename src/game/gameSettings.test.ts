@@ -119,28 +119,25 @@ test('Target pixel ratio caps safely for software GL and resolution presets', ()
   assert.equal(computeTargetPixelRatio('nativa', 'alta', 1440, 900, 2, false), 2);
 });
 
-test('Map definitions contain Bairro + Favela, Canavial de Pipão, and Festival with clean assets and valid spawns', () => {
-  assert.equal(MAP_DEFINITIONS.length, 3);
+test('Map definitions contain Bairro + Favela, Canavial de Canas, Festival, and Morros with official assets and valid spawns', () => {
+  assert.equal(MAP_DEFINITIONS.length, 4);
   assert.deepEqual(
     MAP_DEFINITIONS.map((m) => m.id),
-    ['bairro_livre', 'pipao_rabioludo', 'festival'],
+    ['bairro_livre', 'pipao_rabioludo', 'festival', 'morros_estrada'],
   );
-  assert.ok(MAP_PREVIEW_IMAGES.bairro_livre.startsWith('/assets/'));
-  assert.ok(MAP_PREVIEW_IMAGES.pipao_rabioludo.startsWith('/assets/'));
-  assert.equal(
-    MAP_PREVIEW_IMAGES.festival,
-    '/assets/aistudio/Captura_de_tela_2026-12-13_094823_348a59ff.png',
-  );
-  assert.ok(
-    fs.existsSync(
-      path.join(process.cwd(), 'public', MAP_PREVIEW_IMAGES.festival.replace(/^\//, '')),
-    ),
-    'Festival preview image file must exist inside public/',
-  );
-  assert.ok(!MAP_PREVIEW_IMAGES.bairro_livre.includes('bairro_c7fb36da'));
+  assert.equal(MAP_PREVIEW_IMAGES.bairro_livre, '/assets/maps/mapa-bairro-favela.jpg');
+  assert.equal(MAP_PREVIEW_IMAGES.pipao_rabioludo, '/assets/maps/mapa-canavial.jpg');
+  assert.equal(MAP_PREVIEW_IMAGES.festival, '/assets/maps/mapa-festival.jpg');
+  assert.equal(MAP_PREVIEW_IMAGES.morros_estrada, '/assets/maps/mapa-morros.jpg');
+  for (const imgPath of Object.values(MAP_PREVIEW_IMAGES)) {
+    assert.ok(
+      fs.existsSync(path.join(process.cwd(), 'public', imgPath.replace(/^\//, ''))),
+      `Official map preview image must exist inside public/: ${imgPath}`,
+    );
+  }
   assert.equal(
     LOBBY_BACKGROUND_IMAGE,
-    '/assets/aistudio/Remover_menus_e_nomes_da_2e55555d_2K_bb59329a.jpg',
+    '/assets/aistudio/image_d7c2b767_d1cb8f2a.jpg',
   );
   assert.ok(
     fs.existsSync(path.join(process.cwd(), 'public', LOBBY_BACKGROUND_IMAGE.replace(/^\//, ''))),
@@ -153,12 +150,16 @@ test('Map definitions contain Bairro + Favela, Canavial de Pipão, and Festival 
   assert.ok(bairro.tips.length >= 3);
 
   const pipao = getMapDefinition('pipao_rabioludo');
-  assert.equal(pipao.name, 'Canavial de Pipão');
+  assert.equal(pipao.name, 'Canavial de Canas');
   assert.ok(pipao.tips.length >= 3);
 
   const festival = getMapDefinition('festival');
   assert.equal(festival.name, 'Festival');
   assert.ok(festival.tips.length >= 3);
+
+  const morros = getMapDefinition('morros_estrada');
+  assert.equal(morros.name, 'Morros');
+  assert.ok(morros.tips.length >= 3);
 
   const bairroSpawn = getMapSpawnPoint('bairro_livre');
   assert.equal(bairroSpawn.x, 2.0);

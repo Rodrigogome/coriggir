@@ -36,6 +36,7 @@ const ALL_MAP_IDS: readonly PlayableMapId[] = [
   'bairro_livre',
   'pipao_rabioludo',
   'festival',
+  'morros_estrada',
 ];
 
 function loadLiveWorldMapOrDefault() {
@@ -48,19 +49,20 @@ function loadLiveWorldMapOrDefault() {
   return buildDefaultWorldMap();
 }
 
-test('Selector exposes exactly 3 maps with distinct assets and valid spawn anchors', () => {
+test('Selector exposes all 4 maps with distinct assets and valid spawn anchors', () => {
   assert.deepEqual(
     MAP_DEFINITIONS.map((m) => m.id),
-    ['bairro_livre', 'pipao_rabioludo', 'festival'],
+    ['bairro_livre', 'pipao_rabioludo', 'festival', 'morros_estrada'],
   );
   assert.equal(MAP_DEFINITIONS[0].name, 'Bairro + Favela');
-  assert.equal(MAP_DEFINITIONS[1].name, 'Canavial de Pipão');
+  assert.equal(MAP_DEFINITIONS[1].name, 'Canavial de Canas');
   assert.equal(MAP_DEFINITIONS[2].name, 'Festival');
+  assert.equal(MAP_DEFINITIONS[3].name, 'Morros');
 
-  assert.equal(
-    MAP_PREVIEW_IMAGES.festival,
-    '/assets/aistudio/Captura_de_tela_2026-12-13_094823_348a59ff.png',
-  );
+  assert.equal(MAP_PREVIEW_IMAGES.bairro_livre, '/assets/maps/mapa-bairro-favela.jpg');
+  assert.equal(MAP_PREVIEW_IMAGES.pipao_rabioludo, '/assets/maps/mapa-canavial.jpg');
+  assert.equal(MAP_PREVIEW_IMAGES.festival, '/assets/maps/mapa-festival.jpg');
+  assert.equal(MAP_PREVIEW_IMAGES.morros_estrada, '/assets/maps/mapa-morros.jpg');
   assert.notEqual(MAP_PREVIEW_IMAGES.festival, MAP_PREVIEW_IMAGES.bairro_livre);
   assert.notEqual(MAP_PREVIEW_IMAGES.festival, MAP_PREVIEW_IMAGES.pipao_rabioludo);
 
@@ -86,10 +88,11 @@ test('Terrain chunk partitioning isolates each map strictly below full-world 224
     bairro_livre: 0,
     pipao_rabioludo: 0,
     festival: 0,
+    morros_estrada: 0,
   };
 
-  for (let row = 0; row < 16; row++) {
-    for (let col = 0; col < 14; col++) {
+  for (let row = -2; row < 16; row++) {
+    for (let col = 0; col <= 16; col++) {
       for (const mapId of ALL_MAP_IDS) {
         if (isTerrainChunkInMap(row, col, mapId)) {
           counts[mapId] += 1;
@@ -101,15 +104,28 @@ test('Terrain chunk partitioning isolates each map strictly below full-world 224
   assert.equal(counts.bairro_livre, 24);
   assert.equal(counts.festival, 35);
   assert.equal(counts.pipao_rabioludo, 100);
+  assert.equal(counts.morros_estrada, 77);
   for (const mapId of ALL_MAP_IDS) {
     assert.ok(counts[mapId] > 0 && counts[mapId] < 224);
   }
-  // Bairro and Festival share zero terrain chunks
-  for (let row = 0; row < 16; row++) {
-    for (let col = 0; col < 14; col++) {
+  // Bairro, Festival, and Morros share zero terrain chunks
+  for (let row = -2; row < 16; row++) {
+    for (let col = 0; col <= 16; col++) {
       assert.ok(
         !(isTerrainChunkInMap(row, col, 'bairro_livre') && isTerrainChunkInMap(row, col, 'festival')),
         `Bairro and Festival must not overlap on chunk (${row},${col})`,
+      );
+      assert.ok(
+        !(isTerrainChunkInMap(row, col, 'morros_estrada') && isTerrainChunkInMap(row, col, 'bairro_livre')),
+        `Morros and Bairro must not overlap on chunk (${row},${col})`,
+      );
+      assert.ok(
+        !(isTerrainChunkInMap(row, col, 'morros_estrada') && isTerrainChunkInMap(row, col, 'festival')),
+        `Morros and Festival must not overlap on chunk (${row},${col})`,
+      );
+      assert.ok(
+        !(isTerrainChunkInMap(row, col, 'morros_estrada') && isTerrainChunkInMap(row, col, 'pipao_rabioludo')),
+        `Morros and Pipão must not overlap on chunk (${row},${col})`,
       );
     }
   }
@@ -220,6 +236,7 @@ test('mergeMapEditsIntoFullDocument persists F10 edits to one map without touchi
 test('Editor teleport presets and camera bounds match active map only', () => {
   assert.deepEqual(getMapEditorTeleports('festival'), ['festival', 'mata', 'player']);
   assert.deepEqual(getMapEditorTeleports('pipao_rabioludo'), ['pipao', 'player']);
+  assert.deepEqual(getMapEditorTeleports('morros_estrada'), ['morros', 'player']);
   assert.deepEqual(getMapEditorTeleports('bairro_livre'), [
     'bairro',
     'favela',

@@ -2,6 +2,7 @@ import type { PlayerState } from './types';
 import type { LineObstacleContact } from './kiteLine';
 import type { KiteCustomizationConfig, KiteModelId } from './kiteCustomization';
 import type { ObstacleSnagBy, ObstacleSnagHit, ObstacleSnagKind } from './obstacleSnag';
+import { MORROS_WIND_CONFIG } from './morrosEstradaLayout.ts';
 
 // =============================================================================
 // VARIÁVEIS CONFIGURÁVEIS — EMBOLADA, EMBOLOTEIRA E VENTO (Jogador e Bots)
@@ -534,6 +535,36 @@ export function evaluateWindFieldAt(
     const pipaoWindZ = 0.65 + gustCross;
     windX = baseWindX + (pipaoWindX - baseWindX) * pipaoWeight;
     windZ = baseWindZ + (pipaoWindZ - baseWindZ) * pipaoWeight;
+  }
+
+  // Smooth regional blend into Morros e Estrada de Terra (x >= 1060, z < 880)
+  // Drives trees, palms, bushes, wild grass, snagged kites, rabiolas, player kites & bots coherently.
+  if (x > 920 && z < 900) {
+    const wx = smoothstep(920, 1080, x);
+    const wz = 1 - smoothstep(760, 900, z);
+    const morrosWeight = wx * wz;
+    if (morrosWeight > 0) {
+      const dirRad = (MORROS_WIND_CONFIG.directionDeg * Math.PI) / 180;
+      // Match getCompassInfo convention: 0° = North (-Z), 90° = East (+X), 73° = L (Rumo 73°)
+      const dirX = Math.sin(dirRad);
+      const dirZ = -Math.cos(dirRad);
+      const rightX = -dirZ;
+      const rightZ = dirX;
+      const gAmp = MORROS_WIND_CONFIG.gustAmpMs;
+      const cAmp = MORROS_WIND_CONFIG.crossGustAmpMs;
+      const alongSpeed =
+        MORROS_WIND_CONFIG.baseSpeedMs +
+        Math.sin(elapsedTime * 0.42) * gAmp * 0.64 +
+        Math.cos(elapsedTime * 1.08) * gAmp * 0.25 +
+        Math.sin(elapsedTime * 2.05 + 0.6) * gAmp * 0.11;
+      const crossGust =
+        Math.sin(elapsedTime * 0.31 + 0.9) * cAmp * 0.72 +
+        Math.cos(elapsedTime * 0.84 - 0.4) * cAmp * 0.28;
+      const morrosWindX = dirX * alongSpeed + rightX * crossGust;
+      const morrosWindZ = dirZ * alongSpeed + rightZ * crossGust;
+      windX = windX + (morrosWindX - windX) * morrosWeight;
+      windZ = windZ + (morrosWindZ - windZ) * morrosWeight;
+    }
   }
 
   const windMag = Math.hypot(windX, thermalUp, windZ);
@@ -1674,6 +1705,30 @@ export function stepKitePhysics(
   const activeHangingWeight = clamp(input.extraHangingWeight ?? kite.extraHangingWeight ?? 0, 0, 1.5);
   kite.extraHangingWeight = activeHangingWeight;
 
+  // Pre-compute action flags shared by sliced-tail rotation & lateral looping (player and bots)
+  const isReelingInNow = input.reelInSteps > 0 || kite.reelVelocity > 0.18;
+  const isLettingOutNow = letOutDelta > 0.005 || input.letOutSteps > 0 || kite.reelVelocity < -0.18;
+  const isFastDumpNow =
+    kite.reelVelocity < -2.2 ||
+    input.letOutSteps >= 3 ||
+    (kite.letOutSlack > 0.25 && isLettingOutNow);
+  const slicedTailMassInv = 1 / Math.sqrt(balanceProfile.massInertia);
+  const slicedTailLostFactor = rabLoss.allowLooseSpin
+    ? 1.0 + clamp((rabLoss.lostFraction - 0.85) / 0.15, 0, 1) * 0.42
+    : 1.0;
+  const slicedWindFactor = 0.72 + 0.58 * windNormAloft;
+  const slicedSpeedFactor = 0.82 + Math.min(0.48, relSpeed * 0.045);
+  const slicedTensionFactor = 0.78 + 0.52 * clamp(prevTension, 0, 1);
+  const slicedActionScale = input.isPulling
+    ? 1.24
+    : isReelingInNow
+      ? 1.18 + Math.min(0.28, Math.max(0, kite.reelVelocity) * 0.045)
+      : isFastDumpNow
+        ? 1.06 + Math.min(0.24, Math.abs(Math.min(0, kite.reelVelocity)) * 0.03)
+        : isLettingOutNow
+          ? 0.96
+          : 1.0;
+
   // 4. Direct State Machine:
   //    LMB PRESSED  => PUXÃO (lock bico cleanly, ramp line tension, accelerate smoothly along bico)
   //    LMB RELEASED => DESBIQUE (slack line; bico spins ONLY when RMB spin toggle is ON,
@@ -1693,7 +1748,10 @@ export function stepKitePhysics(
       // Transition into PUXÃO: lock bico direction cleanly & begin progressive tension ramp
       kite.lockedBicoAngle = kite.bicoAngle;
       kite.lockedTrimYaw = clamp(kite.diagonalTrimYaw, -0.14, 0.14);
-      kite.bicoAngVel = 0;
+      // Preserve real rotational momentum when tail is sliced/unstable so pulling never freezes the spin
+      if (!rabLoss.allowLooseSpin && rabLoss.instability <= 0.01) {
+        kite.bicoAngVel = 0;
+      }
       kite.desbiqueActive = false;
       kite.desbiqueSlack = 0;
       kite.puxaoHoldSec = 0;
@@ -1704,30 +1762,52 @@ export function stepKitePhysics(
     kite.isSpinning = Boolean(input.isSpinning);
     kite.desbiqueActive = false;
     if (rabLoss.allowLooseSpin) {
-      // >=85% rabiola lost: pulling accelerates the unruly circular spin (like real life), bounded to avoid wild snap
-      const pullInstabScale = (1.02 + 0.36 * windNormAloft) * (0.85 + 0.35 * clamp(prevTension, 0, 1));
-      const slipTorque =
-        ((kite.desbiqueSide * 1.85 +
-          Math.sin(elapsedTime * 3.8 + kite.bicoAngle * 0.5) * 1.45 +
-          Math.cos(elapsedTime * 2.3 + kite.yaw * 0.4) * 0.75) *
-          pullInstabScale) /
-        Math.sqrt(balanceProfile.massInertia);
-      kite.bicoAngVel = clamp(kite.bicoAngVel + (slipTorque - kite.bicoAngVel * 2.55) * dt, -3.1, 3.1);
+      // >=85% rabiola lost: pulling feeds tension & airspeed into fast unruly rotation (never stops spinning)
+      const spinDir =
+        kite.desbiquePulse > 0.3
+          ? kite.desbiqueSide >= 0
+            ? 1
+            : -1
+          : Math.abs(kite.bicoAngVel) > 0.85
+            ? Math.sign(kite.bicoAngVel)
+            : kite.desbiqueSide >= 0
+              ? 1
+              : -1;
+      const pullVortex =
+        0.84 +
+        0.16 * Math.sin(elapsedTime * 3.1 + kite.bicoAngle * 0.5) +
+        0.10 * Math.cos(elapsedTime * 1.85 + kite.yaw * 0.35);
+      const baseSpin = clamp(
+        5.35 *
+          slicedTailLostFactor *
+          slicedWindFactor *
+          slicedSpeedFactor *
+          slicedTensionFactor *
+          slicedActionScale *
+          slicedTailMassInv,
+        4.2,
+        8.2,
+      );
+      const aeroBias =
+        Math.sin(kite.bicoAngle) * 0.82 + crossWind * 0.18 + handLatVel * 0.16;
+      const pullTargetOmega = clamp(spinDir * baseSpin * pullVortex + aeroBias, -8.35, 8.35);
+      const spinAccel = (pullTargetOmega - kite.bicoAngVel) * (4.4 + slicedTensionFactor * 1.4);
+      kite.bicoAngVel = clamp(kite.bicoAngVel + spinAccel * dt, -8.35, 8.35);
       kite.bicoAngle = wrapAngle(kite.bicoAngle + kite.bicoAngVel * dt);
       kite.lockedBicoAngle = kite.bicoAngle;
     } else if (rabLoss.instability > 0.01) {
-      // 50%..85% rabiola lost: even while pulling, the kite loses balance and sways around its lock
+      // 50%..85% rabiola lost: even while pulling, the kite resists control and oscillates briskly
       const pullWobble =
-        (Math.sin(elapsedTime * (2.6 + rabLoss.instability * 1.7) + kite.yaw * 0.4) * 0.36 +
-          Math.cos(elapsedTime * 4.1) * 0.16) *
+        (Math.sin(elapsedTime * (3.2 + rabLoss.instability * 2.1) + kite.yaw * 0.4) * 0.44 +
+          Math.cos(elapsedTime * 4.8) * 0.20) *
         rabLoss.instability *
-        (0.65 + 0.4 * windNormAloft);
-      const targetPullAngle = clamp(kite.lockedBicoAngle + pullWobble, -1.08, 1.08);
+        (0.75 + 0.45 * windNormAloft);
+      const targetPullAngle = clamp(kite.lockedBicoAngle + pullWobble, -1.12, 1.12);
       const pullErr = wrapAngle(targetPullAngle - kite.bicoAngle);
       kite.bicoAngVel = clamp(
-        kite.bicoAngVel + (pullErr * 7.5 - kite.bicoAngVel * 4.2) * dt,
-        -2.2,
-        2.2,
+        kite.bicoAngVel + (pullErr * 9.0 - kite.bicoAngVel * 3.8) * dt,
+        -3.6,
+        3.6,
       );
       kite.bicoAngle = wrapAngle(kite.bicoAngle + kite.bicoAngVel * dt);
     } else {
@@ -1737,8 +1817,10 @@ export function stepKitePhysics(
   } else {
     // Left Button is RELEASED => DESBIQUE active (preserves slack line & low tension)
     if (kite.isPulling) {
-      // Released after Puxão: alternate tenteio bias based on actual tension & airspeed (never mechanical loop)
-      kite.desbiqueSide = kite.desbiqueSide >= 0 ? -1 : 1;
+      // Released after Puxão: alternate tenteio bias based on actual tension & airspeed (never fight loose-spin inertia)
+      if (!rabLoss.allowLooseSpin) {
+        kite.desbiqueSide = kite.desbiqueSide >= 0 ? -1 : 1;
+      }
       const pullEnergy = clamp(prevTension * 0.8 + Math.min(0.45, Math.hypot(kite.vx, kite.vy, kite.vz) * 0.025), 0.35, 1.0);
       kite.desbiquePulse = pullEnergy;
       enteredDesbique = true;
@@ -1754,34 +1836,53 @@ export function stepKitePhysics(
 
     if (wantsSpin) {
       // Snappy bico rotation physics for rapid curve changes and duel feints
+      // When tail is sliced (allowLooseSpin), player input influences direction without suppressing instability
       const targetSpin = kite.desbiqueSide * KITE_PHYSICS_CONSTANTS.desbiqueSpinSpeedRad;
       const gravityAssist = Math.sin(kite.bicoAngle) * 0.85;
       const windInfluence = crossWind * 0.16;
-      const desiredVel = targetSpin + gravityAssist + windInfluence;
-      const spinAccel = (desiredVel - kite.bicoAngVel) * 11.5;
-      kite.bicoAngVel += spinAccel * dt;
+      const instabCarry = rabLoss.allowLooseSpin
+        ? kite.desbiqueSide * 1.1 * slicedTailLostFactor * slicedWindFactor
+        : 0;
+      const desiredVel = clamp(targetSpin + gravityAssist + windInfluence + instabCarry, -8.35, 8.35);
+      const spinAccel = (desiredVel - kite.bicoAngVel) * (rabLoss.allowLooseSpin ? 8.2 : 11.5);
+      kite.bicoAngVel = clamp(kite.bicoAngVel + spinAccel * dt, -8.35, 8.35);
       kite.bicoAngle = wrapAngle(kite.bicoAngle + kite.bicoAngVel * dt);
     } else if (rabLoss.allowLooseSpin) {
-      // >= ~85% rabiola lost: organic rolling/banking rotation coupled to wind & remaining tail — bounded to avoid wild self-axis spinning
-      const missingTailBoost = rabLoss.lostFraction >= 0.98 ? 1.24 : 1.0;
-      const letOutEase = letOutDelta > 0.005 || kite.letOutSlack > 0.05 ? 0.72 : 1.0;
+      // >= ~85% rabiola lost: brisk physical rotation driven by missing tail, mass, wind, speed, tension,
+      // reel-in, let-out, and fast discharge — stays active across every player & bot action
+      const spinDir =
+        kite.desbiquePulse > 0.3
+          ? kite.desbiqueSide >= 0
+            ? 1
+            : -1
+          : Math.abs(kite.bicoAngVel) > 0.85
+            ? Math.sign(kite.bicoAngVel)
+            : kite.desbiqueSide >= 0
+              ? 1
+              : -1;
       const vortexMod =
-        0.66 +
-        0.34 * Math.sin(elapsedTime * 2.1 + kite.bicoAngle * 0.65) +
-        0.22 * Math.cos(elapsedTime * 1.25 + kite.yaw * 0.35);
-      const looseTarget =
-        (kite.desbiqueSide *
-          (2.25 + 0.95 * windNormAloft) *
-          missingTailBoost *
-          letOutEase *
-          vortexMod) /
-          Math.sqrt(balanceProfile.massInertia) +
-        Math.sin(kite.bicoAngle) * 0.62 +
-        crossWind * 0.14;
+        0.82 +
+        0.18 * Math.sin(elapsedTime * 2.7 + kite.bicoAngle * 0.45) +
+        0.12 * Math.cos(elapsedTime * 1.55 + kite.yaw * 0.35);
+      const baseSpin = clamp(
+        5.1 *
+          slicedTailLostFactor *
+          slicedWindFactor *
+          slicedSpeedFactor *
+          slicedTensionFactor *
+          slicedActionScale *
+          slicedTailMassInv,
+        4.0,
+        8.15,
+      );
+      const aeroBias =
+        Math.sin(kite.bicoAngle) * 0.78 + crossWind * 0.18 + handLatVel * 0.14;
+      const looseTarget = clamp(spinDir * baseSpin * vortexMod + aeroBias, -8.35, 8.35);
+      const spinResponse = 4.2 + windNormAloft * 0.9 + (isReelingInNow ? 0.8 : 0);
       kite.bicoAngVel = clamp(
-        kite.bicoAngVel + ((looseTarget - kite.bicoAngVel) * 3.8) * dt,
-        -3.05,
-        3.05,
+        kite.bicoAngVel + ((looseTarget - kite.bicoAngVel) * spinResponse) * dt,
+        -8.35,
+        8.35,
       );
       kite.bicoAngle = wrapAngle(kite.bicoAngle + kite.bicoAngVel * dt);
     } else {
@@ -1791,13 +1892,15 @@ export function stepKitePhysics(
       const voadaInstability = kite.isRecoveredVoada ? clamp(kite.voadaInstability ?? 0, 0, 1) : 0;
       const rabInstab = rabLoss.instability;
       const snakeRestAngle = snakeWave * balanceProfile.snakeSwayAmpRad;
+      const tailWindMod = 0.72 + 0.48 * windNormAloft;
       const tailWobbleAngle =
         rabInstab > 0
-          ? Math.sin(elapsedTime * (2.9 + rabInstab * 1.9) + kite.yaw * 0.4) *
-              (0.18 + rabInstab * 0.62) +
-            Math.cos(elapsedTime * 4.7) * (rabInstab * 0.24)
+          ? (Math.sin(elapsedTime * (2.9 + rabInstab * 1.9) + kite.yaw * 0.4) *
+              (0.24 + rabInstab * 0.72) +
+              Math.cos(elapsedTime * 4.7) * (rabInstab * 0.30)) *
+              tailWindMod
           : rabLoss.tipWobble > 0
-          ? Math.sin(elapsedTime * 2.8 + kite.yaw * 0.45) * rabLoss.tipWobble * 0.55
+          ? Math.sin(elapsedTime * 2.8 + kite.yaw * 0.45) * rabLoss.tipWobble * 0.78 * tailWindMod
           : 0;
       const voadaWobbleAngle = voadaInstability > 0 ? Math.sin(elapsedTime * 1.95) * voadaInstability * 0.32 : 0;
 
@@ -1821,7 +1924,7 @@ export function stepKitePhysics(
         usePlayerAero && overheadFactor > 0.05
           ? Math.sin(elapsedTime * 2.6 + kite.yaw * 0.7) * overheadFactor * 0.28
           : 0;
-      const baseRestClamp = rabInstab > 0 ? clamp(0.24 + rabInstab * 0.95, 0.24, 1.05) : Math.max(0.235, balanceProfile.snakeSwayAmpRad + 0.11);
+      const baseRestClamp = rabInstab > 0 ? clamp(0.28 + rabInstab * 0.88, 0.28, 1.12) : Math.max(0.235, balanceProfile.snakeSwayAmpRad + 0.11);
       const restClamp = Math.max(
         baseRestClamp,
         Math.abs(pullBankBias) + (usePlayerAero ? overheadFactor * 0.28 : 0),
@@ -1835,7 +1938,7 @@ export function stepKitePhysics(
       const controlLoss = clamp(activeEmbolada * 0.72 + wrapNorm * 0.34, 0, 0.85);
       const restoreGain =
         balanceProfile.restoringStiffness *
-        (1 - Math.max(voadaInstability * 0.62, rabInstab * 0.48)) *
+        (1 - Math.max(voadaInstability * 0.62, rabInstab * 0.54)) *
         (1 - overheadFactor * 0.38) *
         (1 - controlLoss);
       const emboloWobbleTorque =
@@ -1849,16 +1952,25 @@ export function stepKitePhysics(
         wrapNorm > 0.12
           ? Math.sign(wrapTurns) * wrapNorm * (0.95 + Math.sin(elapsedTime * 3.1) * 0.55)
           : 0;
+      const tensionDriftMod = 0.75 + 0.55 * clamp(kite.tension, 0, 1);
       const wobbleTorque =
         (voadaInstability > 0.05
           ? kite.desbiqueSide * voadaInstability * (1.25 + Math.sin(elapsedTime * 4.4) * 0.95)
           : rabInstab > 0.04
-          ? Math.sin(elapsedTime * (3.6 + rabInstab * 2.2)) * rabInstab * 2.4 / Math.sqrt(balanceProfile.massInertia)
+          ? ((Math.sin(elapsedTime * (3.6 + rabInstab * 2.2)) * rabInstab * 3.1 +
+              kite.desbiqueSide * rabInstab * 0.85) *
+              tailWindMod *
+              tensionDriftMod) /
+            Math.sqrt(balanceProfile.massInertia)
           : 0) +
         emboloWobbleTorque +
         wrapWobbleTorque;
       const dampGain = balanceProfile.rotationalDamping * (1 - rabInstab * 0.22 - activeEmbolada * 0.28);
-      kite.bicoAngVel += (angleErr * restoreGain + wobbleTorque - kite.bicoAngVel * dampGain) * dt;
+      kite.bicoAngVel = clamp(
+        kite.bicoAngVel + (angleErr * restoreGain + wobbleTorque - kite.bicoAngVel * dampGain) * dt,
+        -8.2,
+        8.2,
+      );
       kite.bicoAngle = wrapAngle(kite.bicoAngle + kite.bicoAngVel * dt);
 
       // Before ~85% rabiola loss (and when RMB spin is off & not embolada), keep kite from spinning uncontrollably 360°
@@ -1952,9 +2064,9 @@ export function stepKitePhysics(
       0.12,
     );
     const targetPitch = clamp(
-      clampedElev * 0.68 + 0.08 + pullAttackBias,
+      clampedElev * 0.71 + 0.08 + pullAttackBias,
       0.10,
-      1.08,
+      1.10,
     );
     kite.pitch += (targetPitch - kite.pitch) * (1 - Math.exp(-15.0 * dt));
   } else {
@@ -2027,7 +2139,7 @@ export function stepKitePhysics(
 
     // Smoothly damped aerodynamic roll tracking bicoAngle (returns upright toward 0 when calm)
     const rollErr = wrapAngle(-kite.bicoAngle - kite.roll);
-    const rollTrackSpeed = kite.isSpinning ? 30.0 : 18.0;
+    const rollTrackSpeed = kite.isSpinning || rabLoss.allowLooseSpin ? 28.0 : 18.0;
     kite.roll = wrapAngle(kite.roll + rollErr * (1 - Math.exp(-rollTrackSpeed * dt)));
   }
 
@@ -2189,8 +2301,10 @@ export function stepKitePhysics(
       rabUpZ = 0;
     }
 
-    const completeTailLoss = rabLoss.lostFraction >= 0.98 ? 1.28 : rabLoss.allowLooseSpin ? 1.12 : 1.0;
-    const loopFreq = 1.6 + rabLoss.instability * 0.95 + 0.22 * windNormAloft;
+    const completeTailLoss = rabLoss.lostFraction >= 0.98 ? 1.38 : rabLoss.allowLooseSpin ? 1.18 : 1.0;
+    const loopFreq = rabLoss.allowLooseSpin
+      ? 2.25 + rabLoss.instability * 1.35 + 0.30 * windNormAloft
+      : 1.75 + rabLoss.instability * 1.05 + 0.24 * windNormAloft;
     const loopPhase = elapsedTime * loopFreq + kite.yaw * 0.45 + (kite.desbiqueSide >= 0 ? 0 : Math.PI);
     const orbitRight =
       Math.cos(loopPhase) + 0.36 * Math.sin(loopPhase * 1.73 + 0.65);
@@ -2202,15 +2316,19 @@ export function stepKitePhysics(
       (0.72 + Math.min(0.52, relSpeed * 0.042));
     const pullKeepFactor = rabLoss.allowLooseSpin
       ? kite.isPulling
-        ? 1.32
-        : letOutDelta > 0.005 || kite.letOutSlack > 0.05
-          ? 0.72
-          : 1.0
+        ? 1.36
+        : isReelingInNow
+          ? 1.24
+          : isFastDumpNow
+            ? 1.12
+            : isLettingOutNow
+              ? 0.96
+              : 1.06
       : kite.isPulling
-        ? 0.78
+        ? 0.92
         : 1.0;
     const loopAccel =
-      rabLoss.instability * completeTailLoss * aeroDrive * pullKeepFactor * 4.4 /
+      rabLoss.instability * completeTailLoss * aeroDrive * pullKeepFactor * 4.8 /
       Math.sqrt(balanceProfile.massInertia);
 
     ax += rightX * orbitRight * loopAccel + rabUpX * orbitUp * loopAccel * 0.78;
@@ -2274,10 +2392,11 @@ export function stepKitePhysics(
   ay -= kite.vy * effectiveDrag + sideVy * crossDampExtra;
   az -= kite.vz * effectiveDrag + sideVz * crossDampExtra;
 
-  // Organic spatially-varying wind eddy turbulence & gentle buoyant thermal sway
+  // Organic spatially-varying 3D wind eddy turbulence & gentle buoyant thermal sway
   const eddyX = kite.x * 0.06 + kite.z * 0.04;
-  ax += Math.sin(elapsedTime * 1.15 + eddyX) * 0.68 + Math.cos(elapsedTime * 2.4 + eddyX * 0.7) * 0.26;
-  ay += Math.cos(elapsedTime * 1.45 + eddyX * 0.5) * 0.32 + Math.sin(elapsedTime * 2.35) * 0.14;
+  ax += Math.sin(elapsedTime * 1.15 + eddyX) * 0.58 + Math.cos(elapsedTime * 2.4 + eddyX * 0.7) * 0.24;
+  ay += Math.cos(elapsedTime * 1.45 + eddyX * 0.5) * 0.30 + Math.sin(elapsedTime * 2.35) * 0.14;
+  az += Math.sin(elapsedTime * 0.96 - eddyX * 0.85) * 0.42 + Math.cos(elapsedTime * 2.05 + eddyX * 0.5) * 0.18;
 
   // Progressive reeling pulls the kite smoothly along the line toward the player (or contact bend when draped)
   if (kite.reelVelocity > 0.05) {
@@ -2354,7 +2473,7 @@ export function stepKitePhysics(
     );
   }
 
-  // Smoothly blend slack (tightens cleanly when Puxão engages, relaxes organically on release)
+  // Smoothly blend slack (locks taut on Puxão while visual cotton line eases in kiteLine.ts, relaxes organically on release)
   if (kite.isPulling) {
     kite.desbiqueSlack = 0;
   } else {
@@ -2375,7 +2494,12 @@ export function stepKitePhysics(
       modelTuning.maxSpeedMult
     : (19.0 + sailAlpha * 11.0) * modelTuning.maxSpeedMult;
   if (speed > maxSpeed) {
-    const inv = maxSpeed / speed;
+    const hardCap = Math.max(maxSpeed, 44.0 * modelTuning.maxSpeedMult);
+    const excess = speed - maxSpeed;
+    const targetSpeed = kite.isPulling
+      ? maxSpeed
+      : Math.min(hardCap, maxSpeed + excess * Math.exp(-8.5 * dt));
+    const inv = targetSpeed / speed;
     kite.vx *= inv;
     kite.vy *= inv;
     kite.vz *= inv;
@@ -2435,7 +2559,8 @@ export function stepKitePhysics(
     }
     const radialVel = (kite.vx * sdx + kite.vy * sdy + kite.vz * sdz) / sDist;
     if (radialVel > 1.5 && !kite.desbiqueActive) {
-      const resist = Math.min(radialVel, radialVel * 0.42 * drag);
+      const resistFrac = 1 - Math.exp(-26.0 * drag * dt);
+      const resist = Math.min(radialVel, radialVel * resistFrac);
       kite.vx -= (sdx / sDist) * resist;
       kite.vz -= (sdz / sDist) * resist;
     }
@@ -2474,7 +2599,7 @@ export function stepKitePhysics(
   const slackTensionRelief = kite.desbiqueActive ? 0.22 : 1.0;
   const reelTensionBoost =
     reeledDelta > 0 || kite.reelVelocity > 0.2
-      ? Math.min(0.45, Math.max(reeledDelta * 0.8, kite.reelVelocity * 0.045) + 0.16)
+      ? Math.min(0.45, Math.max(0, kite.reelVelocity) * 0.045 + 0.16)
       : 0;
   const snagReelStrain = hasActiveSnag ? reelResistanceForce : 0;
 
@@ -2538,8 +2663,8 @@ export function applyKiteSideTenteio(
   kite.desbiqueActive = true;
   kite.desbiqueSide = side;
   kite.desbiquePulse = Math.max(kite.desbiquePulse, clamp(0.72 * scale, 0.25, 1.0));
-  kite.bicoAngVel = clamp(kite.bicoAngVel + side * 4.4 * scale, -7.2, 7.2);
-  kite.bicoAngle = wrapAngle(kite.bicoAngle + side * 0.15 * scale);
+  kite.bicoAngVel = clamp(kite.bicoAngVel + side * 4.6 * scale, -8.35, 8.35);
+  kite.bicoAngle = wrapAngle(kite.bicoAngle + side * 0.16 * scale);
   return true;
 }
 

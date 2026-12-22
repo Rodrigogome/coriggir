@@ -407,9 +407,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 <li><strong className="text-white">Botão Esq. (Segurar):</strong> Puxão (trava mira)</li>
                 <li><strong className="text-white">Botão Dir. (1 Clique):</strong> Girar / Parar Pipa</li>
                 <li><strong className="text-white">Tecla {kZoomIn} / {kZoomOut}:</strong> Aumentar / Diminuir Zoom (até 20x)</li>
-                <li><strong className="text-white">Scroll ↓ / ↑:</strong> Enrolar / Dar Linha</li>
+                <li><strong className="text-white">Segurar {kReel}:</strong> Recolher Linha · <strong className="text-white">Scroll ↑:</strong> Dar Linha</li>
                 <li><strong className="text-white">Tecla {kInv}:</strong> Abrir / Fechar Inventário</li>
-                <li><strong className="text-white">{kReel} / {kLaunch}:</strong> Pegar Pipa / Lançar Pipa Equipada</li>
+                <li><strong className="text-white">{kLaunch}:</strong> Lançar Pipa Equipada · <strong className="text-white">{kReel} (Perto):</strong> Pegar Pipa</li>
                 <li><strong className="text-white">K:</strong> Soltar Pipa (recolher linha)</li>
                 <li><strong className="text-white">G (Loja / Bike / Barraca / Garagem):</strong> Comprar ou Spawnar Carro</li>
                 <li><strong className="text-white">Tecla {kCar}:</strong> Entrar / Sair do Carro · <strong className="text-white">G / 1-4:</strong> Trocar Banco</li>
@@ -958,14 +958,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             : hud.isRidingBike
             ? `W/S: Pedalar/Frear · A/D: Virar · Shift: Sprint · ${kBike}: Descer da Bike · Esc: Pausar`
             : hud.isHoldingRecoveredLine && !hud.recoveredLineTied
-            ? `B: Amarrar na carretilha · Esq: Puxão/Desbique · Dir: Girar · Scroll: Enrolar/Dar linha · ${kReel}: Recolher`
+            ? `B: Amarrar na carretilha · Esq: Puxão/Desbique · Dir: Girar · Scroll ↑: Dar linha · Segurar ${kReel}: Recolher`
             : hud.equippedMarimbaName && !hud.equippedBambooName
             ? `${kMarimba} / Clique (Segurar e soltar): Arremessar Marimba · ${kMarimba} / Clique: Recolher · ${kInv}: Inventário`
             : hud.equippedBambooName
             ? `${kBamboo} ou Clique: Cutucar galho · 1/2/3: Trocar Bambu · ${kMarimba}: Marimba · ${kPull}: Pegar linha · ${kInv}: Inventário`
             : hud.pointerLocked
-            ? `${kInv}: Inventário · C: Câmera · ${kCar}: Carro · ${kBike}: Bike · Esq: Puxão/Desbique · Dir: Girar · ${kZoomIn}/${kZoomOut}: Zoom`
-            : `${kInv}: Inventário · C: Câmera · ${kCar}: Carro · ${kBike}: Bike · Esq: Puxão/Desbique · Dir: Girar · ${kLaunch}/${kReel}: Lançar/Pegar`}
+            ? `${kInv}: Inventário · C: Câmera · ${kCar}: Carro · ${kBike}: Bike · Esq: Puxão/Desbique · Dir: Girar · Segurar ${kReel}: Recolher · ${kZoomIn}/${kZoomOut}: Zoom`
+            : `${kInv}: Inventário · C: Câmera · ${kCar}: Carro · ${kBike}: Bike · Esq: Puxão/Desbique · Dir: Girar · ${kLaunch}: Lançar · Segurar ${kReel}: Recolher`}
         </div>
       )}
     </div>

@@ -29,6 +29,7 @@ import {
   WALKABLE_LAJES,
 } from './worldLayout.ts';
 import {
+  ensureMorrosMapSeeded,
   upgradeLegacyPipaoMapEntries,
   validateWorldMapDocument,
 } from './worldMapData.ts';
@@ -40,7 +41,7 @@ function loadSavedOrDefaultFullMap() {
     const raw = JSON.parse(fs.readFileSync(savedPath, 'utf-8'));
     const validated = validateWorldMapDocument(raw);
     if (validated) {
-      return upgradeLegacyPipaoMapEntries(validated, defaults);
+      return ensureMorrosMapSeeded(upgradeLegacyPipaoMapEntries(validated, defaults), defaults);
     }
   }
   return defaults;
@@ -56,8 +57,8 @@ function isInsideBounds(
 
 function countChunkIndices(mapId: PlayableMapId): string[] {
   const keys: string[] = [];
-  for (let row = 0; row < 16; row++) {
-    for (let col = 0; col <= 13; col++) {
+  for (let row = -2; row < 16; row++) {
+    for (let col = 0; col <= 16; col++) {
       if (isTerrainChunkInMap(row, col, mapId)) {
         keys.push(`${row}:${col}`);
       }
@@ -66,8 +67,13 @@ function countChunkIndices(mapId: PlayableMapId): string[] {
   return keys;
 }
 
-test('map definitions and multiplayer map IDs stay strictly aligned across all 3 maps', () => {
-  const expectedIds: PlayableMapId[] = ['bairro_livre', 'pipao_rabioludo', 'festival'];
+test('map definitions and multiplayer map IDs stay strictly aligned across all 4 maps', () => {
+  const expectedIds: PlayableMapId[] = [
+    'bairro_livre',
+    'pipao_rabioludo',
+    'festival',
+    'morros_estrada',
+  ];
   assert.deepEqual(
     MAP_DEFINITIONS.map((m) => m.id),
     expectedIds,
@@ -78,33 +84,41 @@ test('map definitions and multiplayer map IDs stay strictly aligned across all 3
   );
   for (const id of expectedIds) {
     assert.equal(getMapDefinition(id).id, id);
-    assert.ok(MAP_PREVIEW_IMAGES[id].length > 0, `Missing preview for ${id}`);
+    const previewPath = MAP_PREVIEW_IMAGES[id];
+    assert.ok(previewPath.startsWith('/assets/maps/'), `Official preview path expected for ${id}`);
+    assert.ok(
+      fs.existsSync(path.join(process.cwd(), 'public', previewPath.replace(/^\//, ''))),
+      `Official preview file missing on disk for ${id}: ${previewPath}`,
+    );
     assert.ok(getMultiplayerMapName(id).length > 0, `Missing multiplayer name for ${id}`);
   }
-  assert.notEqual(
-    MAP_PREVIEW_IMAGES.pipao_rabioludo,
-    MAP_PREVIEW_IMAGES.bairro_livre,
-    'Canavial preview must differ from Bairro + Favela',
-  );
-  assert.notEqual(
-    MAP_PREVIEW_IMAGES.festival,
-    MAP_PREVIEW_IMAGES.bairro_livre,
-    'Festival preview must differ from Bairro + Favela',
-  );
+  assert.equal(new Set(expectedIds.map((id) => MAP_PREVIEW_IMAGES[id])).size, 4);
+  assert.equal(getMapDefinition('bairro_livre').name, 'Bairro + Favela');
+  assert.equal(getMapDefinition('pipao_rabioludo').name, 'Canavial de Canas');
+  assert.equal(getMapDefinition('festival').name, 'Festival');
+  assert.equal(getMapDefinition('morros_estrada').name, 'Morros');
+  assert.equal(getMultiplayerMapName('bairro_livre'), 'Bairro + Favela');
+  assert.equal(getMultiplayerMapName('pipao_rabioludo'), 'Canavial de Canas');
+  assert.equal(getMultiplayerMapName('festival'), 'Festival');
+  assert.equal(getMultiplayerMapName('morros_estrada'), 'Morros');
 });
 
 test('each map has its own isolated spawn point inside its own bounds and zone', () => {
   const bairroSpawn = getMapSpawnPoint('bairro_livre');
   const canavialSpawn = getMapSpawnPoint('pipao_rabioludo');
   const festivalSpawn = getMapSpawnPoint('festival');
+  const morrosSpawn = getMapSpawnPoint('morros_estrada');
 
   // Must never share spawn points
   assert.ok(Math.hypot(canavialSpawn.x - bairroSpawn.x, canavialSpawn.z - bairroSpawn.z) > 1000);
   assert.ok(Math.hypot(festivalSpawn.x - bairroSpawn.x, festivalSpawn.z - bairroSpawn.z) > 1000);
   assert.ok(Math.hypot(festivalSpawn.x - canavialSpawn.x, festivalSpawn.z - canavialSpawn.z) > 500);
+  assert.ok(Math.hypot(morrosSpawn.x - bairroSpawn.x, morrosSpawn.z - bairroSpawn.z) > 1000);
+  assert.ok(Math.hypot(morrosSpawn.x - canavialSpawn.x, morrosSpawn.z - canavialSpawn.z) > 1000);
+  assert.ok(Math.hypot(morrosSpawn.x - festivalSpawn.x, morrosSpawn.z - festivalSpawn.z) > 1000);
 
   // Each spawn inside its own playable bounds with finite heights
-  for (const mapId of ['pipao_rabioludo', 'bairro_livre', 'festival'] as const) {
+  for (const mapId of ['pipao_rabioludo', 'bairro_livre', 'festival', 'morros_estrada'] as const) {
     const spawn = getMapSpawnPoint(mapId);
     const bounds = getMapPlayableBounds(mapId);
     assert.ok(
@@ -120,34 +134,38 @@ test('each map has its own isolated spawn point inside its own bounds and zone',
   assert.equal(getZoneName(canavialSpawn.x, canavialSpawn.z), 'Arena Pipão Rabioludo');
   assert.equal(getZoneName(bairroSpawn.x, bairroSpawn.z), 'Largo da Entrada · Comunidade');
   assert.equal(getZoneName(festivalSpawn.x, festivalSpawn.z), 'Estacionamento · Festival de Pipas');
+  assert.equal(getZoneName(morrosSpawn.x, morrosSpawn.z), 'Vale dos Ventos · Morros');
 });
 
 test('terrain chunk partitions isolate core map areas with zero cross-map center overlap', () => {
   const bairroChunks = new Set(countChunkIndices('bairro_livre'));
   const canavialChunks = new Set(countChunkIndices('pipao_rabioludo'));
   const festivalChunks = new Set(countChunkIndices('festival'));
+  const morrosChunks = new Set(countChunkIndices('morros_estrada'));
 
   assert.ok(bairroChunks.size > 0 && bairroChunks.size < 224);
   assert.ok(canavialChunks.size > 0 && canavialChunks.size < 224);
   assert.ok(festivalChunks.size > 0 && festivalChunks.size < 224);
+  assert.ok(morrosChunks.size > 0 && morrosChunks.size < 224);
 
   // Core spawn chunks must belong exclusively to their own map
-  assert.ok(bairroChunks.has('1:1') && !canavialChunks.has('1:1') && !festivalChunks.has('1:1'));
-  assert.ok(canavialChunks.has('9:5') && !bairroChunks.has('9:5') && !festivalChunks.has('9:5'));
-  assert.ok(festivalChunks.has('13:1') && !bairroChunks.has('13:1') && !canavialChunks.has('13:1'));
+  assert.ok(bairroChunks.has('1:1') && !canavialChunks.has('1:1') && !festivalChunks.has('1:1') && !morrosChunks.has('1:1'));
+  assert.ok(canavialChunks.has('9:5') && !bairroChunks.has('9:5') && !festivalChunks.has('9:5') && !morrosChunks.has('9:5'));
+  assert.ok(festivalChunks.has('13:1') && !bairroChunks.has('13:1') && !canavialChunks.has('13:1') && !morrosChunks.has('13:1'));
+  assert.ok(morrosChunks.has('2:8') && !bairroChunks.has('2:8') && !canavialChunks.has('2:8') && !festivalChunks.has('2:8'));
 });
 
 test('repeated round-trip switching Canavial -> Lobby -> Bairro -> Lobby -> Festival preserves complete isolation', () => {
   const fullDoc = loadSavedOrDefaultFullMap();
   const sequences: PlayableMapId[][] = [
-    ['pipao_rabioludo', 'bairro_livre', 'festival'],
-    ['pipao_rabioludo', 'festival', 'bairro_livre'],
-    ['festival', 'pipao_rabioludo', 'bairro_livre'],
+    ['pipao_rabioludo', 'bairro_livre', 'festival', 'morros_estrada'],
+    ['morros_estrada', 'pipao_rabioludo', 'festival', 'bairro_livre'],
+    ['festival', 'morros_estrada', 'pipao_rabioludo', 'bairro_livre'],
   ];
 
   // Collect baseline snapshots of each map
   const baselineCounts = new Map<PlayableMapId, Record<string, number>>();
-  for (const mapId of ['pipao_rabioludo', 'bairro_livre', 'festival'] as const) {
+  for (const mapId of ['pipao_rabioludo', 'bairro_livre', 'festival', 'morros_estrada'] as const) {
     const scoped = filterWorldMapForMap(fullDoc, mapId);
     setActiveWorldMap(scoped);
     const cols = buildCollidersFromWorldMap(scoped, mapId);
@@ -234,6 +252,17 @@ test('repeated round-trip switching Canavial -> Lobby -> Bairro -> Lobby -> Fest
           !boxColliders.some((c) => c.id.includes('bike')),
           'Festival must not contain Bairro Bike Shop colliders',
         );
+      } else if (targetMap === 'morros_estrada') {
+        assert.equal(WALKABLE_LAJES.length, 0, 'Morros must not contain Bairro walkable lajes');
+        assert.equal(scoped.dirtRoads.length, 0, 'Morros dirt road must be painted on terrain, not F10 dirtRoads');
+        assert.ok(scoped.poles.length >= 15, 'Morros must contain its own poles');
+        assert.ok(scoped.wireLinks.length >= 14, 'Morros must contain its own wireLinks');
+        assert.ok(scoped.trees.length >= 50, 'Morros must contain its own trees');
+        assert.ok((scoped.decorativeKites?.length ?? 0) >= 30, 'Morros must contain decorative snagged kites');
+        assert.ok(
+          !boxColliders.some((c) => c.id.includes('bamboo') || c.id.includes('bike')),
+          'Morros must not contain Bairro/Festival shop colliders',
+        );
       } else {
         assert.ok(scoped.houses.length > 100, 'Bairro must contain its houses');
         assert.ok(scoped.poles.length > 50, 'Bairro must contain its poles');
@@ -272,13 +301,13 @@ test('repeated round-trip switching Canavial -> Lobby -> Bairro -> Lobby -> Fest
   }
 });
 
-test('repeated upgradeLegacyPipaoMapEntries is idempotent and keeps all 3 maps intact', () => {
+test('repeated upgradeLegacyPipaoMapEntries and ensureMorrosMapSeeded are idempotent and keep all 4 maps intact', () => {
   const fullDoc = loadSavedOrDefaultFullMap();
   const defaults = buildDefaultWorldMap();
-  const pass1 = upgradeLegacyPipaoMapEntries(fullDoc, defaults);
-  const pass2 = upgradeLegacyPipaoMapEntries(pass1, defaults);
+  const pass1 = ensureMorrosMapSeeded(upgradeLegacyPipaoMapEntries(fullDoc, defaults), defaults);
+  const pass2 = ensureMorrosMapSeeded(upgradeLegacyPipaoMapEntries(pass1, defaults), defaults);
 
-  for (const mapId of ['bairro_livre', 'pipao_rabioludo', 'festival'] as const) {
+  for (const mapId of ['bairro_livre', 'pipao_rabioludo', 'festival', 'morros_estrada'] as const) {
     const m1 = filterWorldMapForMap(pass1, mapId);
     const m2 = filterWorldMapForMap(pass2, mapId);
     assert.equal(m1.houses.length, m2.houses.length, `${mapId} houses changed across upgrade`);
@@ -286,5 +315,10 @@ test('repeated upgradeLegacyPipaoMapEntries is idempotent and keeps all 3 maps i
     assert.equal(m1.poles.length, m2.poles.length, `${mapId} poles changed across upgrade`);
     assert.equal(m1.dirtRoads.length, m2.dirtRoads.length, `${mapId} dirtRoads changed across upgrade`);
     assert.equal(m1.bots?.length ?? 0, m2.bots?.length ?? 0, `${mapId} bots changed across upgrade`);
+    assert.equal(
+      m1.decorativeKites?.length ?? 0,
+      m2.decorativeKites?.length ?? 0,
+      `${mapId} decorativeKites changed across upgrade`,
+    );
   }
 });

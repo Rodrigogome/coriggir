@@ -1354,6 +1354,18 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                     </div>
                   </div>
 
+                  {equippedKite.remainingRabiolaMeters !== undefined &&
+                    equippedKite.remainingRabiolaMeters !== null && (
+                      <div
+                        data-testid="rabiola-cut-warning"
+                        className="px-3 py-2 rounded-lg bg-[#451A03]/80 border border-[#F59E0B]/70 text-xs text-[#FDE68A] font-semibold"
+                      >
+                        {rabiolaStockMeters <= 0
+                          ? `Rabiola cortada (restam ${currentRabiolaMeters}m) e estoque vazio. Compre uma nova rabiola na Loja!`
+                          : `Rabiola cortada! Restam ${currentRabiolaMeters}m. Use os controles abaixo para equipar uma nova rabiola do estoque (${rabiolaStockMeters}m disponíveis).`}
+                      </div>
+                    )}
+
                   {/* Quick Meter Controls */}
                   <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#161B26] border border-[#2C3340]">
                     <div className="flex flex-wrap items-center gap-1.5">

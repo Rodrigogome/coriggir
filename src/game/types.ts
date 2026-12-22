@@ -16,7 +16,7 @@ export type GamePhase =
   | 'inventory'
   | 'editor';
 
-export type PlayableMapId = 'bairro_livre' | 'pipao_rabioludo' | 'festival';
+export type PlayableMapId = 'bairro_livre' | 'pipao_rabioludo' | 'festival' | 'morros_estrada';
 
 export interface BoxCollider {
   id: string;
@@ -97,7 +97,7 @@ export interface HouseSpec {
   hasVeranda?: boolean;
   hasClothesline?: boolean;
   hasAntenna?: boolean;
-  region?: 'bairro' | 'favela' | 'valley' | 'road' | 'festival' | 'mata' | 'pipao';
+  region?: 'bairro' | 'favela' | 'valley' | 'road' | 'festival' | 'mata' | 'pipao' | 'morros';
 }
 
 export interface TreeSpec {
@@ -291,10 +291,42 @@ export interface CollectorBotPlacementSpec {
   marimbaColorId?: string;
 }
 
+export type DecorativeKiteHost = 'wire' | 'pole' | 'tree';
+export type DecorativeKiteSilkStyle = 'lisa' | 'listrada' | 'estampada';
+
+export interface DecorativeSnaggedKiteSpec {
+  id: string;
+  host: DecorativeKiteHost;
+  hostId?: string; // wireLinkId, poleId, or treeId for live re-anchoring after F10 edits
+  wireOffset?: number; // -0.58 or +0.58 crossarm side for twin wire spans
+  wireT?: number; // 0.08..0.92 fraction along wire span
+  localOffsetX?: number;
+  localOffsetY?: number;
+  localOffsetZ?: number;
+  x: number;
+  y: number;
+  z: number;
+  tangentX?: number;
+  tangentY?: number;
+  tangentZ?: number;
+  modelId: KiteModelId;
+  silkStyle: DecorativeKiteSilkStyle;
+  customization: KiteCustomizationConfig;
+  rabiolaMeters: number; // 0 for models without rabiola (raia / raia_veloster)
+  rabiolaPalette?: string[];
+  secondaryWrapOffset?: number; // optional secondary catch distance along wire/branch
+  scale: number;
+  tiltAngle: number; // roll lean left/right (radians)
+  yawAngle: number;
+  pitchAngle: number;
+  seed: number;
+}
+
 export interface WorldMapDocument {
   version: 1;
   savedAt: string;
   pipaoLayoutRevision?: number;
+  morrosLayoutRevision?: number;
   botCombatIntensity?: BotCombatIntensity;
   houses: HouseSpec[];
   trees: TreeSpec[];
@@ -309,6 +341,7 @@ export interface WorldMapDocument {
   bots?: BotPlacementSpec[];
   xepeiros?: XepeiroPlacementSpec[];
   collectorBots?: CollectorBotPlacementSpec[];
+  decorativeKites?: DecorativeSnaggedKiteSpec[];
 }
 
 

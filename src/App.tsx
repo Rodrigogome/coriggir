@@ -174,11 +174,17 @@ function getInitialMapIdFromUrl(): PlayableMapId {
   if (typeof window === 'undefined') return 'bairro_livre';
   const params = new URLSearchParams(window.location.search);
   const mapParam = params.get('map');
-  if (mapParam === 'festival' || mapParam === 'pipao_rabioludo' || mapParam === 'bairro_livre') {
+  if (
+    mapParam === 'festival' ||
+    mapParam === 'pipao_rabioludo' ||
+    mapParam === 'bairro_livre' ||
+    mapParam === 'morros_estrada'
+  ) {
     return mapParam;
   }
   const atParam = params.get('at') ?? '';
   if (atParam.startsWith('pipao_')) return 'pipao_rabioludo';
+  if (atParam.startsWith('morros')) return 'morros_estrada';
   if (atParam === 'festival' || atParam === 'bambushop' || atParam === 'mata') return 'festival';
   return 'bairro_livre';
 }
@@ -255,6 +261,16 @@ export default function App() {
     pct: 0,
     detail: 'Preparando mapa...',
   });
+  const [mapLoadFadeOut, setMapLoadFadeOut] = useState(false);
+  const mapLoadFadeTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (mapLoadFadeTimerRef.current !== null) {
+        window.clearTimeout(mapLoadFadeTimerRef.current);
+        mapLoadFadeTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [inventory, setInventory] = useState<InventoryState>(() =>
@@ -1335,7 +1351,12 @@ export default function App() {
   ]);
 
   const handleConfirmMap = useCallback(async (mapId: PlayableMapId) => {
-    if (mapId !== 'bairro_livre' && mapId !== 'pipao_rabioludo' && mapId !== 'festival') {
+    if (
+      mapId !== 'bairro_livre' &&
+      mapId !== 'pipao_rabioludo' &&
+      mapId !== 'festival' &&
+      mapId !== 'morros_estrada'
+    ) {
       return;
     }
     const reqId = ++mapLoadRequestSeqRef.current;
@@ -1343,6 +1364,11 @@ export default function App() {
       document.activeElement.blur();
     }
     // Synchronously lock selected map & phase before any async work
+    if (mapLoadFadeTimerRef.current !== null) {
+      window.clearTimeout(mapLoadFadeTimerRef.current);
+      mapLoadFadeTimerRef.current = null;
+    }
+    setMapLoadFadeOut(false);
     setSelectedMapId(mapId);
     setLobbyModal('none');
     setMapLoadProgress({ pct: 6, detail: 'Preparando entrada no mapa...' });
@@ -1386,7 +1412,12 @@ export default function App() {
       }
       phaseRef.current = 'playing';
       document.body.dataset.state = 'playing';
+      setMapLoadFadeOut(true);
       setPhase('playing');
+      mapLoadFadeTimerRef.current = window.setTimeout(() => {
+        setMapLoadFadeOut(false);
+        mapLoadFadeTimerRef.current = null;
+      }, 320);
     } catch (err) {
       console.error('[MapLoad] Falha ao carregar mapa selecionado:', mapId, err);
       if (mapLoadRequestSeqRef.current !== reqId) return;
@@ -1400,7 +1431,12 @@ export default function App() {
   }, []);
 
   const handleEnterOnlineMap = useCallback(async (mapId: PlayableMapId) => {
-    if (mapId !== 'bairro_livre' && mapId !== 'pipao_rabioludo' && mapId !== 'festival') {
+    if (
+      mapId !== 'bairro_livre' &&
+      mapId !== 'pipao_rabioludo' &&
+      mapId !== 'festival' &&
+      mapId !== 'morros_estrada'
+    ) {
       return;
     }
     const reqId = ++mapLoadRequestSeqRef.current;
@@ -1413,6 +1449,11 @@ export default function App() {
     lobbyMusic.sync('map_loading', settingsRef.current);
     engineRef.current?.unlockAudio();
     multiplayerClient.setInGameOnline(true);
+    if (mapLoadFadeTimerRef.current !== null) {
+      window.clearTimeout(mapLoadFadeTimerRef.current);
+      mapLoadFadeTimerRef.current = null;
+    }
+    setMapLoadFadeOut(false);
     setSelectedMapId(mapId);
     setLobbyModal('none');
     setMapLoadProgress({ pct: 6, detail: 'Conectando à sala online...' });
@@ -1450,7 +1491,12 @@ export default function App() {
       if (mapLoadRequestSeqRef.current !== reqId || phaseRef.current !== 'map_loading') return;
       phaseRef.current = 'playing';
       document.body.dataset.state = 'playing';
+      setMapLoadFadeOut(true);
       setPhase('playing');
+      mapLoadFadeTimerRef.current = window.setTimeout(() => {
+        setMapLoadFadeOut(false);
+        mapLoadFadeTimerRef.current = null;
+      }, 320);
     } catch (err) {
       console.error('[MapLoad] Falha ao carregar mapa online:', mapId, err);
       if (mapLoadRequestSeqRef.current !== reqId) return;
@@ -1493,6 +1539,11 @@ export default function App() {
       void multiplayerClient.leaveRoom();
     }
     engineRef.current?.unloadActiveMap();
+    if (mapLoadFadeTimerRef.current !== null) {
+      window.clearTimeout(mapLoadFadeTimerRef.current);
+      mapLoadFadeTimerRef.current = null;
+    }
+    setMapLoadFadeOut(false);
     setPauseSettingsOpen(false);
     setLobbyModal('none');
     document.body.dataset.state = 'lobby';
@@ -1612,13 +1663,14 @@ export default function App() {
         </>
       )}
 
-      {/* 3. Map Loading Screen */}
-      {phase === 'map_loading' && (
+      {/* 3. Map Loading Screen (fades out smoothly once real load enters playing) */}
+      {(phase === 'map_loading' || mapLoadFadeOut) && (
         <MapLoadingScreen
           mapId={selectedMapId}
           progressPct={mapLoadProgress.pct}
           detailLabel={mapLoadProgress.detail}
           showTips={settings.showTips}
+          fadingOut={phase !== 'map_loading' && mapLoadFadeOut}
           onUserGesture={handleUnlockMenuAudio}
         />
       )}

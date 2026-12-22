@@ -663,6 +663,7 @@ export class KiteLineSimulation {
   public windingPhase = 0;
   public windingDirection: -1 | 0 | 1 = 0;
   private lastDirectDist = 0;
+  private lastStepDt = 1 / 60;
 
   // Obstacle & tree-branch collision/snag feedback
   public obstacleContact: LineObstacleContact = {
@@ -736,6 +737,7 @@ export class KiteLineSimulation {
     const dz = kiteAttach.z - reelExit.z;
     const dist = Math.hypot(dx, dy, dz) || 1;
     this.lastDirectDist = dist;
+    this.lastStepDt = 1 / 60;
     this.currentArcLength = dist + initialSag * 0.5;
     this.effectiveSag = initialSag;
 
@@ -1004,12 +1006,13 @@ export class KiteLineSimulation {
       ),
     ) * this.stretchRatio + tautBonus * 0.1;
 
-    // Smoothly blend arc length; tighten rapidly during Puxão without causing buckling
-    const arcBlendRate = params.isPulling ? 26.0 : 9.5;
+    // Smoothly blend arc length; tighten rapidly during Puxão without 1-frame snap or buckling
+    const arcBlendRate = params.isPulling ? 34.0 : 9.5;
     this.currentArcLength +=
       (rawDesiredArc - this.currentArcLength) * (1 - Math.exp(-arcBlendRate * dt));
-    if (params.isPulling && this.currentArcLength > effectiveChordDist * 1.02) {
-      this.currentArcLength = effectiveChordDist * 1.015;
+    if (params.isPulling && this.currentArcLength > effectiveChordDist * 1.03) {
+      const capTarget = effectiveChordDist * 1.015;
+      this.currentArcLength += (capTarget - this.currentArcLength) * (1 - Math.exp(-28.0 * dt));
     }
 
     this.effectiveSag = Math.max(0.02, this.currentArcLength - directDist);
@@ -1108,6 +1111,8 @@ export class KiteLineSimulation {
     this.prevPositions[lastIdx + 1] = kiteAttach.y;
     this.prevPositions[lastIdx + 2] = kiteAttach.z;
 
+    const velTimeRatio = Math.max(0.5, Math.min(2.0, dt / Math.max(1e-4, this.lastStepDt)));
+    this.lastStepDt = dt;
     for (let i = handNode + 1; i < N - 1; i++) {
       const u = (i - handNode) / (spanCount - 1);
       const envelope = 4 * u * (1 - u); // 0 at ends, 1 at center
@@ -1118,9 +1123,10 @@ export class KiteLineSimulation {
 
       const snagW = this.nodeSnaggedMask[i];
       const localDamp = snagW > 0 ? damping * (1 - 0.34 * snagW) : damping;
-      const vx = (x - this.prevPositions[idx]) * localDamp;
-      const vy = (y - this.prevPositions[idx + 1]) * localDamp;
-      const vz = (z - this.prevPositions[idx + 2]) * localDamp;
+      const dampPow = Math.pow(Math.max(0.05, localDamp), dt * 60);
+      const vx = (x - this.prevPositions[idx]) * velTimeRatio * dampPow;
+      const vy = (y - this.prevPositions[idx + 1]) * velTimeRatio * dampPow;
+      const vz = (z - this.prevPositions[idx + 2]) * velTimeRatio * dampPow;
 
       this.prevPositions[idx] = x;
       this.prevPositions[idx + 1] = y;

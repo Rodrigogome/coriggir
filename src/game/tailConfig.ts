@@ -262,18 +262,18 @@ export const TAIL_DEFAULT_CONFIG: TailConfig = {
   ribbonAttachmentEnd: 0.988,
 
   gravity: -4.4,
-  airDragCord: 0.32,
-  airDragRibbon: 0.85,
-  windInfluence: 1.38,
-  gustStrength: 0.44,
-  turbulenceScale: 1.02,
+  airDragCord: 0.38,
+  airDragRibbon: 0.88,
+  windInfluence: 1.32,
+  gustStrength: 0.36,
+  turbulenceScale: 0.86,
 
   stiffnessCord: 0.98,
-  bendStiffnessCord: 0.048,
+  bendStiffnessCord: 0.072,
   stiffnessRibbon: 0.97,
-  bendStiffnessRibbon: 0.018,
-  damping: 0.991,
-  maxParticleSpeed: 46.0,
+  bendStiffnessRibbon: 0.022,
+  damping: 0.984,
+  maxParticleSpeed: 26.0,
 
   constraintIterations: 6,
   fixedTimeStep: 1 / 120,
@@ -395,6 +395,15 @@ export function resolveTailConfig(options: TailConfigOptions = {}): TailConfig {
   const defaultConstraintIters = isBotProfile ? 4 : base.constraintIterations;
   const defaultMaxSubSteps = isBotProfile ? 4 : base.maxSubStepsPerFrame;
 
+  // Smooth length-based inertia/damping scaling so 20m–50m+ tails move organically without whipping
+  const longNorm = Math.max(0, Math.min(1, (lengthMeters - 10) / 40));
+  const autoDamping = base.damping - longNorm * 0.012; // 0.984 -> 0.972 at 50m+
+  const autoAirDragCord = base.airDragCord + longNorm * 0.24; // 0.38 -> 0.62 at 50m+
+  const autoBendCord = base.bendStiffnessCord + longNorm * 0.056; // 0.072 -> 0.128 at 50m+
+  const autoMaxSpeed = base.maxParticleSpeed - longNorm * 9.0; // 26 -> 17 m/s at 50m+
+  const autoGust = base.gustStrength * (1 - longNorm * 0.28);
+  const autoTurb = base.turbulenceScale * (1 - longNorm * 0.26);
+
   return {
     ...base,
     ...options,
@@ -402,6 +411,12 @@ export function resolveTailConfig(options: TailConfigOptions = {}): TailConfig {
     cordSegments,
     ribbonCount,
     ribbonSegments,
+    damping: options.damping ?? autoDamping,
+    airDragCord: options.airDragCord ?? autoAirDragCord,
+    bendStiffnessCord: options.bendStiffnessCord ?? autoBendCord,
+    maxParticleSpeed: options.maxParticleSpeed ?? autoMaxSpeed,
+    gustStrength: options.gustStrength ?? autoGust,
+    turbulenceScale: options.turbulenceScale ?? autoTurb,
     colorPalette: palette.length > 0 ? palette : base.colorPalette,
     lodDistances: {
       ...base.lodDistances,

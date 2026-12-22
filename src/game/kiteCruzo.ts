@@ -2955,13 +2955,14 @@ export function stepHookedKiteAroundLinePivot(
   if (dt > 0) {
     const isSlack = ownerLettingOut || (!ownerPulling && !ownerReelingIn && ownerTension < 0.28);
     if (ownerReelingIn) {
-      const reelSlide = clamp(0.11 + Math.max(0, ownerReelVelocity) * 0.025, 0.10, 0.24);
+      const reelVelPos = Math.max(0, ownerReelVelocity);
+      const reelSlide = clamp(0.03 + reelVelPos * 0.022, 0.028, 0.14);
       sLine = Math.max(0.06, sLine - reelSlide * dt);
       if (safeMode === 'rabiola') {
-        sRabiola = Math.max(0.06, sRabiola - dt * 0.14);
+        sRabiola = Math.max(0.06, sRabiola - clamp(0.025 + reelVelPos * 0.02, 0.025, 0.09) * dt);
       } else if (safeMode === 'trailing_line') {
         const totalTrail = Math.max(3.5, cut.trailingLineMeters ?? 8);
-        const reelMps = Math.max(4.6, Math.max(0, ownerReelVelocity) * 1.45);
+        const reelMps = clamp(0.65 + reelVelPos * 0.85, 0.65, 3.2);
         sRabiola = Math.max(0.03, sRabiola - (reelMps / totalTrail) * dt);
       }
     } else if (ownerAttachPoint !== 'rabiola') {
@@ -6290,8 +6291,8 @@ export function stepRabiolaPicotadaPair(
     targetRabCount,
     0.08,
     0.995,
-    0.1,
-    0.94,
+    0.06,
+    0.985,
     maxDist,
   );
 
@@ -6340,8 +6341,8 @@ export function stepRabiolaPicotadaPair(
     0.14,
     0.08,
     0.96,
-    0.1,
-    0.94,
+    0.06,
+    0.985,
     RABIOLA_SNAG_CONSTANTS.engageDistanceM * 1.12,
   );
 
@@ -6353,7 +6354,7 @@ export function stepRabiolaPicotadaPair(
     pair.elapsedSec >= 0.22 &&
     (cutterKite.isPulling || targetKite.isPulling)
   ) {
-    pair.caughtLoopParam = clamp(m.paramB, 0.14, 0.9);
+    pair.caughtLoopParam = clamp(m.paramB, 0.06, 0.98);
   }
 
   if (secondaryMatch) {
@@ -6508,7 +6509,7 @@ export function stepRabiolaPicotadaPair(
     pair.elapsedSec >= 0.48 && isCaught && strongPull && pair.friction >= 0.7;
 
   if (picotada) {
-    const outParam = clamp(pair.caughtLoopParam ?? pair.sTargetRab, 0.14, 0.88);
+    const outParam = clamp(pair.caughtLoopParam ?? pair.sTargetRab, 0.06, 0.985);
     const sLen = Math.hypot(-m.dirA.z, m.dirA.x) || 1;
     const shearDir: Vec3 = {
       x: (-m.dirA.z / sLen) || 0.7,

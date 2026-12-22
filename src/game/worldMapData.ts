@@ -1,10 +1,13 @@
-import { cloneCustomization, type RodFinishId } from './kiteCustomization.ts';
+import { cloneCustomization, type KiteModelId, type RodFinishId } from './kiteCustomization.ts';
 import type {
   BotCombatIntensity,
   BotPlacementSpec,
   BotPersonality,
   CollectorBotPlacementSpec,
   CollectorVehicleKind,
+  DecorativeKiteHost,
+  DecorativeKiteSilkStyle,
+  DecorativeSnaggedKiteSpec,
   HouseSpec,
   PoleSpec,
   RoadSegmentSpec,
@@ -19,6 +22,7 @@ import type {
 
 export const WORLD_MAP_LOCAL_CACHE_KEY = 'rei_da_pipa_3d_world_map_v6';
 export const PIPAO_LAYOUT_REVISION = 5;
+export const MORROS_LAYOUT_REVISION = 2;
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
@@ -102,6 +106,9 @@ export function cloneWorldMapDocument(doc: WorldMapDocument): WorldMapDocument {
     ...(typeof doc.pipaoLayoutRevision === 'number'
       ? { pipaoLayoutRevision: doc.pipaoLayoutRevision }
       : {}),
+    ...(typeof doc.morrosLayoutRevision === 'number'
+      ? { morrosLayoutRevision: doc.morrosLayoutRevision }
+      : {}),
     ...(doc.botCombatIntensity ? { botCombatIntensity: doc.botCombatIntensity } : {}),
     houses: doc.houses.map((h) => ({ ...h })),
     trees: doc.trees.map((t) => ({ ...t })),
@@ -120,6 +127,11 @@ export function cloneWorldMapDocument(doc: WorldMapDocument): WorldMapDocument {
     })),
     xepeiros: (doc.xepeiros ?? []).map((x) => ({ ...x })),
     collectorBots: (doc.collectorBots ?? []).map((cb) => ({ ...cb })),
+    decorativeKites: (doc.decorativeKites ?? []).map((dk) => ({
+      ...dk,
+      rabiolaPalette: Array.isArray(dk.rabiolaPalette) ? [...dk.rabiolaPalette] : undefined,
+      customization: cloneCustomization(dk.customization),
+    })),
   };
 }
 
@@ -215,8 +227,8 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
         : undefined;
     return {
       id: sanitizeStr(h.id, `house-${idx}`),
-      x: clampNum(h.x, -1200, 3200, 0),
-      z: clampNum(h.z, -1200, 4200, 0),
+      x: clampNum(h.x, -1200, 4800, 0),
+      z: clampNum(h.z, -1400, 4200, 0),
       baseY: clampNum(h.baseY, -50, 300, 0),
       width: clampNum(h.width, 2.5, 40, 8),
       depth: clampNum(h.depth, 2.5, 40, 8),
@@ -247,7 +259,8 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
         h.region === 'road' ||
         h.region === 'festival' ||
         h.region === 'mata' ||
-        h.region === 'pipao'
+        h.region === 'pipao' ||
+        h.region === 'morros'
           ? h.region
           : undefined,
     };
@@ -258,8 +271,8 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
     const kind = t.kind === 'palm' || t.kind === 'ipe' ? t.kind : 'mango';
     return {
       id: sanitizeStr(t.id, `tree-${idx}`),
-      x: clampNum(t.x, -1200, 3200, 0),
-      z: clampNum(t.z, -1200, 4200, 0),
+      x: clampNum(t.x, -1200, 4800, 0),
+      z: clampNum(t.z, -1400, 4200, 0),
       kind,
       scale: clampNum(t.scale, 0.4, 3.0, 1.0),
       rotationY: normalizeRotY(t.rotationY, 0),
@@ -271,8 +284,8 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
     const p = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
     return {
       id: sanitizeStr(p.id, `pole-${idx}`),
-      x: clampNum(p.x, -1200, 3200, 0),
-      z: clampNum(p.z, -1200, 4200, 0),
+      x: clampNum(p.x, -1200, 4800, 0),
+      z: clampNum(p.z, -1400, 4200, 0),
       rotationY: normalizeRotY(p.rotationY, 0),
       hasTransformer: Boolean(p.hasTransformer),
       baseY: isFiniteNum(p.baseY) ? clampNum(p.baseY, -50, 300, 0) : undefined,
@@ -305,8 +318,8 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
       id: sanitizeStr(r.id, `${defaultKind}-${idx}`),
       name: typeof r.name === 'string' ? sanitizeStr(r.name, '', 48) : undefined,
       kind,
-      x: clampNum(r.x, -1200, 3200, 0),
-      z: clampNum(r.z, -1200, 4200, 0),
+      x: clampNum(r.x, -1200, 4800, 0),
+      z: clampNum(r.z, -1400, 4200, 0),
       width: clampNum(r.width, 1.0, 200, 7),
       length: clampNum(r.length, 1.0, 1200, 20),
       rotationY: normalizeRotY(r.rotationY, 0),
@@ -327,8 +340,8 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
         : 'alvenaria';
     return {
       id: sanitizeStr(w.id, `wall-${idx}`),
-      x: clampNum(w.x, -1200, 3200, 0),
-      z: clampNum(w.z, -1200, 4200, 0),
+      x: clampNum(w.x, -1200, 4800, 0),
+      z: clampNum(w.z, -1400, 4200, 0),
       baseY: isFiniteNum(w.baseY) ? clampNum(w.baseY, -50, 300, 0) : undefined,
       length: clampNum(w.length, 1.0, 120, 8),
       height: clampNum(w.height, 0.5, 6, 1.9),
@@ -371,8 +384,8 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
     return {
       id: sanitizeStr(p.id, `prop-${idx}`),
       kind,
-      x: clampNum(p.x, -1200, 3200, 0),
-      z: clampNum(p.z, -1200, 4200, 0),
+      x: clampNum(p.x, -1200, 4800, 0),
+      z: clampNum(p.z, -1400, 4200, 0),
       baseY: isFiniteNum(p.baseY) ? clampNum(p.baseY, -50, 300, 0) : undefined,
       rotationY: normalizeRotY(p.rotationY, 0),
       scale: clampNum(p.scale, 0.3, 4.0, 1.0),
@@ -395,8 +408,8 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
     return {
       id: sanitizeStr(m.id, `tmod-${idx}`),
       kind,
-      x: clampNum(m.x, -1200, 3200, 0),
-      z: clampNum(m.z, -1200, 4200, 0),
+      x: clampNum(m.x, -1200, 4800, 0),
+      z: clampNum(m.z, -1400, 4200, 0),
       radius: clampNum(m.radius, 2, 240, 24),
       heightDelta: clampNum(m.heightDelta, -120, 220, 8),
       targetY: isFiniteNum(m.targetY) ? clampNum(m.targetY, -50, 300, 0) : undefined,
@@ -456,8 +469,8 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
       presetKey: sanitizeStr(b.presetKey, 'juninho', 32),
       personality,
       ...(combatIntensity ? { combatIntensity } : {}),
-      x: clampNum(b.x, -1200, 3200, 0),
-      z: clampNum(b.z, -1200, 4200, 0),
+      x: clampNum(b.x, -1200, 4800, 0),
+      z: clampNum(b.z, -1400, 4200, 0),
       baseY: isFiniteNum(b.baseY) ? clampNum(b.baseY, -50, 300, 0) : undefined,
       rotationY: normalizeRotY(b.rotationY, 0),
       shirtHex: sanitizeStr(b.shirtHex, '#f59e0b', 16),
@@ -524,8 +537,8 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
       presetKey: sanitizeStr(xep.presetKey, 'xepeiro_pe_1', 32),
       transport: xep.transport === 'bike' ? 'bike' : 'foot',
       role,
-      x: clampNum(xep.x, -1200, 3200, 0),
-      z: clampNum(xep.z, -1200, 4200, 0),
+      x: clampNum(xep.x, -1200, 4800, 0),
+      z: clampNum(xep.z, -1400, 4200, 0),
       baseY: isFiniteNum(xep.baseY) ? clampNum(xep.baseY, -50, 300, 0) : undefined,
       rotationY: normalizeRotY(xep.rotationY, 0),
       shirtHex: sanitizeStr(xep.shirtHex, '#ef4444', 16),
@@ -560,8 +573,8 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
       id: sanitizeStr(cb.id, `collector-bot-${idx}`),
       name: sanitizeStr(cb.name, `Coletor ${idx + 1}`, 36),
       presetKey: sanitizeStr(cb.presetKey, 'coletor_pipao_gol', 32),
-      x: clampNum(cb.x, -1200, 3200, 1300),
-      z: clampNum(cb.z, -1200, 4200, 1950),
+      x: clampNum(cb.x, -1200, 4800, 1300),
+      z: clampNum(cb.z, -1400, 4200, 1950),
       baseY: isFiniteNum(cb.baseY) ? clampNum(cb.baseY, -50, 300, 0) : undefined,
       rotationY: normalizeRotY(cb.rotationY, 0),
       vehicleKind,
@@ -588,11 +601,76 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
       ? obj.botCombatIntensity
       : undefined;
 
+  const rawDecorativeKites = Array.isArray(obj.decorativeKites) ? obj.decorativeKites : [];
+  const decorativeKites: DecorativeSnaggedKiteSpec[] = rawDecorativeKites
+    .map((item, idx): DecorativeSnaggedKiteSpec | null => {
+      if (!item || typeof item !== 'object') return null;
+      const dk = item as Record<string, unknown>;
+      if (!dk.customization || typeof dk.customization !== 'object') return null;
+      const host: DecorativeKiteHost =
+        dk.host === 'pole' || dk.host === 'tree' || dk.host === 'wire' ? dk.host : 'wire';
+      const silkStyle: DecorativeKiteSilkStyle =
+        dk.silkStyle === 'lisa' || dk.silkStyle === 'listrada' || dk.silkStyle === 'estampada'
+          ? dk.silkStyle
+          : 'lisa';
+      const modelId: KiteModelId =
+        dk.modelId === 'raia' ||
+        dk.modelId === 'raia_veloster' ||
+        dk.modelId === 'peixinho' ||
+        dk.modelId === 'flechinha' ||
+        dk.modelId === 'tradicional'
+          ? dk.modelId
+          : 'tradicional';
+      const customization = cloneCustomization(dk.customization as Parameters<typeof cloneCustomization>[0]);
+      customization.modelId = modelId;
+      return {
+        id: sanitizeStr(dk.id, `dkite-${idx}`, 64),
+        host,
+        hostId: typeof dk.hostId === 'string' ? sanitizeStr(dk.hostId, '', 64) || undefined : undefined,
+        wireOffset: isFiniteNum(dk.wireOffset) ? clampNum(dk.wireOffset, -2, 2, 0.58) : undefined,
+        wireT: isFiniteNum(dk.wireT) ? clampNum(dk.wireT, 0.05, 0.95, 0.5) : undefined,
+        localOffsetX: isFiniteNum(dk.localOffsetX) ? clampNum(dk.localOffsetX, -12, 12, 0) : undefined,
+        localOffsetY: isFiniteNum(dk.localOffsetY) ? clampNum(dk.localOffsetY, -12, 16, 0) : undefined,
+        localOffsetZ: isFiniteNum(dk.localOffsetZ) ? clampNum(dk.localOffsetZ, -12, 12, 0) : undefined,
+        x: clampNum(dk.x, -1200, 4800, 0),
+        y: clampNum(dk.y, -50, 350, 10),
+        z: clampNum(dk.z, -1400, 4200, 0),
+        tangentX: isFiniteNum(dk.tangentX) ? clampNum(dk.tangentX, -2, 2, 1) : undefined,
+        tangentY: isFiniteNum(dk.tangentY) ? clampNum(dk.tangentY, -2, 2, 0) : undefined,
+        tangentZ: isFiniteNum(dk.tangentZ) ? clampNum(dk.tangentZ, -2, 2, 0) : undefined,
+        modelId,
+        silkStyle,
+        customization,
+        rabiolaMeters:
+          modelId === 'raia' || modelId === 'raia_veloster'
+            ? 0
+            : clampNum(dk.rabiolaMeters, 0, 18, 0),
+        rabiolaPalette: Array.isArray(dk.rabiolaPalette)
+          ? dk.rabiolaPalette
+              .filter((c): c is string => typeof c === 'string')
+              .map((c) => sanitizeStr(c, '#ffffff', 16))
+              .slice(0, 6)
+          : undefined,
+        secondaryWrapOffset: isFiniteNum(dk.secondaryWrapOffset)
+          ? clampNum(dk.secondaryWrapOffset, -12, 12, 0)
+          : undefined,
+        scale: clampNum(dk.scale, 0.5, 4.0, 1.8),
+        tiltAngle: clampNum(dk.tiltAngle, -Math.PI, Math.PI, 0),
+        yawAngle: normalizeRotY(dk.yawAngle, 0),
+        pitchAngle: clampNum(dk.pitchAngle, -Math.PI, Math.PI, 0),
+        seed: isFiniteNum(dk.seed) ? Math.floor(Math.abs(dk.seed)) : idx * 31 + 7,
+      };
+    })
+    .filter((dk): dk is DecorativeSnaggedKiteSpec => dk !== null);
+
   return {
     version: 1,
     savedAt: sanitizeStr(obj.savedAt, new Date().toISOString(), 40),
     ...(isFiniteNum(obj.pipaoLayoutRevision)
       ? { pipaoLayoutRevision: Math.floor(obj.pipaoLayoutRevision) }
+      : {}),
+    ...(isFiniteNum(obj.morrosLayoutRevision)
+      ? { morrosLayoutRevision: Math.floor(obj.morrosLayoutRevision) }
       : {}),
     ...(botCombatIntensity ? { botCombatIntensity } : {}),
     houses,
@@ -608,6 +686,7 @@ export function validateWorldMapDocument(raw: unknown): WorldMapDocument | null 
     bots,
     xepeiros,
     collectorBots,
+    decorativeKites,
   };
 }
 
@@ -785,6 +864,52 @@ export function upgradeLegacyPipaoMapEntries(
         .filter(isLegacyPipaoProceduralProp)
         .map((p) => ({ ...p })),
     ],
+  };
+}
+
+/**
+ * Seeds the Morros e Estrada de Terra map entities (trees, poles, wires, props, walls,
+ * houses, decorative snagged kites) into older saved maps that predate it, without
+ * overwriting any existing map or user edits once morrosLayoutRevision is set.
+ */
+export function ensureMorrosMapSeeded(
+  savedDoc: WorldMapDocument,
+  freshDefaultDoc: WorldMapDocument,
+): WorldMapDocument {
+  if (savedDoc.morrosLayoutRevision === MORROS_LAYOUT_REVISION) {
+    return savedDoc;
+  }
+  const isMorrosId = (id?: string) => (id ?? '').toLowerCase().includes('morros');
+
+  // Idempotently append any newly introduced Morros entities while preserving 100% of existing user edits
+  const appendMissing = <T extends { id: string }>(
+    existing: readonly T[],
+    fresh: readonly T[],
+    cloneFn: (item: T) => T,
+  ): T[] => {
+    const ids = new Set(existing.map((e) => e.id));
+    const added = fresh.filter((e) => isMorrosId(e.id) && !ids.has(e.id)).map(cloneFn);
+    return [...existing.map(cloneFn), ...added];
+  };
+
+  return {
+    ...cloneWorldMapDocument(savedDoc),
+    morrosLayoutRevision: MORROS_LAYOUT_REVISION,
+    houses: appendMissing(savedDoc.houses, freshDefaultDoc.houses, (h) => ({ ...h })),
+    trees: appendMissing(savedDoc.trees, freshDefaultDoc.trees, (t) => ({ ...t })),
+    poles: appendMissing(savedDoc.poles, freshDefaultDoc.poles, (p) => ({ ...p })),
+    wireLinks: appendMissing(savedDoc.wireLinks, freshDefaultDoc.wireLinks, (w) => ({ ...w })),
+    walls: appendMissing(savedDoc.walls, freshDefaultDoc.walls, (w) => ({ ...w })),
+    props: appendMissing(savedDoc.props, freshDefaultDoc.props, (p) => ({ ...p })),
+    decorativeKites: appendMissing(
+      savedDoc.decorativeKites ?? [],
+      freshDefaultDoc.decorativeKites ?? [],
+      (dk) => ({
+        ...dk,
+        rabiolaPalette: Array.isArray(dk.rabiolaPalette) ? [...dk.rabiolaPalette] : undefined,
+        customization: cloneCustomization(dk.customization),
+      }),
+    ),
   };
 }
 

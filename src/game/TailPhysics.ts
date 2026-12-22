@@ -221,12 +221,17 @@ export class TailPhysics {
   public ribbons: RibbonParticleChain[] = [];
   public lastSubStepCount = 0;
   public renderDirty = true;
+  public lastCutParamU: number | null = null;
+  public lastCutMeters: number | null = null;
+  public cutCount = 0;
 
   private accumulator = 0;
   private initialized = false;
   private freeFallMode = false;
   private hasPrevAnchor = false;
   private prevAnchor = { x: 0, y: 0, z: 0 };
+  private frameEmboloFactor = 0;
+  private frameEmbTieFactor = 0;
   private lastSimStride = 1;
   private ribbonActiveMask = new Uint8Array(0);
   private readonly tmpLodProfile: TailLodProfileOut = {
@@ -922,12 +927,15 @@ export class TailPhysics {
     const totalMeters = this.getTotalLengthMeters();
     if (totalMeters < 1.1) return null;
 
-    const clampedU = Math.max(0.14, Math.min(0.88, paramU));
+    const clampedU = Math.max(0.04, Math.min(0.985, paramU));
     const splitIdx = Math.max(
       2,
-      Math.min(this.spineNodeCount - 3, Math.round(clampedU * (this.spineNodeCount - 1))),
+      Math.min(this.spineNodeCount - 2, Math.round(clampedU * (this.spineNodeCount - 1))),
     );
     const actualCutU = splitIdx / (this.spineNodeCount - 1);
+    this.lastCutParamU = actualCutU;
+    this.lastCutMeters = Math.max(0.55, splitIdx * this.cordSegmentLength);
+    this.cutCount += 1;
 
     const oldPos = new Float32Array(this.spinePos);
     const oldPrev = new Float32Array(this.spinePrev);
@@ -1042,15 +1050,18 @@ export class TailPhysics {
       };
     }
 
-    const rawCutU = clampFinite(paramU, 0.04, 0.92, 0.5);
+    const rawCutU = clampFinite(paramU, 0.03, 0.985, 0.5);
     const candidateKeptMeters = totalMeters * rawCutU;
-    const fullDetach = candidateKeptMeters < 0.45 || rawCutU <= 0.08 || totalMeters < 0.85;
-    const cutU = fullDetach ? 0.0 : Math.min(0.92, candidateKeptMeters / totalMeters);
+    const fullDetach = candidateKeptMeters < 0.45 || rawCutU <= 0.05 || totalMeters < 0.85;
+    const cutU = fullDetach ? 0.0 : Math.min(0.985, candidateKeptMeters / totalMeters);
 
     const keptMeters = fullDetach
       ? 0
-      : Math.min(totalMeters - 0.25, Math.max(0.45, totalMeters * cutU));
+      : Math.min(totalMeters - 0.12, Math.max(0.45, totalMeters * cutU));
     const severedMeters = Math.max(0, totalMeters - keptMeters);
+    this.lastCutParamU = cutU;
+    this.lastCutMeters = keptMeters;
+    this.cutCount += 1;
 
     // Real picotado drops 1 whole outer segment while the remaining half stays attached to the kite
     const sepVel: Vec3Like = {
@@ -1196,9 +1207,11 @@ export class TailPhysics {
     this.frameWindDirZ = wDirZ;
     this.frameWindAdvSpeedA = t * (3.1 + wMag * 0.42);
     this.frameWindAdvSpeedB = t * 2.45;
-    this.frameWindGustAmp = this.config.gustStrength * (0.45 + wMag * 0.18);
+    const calmNorm = Math.min(1, wMag / 2.2);
+    const calmFade = calmNorm * calmNorm * (3 - 2 * calmNorm);
+    this.frameWindGustAmp = this.config.gustStrength * (0.45 * calmFade + wMag * 0.18);
     this.frameWindTurbScale = this.config.turbulenceScale;
-    this.frameWindTurbAmp = this.frameWindTurbScale * (0.38 + wMag * 0.16);
+    this.frameWindTurbAmp = this.frameWindTurbScale * (0.38 * calmFade + wMag * 0.16);
     this.frameWindT47 = t * 4.7;
     this.frameWindT31 = t * 3.1;
     this.frameWindT41 = t * 4.1;
@@ -1544,14 +1557,16 @@ export class TailPhysics {
     this.frameSpineHadContact = false;
     const invDt = 1 / dt;
     const damping = cfg.damping;
+    const longTailFactor = Math.max(0, Math.min(1, (cfg.tailLength - 10) / 40));
     const maxSpeed = cfg.maxParticleSpeed;
     const maxSpeedSq = maxSpeed * maxSpeed;
     const maxStep = maxSpeed * dt;
-    const desbiqueBoost = kiteState.desbiqueActive ? 1 + (kiteState.desbiquePulse ?? 0) * 0.85 : 1;
+    const desbiqueBoost = kiteState.desbiqueActive ? 1 + (kiteState.desbiquePulse ?? 0) * 0.42 : 1;
     const pullWake =
-      (kiteState.isPulling ? 1.45 : 0.45) +
-      Math.min(2.2, Math.abs(kiteState.kiteBicoAngVel ?? 0) * 0.35) +
-      (kiteState.desbiqueActive ? 0.6 : 0);
+      (kiteState.isPulling ? 0.92 : 0.34) +
+      Math.min(1.05, Math.abs(kiteState.kiteBicoAngVel ?? 0) * 0.22) +
+      (kiteState.desbiqueActive ? 0.32 : 0);
+    const invSpineSpan = 1 / Math.max(1, this.spineNodeCount - 1);
 
     this.prepareWindFrame(elapsedTime, wind);
 
@@ -1589,9 +1604,12 @@ export class TailPhysics {
       if (z < minZ) minZ = z;
       if (z > maxZ) maxZ = z;
 
-      let vx = (x - this.spinePrev[idx]) * invDt * damping;
-      let vy = (y - this.spinePrev[idx + 1]) * invDt * damping;
-      let vz = (z - this.spinePrev[idx + 2]) * invDt * damping;
+      // Progressive damping toward trailing tip prevents whip-crack amplification on 20m-50m tails
+      const uSpine = i * invSpineSpan;
+      const nodeDamping = damping - longTailFactor * 0.008 * uSpine * uSpine;
+      let vx = (x - this.spinePrev[idx]) * invDt * nodeDamping;
+      let vy = (y - this.spinePrev[idx + 1]) * invDt * nodeDamping;
+      let vz = (z - this.spinePrev[idx + 2]) * invDt * nodeDamping;
 
       const baseGroundY = this.sampleSpineGround(i, x, z, y, groundHeightFn);
       const floorY = baseGroundY + 0.04;
@@ -1606,14 +1624,14 @@ export class TailPhysics {
       // Gravidade real (atenuada levemente no contato com o chão)
       vy += (onGround ? 0 : cfg.gravity) * dt;
 
-      // Escoamento relativo local (vento - velocidade da partícula)
+      // Escoamento relativo local (vento - velocidade da partícula) com propagação suave ao longo da cauda
       const distApprox = i * this.cordSegmentLength;
       this.evaluateLocalWind(
         x,
         y,
         z,
         distApprox,
-        pullWake * desbiqueBoost,
+        pullWake * desbiqueBoost * (1 - longTailFactor * 0.25),
         i * 0.31,
         this.tmpWind,
       );
@@ -1622,13 +1640,17 @@ export class TailPhysics {
       const relY = this.tmpWind.y - vy;
       const relZ = this.tmpWind.z - vz;
       const relMag = Math.sqrt(relX * relX + relY * relY + relZ * relZ);
-      const dragFactor = Math.min(0.75, cfg.airDragCord * relMag * dt * (onGround ? 0.2 : 1.0));
+      const dragFactor = Math.min(0.78, cfg.airDragCord * relMag * dt * (onGround ? 0.2 : 1.0));
       vx += relX * dragFactor;
       vy += relY * dragFactor;
       vz += relZ * dragFactor;
 
       const emboloAmt = !this.freeFallMode && !onGround ? Math.max(0, Math.min(1, kiteState.voadaEmboloIntensity ?? 0)) : 0;
       const embTie = !this.freeFallMode && !onGround ? Math.max(0, Math.min(1, kiteState.emboloteiraFactor ?? 0)) : 0;
+      if (i === 1) {
+        this.frameEmboloFactor = emboloAmt;
+        this.frameEmbTieFactor = embTie;
+      }
       const embAnchor = kiteState.emboloteiraAnchorWorld;
 
       if (embTie > 0.02 && embAnchor && i >= 1 && i <= Math.min(this.spineNodeCount - 2, Math.round(10 + embTie * 18))) {
@@ -2363,6 +2385,35 @@ export class TailPhysics {
         maxStep,
       );
 
+      // Dissipa picos artificiais de velocidade Verlet gerados por puxões/tenteios no passe de restrição PBD
+      // (impede a "chicoteada" excessiva na ponta de rabiolas de 20m-50m mantendo movimento orgânico e flexível)
+      const postMaxSpeed = maxSpeed * (0.86 - longTailFactor * 0.14);
+      const postMaxStep = postMaxSpeed * dt;
+      const postMaxStepSq = postMaxStep * postMaxStep;
+      const bleedStrength = 0.24 + longTailFactor * 0.26;
+      for (let i = startSpineIdx; i < this.spineNodeCount; i++) {
+        const idx = i * 3;
+        const dx = this.spinePos[idx] - this.spinePrev[idx];
+        const dy = this.spinePos[idx + 1] - this.spinePrev[idx + 1];
+        const dz = this.spinePos[idx + 2] - this.spinePrev[idx + 2];
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq > postMaxStepSq) {
+          const d = Math.sqrt(dSq);
+          const scale = postMaxStep / d;
+          this.spinePrev[idx] = this.spinePos[idx] - dx * scale;
+          this.spinePrev[idx + 1] = this.spinePos[idx + 1] - dy * scale;
+          this.spinePrev[idx + 2] = this.spinePos[idx + 2] - dz * scale;
+        } else if (longTailFactor > 0.05 && dSq > postMaxStepSq * 0.18) {
+          // Suavização progressiva sutil da ponta em rabiolões longos para curvas contínuas
+          const uBleed = i * invSpineSpan;
+          const b = bleedStrength * (0.25 + 0.75 * uBleed) * dt * 8.0;
+          const clampedB = b > 0.18 ? 0.18 : b;
+          this.spinePrev[idx] += dx * clampedB;
+          this.spinePrev[idx + 1] += dy * clampedB;
+          this.spinePrev[idx + 2] += dz * clampedB;
+        }
+      }
+
       if (this.ribbonContactMask.length !== this.ribbonNodeCount) {
         this.ribbonContactMask = new Uint8Array(this.ribbonNodeCount);
         this.ribbonContactNorm = new Float32Array(this.ribbonNodeCount * 3);
@@ -2496,29 +2547,40 @@ export class TailPhysics {
         vy += dirY * parallelDot * axialFactor + perpY * normalFactor;
         vz += dirZ * parallelDot * axialFactor + perpZ * normalFactor;
 
-        // Ondulação viajante suave da base até a ponta (zero em ar calmo, fluida no vento)
+        // Ondulação viajante suave da base até a ponta (zero em ar calmo, reduzida quando a rabiola está embolada)
+        const ribbonTangleAmt = Math.max(this.frameEmboloFactor, this.frameEmbTieFactor);
+        const isTangledZone = ribbonTangleAmt > 0.12 && rb.cordU <= 0.45 + ribbonTangleAmt * 0.45;
+        const tangleFlutterScale = isTangledZone ? Math.max(0.12, 1 - ribbonTangleAmt * 0.88) : 1.0;
         const uNode = k * invRbSpan;
         if (!onFloor && relMag > 0.85) {
           const gateNorm = Math.min(1.0, (relMag - 0.85) / 2.8);
-          const flutterGate = gateNorm * gateNorm * Math.min(8.2, relMag * 0.68);
-          const waveSpeed = (2.3 + Math.min(12.0, relMag) * 0.30) * rb.flutterFreqScale;
+          const longFlutterScale = 1 - longTailFactor * 0.24;
+          const flutterGate =
+            gateNorm * gateNorm * Math.min(5.8, relMag * 0.52) * tangleFlutterScale * longFlutterScale;
+          const waveSpeed = (2.1 + Math.min(10.5, relMag) * 0.26) * rb.flutterFreqScale;
           const vortexPhase =
             uNode * 4.4 + x * 0.85 + y * 0.95 + z * 0.85 - elapsedTime * waveSpeed + rb.turbulenceOffset;
           const tipEnvelope = 0.25 + 0.75 * uNode;
-          const lateralFlutter = Math.sin(vortexPhase) * 1.05 + sideSign * 0.38;
-          const liftScale = flutterGate * tipEnvelope * dt * 1.25;
+          const lateralFlutter = Math.sin(vortexPhase) * 0.92 + sideSign * 0.34;
+          const liftScale = flutterGate * tipEnvelope * dt * 1.12;
           vx += outX * lateralFlutter * liftScale;
-          vy += (outY * lateralFlutter * 0.55 + Math.cos(vortexPhase * 1.13) * 0.42) * liftScale;
+          vy += (outY * lateralFlutter * 0.52 + Math.cos(vortexPhase * 1.13) * 0.38) * liftScale;
           vz += outZ * lateralFlutter * liftScale;
         }
 
-        // Abertura lateral suave no nó 1 apenas quando há fluxo de ar real
-        if (k === 1 && !onFloor && relMag > 0.6) {
+        // Abertura lateral suave no nó 1 apenas quando há fluxo de ar real e não está embolada
+        if (k === 1 && !onFloor && relMag > 0.6 && !isTangledZone) {
           const flowGate = Math.min(1.0, (relMag - 0.6) / 3.0);
           const splay = 1.65 * flowGate * dt;
           vx += outX * splay;
           vy += outY * splay;
           vz += outZ * splay;
+        }
+        if (isTangledZone) {
+          const tangleDamp = Math.exp(-3.4 * ribbonTangleAmt * dt);
+          vx *= tangleDamp;
+          vy *= tangleDamp;
+          vz *= tangleDamp;
         }
 
         const spSq = vx * vx + vy * vy + vz * vz;
@@ -2851,11 +2913,12 @@ export class TailPhysics {
     if (distSq >= minDist * minDist || distSq < 1e-10) return;
     const dist = Math.sqrt(distSq);
     const push = ((minDist - dist) / dist) * 0.5 * strength;
+    const vertPush = push * 0.18;
     posA[idx] -= dx * push;
-    posA[idx + 1] -= dy * push;
+    posA[idx + 1] -= dy * vertPush;
     posA[idx + 2] -= dz * push;
     posB[idx] += dx * push;
-    posB[idx + 1] += dy * push;
+    posB[idx + 1] += dy * vertPush;
     posB[idx + 2] += dz * push;
   }
 

@@ -164,6 +164,7 @@ export interface OwnedKiteItem {
   modelId: KiteModelId;
   name: string;
   extraRabiolaMeters: number;
+  remainingRabiolaMeters?: number | null;
   customization: KiteCustomizationConfig;
   capturedCutId?: string;
 }
@@ -539,7 +540,50 @@ export function getBaseRabiolaMeters(modelId: KiteModelId): number {
 export function getEffectiveRabiolaMeters(item: OwnedKiteItem): number {
   const spec = KITE_CATALOG[item.modelId];
   if (!spec.hasRabiola) return 0;
+  if (
+    item.remainingRabiolaMeters !== undefined &&
+    item.remainingRabiolaMeters !== null &&
+    Number.isFinite(item.remainingRabiolaMeters)
+  ) {
+    return Math.max(0, item.remainingRabiolaMeters);
+  }
   return spec.baseRabiolaMeters + Math.max(0, item.extraRabiolaMeters);
+}
+
+/**
+ * Persists a sliced/damaged rabiola length onto an owned kite so it NEVER auto-restores
+ * on stow/relaunch/reload until the player equips a fresh rabiola from inventory stock.
+ */
+export function applyKiteRabiolaCut(
+  state: InventoryState,
+  instanceId: string,
+  remainingMeters: number,
+): InventoryState {
+  const idx = state.kites.findIndex((k) => k.instanceId === instanceId);
+  if (idx < 0) return state;
+  const target = state.kites[idx];
+  const spec = KITE_CATALOG[target.modelId];
+  if (!spec.hasRabiola) return state;
+  const prevEffective = getEffectiveRabiolaMeters(target);
+  const maxCurrent = spec.baseRabiolaMeters + Math.max(0, target.extraRabiolaMeters);
+  const clampedRem =
+    !Number.isFinite(remainingMeters) || remainingMeters <= 0.05
+      ? 0
+      : Math.min(maxCurrent, Math.round(remainingMeters * 100) / 100);
+  const lostMeters = Math.max(0, prevEffective - clampedRem);
+  const prevStock = Math.max(0, state.rabiolaStockMeters ?? INITIAL_RABIOLA_STOCK_METERS);
+  const nextStock = Math.max(0, Math.round((prevStock - lostMeters) * 100) / 100);
+  if (target.remainingRabiolaMeters === clampedRem && nextStock === prevStock) return state;
+  const nextKites = [...state.kites];
+  nextKites[idx] = {
+    ...target,
+    remainingRabiolaMeters: clampedRem,
+  };
+  return {
+    ...state,
+    kites: nextKites,
+    rabiolaStockMeters: nextStock,
+  };
 }
 
 export function getClampedRabiolaMetersForStock(
@@ -792,13 +836,18 @@ export function setKiteRabiolaMeters(
 
   const clampedTarget = Math.max(minAllowed, Math.min(maxAllowed, Math.round(targetTotalMeters)));
   const nextExtra = Math.max(0, clampedTarget - spec.baseRabiolaMeters);
-  if (nextExtra === target.extraRabiolaMeters) {
+  const hadCut =
+    target.remainingRabiolaMeters !== undefined &&
+    target.remainingRabiolaMeters !== null &&
+    Number.isFinite(target.remainingRabiolaMeters);
+  if (nextExtra === target.extraRabiolaMeters && !hadCut) {
     return { state, added: false, newTotalMeters: getEffectiveRabiolaMeters(target), error: null };
   }
 
   const updated: OwnedKiteItem = {
     ...target,
     extraRabiolaMeters: nextExtra,
+    remainingRabiolaMeters: null,
   };
   const nextKites = [...state.kites];
   nextKites[idx] = updated;

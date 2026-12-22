@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import {
   applyBoxWorldUvAndWeathering,
   applyFoliageWindShader,
+  applyMorrosStyleDirtRoadShader,
   applySurfaceWorldWeatheringShader,
   naturalizeArchitecturalColor,
   naturalizeFabricColor,
@@ -1768,7 +1769,7 @@ export function buildInstancedTrees(
     target.push({ matrix: new THREE.Matrix4().multiplyMatrices(rootMat, localMat), colorHex });
   };
 
-  const mangoPalette = ['#315829', '#3d6833', '#49753c', '#2a4d22', '#527c42'];
+  const mangoPalette = ['#3e6e28', '#4c7f33', '#5a8e3d', '#366122', '#649644'];
   const ipePalette = ['#b4861e', '#c99c2c', '#9d7217', '#d1a838', '#8c6514'];
 
   for (const spec of trees) {
@@ -1844,13 +1845,20 @@ export function buildInstancedTrees(
 
     const seed = Math.abs(Math.round(spec.x * 13 + spec.z * 7));
     const palette = spec.kind === 'ipe' ? ipePalette : mangoPalette;
+    const crownAspect = 0.84 + (seed % 7) * 0.045;
+    const crownLift = ((seed % 5) - 2) * 0.12;
     const clusters = [
-      { x: 0.04, y: 3.68, z: 0.02, r: 1.38, ry: 0.3 + seed * 0.1 },
-      { x: 0.98, y: 3.16, z: 0.44, r: 1.08, ry: 1.5 + seed * 0.2 },
-      { x: -0.92, y: 3.10, z: -0.36, r: 1.12, ry: 2.7 + seed * 0.3 },
-      { x: 0.24, y: 3.28, z: -0.94, r: 1.02, ry: 3.9 + seed * 0.15 },
-      { x: -0.28, y: 4.14, z: 0.34, r: 0.96, ry: 5.0 + seed * 0.25 },
-      { x: 0.18, y: 3.22, z: 0.88, r: 0.98, ry: 0.9 + seed * 0.35 },
+      { x: 0.04, y: 3.68 + crownLift, z: 0.02, r: 1.56, ry: 0.3 + seed * 0.1 },
+      { x: 1.12, y: 3.12 + crownLift, z: 0.48, r: 1.24, ry: 1.5 + seed * 0.2 },
+      { x: -1.06, y: 3.06 + crownLift, z: -0.42, r: 1.28, ry: 2.7 + seed * 0.3 },
+      { x: 0.28, y: 3.24 + crownLift, z: -1.08, r: 1.18, ry: 3.9 + seed * 0.15 },
+      { x: -0.32, y: 4.26 + crownLift, z: 0.38, r: 1.16, ry: 5.0 + seed * 0.25 },
+      { x: 0.22, y: 3.18 + crownLift, z: 1.02, r: 1.16, ry: 0.9 + seed * 0.35 },
+      { x: 0.78, y: 3.92 + crownLift, z: -0.58, r: 1.12, ry: 2.1 + seed * 0.18 },
+      { x: -0.82, y: 3.84 + crownLift, z: 0.62, r: 1.08, ry: 4.2 + seed * 0.22 },
+      { x: 0.56, y: 2.86 + crownLift, z: -0.78, r: 1.04, ry: 1.1 + seed * 0.29 },
+      { x: -0.62, y: 2.88 + crownLift, z: 0.84, r: 1.02, ry: 3.4 + seed * 0.12 },
+      { x: 0.02, y: 4.68 + crownLift, z: -0.14, r: 0.96, ry: 5.7 + seed * 0.4 },
     ];
     for (let k = 0; k < clusters.length; k++) {
       const pf = clusters[k];
@@ -1861,7 +1869,7 @@ export function buildInstancedTrees(
         pf.y,
         pf.z,
         pf.r,
-        pf.r * 0.84,
+        pf.r * crownAspect,
         pf.r,
         Math.sin(seed + k) * 0.16,
         pf.ry,
@@ -2317,6 +2325,7 @@ export function buildRoadSegmentsLayer(
   dirtRoads: RoadSegmentSpec[],
   sidewalks: RoadSegmentSpec[],
   res: SharedBuilderResources,
+  mapId?: PlayableMapId,
 ): { group: THREE.Group; dispose: () => void } {
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
@@ -2337,13 +2346,13 @@ export function buildRoadSegmentsLayer(
     }),
     { cacheKey: 'road-asphalt-weather', patchContrast: 0.10, warmDustStrength: 0.07, roughnessJitter: 0.08 },
   );
-  const dirtMat = applySurfaceWorldWeatheringShader(
+  const dirtMat = applyMorrosStyleDirtRoadShader(
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: res.textures.dirtRoadMap,
       normalMap: res.textures.dirtRoadNormal,
       normalScale: new THREE.Vector2(1.12, 1.12),
-      roughness: 0.97,
+      roughness: 0.95,
       roughnessMap: res.textures.dirtRoadRoughness,
       metalness: 0.0,
       envMapIntensity: 0.22,
@@ -2351,7 +2360,7 @@ export function buildRoadSegmentsLayer(
       polygonOffsetFactor: -3,
       polygonOffsetUnits: -3,
     }),
-    { cacheKey: 'road-dirt-weather', patchContrast: 0.12, warmDustStrength: 0.09, roughnessJitter: 0.06 },
+    mapId,
   );
   const sidewalkMat = applySurfaceWorldWeatheringShader(
     new THREE.MeshStandardMaterial({

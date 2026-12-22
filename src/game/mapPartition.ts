@@ -54,6 +54,12 @@ export const MAP_PLAYABLE_BOUNDS: Record<PlayableMapId, MapPlayableBounds> = {
     minZ: 1380,
     maxZ: 2740,
   },
+  morros_estrada: {
+    minX: 1320,
+    maxX: 3880,
+    minZ: -860,
+    maxZ: 660,
+  },
 };
 
 export const MAP_EDITOR_CAMERA_BOUNDS: Record<PlayableMapId, MapPlayableBounds> = {
@@ -75,6 +81,12 @@ export const MAP_EDITOR_CAMERA_BOUNDS: Record<PlayableMapId, MapPlayableBounds> 
     minZ: 1050,
     maxZ: 2980,
   },
+  morros_estrada: {
+    minX: 1160,
+    maxX: 4120,
+    minZ: -1020,
+    maxZ: 820,
+  },
 };
 
 export type EditorTeleportTarget =
@@ -85,7 +97,8 @@ export type EditorTeleportTarget =
   | 'estrada'
   | 'festival'
   | 'mata'
-  | 'pipao';
+  | 'pipao'
+  | 'morros';
 
 export function getMapEditorTeleports(mapId: PlayableMapId): readonly EditorTeleportTarget[] {
   if (mapId === 'festival') {
@@ -93,6 +106,9 @@ export function getMapEditorTeleports(mapId: PlayableMapId): readonly EditorTele
   }
   if (mapId === 'pipao_rabioludo') {
     return ['pipao', 'player'];
+  }
+  if (mapId === 'morros_estrada') {
+    return ['morros', 'player'];
   }
   return ['bairro', 'favela', 'serra', 'player'];
 }
@@ -177,6 +193,10 @@ export function isTerrainChunkInMap(
     // X: -560..840 (cols 0..4), Z: 2000..3960 (rows 9..15) -> 35 chunks
     return col >= 0 && col <= 4 && row >= 9 && row <= 15;
   }
+  if (mapId === 'morros_estrada') {
+    // X: 1120..4200 (cols 6..16), Z: -1080..880 (rows -2..4) -> 77 chunks (3,080m × 1,960m = ~6.04 km²)
+    return col >= 6 && col <= 16 && row >= -2 && row <= 4;
+  }
   // pipao_rabioludo: Serra pass junction (col 0, rows 6..9) + Arena & Canavial (cols 1..12, rows 5..12)
   if (col === 0) {
     return row >= 6 && row <= 9;
@@ -196,6 +216,12 @@ export function classifyEntityToMapZone(
   id?: string,
 ): MapRegionOwnership {
   const lowerId = (id ?? '').toLowerCase();
+  if (lowerId.includes('morros')) {
+    return 'morros_estrada';
+  }
+  if (x >= 1060 && z < 880) {
+    return 'morros_estrada';
+  }
   if (lowerId.includes('pipao') || lowerId.includes('canavial')) {
     return 'pipao_rabioludo';
   }
@@ -255,6 +281,9 @@ export function filterWorldMapForMap(
   const terrainMods = (fullDoc.terrainMods ?? []).filter((m) =>
     belongsTerrainModToMap(m, mapId),
   );
+  const decorativeKites = (fullDoc.decorativeKites ?? []).filter(
+    (dk) => classifyEntityToMapZone(dk.x, dk.z, dk.id) === mapId,
+  );
   const rawBots = (fullDoc.bots ?? []).filter(
     (b) => classifyEntityToMapZone(b.x, b.z, b.id) === mapId,
   );
@@ -300,6 +329,8 @@ export function filterWorldMapForMap(
   return cloneWorldMapDocument({
     version: fullDoc.version,
     savedAt: fullDoc.savedAt,
+    pipaoLayoutRevision: fullDoc.pipaoLayoutRevision,
+    morrosLayoutRevision: fullDoc.morrosLayoutRevision,
     botCombatIntensity: fullDoc.botCombatIntensity,
     houses,
     trees,
@@ -314,6 +345,7 @@ export function filterWorldMapForMap(
     bots,
     xepeiros,
     collectorBots,
+    decorativeKites,
   });
 }
 
@@ -357,6 +389,8 @@ export function mergeMapEditsIntoFullDocument(
   return cloneWorldMapDocument({
     version: fullDoc.version,
     savedAt: scopedDoc.savedAt ?? fullDoc.savedAt,
+    pipaoLayoutRevision: fullDoc.pipaoLayoutRevision ?? scopedDoc.pipaoLayoutRevision,
+    morrosLayoutRevision: fullDoc.morrosLayoutRevision ?? scopedDoc.morrosLayoutRevision,
     botCombatIntensity: scopedDoc.botCombatIntensity ?? fullDoc.botCombatIntensity,
     houses: mergeArray(fullDoc.houses, scopedDoc.houses),
     trees: mergeArray(fullDoc.trees, scopedDoc.trees),
@@ -371,5 +405,6 @@ export function mergeMapEditsIntoFullDocument(
     bots: mergeArray(fullDoc.bots, scopedDoc.bots),
     xepeiros: mergeArray(fullDoc.xepeiros, scopedDoc.xepeiros),
     collectorBots: mergeArray(fullDoc.collectorBots, scopedDoc.collectorBots),
+    decorativeKites: mergeArray(fullDoc.decorativeKites, scopedDoc.decorativeKites),
   });
 }

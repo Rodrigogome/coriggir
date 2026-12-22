@@ -78,7 +78,16 @@ interface MapEditorModalProps {
   onResetMap: () => void;
   onImportJson: (jsonText: string) => void;
   onTeleport: (
-    target: 'bairro' | 'favela' | 'serra' | 'estrada' | 'festival' | 'mata' | 'pipao' | 'player',
+    target:
+      | 'bairro'
+      | 'favela'
+      | 'serra'
+      | 'estrada'
+      | 'festival'
+      | 'mata'
+      | 'pipao'
+      | 'morros'
+      | 'player',
   ) => void;
   onLogoutAdmin: () => void;
   onCloseEditor: () => void;
@@ -390,6 +399,7 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
                 festival: 'Festival',
                 mata: 'Mata',
                 pipao: 'Canavial',
+                morros: 'Morros',
                 player: 'Jogador',
               };
               return (
@@ -401,7 +411,9 @@ export const MapEditorModal: React.FC<MapEditorModalProps> = ({
                       ? 'editor-tp-festival'
                       : tp === 'pipao'
                         ? 'editor-tp-pipao'
-                        : undefined
+                        : tp === 'morros'
+                          ? 'editor-tp-morros'
+                          : undefined
                   }
                   onClick={() => onTeleport(tp)}
                   className="px-2 py-1 rounded bg-[#1E2F42] hover:bg-[#293E56] border border-[#334155] cursor-pointer whitespace-nowrap"

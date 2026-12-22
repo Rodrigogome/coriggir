@@ -881,7 +881,7 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
                     <label className="block text-[11px] font-bold uppercase tracking-wider text-[#94A3B8] mb-2">
                       Selecione o Mapa da Sala
                     </label>
-                    <div className="grid grid-cols-1 min-[540px]:grid-cols-3 gap-2.5 sm:gap-3">
+                    <div className="grid grid-cols-1 min-[540px]:grid-cols-2 gap-2.5 sm:gap-3">
                       {MULTIPLAYER_MAPS.map((m) => {
                         const selected = createMapId === m.id;
                         return (
@@ -897,17 +897,19 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
                                 : 'border-white/15 bg-[#141821] hover:border-white/35'
                             }`}
                           >
-                            <div className="relative h-24 w-full overflow-hidden bg-[#1D2432]">
+                            <div className="relative aspect-[16/9] w-full overflow-hidden bg-[#1D2432]">
                               <img
                                 src={MAP_PREVIEW_IMAGES[m.id]}
                                 alt={m.name}
-                                className="w-full h-full object-cover"
+                                className="w-full h-full object-cover object-center"
                               />
-                              <div className="absolute inset-0 bg-gradient-to-t from-[#0B0E14] via-transparent to-transparent" />
-                              <div className="absolute bottom-1.5 left-2.5 right-2.5 flex items-center justify-between">
-                                <span className="text-sm font-black text-white">{m.name}</span>
+                              <div className="absolute inset-0 bg-gradient-to-t from-[#0B0E14]/90 via-transparent to-transparent" />
+                              <div className="absolute bottom-1.5 left-2.5 right-2.5 flex items-center justify-between gap-2">
+                                <span className="text-sm font-black text-white [text-shadow:0_2px_6px_rgba(0,0,0,0.9)]">
+                                  {m.name}
+                                </span>
                                 {selected && (
-                                  <span className="w-5 h-5 rounded-full bg-[#FACC15] text-[#0B0E14] flex items-center justify-center">
+                                  <span className="w-5 h-5 rounded-full bg-[#FACC15] text-[#0B0E14] flex items-center justify-center shrink-0">
                                     <Check className="w-3.5 h-3.5 stroke-[3]" />
                                   </span>
                                 )}

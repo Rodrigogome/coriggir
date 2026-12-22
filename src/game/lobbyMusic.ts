@@ -7,7 +7,7 @@ import type { GamePhase, GameSettings } from './types';
 
 export { LOBBY_MUSIC_URL };
 
-// Official lobby WAV is mastered gently (~-23 dBFS RMS); allow full 0..1 slider range
+// Official lobby WAV (~-16.7 dBFS RMS, -2.9 dBFS peak); default 60% slider yields pleasant ~-21 dBFS RMS
 const LOBBY_MUSIC_MAX_GAIN = 1.0;
 const FADE_IN_MS = 260;
 const FADE_OUT_MAP_MS = 650;
@@ -264,6 +264,10 @@ export class LobbyMusicController {
                 } catch {
                   // ignore seek errors
                 }
+                if (el.paused) {
+                  this.tryStartAudioElement(el);
+                  return;
+                }
                 this.beginFade('in', Math.max(0.02, el.volume), this.targetVolume, FADE_IN_MS, false);
               } else {
                 el.pause();
@@ -404,7 +408,7 @@ export class LobbyMusicController {
         this.awaitingGesture = false;
         this.reloadAttempts = 0;
         if (el.paused) {
-          this.tryStartAudioElement(el);
+          this.awaitingGesture = true;
           return;
         }
         this.beginFade('in', el.volume, this.targetVolume, FADE_IN_MS, false);

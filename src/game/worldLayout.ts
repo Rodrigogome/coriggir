@@ -1,6 +1,7 @@
 import type {
   BoxCollider,
   CylinderCollider,
+  DecorativeSnaggedKiteSpec,
   HouseSpec,
   HouseStyleVariant,
   LadderSide,
@@ -32,6 +33,7 @@ import {
   cloneWorldMapDocument,
   evaluateTerrainModsAt,
   isPointInsideRoadSegment,
+  MORROS_LAYOUT_REVISION,
   PIPAO_LAYOUT_REVISION,
 } from './worldMapData';
 import {
@@ -59,11 +61,18 @@ import {
   isPipaoRabioludoDomain,
   populatePipaoRabioludoGeometry,
 } from './pipaoRabioludoLayout';
+import {
+  getMorrosRoadSurfaceAt,
+  isMorrosEstradaDomain,
+  MORROS_CLEARINGS,
+  MORROS_VALE_VENTOS_BOUNDS,
+  populateMorrosEstradaGeometry,
+} from './morrosEstradaLayout';
 
 export const WORLD_BOUNDS = {
   minX: -460,
-  maxX: 2820,
-  minZ: -380,
+  maxX: 4200,
+  minZ: -1080,
   maxZ: 3740,
 };
 
@@ -98,7 +107,7 @@ export interface WalkableLajeDeck {
   minZ: number;
   maxZ: number;
   floorY: number;
-  region?: 'bairro' | 'favela' | 'valley' | 'road' | 'festival' | 'mata' | 'pipao';
+  region?: 'bairro' | 'favela' | 'valley' | 'road' | 'festival' | 'mata' | 'pipao' | 'morros';
 }
 
 export interface ColliderSpatialGrid {
@@ -917,6 +926,28 @@ export function surfaceHeightAt(x: number, z: number, hintY?: number): number {
 }
 
 export function getZoneName(x: number, z: number, y?: number): string {
+  if (isMorrosEstradaDomain(x, z)) {
+    const roadSurf = getMorrosRoadSurfaceAt(x, z);
+    if (roadSurf.kind === 'main_road' || roadSurf.kind === 'branch_road') {
+      return 'Estrada de Terra · Morros';
+    }
+    if (
+      x >= MORROS_VALE_VENTOS_BOUNDS.minX &&
+      x <= MORROS_VALE_VENTOS_BOUNDS.maxX &&
+      z >= MORROS_VALE_VENTOS_BOUNDS.minZ &&
+      z <= MORROS_VALE_VENTOS_BOUNDS.maxZ
+    ) {
+      return 'Vale dos Ventos · Morros';
+    }
+    const extraValleyNames = ['Vale do Horizonte', 'Campina Norte', 'Vale da Serra Leste'];
+    for (let i = 3; i < MORROS_CLEARINGS.length; i++) {
+      const c = MORROS_CLEARINGS[i];
+      if (Math.hypot((x - c.x) / c.rx, (z - c.z) / c.rz) <= 1.0) {
+        return `${extraValleyNames[i - 3] ?? 'Vale'} · Morros`;
+      }
+    }
+    return 'Morros e Estrada de Terra';
+  }
   if (isInsideBikeShop(x, z, y)) {
     return 'Bicicletaria do Morro';
   }
@@ -1974,10 +2005,24 @@ export function buildDefaultWorldMap(): WorldMapDocument {
       terrainHeightAt,
     });
 
+    // Independent rural map: Morros e Estrada de Terra (painted dirt road + real-model snagged kites)
+    const decorativeKites: DecorativeSnaggedKiteSpec[] = [];
+    populateMorrosEstradaGeometry({
+      houses,
+      trees,
+      poles,
+      wireLinks,
+      walls,
+      props,
+      decorativeKites,
+      terrainHeightAt,
+    });
+
     const doc: WorldMapDocument = {
       version: 1,
       savedAt: new Date().toISOString(),
       pipaoLayoutRevision: PIPAO_LAYOUT_REVISION,
+      morrosLayoutRevision: MORROS_LAYOUT_REVISION,
       houses,
       trees,
       poles,
@@ -1991,6 +2036,7 @@ export function buildDefaultWorldMap(): WorldMapDocument {
       bots: [],
       xepeiros: [],
       collectorBots: [],
+      decorativeKites,
     };
 
     syncWalkableLajesAndLadders(houses);

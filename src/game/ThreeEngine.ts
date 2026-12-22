@@ -59,6 +59,7 @@ import {
 import {
   addCapturedKiteToInventory,
   adjustKiteRabiolaMeters,
+  applyKiteRabiolaCut,
   applyOwnedSedaToKite,
   buyBambooFromShop,
   buyBikeFromShop,
@@ -337,11 +338,24 @@ import { setSharedTailCameraZoom } from './TailRenderer';
 import { formatHintForTouch } from './mobileHudLayout';
 import { buildWireKiteDecorationsLayer } from './wireDecorations';
 import {
+  applyMorrosTerrainRoadShader,
   applyTerrainTriplanarRockDetail,
+  computeFavelaGroundRgb,
   createOutdoorEnvironmentTexture,
   sharedFoliageWindUniforms,
   sharedTerrainShaderUniforms,
 } from './materialShaders';
+import { DecorativeSnaggedKitesManager } from './morrosDecorativeKites';
+import {
+  isMorrosEstradaDomain,
+  MORROS_BRANCH_END_Z,
+  MORROS_BRANCH_START_Z,
+  MORROS_MAIN_ROAD_CORE_END_X,
+  MORROS_NORTH_BRANCH_END_Z,
+  MORROS_NORTH_BRANCH_START_Z,
+  morrosRoadCenterZ,
+} from './morrosEstradaLayout';
+import { MorrosVegetationManager } from './morrosVegetation';
 import { createSculptedRockGeo } from './organicMeshes';
 import {
   applyLookDelta,
@@ -398,6 +412,7 @@ import {
 } from './manualNpcVisuals';
 import {
   cloneWorldMapDocument,
+  ensureMorrosMapSeeded,
   isPointInsideRoadSegment,
   loadWorldMapLocalCache,
   saveWorldMapLocalCache,
@@ -525,6 +540,7 @@ export class ThreeEngine {
   private textures: ReturnType<typeof createProceduralTextures> | null = null;
   private sharedRes: SharedBuilderResources | null = null;
   private terrainMat: THREE.Material | null = null;
+  private morrosTerrainMat: THREE.Material | null = null;
   private terrainChunks: Array<{
     mesh: THREE.Mesh;
     geo: THREE.PlaneGeometry;
@@ -609,6 +625,8 @@ export class ThreeEngine {
   private playerCarColorHex = DEFAULT_PLAYER_CAR_COLOR;
   private festivalWorld: FestivalWorldManager | null = null;
   private forestKiteManager: ForestKiteManager | null = null;
+  private decorativeKitesManager: DecorativeSnaggedKitesManager | null = null;
+  private morrosVegetation: MorrosVegetationManager | null = null;
   private pipaoWorld: PipaoRabioludoWorldManager | null = null;
   private bambooSwingTimer = 0;
   private bambooRigPhysics: BambooRigPhysicsState = createInitialBambooRigPhysicsState();
@@ -874,7 +892,10 @@ export class ThreeEngine {
       const atParam = searchParams.get('at');
       if (
         !atParam &&
-        (mapParam === 'festival' || mapParam === 'pipao_rabioludo' || mapParam === 'bairro_livre')
+        (mapParam === 'festival' ||
+          mapParam === 'pipao_rabioludo' ||
+          mapParam === 'bairro_livre' ||
+          mapParam === 'morros_estrada')
       ) {
         this.activeMapId = mapParam;
         this.applyScopedMapToWorldData(mapParam);
@@ -1354,6 +1375,34 @@ export class ThreeEngine {
     this.terrainMat = terrainMat;
     disposables.push(terrainMat);
 
+    // Dedicated per-pixel painted dirt road & hillside relief shader for Morros e Estrada de Terra
+    const morrosCoreEndSlope =
+      morrosRoadCenterZ(MORROS_MAIN_ROAD_CORE_END_X) -
+      morrosRoadCenterZ(MORROS_MAIN_ROAD_CORE_END_X - 1.0);
+    const morrosTerrainMat = applyMorrosTerrainRoadShader(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.95,
+        metalness: 0.0,
+        envMapIntensity: 0.24,
+      }),
+      {
+        grassMap: textures.grassHillMap,
+        grassNormal: textures.grassHillNormal,
+        dirtMap: textures.dirtRoadMap,
+        dirtNormal: textures.dirtRoadNormal,
+        rockMap: textures.rockMap,
+        rockNormal: textures.rockNormal,
+      },
+      MORROS_BRANCH_START_Z,
+      MORROS_BRANCH_END_Z,
+      MORROS_NORTH_BRANCH_START_Z,
+      MORROS_NORTH_BRANCH_END_Z,
+      morrosCoreEndSlope,
+    );
+    this.morrosTerrainMat = morrosTerrainMat;
+    disposables.push(morrosTerrainMat);
+
     // Persistent Shared Player Car Visual (preserved across engine; visible & active ONLY in Canavial de Pipão)
     this.playerCarState = createInitialPlayerCarState(surfaceHeightAt);
     this.playerCarVisual = new PlayerCarVisual(this.playerCarColorHex);
@@ -1555,6 +1604,7 @@ export class ThreeEngine {
       this.lobbyShowcase?.dispose();
       this.lobbyShowcase = null;
       this.terrainMat = null;
+      this.morrosTerrainMat = null;
       this.skyDomeDispose?.();
       this.skyDomeMesh = null;
       this.skyDomeMat = null;
@@ -1653,6 +1703,16 @@ export class ThreeEngine {
       this.forestKiteManager.dispose();
       this.forestKiteManager = null;
     }
+    if (this.decorativeKitesManager) {
+      this.scene.remove(this.decorativeKitesManager.root);
+      this.decorativeKitesManager.dispose();
+      this.decorativeKitesManager = null;
+    }
+    if (this.morrosVegetation) {
+      this.scene.remove(this.morrosVegetation.group);
+      this.morrosVegetation.dispose();
+      this.morrosVegetation = null;
+    }
     if (this.pipaoWorld) {
       this.scene.remove(this.pipaoWorld.root);
       this.pipaoWorld.dispose();
@@ -1688,11 +1748,21 @@ export class ThreeEngine {
     this.terrainChunkMeshes = [];
 
     const chunkSize = 280;
-    const uniformSegs = this.isSoftwareGl ? 20 : 35; // Exact divisors of 280m (14m / 8m)
+    const isMorrosMap = mapId === 'morros_estrada';
+    const uniformSegs = isMorrosMap
+      ? this.isSoftwareGl
+        ? 24
+        : 42 // ~6.67m uniform grid across 77 expanded chunks for smooth green hills with zero T-junctions
+      : this.isSoftwareGl
+        ? 20
+        : 35; // Exact divisors of 280m (14m / 8m)
     const morroSegs = uniformSegs * 2; // High-res grid for Morro & Pedra Grande cliffs
-    for (let row = 0; row < 16; row++) {
+    const activeMat = isMorrosMap
+      ? (this.morrosTerrainMat ?? this.terrainMat)
+      : this.terrainMat;
+    for (let row = -2; row < 16; row++) {
       const cz = -380 + row * chunkSize;
-      for (let col = 0; col <= 13; col++) {
+      for (let col = 0; col <= 16; col++) {
         if (!isTerrainChunkInMap(row, col, mapId)) continue;
         const cx = -420 + col * chunkSize;
         const isMorroCenter =
@@ -1701,7 +1771,7 @@ export class ThreeEngine {
         const chunkGeo = new THREE.PlaneGeometry(chunkSize, chunkSize, segs, segs);
         chunkGeo.rotateX(-Math.PI / 2);
         chunkGeo.translate(cx, 0, cz);
-        const chunkMesh = new THREE.Mesh(chunkGeo, this.terrainMat);
+        const chunkMesh = new THREE.Mesh(chunkGeo, activeMat);
         chunkMesh.receiveShadow = true;
         this.scene.add(chunkMesh);
         this.terrainChunks.push({ mesh: chunkMesh, geo: chunkGeo, cx, cz, row, col, segs });
@@ -1884,6 +1954,17 @@ export class ThreeEngine {
       // Canavial de Pipão Sugarcane & Arena
       this.pipaoWorld = new PipaoRabioludoWorldManager(terrainHeightAt, this.isSoftwareGl);
       this.scene.add(this.pipaoWorld.root);
+    } else if (mapId === 'morros_estrada') {
+      // Rich instanced wind-animated bushes, wild grass clumps & ferns across hills
+      this.morrosVegetation = new MorrosVegetationManager({
+        trees: this.worldData.trees,
+        res,
+        terrainHeightAt,
+        isLowEnd: this.isSoftwareGl,
+        castShadows: this.castShadows,
+      });
+      this.morrosVegetation.group.visible = !this.isLobbyShowcasePhase(this.phase);
+      this.scene.add(this.morrosVegetation.group);
     }
   }
 
@@ -1936,8 +2017,7 @@ export class ThreeEngine {
     const cMataLoam = new THREE.Color('#3d3527');
     const cForestLush = new THREE.Color('#24431e');
     const cForestBright = new THREE.Color('#325424');
-    const cFavEarth = new THREE.Color('#6c5b4b');
-    const cFavConcrete = new THREE.Color('#5a5752');
+    const cFavEarth = new THREE.Color('#6f533a');
     const cRockLight = new THREE.Color('#8a7f71');
     const cRockDark = new THREE.Color('#2e2c2a');
     const cRockWarm = new THREE.Color('#746150');
@@ -1948,6 +2028,7 @@ export class ThreeEngine {
     const cPipaoCaneFloor = new THREE.Color('#394c1f');
     const cPipaoCaneCanopyTint = new THREE.Color('#4d7426');
     const cWork = new THREE.Color();
+    const favRgb: [number, number, number] = [0, 0, 0];
 
     const halfChunk = 140;
     const normalEps = 1.0;
@@ -1979,7 +2060,9 @@ export class ThreeEngine {
 
       // Stitch high-res Morro chunk outer seams to neighboring coarse chunks so T-junction gaps are strictly 0.000m
       const isMorroCenter =
-        (chunk.row === 0 || chunk.row === 1) && (chunk.col === 1 || chunk.col === 2);
+        this.activeMapId === 'bairro_livre' &&
+        (chunk.row === 0 || chunk.row === 1) &&
+        (chunk.col === 1 || chunk.col === 2);
       if (isMorroCenter && chunk.segs > 0 && chunk.segs % 2 === 0) {
         const segs = chunk.segs;
         const stride = segs + 1;
@@ -2047,7 +2130,10 @@ export class ThreeEngine {
         const ny = normAttr.getY(i);
         const patch = 0.5 + 0.5 * Math.sin(x * 0.045 + z * 0.038);
 
-        if (isPipaoRabioludoDomain(x, z)) {
+        if (isMorrosEstradaDomain(x, z)) {
+          // Road, hills, tracks and grass are painted per-pixel by morrosTerrainMat
+          cWork.setRGB(1, 1, 1);
+        } else if (isPipaoRabioludoDomain(x, z)) {
           const roadSurf = getPipaoRoadSurfaceAt(x, z);
           if (
             roadSurf.kind === 'main_road' ||
@@ -2090,10 +2176,11 @@ export class ThreeEngine {
           } else if (z < -194 || Math.abs(x) > 84) {
             cWork.copy(cForestLush).lerp(cForestBright, patch * 0.52);
           } else if (z < 52) {
-            const slopeMix = Math.min(1, Math.max(0, 1 - ny * 0.6 + patch * 0.45));
-            cWork.copy(cFavConcrete).lerp(cFavEarth, slopeMix * 0.62).lerp(cForestLush, patch * 0.22);
+            computeFavelaGroundRgb(x, z, ny, favRgb);
+            cWork.setRGB(favRgb[0], favRgb[1], favRgb[2], THREE.SRGBColorSpace);
           } else {
-            cWork.copy(cPlazaEarth).lerp(cFavEarth, patch * 0.28);
+            computeFavelaGroundRgb(x, z, ny, favRgb);
+            cWork.setRGB(favRgb[0], favRgb[1], favRgb[2], THREE.SRGBColorSpace).lerp(cFavEarth, 0.25 + patch * 0.18);
           }
         } else if (z <= BAIRRO_Z_END) {
           // Bairro Brasileiro: earth & urban grass yards framed by concrete sidewalks
@@ -2361,9 +2448,22 @@ export class ThreeEngine {
       { xMin: 1120, xMax: 1620, zMin: 1350, zMax: 2950 },
       { xMin: 1620, xMax: 2150, zMin: 1350, zMax: 2950 },
       { xMin: 2150, xMax: 3000, zMin: 1350, zMax: 2950 },
+      // Morros e Estrada de Terra bands (X: 1060..4300, Z: -1150..880) — 5 spatial X-bands for smooth culling
+      { xMin: 1060, xMax: 1680, zMin: -1150, zMax: 880 },
+      { xMin: 1680, xMax: 2300, zMin: -1150, zMax: 880 },
+      { xMin: 2300, xMax: 2940, zMin: -1150, zMax: 880 },
+      { xMin: 2940, xMax: 3580, zMin: -1150, zMax: 880 },
+      { xMin: 3580, xMax: 4300, zMin: -1150, zMax: 880 },
     ];
     const bandCount = bandDefs.length;
     const bandIndexForPos = (x: number, z: number): number => {
+      if (x >= 1060 && z < 880) {
+        if (x > 3580) return 14;
+        if (x > 2940) return 13;
+        if (x > 2300) return 12;
+        if (x > 1680) return 11;
+        return 10;
+      }
       if (x > 2150) return 9;
       if (x > 1620) return 8;
       if (x > 1120) return 7;
@@ -2481,6 +2581,7 @@ export class ThreeEngine {
           dirtByBand[b],
           sidewalksByBand[b],
           res,
+          this.activeMapId,
         );
         bandGroup.add(roadLayer.group);
         this.editableDisposables.push(roadLayer);
@@ -2525,7 +2626,10 @@ export class ThreeEngine {
         this.editableDisposables.push(wireGeo);
       }
 
-      if (wireSpansByBand[b].length > 0 || polesByBand[b].length > 0) {
+      if (
+        this.activeMapId !== 'morros_estrada' &&
+        (wireSpansByBand[b].length > 0 || polesByBand[b].length > 0)
+      ) {
         const wireDecorLayer = buildWireKiteDecorationsLayer(
           wireSpansByBand[b],
           polesByBand[b],
@@ -2580,6 +2684,32 @@ export class ThreeEngine {
         hasBounds,
       });
     }
+    }
+
+    // Rebuild real-model decorative snagged kites anchored live to poles, wires, and trees
+    if (this.decorativeKitesManager) {
+      this.scene.remove(this.decorativeKitesManager.root);
+      this.decorativeKitesManager.dispose();
+      this.decorativeKitesManager = null;
+    }
+    if (this.activeMapId === 'morros_estrada') {
+      const specs = doc.decorativeKites ?? [];
+      if (specs.length > 0) {
+        this.decorativeKitesManager = new DecorativeSnaggedKitesManager(
+          specs,
+          doc.poles,
+          doc.wireLinks,
+          doc.trees,
+          surfaceHeightAt,
+          {
+            maxAnisotropy: this.maxAnisotropy,
+            castShadows: this.castShadows,
+            isSoftwareGl: this.isSoftwareGl,
+          },
+        );
+        this.decorativeKitesManager.root.visible = !this.isLobbyShowcasePhase(this.phase);
+        this.scene.add(this.decorativeKitesManager.root);
+      }
     }
 
     this.rebuildObstacleSnagIndex();
@@ -3083,7 +3213,11 @@ export class ThreeEngine {
         };
         const validated = data.map ? validateWorldMapDocument(data.map) : null;
         if (validated) {
-          const upgraded = upgradeLegacyPipaoMapEntries(validated, buildDefaultWorldMap());
+          const freshDefaults = buildDefaultWorldMap();
+          const upgraded = ensureMorrosMapSeeded(
+            upgradeLegacyPipaoMapEntries(validated, freshDefaults),
+            freshDefaults,
+          );
           saveWorldMapLocalCache(upgraded);
           this.loadFullWorldMapDocument(upgraded);
           this.callbacks.onInitProgress?.(100, 'Tudo pronto para entrar no lobby!');
@@ -3096,7 +3230,11 @@ export class ThreeEngine {
     if (this.disposed) return;
     const cached = loadWorldMapLocalCache();
     if (cached) {
-      const upgraded = upgradeLegacyPipaoMapEntries(cached, buildDefaultWorldMap());
+      const freshDefaults = buildDefaultWorldMap();
+      const upgraded = ensureMorrosMapSeeded(
+        upgradeLegacyPipaoMapEntries(cached, freshDefaults),
+        freshDefaults,
+      );
       this.loadFullWorldMapDocument(upgraded);
     }
     this.callbacks.onInitProgress?.(100, 'Tudo pronto para entrar no lobby!');
@@ -3223,7 +3361,16 @@ export class ThreeEngine {
   }
 
   public teleportEditorTo(
-    target: 'bairro' | 'favela' | 'player' | 'serra' | 'estrada' | 'festival' | 'mata' | 'pipao',
+    target:
+      | 'bairro'
+      | 'favela'
+      | 'player'
+      | 'serra'
+      | 'estrada'
+      | 'festival'
+      | 'mata'
+      | 'pipao'
+      | 'morros',
   ): void {
     if (target === 'bairro') {
       this.editorCam = { x: 2, y: 26, z: 98, yaw: 0.03, pitch: -0.32 };
@@ -3262,6 +3409,14 @@ export class ThreeEngine {
         z: 1850,
         yaw: -2.38,
         pitch: -0.34,
+      };
+    } else if (target === 'morros') {
+      this.editorCam = {
+        x: 1735,
+        y: terrainHeightAt(1735, 162) + 32,
+        z: 162,
+        yaw: -0.45,
+        pitch: -0.32,
       };
     } else {
       this.editorCam = {
@@ -3943,8 +4098,8 @@ export class ThreeEngine {
       this.autoCollectingKite = !this.autoCollectingKite;
       this.setKiteHint(
         this.autoCollectingKite
-          ? 'Recolhendo pipa... (pressione [R] ou Puxão para pausar)'
-          : 'Recolhimento automático pausado · Scroll ↓ para recolher',
+          ? 'Recolhendo pipa... (solte [R] ou Puxão para pausar)'
+          : 'Segure [R] para recolher linha · Scroll ↑ para dar linha',
         2.4,
       );
       this.pushHudSnapshot(true);
@@ -4543,9 +4698,17 @@ export class ThreeEngine {
       this.lmbDown = false;
       this.spinToggled = false;
       this.reelInHoldTimer = 0;
+      this.autoCollectingKite = false;
       this.touchPullHeld = false;
       this.touchPullLineHeld = false;
       this.latestPlayerRabiolaPin = null;
+      this.latestPlayerLinePin = null;
+      this.latestPlayerLinePins = [];
+      this.latestRabiolaSnagResult = null;
+      this.latestMultiAparoCount = 0;
+      this.latestAparoSlicePct = 0;
+      this.kitePhysics.extraHangingWeight = 0;
+      this.botManager?.releaseAllPlayerHookedCutKites();
       const pStart = this.physicalLine
         ? Math.min(2, this.physicalLine.sim.nodeCount - 4)
         : 0;
@@ -4782,8 +4945,12 @@ export class ThreeEngine {
         }
         return;
       }
-      if (e.code === kb.reelCollect && !e.repeat) {
-        this.handleCollectKite();
+      if (e.code === kb.reelCollect) {
+        this.heldKeys.add(e.code);
+        this.autoCollectingKite = false;
+        if (!e.repeat && this.kitePhysics.mode === 'flying' && canCollectKite(this.kitePhysics, this.player)) {
+          this.startKiteCollectAnimation();
+        }
         return;
       }
       if (e.code === kb.launchOrCatch && !e.repeat) {
@@ -4861,10 +5028,7 @@ export class ThreeEngine {
     e.preventDefault();
     if (this.kitePhysics.mode !== 'flying') return;
     const steps = Math.max(0.65, Math.min(4.5, Math.abs(e.deltaY) / 88));
-    if (e.deltaY > 0) {
-      this.reelInAccum += steps;
-      this.reelInHoldTimer = 0.28;
-    } else if (e.deltaY < 0) {
+    if (e.deltaY < 0) {
       this.autoCollectingKite = false;
       this.letOutAccum += steps;
     }
@@ -5130,6 +5294,8 @@ export class ThreeEngine {
     if (this.carSpawnerMarker) this.carSpawnerMarker.group.visible = !inShowcase && carEnabled;
     if (this.festivalWorld) this.festivalWorld.root.visible = !inShowcase;
     if (this.forestKiteManager) this.forestKiteManager.root.visible = !inShowcase;
+    if (this.decorativeKitesManager) this.decorativeKitesManager.root.visible = !inShowcase;
+    if (this.morrosVegetation) this.morrosVegetation.group.visible = !inShowcase;
     if (this.pipaoWorld) this.pipaoWorld.root.visible = !inShowcase;
     if (this.dustPoints) this.dustPoints.visible = !inShowcase && !this.settings.reducedParticles;
 
@@ -5315,7 +5481,9 @@ export class ThreeEngine {
           ? 'Carregando canavial, estradas de terra e arena aberta...'
           : mapId === 'festival'
             ? 'Montando estacionamento, barracas, Barraca de Bambu e mata...'
-            : 'Carregando bairro, campinho do alto, favela e morro...',
+            : mapId === 'morros_estrada'
+              ? 'Carregando morros, estrada de terra pintada e pipas presas ao vento...'
+              : 'Carregando bairro, campinho do alto, favela e morro...',
       );
       this.buildMapExclusiveLandmarksAndManagers(mapId);
       this.rebuildEditableWorldLayers(true);
@@ -8741,9 +8909,26 @@ export class ThreeEngine {
       this.setKiteHint(`Picotou a rabiola de ${botRes.justPicotadaBotName}!`, 2.6);
       this.pushHudSnapshot(true);
     } else if (botRes.playerRabiolaPicotadaByBotName) {
+      const remRab = Math.max(0, this.kitePhysics.rabiolaMeters ?? 0);
+      if (this.recoveredVoada) {
+        this.recoveredVoada.rabiolaMeters = remRab;
+      } else {
+        const eqForCut = getEquippedKite(this.inventoryState);
+        if (eqForCut) {
+          this.inventoryState = applyKiteRabiolaCut(
+            this.inventoryState,
+            eqForCut.instanceId,
+            remRab,
+          );
+          this.persistActiveInventory();
+          this.callbacks.onInventoryChanged?.(cloneInventoryState(this.inventoryState));
+        }
+      }
       this.setKiteHint(
-        `Sua rabiola foi picotada por ${botRes.playerRabiolaPicotadaByBotName}!`,
-        2.8,
+        remRab <= 0.05
+          ? `Rabiola cortada por ${botRes.playerRabiolaPicotadaByBotName}! Equipe uma nova no inventário.`
+          : `Rabiola picotada por ${botRes.playerRabiolaPicotadaByBotName}! Restam ${remRab.toFixed(1)}m.`,
+        3.0,
       );
       this.pushHudSnapshot(true);
     }
@@ -8970,6 +9155,7 @@ export class ThreeEngine {
       } else {
         this.trafficManager?.update(dt, activeFocusX, activeFocusZ);
         this.forestKiteManager?.update(dt, this.tourTime, activeFocusZ);
+        this.decorativeKitesManager?.update(dt, this.tourTime, activeFocusX, activeFocusZ);
       }
     }
 
@@ -9163,6 +9349,26 @@ export class ThreeEngine {
         if (lp >= 1.0) {
           this.kiteLaunchAnim = null;
           this.syncPlayerBackKiteVisual();
+        }
+      }
+
+      // Hold [R] (kb.reelCollect) to progressively reel in the flying kite with real tension/crank animation
+      const holdingReelKey =
+        this.phase === 'playing' &&
+        this.heldKeys.has(this.settings.keybinds.reelCollect);
+      if (
+        holdingReelKey &&
+        this.kitePhysics.mode === 'flying' &&
+        !this.kiteLaunchAnim &&
+        !this.kiteCollectAnim &&
+        !this.lmbDown &&
+        !this.touchPullHeld
+      ) {
+        if (canCollectKite(this.kitePhysics, this.player)) {
+          this.startKiteCollectAnimation();
+        } else {
+          this.reelInAccum += dt * 10.5;
+          this.reelInHoldTimer = Math.max(this.reelInHoldTimer, 0.18);
         }
       }
 
